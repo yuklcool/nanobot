@@ -106,19 +106,19 @@ class FixtureProvider(LLMProvider):
         question_line = question.split("\n", 1)[0]
         if question_line in {"Recovery reconnect", "Recovery switch"} and has_result:
             return LLMResponse(content=f"{question_line} answer", tool_calls=[])
-        if "Rename this chat to Project plan" in question:
+        if "Rename this chat to Project plan" in question_line:
             return LLMResponse(content="Review the proposed conversation title and confirm the change below.", tool_calls=[])
-        if "Create an employee survey" in question:
+        if "Create an employee survey" in question_line:
             return LLMResponse(content=SURVEY_ANSWER, tool_calls=[])
         if question.startswith(SURVEY_TITLE + "\n"):
             return LLMResponse(content="已收到本次填写的答案。", tool_calls=[])
-        if "Show an interactive category form" in question:
+        if "Show an interactive category form" in question_line:
             return LLMResponse(content=CATEGORY_ANSWER, tool_calls=[])
         if question.startswith("Categories\nCategory:"):
             return LLMResponse(content="Category selection received.", tool_calls=[])
-        if "Explain variables" in question:
+        if "Explain variables" in question_line:
             return LLMResponse(content="A variable stores a value.", tool_calls=[])
-        if "Search missing conversations" in question:
+        if "Search missing conversations" in question_line:
             if not has_result:
                 return LLMResponse(content=None, tool_calls=[ToolCallRequest(
                     id=uuid4().hex, name="search_sessions", arguments={"query": word},
@@ -126,7 +126,7 @@ class FixtureProvider(LLMProvider):
             answer = ("Please provide a project keyword to try another search." if "collect a project keyword" in question
                       else "No saved conversations matched either keyword.")
             return LLMResponse(content=answer, tool_calls=[])
-        if "Find saved planning conversations" in question:
+        if "Find saved planning conversations" in question_line:
             if not has_result:
                 return LLMResponse(content=None, tool_calls=[ToolCallRequest(
                     id=uuid4().hex, name="search_sessions", arguments={"query": "planning"},
@@ -140,15 +140,15 @@ class FixtureProvider(LLMProvider):
                 )])
             detail = json.loads(str(messages[-1]["content"]))["messages"][-1]["content"]
             return LLMResponse(content=f"Saved conversation: {detail} Please choose whether to summarize or compare it.", tool_calls=[])
-        if "Plan a small project" in question:
+        if "Plan a small project" in question_line:
             return LLMResponse(content="Please choose whether to define a new project or review an existing draft.", tool_calls=[])
-        if "I want to define a new project." in question:
+        if "I want to define a new project." in question_line:
             return LLMResponse(content="Please provide a name and priority to get started.", tool_calls=[])
-        if "I want to change the project details first." in question:
+        if "I want to change the project details first." in question_line:
             return LLMResponse(content="Here is the current information for editing.", tool_calls=[])
-        if "Project details\nProject name:" in question:
+        if question.startswith("Project details\nProject name:"):
             return LLMResponse(content="I have the details. Please confirm when you are ready to prepare the plan.", tool_calls=[])
-        if "Confirm the proposed project plan." in question:
+        if "Confirm the proposed project plan." in question_line:
             return LLMResponse(content="Confirmed. We can now prepare the plan in this conversation.", tool_calls=[])
         if not any(row["role"] == "tool" for row in messages[index + 1:]):
             return LLMResponse(content=None, tool_calls=[ToolCallRequest(
