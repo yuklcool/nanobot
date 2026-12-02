@@ -1,7 +1,15 @@
 import type { DisplayTable } from "./data-contract";
 
+type TableRow = DisplayTable["rows"][number];
+
+export function rowActionLabel(action: TableRow["alarm_action"], fallback: string) {
+  if (action === "details") return "openui.alarmDetails";
+  if (action === "analyze") return "openui.analyzeAlarm";
+  return fallback;
+}
+
 export function matchTableRecords(headers: string[], rows: string[][], tables: DisplayTable[]) {
-  const matches = rows.map(() => new Array<{ data_ref: string; record_id: string }>());
+  const matches = rows.map(() => new Array<{ data_ref: string; record_id: string; action?: TableRow["alarm_action"] }>());
   const labels = headers.map((name) => name.trim());
   for (const table of tables) {
     const shared = Object.entries(table.columns).flatMap(([key, label]) => {
@@ -12,12 +20,18 @@ export function matchTableRecords(headers: string[], rows: string[][], tables: D
     const signature = (row: string[]) => JSON.stringify(shared.map(({ index }) => row[index]?.trim() ?? ""));
     const signatures = rows.map(signature);
     for (const record of table.rows) {
+      if (record.alarm_action) {
+        // A coincidentally unique count or device name cannot identify an alarm in a different report.
+        const required = Object.entries(table.columns).filter(([key, label]) => record.values[key] != null
+          && (record.alarm_action === "analyze" || ["报警类型", "alarm type"].includes(label.toLowerCase())));
+        if (!required.length || required.some(([key]) => !shared.some((column) => column.key === key))) continue;
+      }
       const values = shared.map(({ key }) => String(record.values[key] ?? "").trim());
       if (values.every((value) => !value)) continue;
       const id = JSON.stringify(values);
       const index = signatures.indexOf(id);
       if (index !== -1 && index === signatures.lastIndexOf(id)) {
-        matches[index].push({ data_ref: table.data_ref, record_id: record.id });
+        matches[index].push({ data_ref: table.data_ref, record_id: record.id, action: record.alarm_action });
       }
     }
   }

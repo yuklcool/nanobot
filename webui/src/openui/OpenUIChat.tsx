@@ -15,7 +15,7 @@ import { ChatInteraction, DisplayDataContext, ReadonlyQuery, FormRecovery, chatL
 import { sessionDetailSchema, type DataQuery, type SessionDetail } from "./data-contract";
 import { formContent, formStateSchema, type FormInput, type FormState } from "./form-contract";
 import { SessionRename, renameReceiptSchema, type RenameRequest } from "./SessionRenameForm";
-import { matchTableRecords } from "./table-records";
+import { matchTableRecords, rowActionLabel } from "./table-records";
 
 // Keep the snapshot contract unchanged while rendering the original table in place.
 const nativeTableLibrary = {
@@ -359,8 +359,12 @@ function Block({ snapshot, views, answer, replacement = false, preserveTable = f
     finally { pending.current = false; setBusy(false); }
   }
   const tableActions = preserveTable && views.available && snapshot?.status === "complete" ? (headers: string[], rows: string[][]) =>
-    matchTableRecords(headers, rows, Object.values(snapshot.tables ?? {}).filter(isBusinessTable)).map((params) =>
-      params ? { label: t("openui.analyzeRow"), disabled: !editable, run: () => { void action({ type: "record_analyze", params }); } } : undefined)
+    matchTableRecords(headers, rows, Object.values(snapshot.tables ?? {}).filter(isBusinessTable)).map((match) => {
+      if (!match) return undefined;
+      const { action: intent, ...params } = match;
+      return { label: t(rowActionLabel(intent, "openui.analyzeRow")), disabled: !editable,
+        run: () => { void action({ type: "record_analyze", params }); } };
+    })
     : null;
   return <>
     <MarkdownTableActions.Provider value={tableActions}>{!replacement && answer}</MarkdownTableActions.Provider>

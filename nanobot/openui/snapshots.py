@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from nanobot.openui.data import DisplayTable
 
+_ALARM_LIBRARY_HASH = "d9b9864e7d1e988c3655ed54fa0d47f7cf6aa2be439343d69a79f6dccb057f70"
+
 MAX_SOURCE_BYTES = 128 * 1024
 MAX_STATE_BYTES = 16 * 1024
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]
@@ -53,6 +55,14 @@ class UiSnapshot(BaseModel):
     usage: dict[str, int] = Field(default_factory=dict)
     state: dict[str, JsonValue] = Field(default_factory=dict)
     state_version: Annotated[int, Field(ge=0)] = 0
+
+    @field_validator("library_hash")
+    @classmethod
+    def compatible_library(cls, value: str) -> str:
+        # The previous layout is a subset: Choices now also accepts a single option.
+        if value == "df25b055fcb2bfa96e83154123dc6c04a2d9261553126dbc135549b0f278637c":
+            return _ALARM_LIBRARY_HASH
+        return value
 
     @property
     def has_saved_input(self) -> bool:

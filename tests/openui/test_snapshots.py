@@ -117,3 +117,17 @@ def test_restart_settles_only_interrupted_streams_once(store, scope):
     assert restarted.read(scope, "finished") == complete
     restarted.interrupt_streams()
     assert restarted.read(scope, "block-1") == interrupted
+
+
+def test_deployed_alarm_snapshot_upgrades_its_layout_and_partial_projection():
+    from nanobot.webui.openui_runtime import LIBRARY_HASH
+
+    restored = UiSnapshot.model_validate({
+        "chat_id": "chat", "session_generation": "generation", "turn_id": "original", "block_id": "saved",
+        "library_hash": "df25b055fcb2bfa96e83154123dc6c04a2d9261553126dbc135549b0f278637c",
+        "tables": {"alarms": {"data_ref": "alarms", "title": "报警", "columns": {"type": "报警类型"},
+                              "rows": [{"id": "group", "values": {"type": "回路欠电流"}}],
+                              "source_tool": "sql", "source_call_id": "call", "captured_at": 1.0}},
+    })
+    assert restored.library_hash == LIBRARY_HASH
+    assert restored.tables["alarms"].rows[0].alarm_action == "details"

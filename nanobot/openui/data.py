@@ -6,7 +6,7 @@ import hashlib
 import time
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationInfo, field_validator, model_validator
 
 from nanobot.config_base import Base
 
@@ -34,6 +34,7 @@ class DisplayRow(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     id: Annotated[str, Field(min_length=1, max_length=128)]
     values: dict[str, Cell]
+    alarm_action: Literal["details", "analyze"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SessionQuery(BaseModel):
@@ -67,6 +68,29 @@ class DisplayTable(BaseModel):
     total_rows: Annotated[int, Field(ge=0)] = 0
     source_truncated: bool = False
     session_query: SessionQuery | None = None
+
+    @field_validator("rows")
+    @classmethod
+    def alarm_row_actions(cls, rows: list[DisplayRow], info: ValidationInfo) -> list[DisplayRow]:
+        # The lighting adapter exposes these labels even when a report projects only its alarm type.
+        columns = info.data.get("columns", {})
+        labels = {key: label.casefold() for key, label in columns.items()}
+        for index, row in enumerate(rows):
+            fields = {labels[key] for key, value in row.values.items()
+                      if key in labels and value is not None and str(value).strip()}
+            alarm_type = bool(fields & {"报警类型", "alarm type"})
+            event_id = bool(fields & {"报警编号", "报警id", "alarm id"})
+            event_time = bool(fields & {"报警时间", "alarm time"})
+            device = bool(fields & {"rtu编号", "灯杆编号", "设备编号", "回路编号", "device id"})
+            grouped = bool(fields & {"报警条数", "数量", "占比", "count", "share"})
+            action = None
+            if (event_id or (event_time and device)) and not grouped:
+                action = "analyze"
+            elif alarm_type:
+                action = "details"
+            if action != row.alarm_action:
+                rows[index] = row.model_copy(update={"alarm_action": action})
+        return rows
 
     def descriptor(self) -> dict[str, JsonValue]:
         result: dict[str, JsonValue] = {

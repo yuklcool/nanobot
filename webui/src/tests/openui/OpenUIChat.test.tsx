@@ -137,7 +137,7 @@ it("adds scoped actions to a complete report without replacing its native table 
     + "| Lamp | Lamp failure | 138 | 59.7% |\n| RTU | Circuit undercurrent | 40 | 17.3% |\n| Total | | 231 | 100% |";
   const snapshot: UiSnapshot = { ...initial, status: "streaming", source: "", state: {}, tables: { alarms: {
     data_ref: "alarms", title: "Captured alarms", columns: { type: "Alarm type" },
-    rows: [{ id: "lamp", values: { type: "Lamp failure" } }, { id: "rtu", values: { type: "Circuit undercurrent" } }],
+    rows: [{ id: "lamp", values: { type: "Lamp failure" } }, { id: "rtu", alarm_action: "details", values: { type: "Circuit undercurrent" } }],
     source_tool: "mcp_alarms_sql_query_readonly", source_call_id: "sql", captured_at: 1, total_rows: 2,
   } } };
   const fixture = setup(undefined, [{ ...message, content }], snapshot);
@@ -146,15 +146,15 @@ it("adds scoped actions to a complete report without replacing its native table 
   expect(within(table).getByText("59.7%")).toBeVisible();
   act(() => fixture.receiveSnapshot({ ...snapshot, status: "complete", seq: snapshot.seq + 1,
     source: 'root = Panel([note, records, next], "replace")\nnote = Text("Partial projection")\nrecords = DataTable("alarms")\n'
-      + 'next = Choices("Keep investigating", [{label:"By road",question:"Group by road"}, {label:"By controller",question:"Group by controller"}])',
+      + 'next = Choices("Keep investigating", [{label:"By road",question:"Group by road"}])',
   }));
   expect(await screen.findByRole("button", { name: "By road" })).toBeVisible();
   expect(screen.getAllByRole("table")).toEqual([table]);
   expect(screen.queryByText("Partial projection")).not.toBeInTheDocument();
   const row = within(table).getByText("Circuit undercurrent").closest("tr")!;
   expect(within(row).getByText("17.3%")).toBeVisible();
-  expect(within(table).getByText("Total").closest("tr")).not.toHaveTextContent("openui.analyzeRow");
-  fireEvent.click(within(row).getByRole("button", { name: "openui.analyzeRow" }));
+  expect(within(within(table).getByText("Total").closest("tr")!).queryByRole("button")).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "openui.alarmDetails" }));
   await screen.findByText("openui.submitted");
   expect(fixture.frames.find((frame) => frame.type === "message")).toMatchObject({ chat_id: "chat", ui_action: {
     action_id: "record.analyze", data_ref: "alarms", record_id: "rtu",

@@ -3,6 +3,7 @@ import { createLibrary, defineComponent, reactive, useIsStreaming, useStateField
 import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Search, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
+import { rowActionLabel } from "./table-records";
 import { Button } from "../components/ui/button";
 import type { DataQuery, DisplayTable, SessionDetail } from "./data-contract";
 import { MAX_FORM_OPTIONS, emptyFormValue, formComplete, formContent, formDefinitionSchema, initialFormValues, normalizeFormValues, visibleFields,
@@ -24,10 +25,10 @@ const Text = defineComponent({
   component: ({ props }) => <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{props.text}</p>,
 });
 const Choices = defineComponent({
-  name: "Choices", description: "Two to four contextual replies or confirmation choices. A click sends the selected question to the same conversation; it does not execute a business operation directly.",
+  name: "Choices", description: "One to four contextual replies or confirmation choices. A click sends the selected question to the same conversation; it does not execute a business operation directly.",
   props: z.object({
     title: z.string().min(1).max(160),
-    options: z.array(z.object({ label: z.string().min(1).max(80), question: z.string().trim().min(1).max(2000) })).min(2).max(4),
+    options: z.array(z.object({ label: z.string().min(1).max(80), question: z.string().trim().min(1).max(2000) })).min(1).max(4),
   }),
   component: function ReplyChoices({ props }) {
     const enabled = useContext(ChatInteraction);
@@ -317,7 +318,7 @@ const DataTable = defineComponent({
           </Button>
         </th>)}
           {canQuery && <th scope="col" className="px-3 py-2.5 font-medium">{t("openui.viewDetails")}</th>}
-          <th scope="col" className="px-3 py-2.5 font-medium">{t("openui.analyzeRecord")}</th></tr></thead>
+          <th scope="col" className="px-3 py-2.5 font-medium">{t(data.rows.some((row) => row.alarm_action) ? "openui.rowActions" : "openui.analyzeRecord")}</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.id} className="hover:bg-muted/20">
           {Object.keys(data.columns).map((key) => <td className="border-t border-border/60 px-3 py-2" key={key}>{String(row.values[key] ?? "")}</td>)}
           {canQuery && <td className="border-t border-border/60 px-3 py-2"><Button type="button" variant="ghost" size="sm"
@@ -326,7 +327,7 @@ const DataTable = defineComponent({
           <td className="border-t border-border/60 px-3 py-2"><Button type="button" variant="ghost" size="sm"
             disabled={!enabled || streaming || loading} onClick={() => { void trigger("analyze", undefined, {
               type: "record_analyze", params: { data_ref: data.data_ref, record_id: row.id },
-            }); }}>{t("openui.analyzeRecord")}</Button></td>
+            }); }}>{t(rowActionLabel(row.alarm_action, "openui.analyzeRecord"))}</Button></td>
         </tr>)}</tbody>
       </table></div>
       <p className="text-caption text-muted-foreground">{t("openui.showingRows", { shown: rows.length,
