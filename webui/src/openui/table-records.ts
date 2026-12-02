@@ -8,6 +8,8 @@ export function rowActionLabel(action: TableRow["alarm_action"], fallback: strin
   return fallback;
 }
 
+const alarmGroupLabels = new Set(["报警类型", "alarm type", "道路", "道路名称", "控制箱", "控制箱编号", "rtu编号", "road", "controller"]);
+
 export function matchTableRecords(headers: string[], rows: string[][], tables: DisplayTable[]) {
   const matches = rows.map(() => new Array<{ data_ref: string; record_id: string; action?: TableRow["alarm_action"] }>());
   const labels = headers.map((name) => name.trim());
@@ -23,7 +25,7 @@ export function matchTableRecords(headers: string[], rows: string[][], tables: D
       if (record.alarm_action) {
         // A coincidentally unique count or device name cannot identify an alarm in a different report.
         const required = Object.entries(table.columns).filter(([key, label]) => record.values[key] != null
-          && (record.alarm_action === "analyze" || ["报警类型", "alarm type"].includes(label.toLowerCase())));
+          && (record.alarm_action === "analyze" || alarmGroupLabels.has(label.toLowerCase())));
         if (!required.length || required.some(([key]) => !shared.some((column) => column.key === key))) continue;
       }
       const values = shared.map(({ key }) => String(record.values[key] ?? "").trim());

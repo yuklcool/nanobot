@@ -64,6 +64,18 @@ def test_sql_rows_project_available_allowed_fields_and_keep_duplicate_snapshot_r
     assert detail.data_ref != summary.data_ref and not detail.source_truncated
 
 
+@pytest.mark.parametrize(("columns", "expected"), [
+    ({"box": "控制箱编号", "n": "报警条数"}, "details"),
+    ({"box": "RTU编号", "n": "报警数量"}, "details"),
+    ({"box": "道路", "n": "灯杆数量"}, None),
+])
+def test_location_count_drills_into_alarm_groups_only(columns, expected):
+    config = TableAdapterConfig(title="分布", result_format="sql_readonly", id_field=None, columns=columns)
+    result = json.dumps({"ok": True, "rows": [{"box": "A", "n": 3}], "meta": {"truncated": False}})
+    table = capture_table(config, tool_name="sql", call_id="q1", result=result)
+    assert table.rows[0].alarm_action == expected
+
+
 @pytest.mark.parametrize("payload", [
     {"ok": False, "rows": [], "meta": {"truncated": False}},
     {"ok": True, "rows": [], "meta": {"truncated": "false"}},

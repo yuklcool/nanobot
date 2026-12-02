@@ -161,6 +161,26 @@ it("adds scoped actions to a complete report without replacing its native table 
   } });
 });
 
+it("opens the selected road and never matches an alarm group by its count alone", async () => {
+  const content = "| Road | Alarm count |\n| --- | --- |\n| North Road | 8 |\n| South Road | 3 |"
+    + "\n\n| Device | Alarm count |\n| --- | --- |\n| Example | 8 |";
+  const fixture = setup(undefined, [{ ...message, content }], { ...initial, tables: { roads: {
+    data_ref: "roads", title: "Alarm breakdown", columns: { road: "Road", count: "Alarm count" },
+    source_tool: "sql", source_call_id: "road-query", captured_at: 1,
+    rows: ["North Road", "South Road"].map((road, i) => ({ id: String(i), alarm_action: "details",
+      values: { road, count: i ? 3 : 8 } })),
+  } }, source: "root = Panel([])" });
+  fixture.mount();
+  const details = await waitFor(() => within(screen.getByText("South Road").closest("tr")!)
+    .getByRole("button", { name: "openui.alarmDetails" }), { timeout: 5000 });
+  fireEvent.click(details);
+  await screen.findByText("openui.submitted");
+  expect(fixture.frames.find((frame) => frame.type === "message")).toMatchObject({
+    ui_action: { data_ref: "roads", record_id: "1" },
+  });
+  expect(within(screen.getByText("Example").closest("tr")!).queryByRole("button")).toBeNull();
+});
+
 it("reviews and confirms a title edit, restores its receipt, and never sends an Agent message", async () => {
   const snapshot = { ...initial, state: {}, source: 'root = Panel([rename])\nrename = Form("Rename conversation", [{label:"New title",type:"text"}], "", "inline", {type:"session.rename",title:"Project plan"})\n' };
   const fixture = setup({ protocol: 1, library_hash: manifest.library_hash, session_rename: true }, [message], snapshot);

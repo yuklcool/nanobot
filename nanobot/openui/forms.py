@@ -143,12 +143,19 @@ def content_digest(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+class AlarmQuery(BaseModel):
+    turn_id: Annotated[str, Field(min_length=1, max_length=128)]
+    question: Annotated[str, Field(max_length=4000)]
+    captured_at: float
+
+
 class ConversationFollowup(BaseModel):
     """Data carried by an admitted UI action, never an execution permission."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     form: ConversationForm | None = None
     source_turn: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    earlier_alarm_queries: Annotated[list[AlarmQuery], Field(max_length=9)] | None = None
     source_question: Annotated[str, Field(max_length=4000)] | None = None
 
 

@@ -35,6 +35,7 @@ class UITurnPrepared(AgentEvent):
     tables: tuple[DisplayTable, ...]
     question: str
     followup: ConversationFollowup | None = None
+    parent_block: str | None = None
 
 
 class OpenUICollector:
@@ -57,19 +58,22 @@ class OpenUICollector:
                          if block.source == "openui_followup"), None)
         return _Capture(self, context.chat_id, turn_id, generation, request.runtime,
                         (request.original_user_text or "")[:4000],
-                        ConversationFollowup(form=followup.form) if followup is not None else None)
+                        ConversationFollowup(form=followup.form) if followup is not None else None,
+                        context.metadata.get("_openui_parent_block"))
 
 
 class _Capture(AgentHook):
     def __init__(
         self, collector: OpenUICollector, chat_id: str, turn_id: str,
         generation: str, runtime: LLMRuntime | None, question: str, followup: ConversationFollowup | None,
+        parent_block: str | None,
     ) -> None:
         super().__init__()
         self.collector = collector
         self.chat_id, self.turn_id, self.generation = chat_id, turn_id, generation
         self.runtime = runtime
         self.question = question
+        self.parent_block = parent_block
         self.followup = followup
         self.tables: dict[str, DisplayTable] = {}
 
@@ -106,5 +110,5 @@ class _Capture(AgentHook):
     async def after_run(self, context: AgentRunHookContext) -> None:
         await self.collector.bus.publish(UITurnPrepared(
             self.chat_id, self.turn_id, self.generation, self.runtime, tuple(self.tables.values()), self.question,
-            self.followup,
+            self.followup, self.parent_block,
         ))

@@ -91,11 +91,13 @@ class DisplayTable(BaseModel):
             event_id = bool(fields & {"报警编号", "报警id", "alarm id"})
             event_time = bool(fields & {"报警时间", "alarm time"})
             device = bool(fields & {"rtu编号", "灯杆编号", "设备编号", "回路编号", "device id"})
-            grouped = bool(fields & {"报警条数", "数量", "占比", "count", "share"})
+            grouped = bool(fields & {"报警条数", "报警数量", "alarm count", "数量", "占比", "count", "share"})
+            location = bool(fields & {"道路", "道路名称", "控制箱", "控制箱编号", "rtu编号", "road", "controller"})
+            alarm_count = bool(fields & {"报警条数", "报警数量", "alarm count"})
             action = None
             if (event_id or (event_time and device)) and not grouped:
                 action = "analyze"
-            elif alarm_type:
+            elif alarm_type or (location and alarm_count):
                 action = "details"
             if action != row.alarm_action:
                 rows[index] = row.model_copy(update={"alarm_action": action})

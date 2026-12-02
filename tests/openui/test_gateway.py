@@ -810,32 +810,49 @@ async def test_alarm_group_details_then_event_analysis_stay_in_the_same_session(
     provider = enable_model_tables(gateway)
     gateway.collector.adapters["lookup"] = TableAdapterConfig(
         title="Readonly query", result_format="sql_readonly", id_field=None,
-        columns={"type": "报警类型", "count": "报警条数", "device": "RTU编号", "at": "报警时间"},
+        columns={"type": "报警类型", "road": "道路", "count": "报警条数", "device": "RTU编号", "at": "报警时间"},
     )
 
     async def query(**kwargs):
         gateway.tool.calls += 1
-        rows = [{"type": "A", "count": 8}] if gateway.tool.calls == 1 else [{"device": "A1", "at": "2026-11-03 02:10"}]
+        rows = {
+            1: [{"type": "回路欠电流", "count": 8}],
+            2: [{"road": "人民路", "count": 3}],
+        }.get(gateway.tool.calls, [{"device": "A1", "at": "2026-11-03 02:10"}])
         return json.dumps({"ok": True, "rows": rows, "meta": {"truncated": False}, "connection": "PRIVATE-CONNECTION"})
 
     monkeypatch.setattr(gateway.tool, "execute", query)
     block = await first_card(gateway, mode="auto", question="列出昨天东区未解除的报警类型")
     table = next(iter(block["tables"].values()))
     assert table["columns"] == {"type": "报警类型", "count": "报警条数"}
-    assert table["rows"] == [{"id": "row_1", "values": {"type": "A", "count": 8}, "alarm_action": "details"}]
+    assert table["rows"] == [{"id": "row_1", "values": {"type": "回路欠电流", "count": 8}, "alarm_action": "details"}]
     assert table["session_query"] is None
     request = {"chat_id": "chat", "block_id": block["block_id"], "revision": block["revision"],
                "session_generation": block["session_generation"], "data_ref": table["data_ref"], "record_id": "row_1"}
     prepared = await rpc(gateway, "openui.prepare_record", request)
-    assert prepared["ok"] and prepared["result"]["content"] == "查看「A」的报警明细"
+    assert prepared["ok"] and prepared["result"]["content"] == "查看「回路欠电流」的报警明细"
     action = {key: value for key, value in request.items() if key != "chat_id"}
-    action.update(action_id="record.analyze", request_id="sql-row-analysis")
     await dispatch(gateway, {"type": "message", "chat_id": "chat", "webui": True, "ui_mode": "auto",
-                             "turn_id": "sql-row-analysis", "content": prepared["result"]["content"], "ui_action": action})
+                             "turn_id": "by-road", "content": "按道路统计回路欠电流",
+                             "ui_action": {key: action[key] for key in ("session_generation", "block_id", "revision")}
+                             | {"action_id": "conversation.followup", "request_id": "by-road"}})
+    distribution = await execute(gateway)
+    origin = json.loads(distribution.metadata["_runtime_context_blocks"][0].content)["earlier_alarm_queries"]
+    assert origin == [{"turn_id": block["turn_id"], "question": block["question"], "captured_at": table["captured_at"]}]
+    response = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["by-road"]})
+    roads = response["result"]["blocks"][0]
+    road_table = next(iter(roads["tables"].values()))
+    request.update(block_id=roads["block_id"], data_ref=road_table["data_ref"])
+    selected = await rpc(gateway, "openui.prepare_record", request)
+    assert selected["result"]["content"] == "查看「人民路」的报警明细"
+    action.update(block_id=roads["block_id"], data_ref=road_table["data_ref"],
+                  action_id="record.analyze", request_id="sql-row-analysis")
+    await dispatch(gateway, {"type": "message", "chat_id": "chat", "webui": True, "ui_mode": "auto",
+                             "turn_id": "sql-row-analysis", "content": selected["result"]["content"], "ui_action": action})
     message = await execute(gateway)
-    assert message.chat_id == "chat" and gateway.tool.calls == 2 and provider.ui_calls == 2
+    assert message.chat_id == "chat" and gateway.tool.calls == 3 and provider.ui_calls == 3
     context = message.metadata["_runtime_context_blocks"][0].content
-    assert '"count":8' in context and block["turn_id"] in context and block["question"] in context
+    assert block["question"] in context and "人民路" in context and "按道路统计回路欠电流" in context
     restored = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["sql-row-analysis"]})
     followup = restored["result"]["blocks"][0]
     assert next(iter(followup["tables"].values()))["rows"][0]["values"] == {"device": "A1", "at": "2026-11-03 02:10"}
@@ -849,7 +866,9 @@ async def test_alarm_group_details_then_event_analysis_stay_in_the_same_session(
                              "ui_action": {**action, "block_id": followup["block_id"], "revision": followup["revision"],
                                            "data_ref": event["data_ref"], "request_id": "analyze-event"}})
     analyzed = await execute(gateway)
-    assert analyzed.chat_id == "chat" and '"device":"A1"' in analyzed.metadata["_runtime_context_blocks"][0].content
+    analysis = analyzed.metadata["_runtime_context_blocks"][0].content
+    assert analyzed.chat_id == "chat" and '"device":"A1"' in analysis
+    assert all(step in analysis for step in [block["question"], "按道路统计回路欠电流", "人民路"])
     assert "PRIVATE-CONNECTION" not in json.dumps(block["tables"]) + json.dumps(followup["tables"])
 
 
