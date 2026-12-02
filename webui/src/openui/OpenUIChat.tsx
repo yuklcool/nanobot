@@ -311,8 +311,9 @@ function Block({ snapshot, views, answer, replacement = false, preserveTable = f
     if (!snapshot || pending.current || !views.available) return;
     pending.current = true;
     setBusy(true);
+    setNotice("");
     try { await views.control(snapshot, action); }
-    catch { setNotice(t("openui.checkConversation")); }
+    catch { setNotice(t("openui.viewControlFailed")); }
     finally { pending.current = false; setBusy(false); }
   }
   const fallback = <>{replacement && answer}<div><p role="status">{t("openui.unavailable")}</p>
@@ -325,8 +326,8 @@ function Block({ snapshot, views, answer, replacement = false, preserveTable = f
     pending.current = true;
     setBusy(true);
     setNotice("");
+    const draft = z.object({ type: z.literal("save_draft"), params: z.object({ question: z.string().max(2000) }) }).safeParse(event);
     try {
-      const draft = z.object({ type: z.literal("save_draft"), params: z.object({ question: z.string().max(2000) }) }).safeParse(event);
       if (draft.success) {
         await views.save(snapshot, draft.data.params.question);
         setNotice(t("openui.saved"));
@@ -355,7 +356,7 @@ function Block({ snapshot, views, answer, replacement = false, preserveTable = f
         confirmed.current.add(identity);
         setNotice(t("openui.submitted"));
       }
-    } catch { setNotice(t("openui.checkConversation")); }
+    } catch { setNotice(t(draft.success ? "openui.draftFailed" : "openui.checkConversation")); }
     finally { pending.current = false; setBusy(false); }
   }
   const tableActions = preserveTable && views.available && snapshot?.status === "complete" ? (headers: string[], rows: string[][]) =>

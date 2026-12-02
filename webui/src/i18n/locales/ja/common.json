@@ -2546,6 +2546,8 @@
     "analyzeRecord": "スナップショットを分析",
     "snapshotTime": "取得日時：{{time}}",
     "showingRows": "{{total}} 件中 {{shown}} 件を表示",
+    "clearSelection": "選択を解除",
+    "viewControlFailed": "対話ビューを更新できませんでした。もう一度お試しください。",
     "retryView": "表示を再試行",
     "cancelView": "生成をキャンセル",
     "refreshData": "データを更新",

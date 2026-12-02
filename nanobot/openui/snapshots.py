@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from nanobot.openui.data import DisplayTable
 
-_ALARM_LIBRARY_HASH = "d9b9864e7d1e988c3655ed54fa0d47f7cf6aa2be439343d69a79f6dccb057f70"
+_INTERACTION_LIBRARY_HASH = "fd244e5ffb3c47f121cff843c8127f003b3b9ab5a0b351de969365ba62ed2ed3"
 
 MAX_SOURCE_BYTES = 128 * 1024
 MAX_STATE_BYTES = 16 * 1024
@@ -59,9 +59,10 @@ class UiSnapshot(BaseModel):
     @field_validator("library_hash")
     @classmethod
     def compatible_library(cls, value: str) -> str:
-        # The previous layout is a subset: Choices now also accepts a single option.
-        if value == "df25b055fcb2bfa96e83154123dc6c04a2d9261553126dbc135549b0f278637c":
-            return _ALARM_LIBRARY_HASH
+        # Both deployed layouts remain readable with the current component schema.
+        if value in {"df25b055fcb2bfa96e83154123dc6c04a2d9261553126dbc135549b0f278637c",
+                     "d9b9864e7d1e988c3655ed54fa0d47f7cf6aa2be439343d69a79f6dccb057f70"}:
+            return _INTERACTION_LIBRARY_HASH
         return value
 
     @property

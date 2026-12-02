@@ -182,6 +182,8 @@ function DetailForm({ props }: { props: z.infer<typeof formDefinitionSchema> }) 
                   : (Array.isArray(value) ? value : []).filter((item) => item !== option))} />
               <span className="[overflow-wrap:anywhere]">{option}</span>
             </label>)}
+            {kind === "radio" && field.required === false && value !== "" &&
+              <Button type="button" variant="ghost" size="sm" onClick={() => change(index, "")}>{t("openui.clearSelection")}</Button>}
           </div> : kind === "select" ? <select id={fieldId} required={field.required !== false}
             className="h-10 min-w-0 rounded-control border border-input bg-background px-3 text-reading-small focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             value={typeof value === "string" ? value : ""} onChange={(event) => change(index, event.target.value)}>
@@ -263,7 +265,7 @@ const DataTable = defineComponent({
     const [filter, setFilter] = useState("");
     const [sort, setSort] = useState<{ key: string; direction: "ascending" | "descending" } | null>(null);
     const query = useContext(ReadonlyQuery);
-    const [detail, setDetail] = useState<SessionDetail | null>(null);
+    const [detail, setDetail] = useState<{ recordId: string; content: SessionDetail } | null>(null);
     const [loading, setLoading] = useState(false);
     const [failed, setFailed] = useState<DataQuery | null>(null);
     const pending = useRef(false);
@@ -275,13 +277,17 @@ const DataTable = defineComponent({
       setLoading(true);
       setFailed(null);
       setDetail(null);
-      try { setDetail(await query(request)); }
+      try {
+        const result = await query(request);
+        if (result && request.record_id) setDetail({ recordId: request.record_id, content: result });
+      }
       catch { setFailed(request); }
       finally { pending.current = false; setLoading(false); }
     }
     if (!data) return <p role="status">{t("openui.unavailable")}</p>;
     const rows = data.rows.filter((row) => Object.values(row.values).some((value) =>
       String(value ?? "").toLocaleLowerCase().includes(filter.toLocaleLowerCase())));
+    const visibleDetail = detail && rows.some((row) => row.id === detail.recordId) ? detail.content : null;
     if (sort) rows.sort((a, b) => {
       const left = a.values[sort.key], right = b.values[sort.key];
       if (left === null) return right === null ? 0 : 1;
@@ -341,10 +347,10 @@ const DataTable = defineComponent({
         <span>{t("openui.queryFailed")}</span><Button type="button" variant="outline" size="sm" disabled={!enabled || streaming || loading}
           onClick={() => { void read(failed); }}>{t("openui.retryData")}</Button>
       </div>}
-      {detail && <section aria-label={t("openui.recordDetails")} className="flex min-w-0 flex-col gap-3 rounded-control border border-border/70 p-4">
-        <div className="flex items-center justify-between gap-3"><h4 className="text-reading-small font-medium [overflow-wrap:anywhere]">{detail.title}</h4>
+      {visibleDetail && <section aria-label={t("openui.recordDetails")} className="flex min-w-0 flex-col gap-3 rounded-control border border-border/70 p-4">
+        <div className="flex items-center justify-between gap-3"><h4 className="text-reading-small font-medium [overflow-wrap:anywhere]">{visibleDetail.title}</h4>
           <Button type="button" variant="ghost" size="icon" aria-label={t("openui.closeDetails")} onClick={() => setDetail(null)}><X className="h-4 w-4" aria-hidden /></Button></div>
-        {detail.messages.length ? detail.messages.map((message, index) => <div key={index} className="min-w-0">
+        {visibleDetail.messages.length ? visibleDetail.messages.map((message, index) => <div key={index} className="min-w-0">
           <p className="mb-1 text-caption text-muted-foreground">{t(message.role === "user" ? "openui.historyUser" : "openui.historyAssistant")}</p>
           <p className="whitespace-pre-wrap text-reading-small [overflow-wrap:anywhere]">{message.content}</p>
         </div>) : <p className="text-reading-small text-muted-foreground">{t("openui.noMessages")}</p>}

@@ -56,7 +56,8 @@ class OpenUICollector:
                          for block in runtime_context_blocks_from_metadata(request.metadata)
                          if block.source == "openui_followup"), None)
         return _Capture(self, context.chat_id, turn_id, generation, request.runtime,
-                        (request.original_user_text or "")[:4000], followup)
+                        (request.original_user_text or "")[:4000],
+                        ConversationFollowup(form=followup.form) if followup is not None else None)
 
 
 class _Capture(AgentHook):

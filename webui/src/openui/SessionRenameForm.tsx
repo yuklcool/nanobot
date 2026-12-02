@@ -61,13 +61,13 @@ export function SessionRenameForm({ formId, title, label, initialTitle, enabled 
       t("openui.renamePreview", { before: receipt.previous_title ?? t("openui.defaultTitle"), after: receipt.title })
     }</p>}
     {!locked && <Button type="submit" size="sm" className="self-start" disabled={disabled || !value.trim()}>
-      {t(busy ? "openui.renameWorking" : prepared ? "openui.renameConfirm" : "openui.renameReview")}
+      {t(prepared ? (busy ? "openui.renameWorking" : "openui.renameConfirm") : "openui.renameReview")}
     </Button>}
     {receipt?.status === "applied" && <p role="status">{t("openui.renameApplied", { title: receipt.title })}</p>}
     {receipt?.status === "conflict" && <p role="status">{t("openui.renameConflict")}</p>}
     {(receipt?.status === "unknown" || uncertain) && <p role="status">{t("openui.renameUncertain")}</p>}
     {error && <p role="alert">{error}</p>}
-    {receipt && <Button type="button" size="sm" variant="ghost" className="self-start" disabled={disabled}
+    {receipt && locked && <Button type="button" size="sm" variant="ghost" className="self-start" disabled={disabled}
       onClick={() => { void request("status"); }}>{t("openui.renameStatus")}</Button>}
     {!actions && <p role="status">{t("openui.renameUnavailable")}</p>}
   </form>;

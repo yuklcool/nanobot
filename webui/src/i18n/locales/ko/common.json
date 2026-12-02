@@ -2546,6 +2546,8 @@
     "analyzeRecord": "스냅샷 분석",
     "snapshotTime": "데이터 시점: {{time}}",
     "showingRows": "전체 {{total}}개 중 {{shown}}개 표시",
+    "clearSelection": "선택 해제",
+    "viewControlFailed": "대화형 보기를 업데이트할 수 없습니다. 다시 시도하세요.",
     "retryView": "보기 다시 시도",
     "cancelView": "생성 취소",
     "refreshData": "데이터 새로고침",

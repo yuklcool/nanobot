@@ -2546,6 +2546,8 @@
     "analyzeRecord": "Analyser cet instantané",
     "snapshotTime": "Instantané : {{time}}",
     "showingRows": "{{shown}} enregistrements affichés sur {{total}}",
+    "clearSelection": "Effacer la sélection",
+    "viewControlFailed": "Impossible de mettre à jour la vue interactive. Réessayez.",
     "retryView": "Réessayer la vue",
     "cancelView": "Annuler la vue",
     "refreshData": "Actualiser",

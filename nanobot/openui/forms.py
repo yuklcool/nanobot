@@ -148,6 +148,8 @@ class ConversationFollowup(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
     form: ConversationForm | None = None
+    source_turn: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    source_question: Annotated[str, Field(max_length=4000)] | None = None
 
 
 def form_followup(block: UiSnapshot, form_id: str | None) -> ConversationFollowup:

@@ -2560,6 +2560,8 @@
     "analyzeRecord": "Analisar captura",
     "snapshotTime": "Captura: {{time}}",
     "showingRows": "Exibindo {{shown}} de {{total}} registros",
+    "clearSelection": "Limpar seleção",
+    "viewControlFailed": "Não foi possível atualizar a visualização interativa. Tente novamente.",
     "retryView": "Tentar visualização novamente",
     "cancelView": "Cancelar visualização",
     "refreshData": "Atualizar",

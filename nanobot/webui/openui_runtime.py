@@ -393,7 +393,10 @@ class OpenUIRuntime:
         elif action.form_id is None and len(content) > 2000:
             raise ValueError("INVALID_PARAMS")
         if action.action_id == "conversation.followup":
-            context = RuntimeContextBlock(source="openui_followup", content=form_followup(snapshot, action.form_id).model_dump_json(exclude_none=True))
+            followup = form_followup(snapshot, action.form_id)
+            origin = ConversationFollowup(form=followup.form, source_turn=snapshot.turn_id,
+                                          source_question=snapshot.question if not (action.form_id or followup.form) else None)
+            context = RuntimeContextBlock(source="openui_followup", content=origin.model_dump_json(exclude_none=True))
         result = await store_call(self.actions.reserve, scope, request_id=action.request_id,
                                   block_id=action.block_id, revision=action.revision, content=content,
                                   action_id=action.action_id, data_ref=action.data_ref, record_id=action.record_id,

@@ -2547,6 +2547,8 @@
     "analyzeRecord": "Analizar instantánea",
     "snapshotTime": "Instantánea: {{time}}",
     "showingRows": "Se muestran {{shown}} de {{total}} registros",
+    "clearSelection": "Borrar selección",
+    "viewControlFailed": "No se pudo actualizar la vista interactiva. Vuelve a intentarlo.",
     "retryView": "Reintentar vista",
     "cancelView": "Cancelar vista",
     "refreshData": "Actualizar",

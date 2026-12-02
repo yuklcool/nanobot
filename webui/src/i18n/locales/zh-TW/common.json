@@ -2546,6 +2546,8 @@
     "analyzeRecord": "分析快照",
     "snapshotTime": "資料截至：{{time}}",
     "showingRows": "顯示 {{shown}} 筆，共 {{total}} 筆記錄",
+    "clearSelection": "清除選取",
+    "viewControlFailed": "互動檢視操作失敗，請重試。",
     "retryView": "重試檢視",
     "cancelView": "取消產生",
     "refreshData": "重新整理",

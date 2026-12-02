@@ -2752,6 +2752,8 @@
     "analyzeRecord": "Analyze snapshot",
     "snapshotTime": "Snapshot: {{time}}",
     "showingRows": "Showing {{shown}} of {{total}} records",
+    "clearSelection": "Clear selection",
+    "viewControlFailed": "Could not update the interactive view. Try again.",
     "retryView": "Retry view",
     "cancelView": "Cancel view",
     "refreshData": "Refresh",

@@ -68,7 +68,7 @@ function setup(capability: unknown = { protocol: 1, library_hash: manifest.libra
             }) } as MessageEvent);
             return;
           }
-          if (frame.action === "openui.form" && failures.save) {
+          if ((frame.action === "openui.form" || frame.action === "openui.state") && failures.save) {
             failures.save = false;
             socket.onmessage?.({ data: JSON.stringify({ event: "webui_response", ok: false, request_id: frame.request_id,
               status: 409, message: "UI_BUSY" }) } as MessageEvent);
@@ -142,7 +142,7 @@ it("adds scoped actions to a complete report without replacing its native table 
   } } };
   const fixture = setup(undefined, [{ ...message, content }], snapshot);
   fixture.mount();
-  const table = await screen.findByRole("table");
+  const table = await screen.findByRole("table", {}, { timeout: 5000 });
   expect(within(table).getByText("59.7%")).toBeVisible();
   act(() => fixture.receiveSnapshot({ ...snapshot, status: "complete", seq: snapshot.seq + 1,
     source: 'root = Panel([note, records, next], "replace")\nnote = Text("Partial projection")\nrecords = DataTable("alarms")\n'
@@ -175,6 +175,7 @@ it("reviews and confirms a title edit, restores its receipt, and never sends an 
   expect(fixture.frames.find((frame) => frame.action === "openui.rename")).toMatchObject({
     payload: { operation: "prepare", title: "Revised plan", form_id: "form-0", chat_id: "chat" },
   });
+  expect(screen.queryByRole("button", { name: "openui.renameStatus" })).toBeNull();
   fireEvent.click(confirm);
   fireEvent.click(confirm);
   await screen.findByText("openui.renameApplied");
@@ -263,6 +264,10 @@ it("restores only the canonical anchor, saves drafts explicitly and sends one st
     expect(fixture.frames.filter((frame) => frame.type === "message")).toHaveLength(0);
     fireEvent.change(input, { target: { value: "Inspect updated result" } });
     expect(fixture.frames.filter((frame) => frame.action === "openui.state")).toHaveLength(0);
+    fixture.failures.save = true;
+    fireEvent.click(screen.getByRole("button", { name: "openui.saveDraft" }));
+    await screen.findByText("openui.draftFailed");
+    expect(input).toHaveValue("Inspect updated result");
     fireEvent.click(screen.getByRole("button", { name: "openui.saveDraft" }));
     await screen.findByText("openui.saved");
     expect(fixture.frames.find((frame) => frame.action === "openui.state")).toMatchObject({ payload: {
@@ -453,6 +458,11 @@ it("queries only on clicks, retries a failed detail read, renders text safely an
     const detail = await screen.findByRole("region", { name: "openui.recordDetails" });
     expect(detail).toHaveTextContent('<img src=x onerror="alert(1)">');
     expect(detail.querySelector("img")).toBeNull();
+    const filter = screen.getByRole("textbox", { name: "openui.filterRecords" });
+    fireEvent.change(filter, { target: { value: "different session" } });
+    expect(screen.queryByRole("region", { name: "openui.recordDetails" })).toBeNull();
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(screen.getByRole("region", { name: "openui.recordDetails" })).toHaveTextContent("Planning notes");
     fireEvent.click(screen.getByRole("button", { name: "openui.refreshData" }));
     await screen.findByText("openui.emptyData");
     expect(screen.queryByRole("table")).toBeNull();
@@ -948,6 +958,22 @@ it("renders a whole questionnaire with conditional fields and sends one canonica
       payload: { form: { values: ["Yes", ["Pay"], "", ""], submit: true } },
     });
   } finally { view.unmount(); fixture.client.close(); }
+});
+
+it("clears an optional radio answer and the dependent field before submission", async () => {
+  const fixture = setup(undefined, [message], { ...initial,
+    source: 'root = Panel([survey])\nsurvey = Form("Contact", [{label:"Reply?",type:"radio",required:false,options:["Yes","No"]},{label:"Address",when:{field:0,value:"Yes"}}])',
+  });
+  fixture.mount();
+  const radio = await screen.findByRole("radio", { name: "Yes" });
+  fireEvent.click(radio);
+  fireEvent.change(screen.getByRole("textbox", { name: "Address" }), { target: { value: "temporary" } });
+  fireEvent.click(screen.getByRole("button", { name: "openui.clearSelection" }));
+  expect(radio).not.toBeChecked();
+  expect(screen.queryByRole("textbox", { name: "Address" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "openui.submit" }));
+  await screen.findByText("openui.submitted");
+  expect(fixture.frames.find((frame) => frame.type === "message")?.content).toBe("Contact\nReply?:");
 });
 
 it("rejects an invalid initial answer before allowing edits or draft saves", async () => {

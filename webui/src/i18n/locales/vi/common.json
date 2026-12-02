@@ -2546,6 +2546,8 @@
     "analyzeRecord": "Phân tích ảnh chụp dữ liệu",
     "snapshotTime": "Dữ liệu lúc: {{time}}",
     "showingRows": "Hiển thị {{shown}} trong {{total}} bản ghi",
+    "clearSelection": "Bỏ chọn",
+    "viewControlFailed": "Không thể cập nhật giao diện tương tác. Hãy thử lại.",
     "retryView": "Thử lại chế độ xem",
     "cancelView": "Hủy tạo chế độ xem",
     "refreshData": "Làm mới",

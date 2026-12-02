@@ -294,7 +294,11 @@ async def test_native_two_turn_card_action_and_refresh(gateway):
     await dispatch(gateway, envelope)
     message = await execute(gateway)
     assert message.content == "Look up again"
-    assert message.metadata["_runtime_context_blocks"][0].source == "openui_followup"
+    origin = message.metadata["_runtime_context_blocks"][0]
+    assert origin.source == "openui_followup"
+    assert json.loads(origin.content) == {"source_turn": block["turn_id"], "source_question": block["question"]}
+    next_block = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["action-1"]})
+    assert "source_question" not in next_block["result"]["blocks"][0]["state"]["$followup"]
     assert gateway.tool.calls == 2
     # Replace the router and UI runtime, retaining only the actual databases.
     from dataclasses import replace

@@ -2752,6 +2752,8 @@
     "analyzeRecord": "分析快照",
     "snapshotTime": "数据截至：{{time}}",
     "showingRows": "显示 {{shown}} 条，共 {{total}} 条记录",
+    "clearSelection": "清除选择",
+    "viewControlFailed": "交互视图操作失败，请重试。",
     "retryView": "重试视图",
     "cancelView": "取消生成",
     "refreshData": "刷新数据",

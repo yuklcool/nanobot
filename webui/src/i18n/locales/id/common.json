@@ -2546,6 +2546,8 @@
     "analyzeRecord": "Analisis cuplikan",
     "snapshotTime": "Cuplikan: {{time}}",
     "showingRows": "Menampilkan {{shown}} dari {{total}} catatan",
+    "clearSelection": "Hapus pilihan",
+    "viewControlFailed": "Tampilan interaktif gagal diperbarui. Coba lagi.",
     "retryView": "Coba tampilan lagi",
     "cancelView": "Batalkan tampilan",
     "refreshData": "Muat ulang",
