@@ -2540,6 +2540,8 @@
     "unavailable": "Chế độ tương tác không khả dụng. Câu trả lời văn bản được giữ lại.",
     "filterRecords": "Lọc bản ghi",
     "alarmDetails": "Xem chi tiết",
+    "affectedPoles": "Xem cột đèn bị ảnh hưởng",
+    "dailyEnergy": "Xem điện năng theo ngày",
     "analyzeAlarm": "Phân tích cảnh báo này",
     "rowActions": "Thao tác",
     "analyzeRow": "Phân tích dòng",

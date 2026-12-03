@@ -2540,6 +2540,8 @@
     "unavailable": "互動檢視無法使用，文字回答已保留。",
     "filterRecords": "篩選記錄",
     "alarmDetails": "查看明細",
+    "affectedPoles": "查看異常燈桿",
+    "dailyEnergy": "查看每日用電量",
     "analyzeAlarm": "分析這筆警報",
     "rowActions": "操作",
     "analyzeRow": "分析此列",

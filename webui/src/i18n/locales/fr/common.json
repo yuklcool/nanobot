@@ -2540,6 +2540,8 @@
     "unavailable": "Vue interactive indisponible. La réponse texte est conservée.",
     "filterRecords": "Filtrer les lignes",
     "alarmDetails": "Voir le détail",
+    "affectedPoles": "Voir les mâts concernés",
+    "dailyEnergy": "Voir la consommation par jour",
     "analyzeAlarm": "Analyser cette alarme",
     "rowActions": "Actions",
     "analyzeRow": "Analyser la ligne",

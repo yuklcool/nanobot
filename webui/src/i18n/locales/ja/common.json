@@ -2540,6 +2540,8 @@
     "unavailable": "表示を利用できません。テキストの回答は保持されています。",
     "filterRecords": "記録を絞り込む",
     "alarmDetails": "明細を表示",
+    "affectedPoles": "異常のある照明柱を表示",
+    "dailyEnergy": "日別の使用電力量を表示",
     "analyzeAlarm": "このアラームを分析",
     "rowActions": "操作",
     "analyzeRow": "この行を分析",

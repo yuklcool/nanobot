@@ -2554,6 +2554,8 @@
     "unavailable": "Visualização indisponível. A resposta em texto foi preservada.",
     "filterRecords": "Filtrar registros",
     "alarmDetails": "Ver detalhes",
+    "affectedPoles": "Ver postes afetados",
+    "dailyEnergy": "Ver consumo diário",
     "analyzeAlarm": "Analisar este alarme",
     "rowActions": "Ações",
     "analyzeRow": "Analisar linha",

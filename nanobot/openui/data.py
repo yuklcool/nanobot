@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import unicodedata
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -28,15 +29,52 @@ class TableAdapterConfig(Base):
     result_format: Literal["records", "sql_readonly"] = "records"
     records_key: Annotated[str, Field(max_length=128)] = "records"
     id_field: Annotated[str, Field(min_length=1, max_length=128)] | None = "id"
-    columns: Annotated[dict[str, str], Field(min_length=1, max_length=8)]
+    columns: Annotated[dict[str, str], Field(min_length=1, max_length=32)]
     max_rows: Annotated[int, Field(ge=1, le=50)] = 50
 
     @model_validator(mode="after")
     def valid_columns(self) -> TableAdapterConfig:
+        if self.result_format != "sql_readonly" and len(self.columns) > 8:
+            raise ValueError("display records support at most eight columns")
         if any(not key or len(key) > 128 or not label or len(label) > 160
                for key, label in self.columns.items()):
             raise ValueError("invalid display columns")
         return self
+
+
+LightingAction = Literal["lamp_evidence", "daily_energy", "none"]
+_RATE_LABELS = {"单灯亮灯率(%)", "单灯在线率(%)", "亮灯率(%)", "在线率(%)"}
+_ENERGY_LABEL = "期间用电量(kwh)"
+_SCOPE_LABELS = {"道路", "道路名称", "道路编号", "区域", "控制箱编号", "rtu编号"}
+
+
+def is_lighting_scope(label: str) -> bool:
+    return unicodedata.normalize("NFKC", label).casefold() in _SCOPE_LABELS
+
+
+def lighting_summary_action(columns: dict[str, str], values: dict[str, Cell]) -> LightingAction | None:
+    fields = {unicodedata.normalize("NFKC", label).casefold(): values[key] for key, label in columns.items()}
+    rates = fields.keys() & _RATE_LABELS
+    if not rates and _ENERGY_LABEL not in fields:
+        return None
+    scopes = fields.keys() & _SCOPE_LABELS
+    if (not scopes or scopes == {"区域"} or len(fields) != len(columns)
+            or fields.keys() - _SCOPE_LABELS - _RATE_LABELS - {_ENERGY_LABEL}
+            or any(type(fields[k]) not in (str, int) or str(fields[k]).strip() in {"", "合计", "总计", "全部"}
+                   for k in scopes)):
+        return "none"
+    if _ENERGY_LABEL in fields:
+        energy = fields[_ENERGY_LABEL]
+        if not rates and isinstance(energy, (int, float)) and not isinstance(energy, bool) and energy >= 0:
+            return "daily_energy"
+        return "none"
+    if not scopes & {"道路", "道路名称", "道路编号"}:
+        return "none"
+    for key in rates:
+        rate = fields[key]
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool) and 0 <= rate < 100:
+            return "lamp_evidence"
+    return "none"
 
 
 class DisplayRow(BaseModel):
@@ -44,6 +82,7 @@ class DisplayRow(BaseModel):
     id: Annotated[str, Field(min_length=1, max_length=128)]
     values: dict[str, Cell]
     alarm_action: Literal["details", "analyze"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    lighting_action: LightingAction | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SessionQuery(BaseModel):
@@ -143,12 +182,17 @@ def capture_table(
     if not isinstance(records, list):
         raise ValueError("display records must be an array")
     columns = config.columns
+    if not records and len(columns) > 8:
+        # An empty SQL result has no projected column names.
+        raise ValueError("empty SQL result has no display projection")
     if config.result_format == "sql_readonly" and records:
         if not isinstance(records[0], dict):
             raise ValueError("display record must be an object")
         columns = {key: label for key, label in columns.items() if key in records[0]}
         if not columns:
             raise ValueError("display SQL result has no allowed columns")
+        if len(columns) > 8:
+            raise ValueError("SQL display projection exceeds eight columns")
     rows: list[DisplayRow] = []
     seen: set[str] = set()
     for index, raw in enumerate(records[:config.max_rows]):
@@ -165,7 +209,13 @@ def capture_table(
         # transit. Keep their exact decimal representation as literal cells.
         values = {key: str(value) if type(value) is int and abs(value) > 2**53 - 1 else value
                   for key in columns for value in [raw.get(key)]}
-        rows.append(DisplayRow.model_validate({"id": identity, "values": values}))
+        row = DisplayRow.model_validate({"id": identity, "values": values})
+        if config.result_format == "sql_readonly":
+            action = lighting_summary_action(columns, row.values)
+            if action is not None:
+                # An unregistered grouping dimension cannot safely be carried into a drill-down.
+                row = row.model_copy(update={"lighting_action": action if raw.keys() == columns.keys() else "none"})
+        rows.append(row)
     data_ref = "data_" + hashlib.sha256(f"{tool_name}:{call_id}".encode()).hexdigest()[:24]
     table = DisplayTable(data_ref=data_ref, title=config.title, columns=columns,
                          rows=rows, source_tool=tool_name, source_call_id=call_id, captured_at=time.time(),

@@ -181,6 +181,23 @@ it("opens the selected road and never matches an alarm group by its count alone"
   expect(within(screen.getByText("Example").closest("tr")!).queryByRole("button")).toBeNull();
 });
 
+it("opens the affected road from the full report and keeps healthy roads read-only", async () => {
+  const content = "| 道路 | 单灯在线率 | 备注 |\n| --- | --- | --- |\n| 人民路 | 92.0% | 应亮时段 |\n| 东路 | 100% | 全部在线 |";
+  const fixture = setup(undefined, [{ ...message, content }], { ...initial, tables: { roads: {
+    data_ref: "roads", title: "在线率", columns: { road: "道路", rate: "单灯在线率(%)" },
+    source_tool: "sql", source_call_id: "road-query", captured_at: 1,
+    rows: [{ id: "a", lighting_action: "lamp_evidence", values: { road: "人民路", rate: 92 } },
+      { id: "b", lighting_action: "none", values: { road: "东路", rate: 100 } }],
+  } }, source: "root = Panel([])" });
+  fixture.mount();
+  const button = await screen.findByRole("button", { name: "openui.affectedPoles" }, { timeout: 5000 });
+  expect(within(screen.getByText("全部在线").closest("tr")!).queryByRole("button")).toBeNull();
+  expect(within(button.closest("tr")!).getByText("应亮时段")).toBeVisible();
+  fireEvent.click(button);
+  await screen.findByText("openui.submitted");
+  expect(fixture.frames.find((frame) => frame.type === "message")).toMatchObject({ ui_action: { data_ref: "roads", record_id: "a" } });
+});
+
 it("reviews and confirms a title edit, restores its receipt, and never sends an Agent message", async () => {
   const snapshot = { ...initial, state: {}, source: 'root = Panel([rename])\nrename = Form("Rename conversation", [{label:"New title",type:"text"}], "", "inline", {type:"session.rename",title:"Project plan"})\n' };
   const fixture = setup({ protocol: 1, library_hash: manifest.library_hash, session_rename: true }, [message], snapshot);

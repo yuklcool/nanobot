@@ -2540,6 +2540,8 @@
     "unavailable": "대화형 보기를 사용할 수 없습니다. 텍스트 답변은 유지됩니다.",
     "filterRecords": "기록 필터",
     "alarmDetails": "상세 보기",
+    "affectedPoles": "이상 가로등주 보기",
+    "dailyEnergy": "일별 전력 사용량 보기",
     "analyzeAlarm": "이 경보 분석",
     "rowActions": "작업",
     "analyzeRow": "이 행 분석",

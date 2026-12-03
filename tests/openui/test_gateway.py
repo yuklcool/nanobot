@@ -872,6 +872,52 @@ async def test_alarm_group_details_then_event_analysis_stay_in_the_same_session(
     assert "PRIVATE-CONNECTION" not in json.dumps(block["tables"]) + json.dumps(followup["tables"])
 
 
+@pytest.mark.parametrize(("metric", "value", "expected_action", "verb"), [
+    ("单灯亮灯率(%)", 92, "lamp_evidence", "异常灯杆"),
+    ("单灯在线率(%)", 0, "lamp_evidence", "异常灯杆"),
+    ("期间用电量(kWh)", 0, "daily_energy", "分日用电"),
+])
+async def test_lighting_summary_click_keeps_scope_and_queries_again(gateway, monkeypatch, metric, value, expected_action, verb):
+    from nanobot.openui.data import TableAdapterConfig
+
+    enable_model_tables(gateway)
+    gateway.collector.adapters["lookup"] = TableAdapterConfig(
+        title="运行统计", result_format="sql_readonly", id_field=None,
+        columns={"road": "道路", "metric": metric, "pole": "灯杆编号", "day": "日期", "usage": "日用电量(kWh)"},
+    )
+
+    async def query(**kwargs):
+        gateway.tool.calls += 1
+        rows = [{"road": "人民路", "metric": value}, {"road": "合计", "metric": value}]
+        if gateway.tool.calls > 1:
+            rows = [{"day": "2026-11-24", "usage": 0}] if expected_action == "daily_energy" else [{"pole": "P-08"}]
+        return json.dumps({"ok": True, "meta": {"truncated": False}, "rows": rows})
+
+    monkeypatch.setattr(gateway.tool, "execute", query)
+    question = f"按道路列出上周东区的{metric}"
+    block = await first_card(gateway, mode="auto", question=question)
+    table = next(iter(block["tables"].values()))
+    assert [r["lighting_action"] for r in table["rows"]] == [expected_action, "none"]
+    request = {"chat_id": "chat", "block_id": block["block_id"], "revision": block["revision"],
+               "session_generation": block["session_generation"], "data_ref": table["data_ref"], "record_id": "row_1"}
+    assert not (await rpc(gateway, "openui.prepare_record", {**request, "record_id": "row_2"}))["ok"]
+    selected = await rpc(gateway, "openui.prepare_record", request)
+    content = selected["result"]["content"]
+    assert verb in content and "人民路" in content
+    await dispatch(gateway, {"type": "message", "chat_id": "chat", "webui": True, "ui_mode": "auto",
+                             "turn_id": "investigate", "content": content,
+                             "ui_action": {k: v for k, v in request.items() if k != "chat_id"}
+                             | {"action_id": "record.analyze", "request_id": "investigate"}})
+    message = await execute(gateway)
+    context = message.metadata["_runtime_context_blocks"][0].content
+    assert question in context and "人民路" in context and metric in context
+    assert gateway.tool.calls == 2
+    result = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["investigate"]})
+    details = next(iter(result["result"]["blocks"][0]["tables"].values()))
+    assert details["rows"][0]["values"] == ({"day": "2026-11-24", "usage": 0}
+                                           if expected_action == "daily_energy" else {"pole": "P-08"})
+
+
 async def test_auto_skips_plain_answers_but_preserves_explicit_mode_and_followup_intent(gateway):
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat"})
     cases = [

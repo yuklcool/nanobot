@@ -2746,6 +2746,8 @@
     "unavailable": "交互视图不可用，文字回答已保留。",
     "filterRecords": "筛选记录",
     "alarmDetails": "查看明细",
+    "affectedPoles": "查看异常灯杆",
+    "dailyEnergy": "查看分日用电",
     "analyzeAlarm": "分析这条报警",
     "rowActions": "操作",
     "analyzeRow": "分析本条",

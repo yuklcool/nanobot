@@ -2541,6 +2541,8 @@
     "unavailable": "Vista interactiva no disponible. Se conserva la respuesta de texto.",
     "filterRecords": "Filtrar registros",
     "alarmDetails": "Ver detalles",
+    "affectedPoles": "Ver postes afectados",
+    "dailyEnergy": "Ver consumo diario",
     "analyzeAlarm": "Analizar esta alarma",
     "rowActions": "Acciones",
     "analyzeRow": "Analizar fila",

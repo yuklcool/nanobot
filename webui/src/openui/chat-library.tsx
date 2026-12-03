@@ -285,6 +285,7 @@ const DataTable = defineComponent({
       finally { pending.current = false; setLoading(false); }
     }
     if (!data) return <p role="status">{t("openui.unavailable")}</p>;
+    const hasRowActions = data.rows.some((row) => row.lighting_action !== "none");
     const rows = data.rows.filter((row) => Object.values(row.values).some((value) =>
       String(value ?? "").toLocaleLowerCase().includes(filter.toLocaleLowerCase())));
     const visibleDetail = detail && rows.some((row) => row.id === detail.recordId) ? detail.content : null;
@@ -324,16 +325,16 @@ const DataTable = defineComponent({
           </Button>
         </th>)}
           {canQuery && <th scope="col" className="px-3 py-2.5 font-medium">{t("openui.viewDetails")}</th>}
-          <th scope="col" className="px-3 py-2.5 font-medium">{t(data.rows.some((row) => row.alarm_action) ? "openui.rowActions" : "openui.analyzeRecord")}</th></tr></thead>
+          {hasRowActions && <th scope="col" className="px-3 py-2.5 font-medium">{t(data.rows.some((row) => row.lighting_action || row.alarm_action) ? "openui.rowActions" : "openui.analyzeRecord")}</th>}</tr></thead>
         <tbody>{rows.map((row) => <tr key={row.id} className="hover:bg-muted/20">
           {Object.keys(data.columns).map((key) => <td className="border-t border-border/60 px-3 py-2" key={key}>{String(row.values[key] ?? "")}</td>)}
           {canQuery && <td className="border-t border-border/60 px-3 py-2"><Button type="button" variant="ghost" size="sm"
             disabled={!enabled || streaming || loading} onClick={() => { void read({ data_ref: data.data_ref, operation: "detail", record_id: row.id }); }}>
             {t("openui.viewDetails")}</Button></td>}
-          <td className="border-t border-border/60 px-3 py-2"><Button type="button" variant="ghost" size="sm"
+          {hasRowActions && <td className="border-t border-border/60 px-3 py-2">{row.lighting_action !== "none" && <Button type="button" variant="ghost" size="sm"
             disabled={!enabled || streaming || loading} onClick={() => { void trigger("analyze", undefined, {
               type: "record_analyze", params: { data_ref: data.data_ref, record_id: row.id },
-            }); }}>{t(rowActionLabel(row.alarm_action, "openui.analyzeRecord"))}</Button></td>
+            }); }}>{t(rowActionLabel(row.lighting_action ?? row.alarm_action, "openui.analyzeRecord"))}</Button>}</td>}
         </tr>)}</tbody>
       </table></div>
       <p className="text-caption text-muted-foreground">{t("openui.showingRows", { shown: rows.length,

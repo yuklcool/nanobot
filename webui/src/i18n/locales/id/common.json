@@ -2540,6 +2540,8 @@
     "unavailable": "Tampilan interaktif tidak tersedia. Jawaban teks tetap tersimpan.",
     "filterRecords": "Filter catatan",
     "alarmDetails": "Lihat rincian",
+    "affectedPoles": "Lihat tiang terdampak",
+    "dailyEnergy": "Lihat konsumsi energi harian",
     "analyzeAlarm": "Analisis alarm ini",
     "rowActions": "Tindakan",
     "analyzeRow": "Analisis baris",

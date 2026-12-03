@@ -76,6 +76,25 @@ def test_location_count_drills_into_alarm_groups_only(columns, expected):
     assert table.rows[0].alarm_action == expected
 
 
+@pytest.mark.parametrize(("record", "action"), [
+    ({"road": "人民路", "rate": 100}, "none"),
+    ({"road": "人民路", "rate": None}, "none"),
+    ({"road": "人民路", "rate": 82, "unregistered_division": "A"}, "none"),
+    ({"road": "人民路", "rate": 82}, "lamp_evidence"),
+    ({"road": "人民路", "energy": None}, "none"),
+    ({"road": "人民路", "energy": 0}, "daily_energy"),
+])
+def test_sql_lighting_summary_uses_the_returned_projection_and_measured_values(record, action):
+    columns = {"road": "道路", "rate": "单灯亮灯率(%)", "energy": "期间用电量(kWh)",
+               **{f"extra{i}": f"其他{i}" for i in range(8)}}
+    config = TableAdapterConfig(title="照明查询", id_field=None, result_format="sql_readonly", columns=columns)
+    table = capture_table(config, tool_name="readonly", call_id="report", result=json.dumps({
+        "ok": True, "rows": [record], "meta": {"truncated": False},
+    }))
+    assert table.rows[0].lighting_action == action
+    assert "unregistered_division" not in table.rows[0].values
+
+
 @pytest.mark.parametrize("payload", [
     {"ok": False, "rows": [], "meta": {"truncated": False}},
     {"ok": True, "rows": [], "meta": {"truncated": "false"}},

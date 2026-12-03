@@ -2746,6 +2746,8 @@
     "unavailable": "Interactive view unavailable. The text answer is preserved.",
     "filterRecords": "Filter records",
     "alarmDetails": "View details",
+    "affectedPoles": "View affected poles",
+    "dailyEnergy": "View daily energy use",
     "analyzeAlarm": "Analyze this alarm",
     "rowActions": "Actions",
     "analyzeRow": "Analyze row",
