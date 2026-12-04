@@ -81,8 +81,12 @@ def test_location_count_drills_into_alarm_groups_only(columns, expected):
     ({"road": "人民路", "rate": None}, "none"),
     ({"road": "人民路", "rate": 82, "unregistered_division": "A"}, "none"),
     ({"road": "人民路", "rate": 82}, "lamp_evidence"),
+    ({"road": "人民路", "rate": "82.00"}, "lamp_evidence"),
+    ({"road": "人民路", "rate": "100.000000"}, "none"),
     ({"road": "人民路", "energy": None}, "none"),
     ({"road": "人民路", "energy": 0}, "daily_energy"),
+    ({"road": "人民路", "energy": "13815.200000"}, "daily_energy"),
+    ({"road": "人民路", "energy": "未采集"}, "none"),
 ])
 def test_sql_lighting_summary_uses_the_returned_projection_and_measured_values(record, action):
     columns = {"road": "道路", "rate": "单灯亮灯率(%)", "energy": "期间用电量(kWh)",

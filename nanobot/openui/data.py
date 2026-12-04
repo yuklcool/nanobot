@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 import unicodedata
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -52,6 +54,15 @@ def is_lighting_scope(label: str) -> bool:
     return unicodedata.normalize("NFKC", label).casefold() in _SCOPE_LABELS
 
 
+def _lighting_metric(value: Cell) -> int | float | Decimal | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value.strip()):
+        # The SQL service serializes DECIMAL columns as strings.
+        return Decimal(value.strip())
+    return None
+
+
 def lighting_summary_action(columns: dict[str, str], values: dict[str, Cell]) -> LightingAction | None:
     fields = {unicodedata.normalize("NFKC", label).casefold(): values[key] for key, label in columns.items()}
     rates = fields.keys() & _RATE_LABELS
@@ -64,15 +75,15 @@ def lighting_summary_action(columns: dict[str, str], values: dict[str, Cell]) ->
                    for k in scopes)):
         return "none"
     if _ENERGY_LABEL in fields:
-        energy = fields[_ENERGY_LABEL]
-        if not rates and isinstance(energy, (int, float)) and not isinstance(energy, bool) and energy >= 0:
+        energy = _lighting_metric(fields[_ENERGY_LABEL])
+        if not rates and energy is not None and energy >= 0:
             return "daily_energy"
         return "none"
     if not scopes & {"道路", "道路名称", "道路编号"}:
         return "none"
     for key in rates:
-        rate = fields[key]
-        if isinstance(rate, (int, float)) and not isinstance(rate, bool) and 0 <= rate < 100:
+        rate = _lighting_metric(fields[key])
+        if rate is not None and 0 <= rate < 100:
             return "lamp_evidence"
     return "none"
 

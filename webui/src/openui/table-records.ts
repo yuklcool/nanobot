@@ -14,20 +14,32 @@ export function rowActionLabel(action: RowAction, fallback: string) {
 
 const alarmGroupLabels = new Set(["报警类型", "alarm type", "道路", "道路名称", "控制箱", "控制箱编号", "rtu编号", "road", "controller"]);
 
+function metricCell(value: string, percent: boolean) {
+  const text = percent ? value.replace(/\s*[%％]$/, "") : value;
+  const match = text.match(/^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/);
+  if (!match) return value;
+  const whole = match[1].replaceAll(",", "").replace(/^0+(?=\d)/, "");
+  const fraction = match[2]?.replace(/0+$/, "");
+  return fraction ? whole + "." + fraction : whole;
+}
+
 export function matchTableRecords(headers: string[], rows: string[][], tables: DisplayTable[]) {
   const matches = rows.map(() => new Array<{ data_ref: string; record_id: string; action?: RowAction }>());
   const labels = headers.map((name) => name.trim());
   for (const table of tables) {
+    const hasLightingRows = table.rows.some((row) => row.lighting_action);
     const shared = Object.entries(table.columns).flatMap(([key, label]) => {
-      const percent = table.rows.some((row) => row.lighting_action) && label.normalize("NFKC").endsWith("(%)");
-      const positions = labels.flatMap((header, index) => header === key || header.normalize("NFKC") === label.normalize("NFKC")
-        || (percent && header === label.normalize("NFKC").slice(0, -3)) ? [index] : []);
-      return positions.length === 1 ? [{ key, index: positions[0], percent }] : [];
+      const normalized = label.normalize("NFKC");
+      const percent = hasLightingRows && normalized.endsWith("(%)");
+      const metric = percent || (hasLightingRows && normalized.toLowerCase() === "期间用电量(kwh)");
+      const positions = labels.flatMap((header, index) => header === key || header.normalize("NFKC") === normalized
+        || (percent && header === normalized.slice(0, -3)) ? [index] : []);
+      return positions.length === 1 ? [{ key, index: positions[0], percent, metric }] : [];
     });
     if (!shared.length || new Set(shared.map(({ index }) => index)).size !== shared.length) continue;
-    const signature = (row: string[]) => JSON.stringify(shared.map(({ index, percent }) => {
+    const signature = (row: string[]) => JSON.stringify(shared.map(({ index, percent, metric }) => {
       const value = row[index]?.trim() ?? "";
-      return percent && /^\d+(?:\.\d+)?\s*[%％]$/.test(value) ? String(Number.parseFloat(value)) : value;
+      return metric ? metricCell(value, percent) : value;
     }));
     const signatures = rows.map(signature);
     for (const record of table.rows) {
@@ -38,7 +50,10 @@ export function matchTableRecords(headers: string[], rows: string[][], tables: D
           && (record.alarm_action === "analyze" || alarmGroupLabels.has(label.toLowerCase())));
         if (!required.length || required.some(([key]) => !shared.some((column) => column.key === key))) continue;
       }
-      const values = shared.map(({ key }) => String(record.values[key] ?? "").trim());
+      const values = shared.map(({ key, percent, metric }) => {
+        const value = String(record.values[key] ?? "").trim();
+        return metric ? metricCell(value, percent) : value;
+      });
       if (values.every((value) => !value)) continue;
       const id = JSON.stringify(values);
       const index = signatures.indexOf(id);

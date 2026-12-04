@@ -186,7 +186,7 @@ it("opens the affected road from the full report and keeps healthy roads read-on
   const fixture = setup(undefined, [{ ...message, content }], { ...initial, tables: { roads: {
     data_ref: "roads", title: "在线率", columns: { road: "道路", rate: "单灯在线率(%)" },
     source_tool: "sql", source_call_id: "road-query", captured_at: 1,
-    rows: [{ id: "a", lighting_action: "lamp_evidence", values: { road: "人民路", rate: 92 } },
+    rows: [{ id: "a", lighting_action: "lamp_evidence", values: { road: "人民路", rate: "92.000000" } },
       { id: "b", lighting_action: "none", values: { road: "东路", rate: 100 } }],
   } }, source: "root = Panel([])" });
   fixture.mount();
@@ -196,6 +196,23 @@ it("opens the affected road from the full report and keeps healthy roads read-on
   fireEvent.click(button);
   await screen.findByText("openui.submitted");
   expect(fixture.frames.find((frame) => frame.type === "message")).toMatchObject({ ui_action: { data_ref: "roads", record_id: "a" } });
+});
+
+it("matches a displayed kWh value to the exact decimal from the SQL service", async () => {
+  const content = "| RTU编号 | 期间用电量(kWh) |\n| --- | --- |\n| RTU-A | 13,815.20 |\n| RTU-B | 7,566.00 |";
+  const fixture = setup(undefined, [{ ...message, content }], { ...initial, tables: { energy: {
+    data_ref: "energy", title: "用电量", columns: { box: "RTU编号", energy: "期间用电量(kWh)" },
+    source_tool: "sql", source_call_id: "energy-query", captured_at: 1,
+    rows: [{ id: "a", lighting_action: "daily_energy", values: { box: "RTU-A", energy: "13815.200000" } },
+      { id: "b", lighting_action: "daily_energy", values: { box: "RTU-B", energy: "7566.000001" } }],
+  } }, source: "root = Panel([])" });
+  fixture.mount();
+  const button = await screen.findByRole("button", { name: "openui.dailyEnergy" }, { timeout: 5000 });
+  expect(within(button.closest("tr")!).getByText("RTU-A")).toBeVisible();
+  expect(within(screen.getByText("RTU-B").closest("tr")!).queryByRole("button")).toBeNull();
+  fireEvent.click(button);
+  await screen.findByText("openui.submitted");
+  expect(fixture.frames.find((frame) => frame.type === "message")).toMatchObject({ ui_action: { data_ref: "energy", record_id: "a" } });
 });
 
 it("reviews and confirms a title edit, restores its receipt, and never sends an Agent message", async () => {
