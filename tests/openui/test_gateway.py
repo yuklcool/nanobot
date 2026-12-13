@@ -8,7 +8,6 @@ from uuid import uuid4
 import pytest
 
 from agent.session_helpers import make_agent_loop
-
 from nanobot.agent.tools.base import Tool
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.websocket.runtime import WebSocketChannel, WebSocketConfig
@@ -144,7 +143,7 @@ async def gateway(tmp_path):
     )
     tool = Lookup()
     loop.tools.register(tool)
-    disconnect = WebuiTurnCoordinator(bus, sessions, schedule_background=asyncio.ensure_future).subscribe()
+    disconnect = WebuiTurnCoordinator(bus, sessions).subscribe()
     value = SimpleNamespace(bus=bus, sessions=sessions, config=config, services=services,
                             channel=channel, connection=connection, loop=loop, provider=provider, tool=tool, collector=collector)
     try:

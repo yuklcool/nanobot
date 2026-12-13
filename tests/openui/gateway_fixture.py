@@ -452,7 +452,7 @@ async def run(port, live_config=None, evidence_path=None):
             await seed_recovery_history(sessions, services.openui)
         agent.tools.register(SearchSessionsTool(sessions))
         agent.tools.register(ReadSessionTool(sessions))
-        disconnect = WebuiTurnCoordinator(bus, sessions, schedule_background=asyncio.ensure_future).subscribe()
+        disconnect = WebuiTurnCoordinator(bus, sessions).subscribe()
 
         async def outbound():
             while True:

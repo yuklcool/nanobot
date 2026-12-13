@@ -6,9 +6,8 @@ This does not claim a real-provider or browser-to-gateway end-to-end test.
 import json
 from copy import deepcopy
 
-from nanobot.agent.hook import AgentHook
 from agent.session_helpers import make_agent_loop
-
+from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.base import Tool
 from nanobot.bus.queue import MessageBus
 from nanobot.bus.runtime_events import SessionTurnPersisted
