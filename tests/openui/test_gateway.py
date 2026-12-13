@@ -231,7 +231,7 @@ async def test_confirmed_title_change_replays_receipt_without_agent_turn(gateway
 
     monkeypatch.setattr("nanobot.webui.sidebar_state.webui_sidebar_state_path", lambda: tmp_path / "sidebar.json")
     block = await first_card(gateway)
-    await gateway.services.http.sidebar_state.write({"archived_keys": ["websocket:chat"]})
+    await gateway.sessions.state.set_archived(["websocket:chat"], True)
     payload = {key: block[key] for key in ("chat_id", "session_generation", "block_id", "revision")}
     payload["form_id"] = "form-0"
     prepared = await rpc(gateway, "openui.rename", {**payload, "operation": "prepare", "title": "Project plan"})
@@ -245,7 +245,7 @@ async def test_confirmed_title_change_replays_receipt_without_agent_turn(gateway
     assert result["result"]["snapshot"]["state"]["$renames"]["form-0"]["status"] == "applied"
     saved = await gateway.services.http.sidebar_state.read()
     assert saved["title_overrides"]["websocket:chat"] == "Project plan"
-    assert saved["archived_keys"] == ["websocket:chat"]
+    assert await gateway.sessions.state.archived_keys() == ["websocket:chat"]
     assert any(event["event"] == "sidebar_state_updated" and event["state"] == saved for event in gateway.connection.sent)
     replay = await rpc(gateway, "openui.rename", confirm)
     status = await rpc(gateway, "openui.rename", {**confirm, "operation": "status"})
