@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any, Protocol, TypedDict, cast
@@ -11,6 +12,8 @@ from loguru import logger
 
 from nanobot.bus.events import InboundMessage
 from nanobot.session.manager import Session
+from nanobot.session.message_metadata import persisted_message
+from nanobot.session.session_messages import session_message_envelope, session_message_input
 
 RUNTIME_CHECKPOINT_KEY = "runtime_checkpoint"
 PENDING_USER_TURN_KEY = "pending_user_turn"
@@ -66,7 +69,7 @@ class RecoveryAdmission(Protocol):
 
 def record_pending_followup(session: Session, message: InboundMessage) -> str | None:
     """Durably journal a WebUI follow-up before injecting it into a live turn."""
-    if message.channel != "websocket":
+    if message.channel != "websocket" and session_message_input(message) is None:
         return None
     try:
         metadata_value: object = json.loads(json.dumps(message.metadata))
@@ -115,7 +118,7 @@ def pending_followups(session: Session) -> list[InboundMessage]:
         sender_id = cast(object, record.get("sender_id"))
         chat_id = cast(object, record.get("chat_id"))
         content = cast(object, record.get("content"))
-        metadata = cast(object, record.get("metadata"))
+        metadata_value = cast(object, record.get("metadata"))
         if (
             not isinstance(followup_id, str)
             or not followup_id
@@ -125,8 +128,9 @@ def pending_followups(session: Session) -> list[InboundMessage]:
             or not chat_id
         ):
             continue
-        if not isinstance(content, str) or not isinstance(metadata, dict):
+        if not isinstance(content, str) or not isinstance(metadata_value, dict):
             continue
+        metadata = cast(dict[str, Any], metadata_value)
         media_value = cast(object, record.get("media"))
         media = (
             [item for item in cast(list[object], media_value) if isinstance(item, str)]
@@ -136,15 +140,18 @@ def pending_followups(session: Session) -> list[InboundMessage]:
         timestamp = record.get("timestamp")
         # Older journals did not retain admission time; retain their existing recovery policy.
         received_at = datetime.fromisoformat(timestamp) if isinstance(timestamp, str) else datetime.now()
+        envelope = session_message_envelope(metadata)
+        is_session_input = envelope is not None and envelope["target_session_key"] == session.key
         messages.append(
             InboundMessage(
-                channel="websocket",
+                channel="system" if is_session_input else "websocket",
+                input_role="user" if is_session_input else None,
                 sender_id=sender_id,
                 chat_id=chat_id,
                 content=content,
                 timestamp=received_at,
                 media=media,
-                metadata={**cast(dict[str, Any], metadata), PENDING_FOLLOWUP_ID_KEY: followup_id},
+                metadata={**metadata, PENDING_FOLLOWUP_ID_KEY: followup_id},
                 session_key_override=session.key,
                 require_existing_session=True,
             )
@@ -378,6 +385,7 @@ def restore_runtime_checkpoint(session: Session) -> bool:
             }
         )
 
+    restored = [persisted_message(message) for message in restored]
     overlap = 0
     # Cumulative checkpoints contain only the delta after accepted input. The
     # owner commits it and clears the checkpoint in one transaction, so none of
@@ -481,6 +489,62 @@ def append_recovery_interruption(session: Session, *, superseded: bool = False) 
     session.updated_at = datetime.now()
 
 
+_RECOVERY_FAILURE_KINDS = frozenset({
+    "authentication", "billing", "connection", "timeout", "rate_limit", "server", "unknown",
+    "unsupported_image", "image_request_rejected", "empty_final_response", "empty_final_response_length",
+})
+_RECOVERY_DETAIL_MAX_CHARS = 240
+_SENSITIVE_RECOVERY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[redacted]"),
+    (re.compile(r"(?i)\b(authorization\s*[:=]\s*)(?:basic|bearer|token)\s+[^\s,;\"']+"), r"\1[redacted]"),
+    (re.compile(r"(?i)([?&](?:api_?key|key|token|access_token|secret|password|auth)=)[^&\s\"']+"), r"\1[redacted]"),
+    (re.compile(r"(?i)\b(api[_-]?key|secret|token|password)\s*[:=]\s*['\"]?[^\s,'\";]{6,}['\"]?"), r"\1=[redacted]"),
+    (re.compile(r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]+)\b"), "[redacted]"),
+    (re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1[redacted]@"),
+)
+
+
+def public_recovery_failure_kind(value: object) -> str | None:
+    """Failure categories shared by live recovery events and attach snapshots."""
+    if isinstance(value, str) and value in _RECOVERY_FAILURE_KINDS:
+        return value
+    return None
+
+
+def sanitize_recovery_failure_provider(value: object) -> str | None:
+    """Return a bounded, printable provider identifier for recovery diagnostics."""
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    if not cleaned:
+        return None
+    return cleaned[:80]
+
+
+def sanitize_recovery_failure_model(value: object) -> str | None:
+    """Return a bounded, printable model identifier for recovery diagnostics."""
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    if not cleaned:
+        return None
+    return cleaned[:160]
+
+
+def sanitize_recovery_failure_detail(value: object) -> str | None:
+    """Return a single-line, secret-redacted error summary safe for WebUI display."""
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    if not cleaned or cleaned in _RECOVERY_FAILURE_KINDS:
+        return None
+    for pattern, replacement in _SENSITIVE_RECOVERY_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    if len(cleaned) > _RECOVERY_DETAIL_MAX_CHARS:
+        cleaned = cleaned[: _RECOVERY_DETAIL_MAX_CHARS - 1].rstrip() + "…"
+    return cleaned or None
+
+
 def recovery_state_from_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """Return a sanitized recovery state suitable for the WebSocket wire."""
     value = metadata.get(RECOVERY_METADATA_KEY) if metadata else None
@@ -501,11 +565,14 @@ def recovery_state_from_metadata(metadata: Mapping[str, Any] | None) -> dict[str
     can_continue = state.get("can_continue")
     if isinstance(can_continue, bool):
         payload["can_continue"] = can_continue
-    failure_error_kind = state.get("failure_error_kind")
-    if isinstance(failure_error_kind, str) and failure_error_kind in {
-        "authentication", "billing", "connection", "timeout", "rate_limit", "server", "unknown",
-    }:
+    if (failure_error_kind := public_recovery_failure_kind(state.get("failure_error_kind"))) is not None:
         payload["failure_error_kind"] = failure_error_kind
+    if (failure_provider := sanitize_recovery_failure_provider(state.get("failure_provider"))) is not None:
+        payload["failure_provider"] = failure_provider
+    if (failure_model := sanitize_recovery_failure_model(state.get("failure_model"))) is not None:
+        payload["failure_model"] = failure_model
+    if (failure_detail := sanitize_recovery_failure_detail(state.get("failure_detail"))) is not None:
+        payload["failure_detail"] = failure_detail
     if state.get("reply_preserved") is True:
         payload["reply_preserved"] = True
     return payload

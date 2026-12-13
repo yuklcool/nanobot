@@ -29,7 +29,10 @@ test("complete rail scrolls independently, jumps to unloaded history and returns
   await expectRailCentered();
   await expect.poll(() => rail.evaluate((node) => node.scrollHeight)).toBe(32024);
   expect(reads).toHaveLength(0);
-  // Lazy markdown and content-visibility can change the scroll range during startup.
+  // A stationary lazy-render fallback is not a settled transcript.
+  await expect(body.locator('[data-thread-display-unit="a1999"] .markdown-content p')).toHaveCount(8);
+  await page.evaluate(async () => { await document.fonts.ready; });
+  // Content visibility and the camera can still settle after the renderer is ready.
   await body.evaluate(async (node) => {
     let previous = -1;
     let stable = 0;
@@ -93,7 +96,11 @@ test("complete rail scrolls independently, jumps to unloaded history and returns
   await page.setViewportSize({ width: 800, height: 900 });
   await page.goto("/browser/fixture.html?case=rail&short=1&workbench=1");
   await expect(rail).not.toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(body).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(rail).toBeVisible();
   await expectRailCentered();
+  await rail.getByRole("button", { name: "Jump to message: Question 1995", exact: true }).click();
+  await expect(body.getByText("Question 1995", { exact: true })).toBeInViewport();
 });

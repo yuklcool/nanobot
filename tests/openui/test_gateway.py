@@ -118,8 +118,8 @@ class Connection:
         self.sent.append(json.loads(raw))
 
 
-@pytest.fixture(params=[False, True], ids=["separate", "shared"])
-async def gateway(tmp_path, request):
+@pytest.fixture
+async def gateway(tmp_path):
     bus = MessageBus()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -128,7 +128,7 @@ async def gateway(tmp_path, request):
     services = build_gateway_services(
         config=config, bus=bus, session_manager=sessions, static_dist_path=None,
         workspace_path=workspace, default_restrict_to_workspace=True,
-        runtime_model_name=None, runtime_surface="browser", runtime_capabilities_overrides=None, unified_session=request.param,
+        runtime_model_name=None, runtime_surface="browser", runtime_capabilities_overrides=None,
         config_path=tmp_path / "config.json",
     )
     channel = WebSocketChannel(config, bus, gateway=services)
@@ -136,7 +136,7 @@ async def gateway(tmp_path, request):
     channel._webui_connections.add(connection)
     channel._attach(connection, "chat")
     collector = OpenUICollector(bus, enabled=True, adapters=config.openui.tables)
-    loop = AgentLoop(bus=bus, provider=Provider(provider_name="offline-p0"), workspace=workspace, session_manager=sessions, max_iterations=5, unified_session=request.param, hook_factories=[collector.hook])
+    loop = AgentLoop(bus=bus, provider=Provider(provider_name="offline-p0"), workspace=workspace, session_manager=sessions, max_iterations=5, hook_factories=[collector.hook])
     tool = Lookup()
     loop.tools.register(tool)
     disconnect = WebuiTurnCoordinator(bus, sessions, schedule_background=asyncio.ensure_future).subscribe()
@@ -307,7 +307,8 @@ async def test_native_two_turn_card_action_and_refresh(gateway):
     from nanobot.webui.openui_runtime import OpenUIRuntime
     await gateway.channel._commands.close()
     services = replace(gateway.services, openui=OpenUIRuntime(gateway.sessions, gateway.bus))
-    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound)
+    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
     gateway.channel._webui_connections.add(gateway.connection)
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["turn-1"]})
     await dispatch(gateway, envelope)
@@ -422,7 +423,8 @@ async def test_form_context_survives_recap_restart_revision_and_ui_only_retry(ga
     options = gateway.services.openui.options
     await gateway.channel._commands.close()
     gateway.services = replace(gateway.services, openui=OpenUIRuntime(gateway.sessions, gateway.bus, options=options))
-    gateway.channel._commands = WebUICommandRouter(gateway.channel, gateway.services, outbound=gateway.channel._outbound)
+    gateway.channel._commands = WebUICommandRouter(gateway.channel, gateway.services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
     gateway.channel._webui_connections.add(gateway.connection)
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": [request_id]})
     revision = await act(recap, "Adjust these details", "revision")
@@ -1162,7 +1164,8 @@ async def test_restart_restores_model_snapshot_without_business_or_model_replay(
     block = await first_card(gateway)
     await gateway.channel._commands.close()
     services = replace(gateway.services, openui=OpenUIRuntime(gateway.sessions, gateway.bus))
-    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound)
+    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
     gateway.channel._webui_connections.add(gateway.connection)
     restored = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["turn-1"]})
     assert restored["result"]["blocks"][0]["tables"] == block["tables"]
@@ -1261,11 +1264,12 @@ async def test_future_ui_schema_disables_views_and_keeps_native_chat(gateway, tm
         config=gateway.config, bus=gateway.bus, session_manager=gateway.sessions, static_dist_path=None,
         workspace_path=gateway.loop.workspace, default_restrict_to_workspace=True,
         runtime_model_name=None, runtime_surface="browser", runtime_capabilities_overrides=None,
-        unified_session=gateway.services.unified_session, config_path=tmp_path / "config.json",
+        config_path=tmp_path / "config.json",
     )
     try:
         assert services.openui is None
-        gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound)
+        gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
         services.endpoint.webui_connections.add(gateway.connection)
         response = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": [block["turn_id"]]})
         assert not response["ok"] and response["error"]["message"] == "UI_DISABLED"

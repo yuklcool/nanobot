@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Maximize2, Minimize2, X } from "@/icons";
 import { useTranslation } from "react-i18next";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { hasKeyboardFocusIntent } from "@/lib/focus-modality";
 import { formatCompactTokenCount } from "@/lib/format";
 import { createGraphSimulation, updateGraphSimulation, advanceGraphSimulation, startGraphSettlement, type GraphParticle, type GraphPosition } from "@/lib/context-graph-layout";
 import type { ContextGraph } from "@/lib/types";
@@ -12,8 +13,8 @@ import { paintGraph, readGraphPalette, type GraphPalette } from "./graph-canvas"
 
 const surface = "context-inspector-surface select-none rounded-[20px] bg-card";
 
-export const ContextGraphScene = memo(function ContextGraphScene({ graph, epoch, expanded, onExpand, onOpenFile, onReady, sidebar = false }: {
-  graph: ContextGraph; epoch?: string; expanded: boolean; onExpand?: () => void; onOpenFile?: (path: string) => void; onReady?: (graph: ContextGraph) => void; sidebar?: boolean;
+export const ContextGraphScene = memo(function ContextGraphScene({ graph, epoch, expanded, onExpand, onClose, onOpenFile, onReady, sidebar = false }: {
+  graph: ContextGraph; epoch?: string; expanded: boolean; onExpand?: () => void; onClose?: () => void; onOpenFile?: (path: string) => void; onReady?: (graph: ContextGraph) => void; sidebar?: boolean;
 }) {
   const { t } = useTranslation();
   const container = useRef<HTMLDivElement>(null);
@@ -93,7 +94,8 @@ export const ContextGraphScene = memo(function ContextGraphScene({ graph, epoch,
         : window.devicePixelRatio || 1;
       const width = Math.round(size.width * ratio), height = Math.round(size.height * ratio);
       if (bitmap.width !== width || bitmap.height !== height) { bitmap.width = width; bitmap.height = height; }
-      paintGraph(context, presentation.frame, positions.current, view.current, palette.current, highlighted, focused.current,
+      paintGraph(context, presentation.frame, positions.current, view.current, palette.current, highlighted,
+        hasKeyboardFocusIntent(bitmap.ownerDocument) ? focused.current : null,
         size.width, size.height, ratio, discovered);
       if (paintedGraph.current !== graph) { paintedGraph.current = graph; onReady?.(graph); }
     }
@@ -212,27 +214,26 @@ export const ContextGraphScene = memo(function ContextGraphScene({ graph, epoch,
     update();
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
-    return () => observer.disconnect();
+    const modality = new MutationObserver(() => { if (focused.current) schedule(); });
+    modality.observe(document.documentElement, { attributes: true, attributeFilter: ["data-focus-modality"] });
+    return () => { observer.disconnect(); modality.disconnect(); };
   }, [schedule]);
   const controls = useMemo(() => (<div className="sr-only">
       {graph.nodes.map((node) => <button key={node.path} type="button" data-context-node={node.path} aria-label={node.name} aria-expanded={active === node.path} aria-haspopup="dialog"
         ref={(element) => { if (element) nodeElements.current.set(node.path, element); else nodeElements.current.delete(node.path); }}
-        onFocus={(e) => { focused.current = e.currentTarget.matches(":focus-visible") ? node.path : null; setHovered(node.path); schedule(); }}
-        onKeyDown={() => { focused.current = node.path; schedule(); }}
+        onFocus={() => { focused.current = node.path; setHovered(node.path); schedule(); }}
         onBlur={() => { focused.current = null; setHovered(null); schedule(); }}
         onClick={() => setActive((path) => path === node.path ? null : node.path)}>{node.name}</button>)}
     </div>), [graph.nodes, active, schedule]);
-  return <div ref={container} className={cn(surface, "relative isolate overflow-clip touch-none cursor-grab active:cursor-grabbing", sidebar ? "min-h-0 flex-1" : expanded ? "h-[min(65dvh,600px)]" : "h-[300px]")}
+  return <div ref={container} className={cn(surface, "relative isolate overflow-clip touch-none cursor-grab active:cursor-grabbing", sidebar ? "min-h-0 flex-1" : expanded ? "h-[min(82dvh,900px)]" : "h-[300px]")}
     onPointerDown={(e) => {
       if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
       if (e.button !== 0 || !e.isPrimary || (e.target instanceof Element && e.target.closest("button"))) return;
-      // Keep the node's managed focus. Touch compatibility mouse events would
-      // otherwise focus the drawer and immediately dismiss its node popover.
+      // Suppress compatibility mouse focus so touch does not dismiss the popover.
       e.preventDefault();
       interacted.current = true;
       const path = nodeAt(e.clientX, e.clientY, e.pointerType === "mouse" ? 12 : 22);
       if (path) {
-        nodeElements.current.get(path)?.focus({ preventScroll: true });
         dragging.current = { id: e.pointerId, path, x: e.clientX, y: e.clientY, moved: false };
         pan.current = null;
       } else { pan.current = { id: e.pointerId, x: e.clientX, y: e.clientY }; setActive(null); }
@@ -273,6 +274,10 @@ export const ContextGraphScene = memo(function ContextGraphScene({ graph, epoch,
       interacted.current = false; setView({ k, x: size.width / 2 - (left + right) / 2 * k, y: (size.height + 22) / 2 - (top + bottom) / 2 * k });
     }}>
     <span ref={paletteProbe} aria-hidden className="invisible absolute bg-background text-muted-foreground" />
+    {onClose && <button type="button" onClick={onClose} aria-label={t("common.close")}
+      className="absolute left-2 top-2 z-10 flex size-9 items-center justify-center rounded-full bg-background/90 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <X size={15} />
+    </button>}
     {onExpand && <button type="button" onClick={onExpand} aria-label={t(expanded ? "thread.composer.context.collapse" : "thread.composer.context.expand")}
       className="absolute right-2 top-2 z-10 flex size-9 items-center justify-center rounded-full bg-background/90 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}

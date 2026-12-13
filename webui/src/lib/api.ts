@@ -1,7 +1,6 @@
 import { isContextGraph, isContextInspection } from "@/lib/context-graph";
 import { isCompactionPhase, isCompactionReason } from "../../../packages/client-events/notifications";
 import type {
-  ApiServicePayload,
   AutomationChatsPayload,
   AutomationChatUpdate,
   AutomationsPayload,
@@ -11,6 +10,7 @@ import type {
   ChannelConnectPayload,
   ChannelValidationPayload,
   ChatSummary,
+  SessionModelOptions,
   ContextGraph,
   CliAppsPayload,
   FilePreviewPayload,
@@ -22,9 +22,12 @@ import type {
   NanobotFeaturesPayload,
   ModelConfigurationCreate,
   ModelConfigurationUpdate,
+  ModelGenerationSettings,
   NetworkSafetySettingsUpdate,
   PairingPayload,
   PromptIndex,
+  ProviderConnectionTestPayload,
+  ProviderConnectionTestRequest,
   ProviderCreationUpdate,
   ProviderModelsPayload,
   ProviderOAuthCompletionResult,
@@ -56,10 +59,9 @@ import type {
   WebuiThreadTraceDetailPayload,
   WorkspaceScopePayload,
 } from "./types";
-import { fetchWithTimeout } from "./http";
+import { fetchWithTimeout, RequestTimeoutError } from "./http";
 import { isSubagentTask } from "./subagent-tasks";
 
-const API_READ_TIMEOUT_MS = 20_000;
 const API_MUTATION_TIMEOUT_MS = 20_000;
 const PACKAGE_MUTATION_TIMEOUT_MS = 150_000;
 const SLASH_COMMAND_LIFECYCLES = new Set<SlashCommandLifecycle>([
@@ -85,6 +87,11 @@ export class ApiError extends Error {
   }
 }
 
+export function isRequestTimeout(cause: unknown): boolean {
+  return cause instanceof RequestTimeoutError
+    || (cause instanceof ApiError && (cause.status === 408 || cause.status === 504));
+}
+
 export interface WebUIMutationTransport {
   requestMutation<T>(
     action: string,
@@ -97,7 +104,7 @@ async function request<T>(
   url: string,
   token: string,
   init?: RequestInit,
-  timeoutMs: number = 0,
+  timeoutMs?: number,
 ): Promise<T> {
   const res = await fetchWithTimeout(
     url,
@@ -139,6 +146,10 @@ async function request<T>(
     );
   }
   return (await res.json()) as T;
+}
+
+function readEndpoint<T>(path: string) {
+  return (token: string, base = "") => request<T>(`${base}${path}`, token);
 }
 
 async function mutation<T>(
@@ -194,39 +205,51 @@ function normalizeSessionHandle(value: unknown): SessionHandle | null {
   return { id, name };
 }
 
+export async function fetchWorkbenchKeys(token: string): Promise<string[]> {
+  const { keys } = await request<{ keys: unknown }>("/api/sessions?view=workbench-keys", token);
+  if (!Array.isArray(keys) || !keys.every((key): key is string => typeof key === "string")) {
+    throw new Error("Invalid workbench key list");
+  }
+  return keys;
+}
+
 export async function listSessions(
   token: string,
-  base: string = "",
+  archived?: boolean,
 ): Promise<ChatSummary[]> {
   type Row = {
     key: string;
     created_at: string | null;
     updated_at: string | null;
+    conversation_activity_ms?: number | null;
     title?: string;
     preview?: string;
     model_preset?: string | null;
+    model_options?: SessionModelOptions;
     run_started_at?: number | null;
     recovery_state?: RecoveryState | null;
     workspace_scope?: WorkspaceScopePayload | null;
+    archived?: boolean;
     project_locked?: boolean;
     handle?: SessionHandle | null;
   };
   const body = await request<{ sessions: Row[] }>(
-    `${base}/api/sessions`,
+    archived === undefined ? "/api/sessions" : `/api/sessions?archived=${archived}`,
     token,
-    undefined,
-    API_READ_TIMEOUT_MS,
   );
   return body.sessions.map((s) => {
     const handle = normalizeSessionHandle(s.handle);
     return {
       key: s.key,
+      archived: s.archived === true,
       ...splitKey(s.key),
       createdAt: s.created_at,
       updatedAt: s.updated_at,
+      conversationActivityMs: s.conversation_activity_ms ?? null,
       title: s.title ?? "",
       preview: s.preview ?? "",
       modelPreset: s.model_preset ?? null,
+      modelOptions: s.model_options ?? { reasoning_effort: null, codex_fast_mode: null },
       runStartedAt: s.run_started_at ?? null,
       recoveryState: s.recovery_state ?? null,
       workspaceScope: s.workspace_scope ?? null,
@@ -266,6 +289,16 @@ function hasStringField(value: Record<string, unknown>, field: string): boolean 
   return typeof value[field] === "string";
 }
 
+function isTurnFileDiff(value: unknown): boolean {
+  if (!isRecord(value) || !Number.isSafeInteger(value.added) || Number(value.added) < 0
+    || !Number.isSafeInteger(value.deleted) || Number(value.deleted) < 0) return false;
+  const diff = value.diff;
+  return diff === undefined || (isRecord(diff) && typeof diff.format === "string"
+    && (diff.context === undefined || typeof diff.context === "number")
+    && (diff.truncated === undefined || typeof diff.truncated === "boolean")
+    && (diff.text === undefined || typeof diff.text === "string"));
+}
+
 function isProjectionFileEdit(value: unknown): boolean {
   return isRecord(value)
     && hasStringField(value, "call_id")
@@ -273,6 +306,7 @@ function isProjectionFileEdit(value: unknown): boolean {
     && hasStringField(value, "path")
     && typeof value.added === "number"
     && typeof value.deleted === "number"
+    && (value.turn_diff == null || isTurnFileDiff(value.turn_diff))
     && ["editing", "done", "error"].includes(String(value.status));
 }
 
@@ -285,6 +319,9 @@ function hasValidProjectionMetadata(value: Record<string, unknown>): boolean {
       "user", "reasoning", "activity", "answer", "complete",
     ].includes(String(value.turn_phase)))
     && (value.turn_seq === undefined || typeof value.turn_seq === "number")
+    && (value.input_id === undefined || typeof value.input_id === "string")
+    && (value.response_input_ids === undefined || (Array.isArray(value.response_input_ids)
+      && value.response_input_ids.every((id: unknown) => typeof id === "string")))
     && (
       value.response_sources === undefined
       || (isRecordArray(value.response_sources) && value.response_sources.every((source) => (
@@ -364,6 +401,7 @@ function parseThreadProjectionEvent(value: unknown, validatedGraphs: ReadonlySet
       return value as unknown as ThreadProjectionEvent;
     case "message":
       if (typeof value.text !== "string") break;
+      if (value.side_channel !== undefined && value.side_channel !== true) break;
       if (value.tool_events !== undefined && !isRecordArray(value.tool_events)) break;
       if (value.trace_detail !== undefined && (
         !["tool_hint", "progress"].includes(String(value.kind))
@@ -383,8 +421,13 @@ function parseThreadProjectionEvent(value: unknown, validatedGraphs: ReadonlySet
     case "stream_end":
     case "reasoning_end":
       if (value.text !== undefined && typeof value.text !== "string") break;
+      if (value.text_from_seq !== undefined && (
+        !Number.isSafeInteger(value.text_from_seq) || Number(value.text_from_seq) < 0
+        || !Number.isSafeInteger(value.turn_seq) || Number(value.text_from_seq) > Number(value.turn_seq)
+      )) break;
       return value as unknown as ThreadProjectionEvent;
     case "context_compaction":
+      if (value.context_graph !== undefined && !validatedGraphs.has(value.context_graph) && !isContextGraph(value.context_graph)) break;
       if (value.context_snapshot !== undefined && !isContextInspection(value.context_snapshot, (graph): graph is ContextGraph => validatedGraphs.has(graph) || isContextGraph(graph))) break;
       if (typeof value.compaction_id !== "string" || !value.compaction_id
         || !isCompactionPhase(value.phase)
@@ -417,6 +460,21 @@ export function parseWebuiThreadPayload(value: unknown): WebuiThreadPersistedPay
   }
   if (value.projection !== "events" || !Array.isArray(value.events)) {
     throw new Error("Invalid WebUI thread events");
+  }
+  if (isRecord(value.page) && value.page.history_generation != null
+    && (typeof value.page.history_generation !== "string" || !value.page.history_generation)) {
+    throw new Error("Invalid WebUI thread history generation");
+  }
+  if (isRecord(value.page) && value.page.record_range !== undefined) {
+    const range = value.page.record_range;
+    if (!isRecord(range) || !Number.isSafeInteger(range.turn) || Number(range.turn) < 0
+      || !Number.isSafeInteger(range.start) || Number(range.start) < 0
+      || !Number.isSafeInteger(range.end) || Number(range.end) <= Number(range.start)) {
+      throw new Error("Invalid WebUI thread record range");
+    }
+  }
+  if (isRecord(value.page) && value.page.recovered_answers !== undefined && typeof value.page.recovered_answers !== "boolean") {
+    throw new Error("Invalid WebUI thread answer recovery");
   }
   const graphs = new Map<string, ContextGraph>();
   if (value.context_graphs !== undefined) {
@@ -536,10 +594,11 @@ export async function fetchPromptIndex(token: string, key: string, signal: Abort
   const prompts = body.prompts.map((item: unknown) => {
     if (!isRecord(item) || typeof item.id !== "string" || typeof item.preview !== "string"
       || typeof item.answerPreview !== "string" || typeof item.cursor !== "string" || typeof item.turnId !== "string"
+      || (item.inputId !== undefined && typeof item.inputId !== "string")
       || typeof item.createdAt !== "number" || !Number.isFinite(item.createdAt)) {
       throw new Error("Invalid prompt summary");
     }
-    return { id: item.id, preview: item.preview, answerPreview: item.answerPreview,
+    return { id: item.id, inputId: item.inputId, preview: item.preview, answerPreview: item.answerPreview,
       cursor: item.cursor, createdAt: item.createdAt, turnId: item.turnId };
   });
   return { prompts: [...(cached?.prompts.slice(0, replaceFrom) ?? []), ...prompts],
@@ -563,20 +622,30 @@ export async function fetchWebuiThreadTraceDetail(
   return parseWebuiThreadTraceDetailPayload(await res.json());
 }
 
+export interface LinkPreviewData {
+  title: string;
+  description: string;
+  domain: string;
+  image: string | null;
+}
+
+export function fetchLinkPreview(token: string, url: string): Promise<LinkPreviewData | null> {
+  return request("/api/link-preview", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+    cache: "no-store",
+  });
+}
+
 export async function fetchFilePreview(
   token: string,
   key: string,
   path: string,
   base: string = "",
 ): Promise<FilePreviewPayload> {
-  const query = new URLSearchParams();
-  query.set("path", path);
-  return request<FilePreviewPayload>(
-    `${base}/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`,
-    token,
-    { cache: "no-store" },
-    API_READ_TIMEOUT_MS,
-  );
+  const query = new URLSearchParams({ path });
+  return request(`${base}/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`, token, { cache: "no-store" });
 }
 
 export async function fetchFileReferenceMetadata(
@@ -585,12 +654,7 @@ export async function fetchFileReferenceMetadata(
   path: string,
 ): Promise<FileReferenceMetadata> {
   const query = new URLSearchParams({ path, metadata: "1" });
-  return request<FileReferenceMetadata>(
-    `/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`,
-    token,
-    { cache: "no-store" },
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`, token, { cache: "no-store" });
 }
 
 export async function fetchFilePreviewAvailability(
@@ -599,14 +663,11 @@ export async function fetchFilePreviewAvailability(
   path: string,
   base: string = "",
 ): Promise<boolean> {
-  const query = new URLSearchParams();
-  query.set("path", path);
-  query.set("probe", "1");
+  const query = new URLSearchParams({ path, probe: "1" });
   const payload = await request<{ available?: boolean }>(
     `${base}/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`,
     token,
     { cache: "no-store" },
-    API_READ_TIMEOUT_MS,
   );
   return payload.available !== false;
 }
@@ -616,32 +677,32 @@ export async function fetchSessionAutomations(
   key: string,
   base: string = "",
 ): Promise<SessionAutomationsPayload> {
-  return request<SessionAutomationsPayload>(
-    `${base}/api/sessions/${encodeURIComponent(key)}/automations`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/sessions/${encodeURIComponent(key)}/automations`, token);
 }
 
-export async function fetchAutomations(
-  token: string,
-  base: string = "",
-): Promise<AutomationsPayload> {
-  return request<AutomationsPayload>(
-    `${base}/api/webui/automations`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
+export const fetchAutomations = readEndpoint<AutomationsPayload>("/api/webui/automations");
+
+export async function fetchSessionAutomationCounts(token: string, signal: AbortSignal): Promise<ReadonlyMap<string, number>> {
+  const { counts } = await request<{ counts: Record<string, number> }>(
+    "/api/webui/automations/counts", token, { signal, cache: "no-store" },
   );
+  return new Map(Object.entries(counts));
+}
+
+export const AUTOMATION_BINDINGS_CHANGED = "nanobot:automation-bindings-changed";
+
+function notifyAutomationBindingsChanged() {
+  window.dispatchEvent(new Event(AUTOMATION_BINDINGS_CHANGED));
 }
 
 export async function fetchAutomationChats(token: string, id: string, signal?: AbortSignal): Promise<AutomationChatsPayload> {
-  return request(`/api/webui/automations/chats?id=${encodeURIComponent(id)}`, token, { signal }, API_READ_TIMEOUT_MS);
+  return request(`/api/webui/automations/chats?id=${encodeURIComponent(id)}`, token, { signal });
 }
 
 export async function changeAutomationChat(transport: WebUIMutationTransport, id: string, values: AutomationChatUpdate): Promise<AutomationsPayload> {
-  return mutation(transport, "automation.change_chat", { id, values });
+  const result = await mutation<AutomationsPayload>(transport, "automation.change_chat", { id, values });
+  notifyAutomationBindingsChanged();
+  return result;
 }
 
 export async function fetchAutomationRunResult(
@@ -652,9 +713,7 @@ export async function fetchAutomationRunResult(
   signal?: AbortSignal,
 ): Promise<{ response: string | null }> {
   const query = new URLSearchParams({ id, run_at_ms: String(runAtMs), kind });
-  return request<{ response: string | null }>(
-    `/api/webui/automations/result?${query}`, token, { signal }, API_READ_TIMEOUT_MS,
-  );
+  return request(`/api/webui/automations/result?${query}`, token, { signal });
 }
 
 export async function runAutomationAction(
@@ -662,7 +721,9 @@ export async function runAutomationAction(
   action: "enable" | "disable" | "delete" | "run",
   id: string,
 ): Promise<AutomationsPayload> {
-  return mutation<AutomationsPayload>(transport, `automation.${action}`, { id });
+  const result = await mutation<AutomationsPayload>(transport, `automation.${action}`, { id });
+  if (action === "delete") notifyAutomationBindingsChanged();
+  return result;
 }
 
 export async function updateAutomation(
@@ -673,15 +734,51 @@ export async function updateAutomation(
   return mutation<AutomationsPayload>(transport, "automation.update", { id, values });
 }
 
-export async function fetchSubagentTasks(token: string, sessionKey: string): Promise<SubagentTasksPayload> {
-  const payload = await request<unknown>(
-    `/api/sessions/${encodeURIComponent(sessionKey)}/subagents`, token, undefined, API_READ_TIMEOUT_MS,
-  );
-  if (!isRecord(payload) || !Array.isArray(payload.tasks) || !payload.tasks.every(isSubagentTask)
-    || new Set(payload.tasks.map((task) => task.task_id)).size !== payload.tasks.length) {
-    throw new Error("Invalid subagent tasks response");
+export interface SubagentTaskWindow {
+  turnIds: string[];
+  trackedIds: string[];
+}
+
+export async function fetchSubagentTasks(
+  token: string, sessionKey: string, window: SubagentTaskWindow,
+): Promise<SubagentTasksPayload> {
+  const path = `/api/sessions/${encodeURIComponent(sessionKey)}/subagents`;
+  const queries: URLSearchParams[] = [];
+  let query = new URLSearchParams({ scope: "window" });
+  // Track the encoded length as it grows; re-serializing the whole target per id would be quadratic.
+  let length = query.toString().length;
+  let count = 0;
+  for (const [key, values] of [
+    ["turn_id", window.turnIds], ["track", window.trackedIds],
+  ] as const) {
+    for (const value of values) {
+      const pair = new URLSearchParams({ [key]: value }).toString();
+      // Keep request targets bounded, including percent-encoded identifiers.
+      if (count && (length + 1 + pair.length > 5000 || count >= 400)) {
+        queries.push(query);
+        query = new URLSearchParams({ scope: "window" });
+        length = query.toString().length;
+        count = 0;
+      }
+      query.append(key, value);
+      length += 1 + pair.length;
+      count += 1;
+    }
   }
-  return { tasks: payload.tasks };
+  queries.push(query);
+  const tasks = new Map<string, SubagentTasksPayload["tasks"][number]>();
+  for (const query of queries) {
+    const payload = await request<unknown>(`${path}?${query}`, token);
+    if (!isRecord(payload) || !Array.isArray(payload.tasks) || !payload.tasks.every(isSubagentTask)
+      || new Set(payload.tasks.map((task) => task.task_id)).size !== payload.tasks.length) {
+      throw new Error("Invalid subagent tasks response");
+    }
+    for (const task of payload.tasks) {
+      const previous = tasks.get(task.task_id);
+      if (!previous || (task.revision ?? 0) > (previous.revision ?? 0)) tasks.set(task.task_id, task);
+    }
+  }
+  return { tasks: [...tasks.values()] };
 }
 
 export async function fetchSubagentThread(
@@ -689,7 +786,7 @@ export async function fetchSubagentThread(
 ): Promise<WebuiThreadPersistedPayload> {
   const payload = await request<unknown>(
     `/api/sessions/${encodeURIComponent(sessionKey)}/subagents/${encodeURIComponent(taskId)}/webui-thread`,
-    token, { signal, cache: "no-store" }, API_READ_TIMEOUT_MS,
+    token, { signal, cache: "no-store" },
   );
   return parseWebuiThreadPayload(payload);
 }
@@ -704,29 +801,14 @@ export async function cancelSubagentTask(
   return result;
 }
 
-export async function fetchSkills(
-  token: string,
-  base: string = "",
-): Promise<SkillsPayload> {
-  return request<SkillsPayload>(
-    `${base}/api/webui/skills`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
+export const fetchSkills = readEndpoint<SkillsPayload>("/api/webui/skills");
 
 export async function fetchSkillDetail(
   token: string,
   name: string,
   base: string = "",
 ): Promise<SkillDetail> {
-  return request<SkillDetail>(
-    `${base}/api/webui/skills/${encodeURIComponent(name)}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/webui/skills/${encodeURIComponent(name)}`, token);
 }
 
 export async function updateSkillEnabled(
@@ -751,12 +833,7 @@ export async function searchMarketplaceSkills(
   base: string = "",
 ): Promise<SkillsSearchPayload> {
   const params = new URLSearchParams({ q: query, provider });
-  return request<SkillsSearchPayload>(
-    `${base}/api/webui/skills/search?${params}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/webui/skills/search?${params}`, token);
 }
 
 export async function fetchTrendingMarketplaceSkills(
@@ -765,12 +842,7 @@ export async function fetchTrendingMarketplaceSkills(
   base: string = "",
 ): Promise<SkillsTrendingPayload> {
   const params = new URLSearchParams({ provider });
-  return request<SkillsTrendingPayload>(
-    `${base}/api/webui/skills/trending?${params}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/webui/skills/trending?${params}`, token);
 }
 
 export async function fetchMarketplaceSkillTrends(
@@ -780,12 +852,7 @@ export async function fetchMarketplaceSkillTrends(
 ): Promise<SkillsTrendsPayload> {
   const params = new URLSearchParams();
   skillIds.forEach((id) => params.append("id", id));
-  return request<SkillsTrendsPayload>(
-    `${base}/api/webui/skills/trends?${params}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/webui/skills/trends?${params}`, token);
 }
 
 export async function installMarketplaceSkill(
@@ -806,41 +873,59 @@ export async function installMarketplaceSkill(
 export async function deleteSession(
   transport: WebUIMutationTransport,
   key: string,
-  optionsOrBase?: { deleteAutomations?: boolean } | string,
+  optionsOrBase?: { confirmedAutomationIds?: string[] } | string,
 ): Promise<SessionDeleteResult> {
   const options = typeof optionsOrBase === "string" ? undefined : optionsOrBase;
-  return mutation<SessionDeleteResult>(
+  const result = await mutation<SessionDeleteResult>(
     transport,
     "session.delete",
     {
       key,
-      ...(options?.deleteAutomations ? { delete_automations: true } : {}),
+      ...(options?.confirmedAutomationIds?.length ? { confirmed_automation_ids: options.confirmedAutomationIds } : {}),
     },
   );
+  if (options?.confirmedAutomationIds?.length && result.deleted) notifyAutomationBindingsChanged();
+  return result;
 }
 
-export async function fetchSettings(
+const settingsReads = new WeakMap<WebUIMutationTransport, Map<string, Promise<SettingsPayload>>>();
+
+export function fetchSettings(
   token: string,
   base: string = "",
+  scope?: WebUIMutationTransport,
 ): Promise<SettingsPayload> {
-  return request<SettingsPayload>(
-    `${base}/api/settings`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  const load = () => request<SettingsPayload>(`${base}/api/settings`, token);
+  if (!scope) return load();
+  let reads = settingsReads.get(scope);
+  if (!reads) {
+    reads = new Map();
+    settingsReads.set(scope, reads);
+  }
+  const key = JSON.stringify([base, token]);
+  const pending = reads.get(key);
+  if (pending) return pending;
+  const read = load().finally(() => reads.delete(key));
+  reads.set(key, read);
+  return read;
+}
+
+export function stopGatewayInstance(transport: WebUIMutationTransport): Promise<{ status: "stopping" }> {
+  return mutation(transport, "gateway.stop", {});
 }
 
 export async function fetchSettingsUsage(
   token: string,
-  base: string = "",
+  options: { details?: boolean; cached?: NonNullable<SettingsPayload["usage"]>; signal?: AbortSignal } = {},
 ): Promise<NonNullable<SettingsPayload["usage"]>> {
-  return request<NonNullable<SettingsPayload["usage"]>>(
-    `${base}/api/settings/usage`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (options.cached?.revision) headers["If-None-Match"] = `W/"${options.cached.revision}"`;
+  const response = await fetchWithTimeout(`/api/settings/usage${options.details ? "?details=true" : ""}`, {
+    headers, credentials: "same-origin", cache: "no-store", signal: options.signal,
+  });
+  if (response.status === 304 && options.cached) return options.cached;
+  if (!response.ok) throw new ApiError(response.status, `HTTP ${response.status}`);
+  return await response.json() as NonNullable<SettingsPayload["usage"]>;
 }
 
 export type UpdateChannel = "stable" | "preview";
@@ -881,26 +966,23 @@ export function changeUpdateChannel(transport: WebUIMutationTransport, channel: 
 
 export async function fetchWorkspaces(
   token: string,
-  base: string = "",
+  { base = "", locations = false }: { base?: string; locations?: boolean } = {},
 ): Promise<WorkspacesPayload> {
-  return request<WorkspacesPayload>(
-    `${base}/api/workspaces`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/workspaces${locations ? "?locations=1" : ""}`, token);
 }
 
-export type UpdateMethod = "managed" | "uv" | "pipx" | "pip" | "source" | "container" | "system";
+export const UPDATE_METHODS = ["managed", "uv", "pipx", "pip", "source", "container", "system", "application"] as const;
+export type UpdateMethod = (typeof UPDATE_METHODS)[number];
+/** Only methods that either self-update or provide a runnable upgrade command warrant a modal. */
+export function hasInteractiveUpdateDialog(method?: UpdateMethod | null): boolean {
+  return method == null || method === "managed" || method === "uv" || method === "pipx" || method === "pip";
+}
 export interface UpdateGuide {
   method: UpdateMethod;
   host: string;
   environment: string;
-  shell: "sh" | "powershell";
-  inspect_command: string | null;
   update_command: string | null;
-  verify_command: string | null;
-  reason: "registry" | "preview" | "policy" | "extras" | "manager" | "source" | "container" | "system" | "review" | "restart";
+  reason: "registry" | "preview" | "policy" | "extras" | "manager" | "source" | "container" | "system" | "application" | "review" | "restart";
 }
 export interface UpdateReview {
   id: string;
@@ -942,10 +1024,10 @@ export function createUpdateReview(transport: WebUIMutationTransport): Promise<U
   return mutation(transport, "settings.nanobot.update.plan", { restart_running: true }, 60_000);
 }
 export function readUpdateReview(token: string, id: string): Promise<UpdateReviewResponse> {
-  return request(`/api/settings/nanobot-update/plan?id=${encodeURIComponent(id)}`, token, undefined, API_READ_TIMEOUT_MS);
+  return request(`/api/settings/nanobot-update/plan?id=${encodeURIComponent(id)}`, token);
 }
 export function readUpdateJob(token: string, id: string): Promise<{ job: UpdateJob }> {
-  return request(`/api/settings/nanobot-update/job?id=${encodeURIComponent(id)}`, token, undefined, API_READ_TIMEOUT_MS);
+  return request(`/api/settings/nanobot-update/job?id=${encodeURIComponent(id)}`, token);
 }
 export function prepareUpdate(transport: WebUIMutationTransport, id: string): Promise<{ job: UpdateJob }> {
   return mutation(transport, "settings.nanobot.update.prepare", { id });
@@ -966,76 +1048,12 @@ export async function fetchWorkspaceDirectories(
   allowPartial = false,
 ): Promise<WorkspaceDirectoriesPayload> {
   const params = new URLSearchParams({ path, q: query, hidden: showHidden ? "1" : "0", partial: allowPartial ? "1" : "0" });
-  return request<WorkspaceDirectoriesPayload>(
-    `/api/workspaces/directories?${params}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`/api/workspaces/directories?${params}`, token);
 }
 
-export async function fetchCliApps(
-  token: string,
-  base: string = "",
-): Promise<CliAppsPayload> {
-  return request<CliAppsPayload>(
-    `${base}/api/settings/cli-apps`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
-
-export async function fetchInstalledCliApps(
-  token: string,
-  base: string = "",
-): Promise<CliAppsPayload> {
-  return request<CliAppsPayload>(
-    `${base}/api/settings/cli-apps?installed_only=1`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
-
-export async function fetchNanobotFeatures(
-  token: string,
-  base: string = "",
-): Promise<NanobotFeaturesPayload> {
-  return request<NanobotFeaturesPayload>(
-    `${base}/api/settings/nanobot-features`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
-
-export async function fetchApiService(token: string, base: string = ""): Promise<ApiServicePayload> {
-  return request<ApiServicePayload>(`${base}/api/settings/api-service`, token);
-}
-
-export async function startApiService(
-  transport: WebUIMutationTransport,
-  values: { host: string; port: number; timeout: number; apiKey?: string },
-): Promise<ApiServicePayload> {
-  return mutation<ApiServicePayload>(
-    transport,
-    "settings.api_service.start",
-    {
-      host: values.host,
-      port: values.port,
-      timeout: values.timeout,
-      ...(values.apiKey !== undefined ? { api_key: values.apiKey } : {}),
-    },
-    PACKAGE_MUTATION_TIMEOUT_MS,
-  );
-}
-
-export async function stopApiService(
-  transport: WebUIMutationTransport,
-): Promise<ApiServicePayload> {
-  return mutation<ApiServicePayload>(transport, "settings.api_service.stop");
-}
+export const fetchCliApps = readEndpoint<CliAppsPayload>("/api/settings/cli-apps");
+export const fetchInstalledCliApps = readEndpoint<CliAppsPayload>("/api/settings/cli-apps?installed_only=1");
+export const fetchNanobotFeatures = readEndpoint<NanobotFeaturesPayload>("/api/settings/nanobot-features");
 
 export async function enableNanobotFeature(
   transport: WebUIMutationTransport,
@@ -1066,17 +1084,7 @@ export async function disableNanobotFeature(
   );
 }
 
-export async function fetchPairingRequests(
-  token: string,
-  base: string = "",
-): Promise<PairingPayload> {
-  return request<PairingPayload>(
-    `${base}/api/settings/pairing`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
+export const fetchPairingRequests = readEndpoint<PairingPayload>("/api/settings/pairing");
 
 export async function runPairingAction(
   transport: WebUIMutationTransport,
@@ -1178,17 +1186,7 @@ export async function runCliAppAction(
   );
 }
 
-export async function fetchMcpPresets(
-  token: string,
-  base: string = "",
-): Promise<McpPresetsPayload> {
-  return request<McpPresetsPayload>(
-    `${base}/api/settings/mcp-presets`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
+export const fetchMcpPresets = readEndpoint<McpPresetsPayload>("/api/settings/mcp-presets");
 
 export async function startMcpOAuth(
   transport: WebUIMutationTransport,
@@ -1210,12 +1208,7 @@ export async function fetchMcpOAuthStatus(
   base: string = "",
 ): Promise<McpOAuthFlowPayload> {
   const query = new URLSearchParams({ flow_id: flowId });
-  return request<McpOAuthFlowPayload>(
-    `${base}/api/settings/mcp-oauth/status?${query}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/settings/mcp-oauth/status?${query}`, token);
 }
 
 export async function completeMcpOAuth(
@@ -1249,9 +1242,7 @@ export async function fetchAutomaticModelAPI(
   base: string = "",
 ): Promise<AutomaticModelAPIPayload> {
   const query = new URLSearchParams({ provider, model, reasoning_effort: reasoningEffort });
-  const payload = await request<unknown>(
-    `${base}/api/settings/model-api?${query}`, token, undefined, API_READ_TIMEOUT_MS,
-  );
+  const payload = await request<unknown>(`${base}/api/settings/model-api?${query}`, token);
   if (typeof payload !== "object" || payload === null) throw new Error("Invalid model API resolution");
   const result = payload as Record<string, unknown>;
   const api = result.api;
@@ -1271,12 +1262,7 @@ export async function fetchProviderModels(
   const query = new URLSearchParams();
   query.set("provider", provider);
   if (options?.refresh) query.set("refresh", "1");
-  return request<ProviderModelsPayload>(
-    `${base}/api/settings/provider-models?${query}`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  return request(`${base}/api/settings/provider-models?${query}`, token);
 }
 
 export async function runMcpPresetAction(
@@ -1335,12 +1321,7 @@ export async function listSlashCommands(
     lifecycle?: unknown;
     accepts_args?: unknown;
   };
-  const body = await request<{ commands: Row[] }>(
-    `${base}/api/commands`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
+  const body = await request<{ commands: Row[] }>(`${base}/api/commands`, token);
   return body.commands
     .flatMap((command) => {
       if (!isSlashCommandLifecycle(command.lifecycle)) return [];
@@ -1356,59 +1337,36 @@ export async function listSlashCommands(
     });
 }
 
-export async function fetchSidebarState(
-  token: string,
-  base: string = "",
-): Promise<SidebarStatePayload> {
-  return request<SidebarStatePayload>(
-    `${base}/api/webui/sidebar-state`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
+export const fetchSidebarState = readEndpoint<SidebarStatePayload>("/api/webui/sidebar-state");
 
-function modelGenerationSettingsPayload(
-  configuration: Pick<
-    ModelConfigurationCreate,
-    "maxTokens" | "contextWindowTokens" | "temperature" | "reasoningEffort" | "api" | "extraHeaders" | "extraQuery" | "extraBody"
-  >,
-): Record<string, unknown> {
+function modelGenerationSettingsPayload(configuration: ModelGenerationSettings): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
-  if (configuration.maxTokens !== undefined) {
-    payload.max_tokens = configuration.maxTokens;
-  }
-  if (configuration.contextWindowTokens !== undefined) {
-    payload.context_window_tokens = configuration.contextWindowTokens;
-  }
-  if (configuration.temperature !== undefined) {
-    payload.temperature = configuration.temperature;
-  }
-  if (configuration.reasoningEffort !== undefined) {
-    payload.reasoning_effort = configuration.reasoningEffort ?? "";
-  }
-  if (configuration.api !== undefined) {
-    payload.api = configuration.api;
-  }
   for (const [key, field] of [
+    ["maxTokens", "max_tokens"], ["contextWindowTokens", "context_window_tokens"],
+    ["temperature", "temperature"], ["supportsImages", "supports_images"], ["api", "api"],
     ["extraHeaders", "extra_headers"], ["extraQuery", "extra_query"], ["extraBody", "extra_body"],
   ] as const) {
     if (configuration[key] !== undefined) payload[field] = configuration[key];
   }
+  // These two controls use an empty string to clear their override.
+  if (configuration.reasoningEffort !== undefined) payload.reasoning_effort = configuration.reasoningEffort ?? "";
+  if (configuration.codexFastMode !== undefined) payload.codex_fast_mode = configuration.codexFastMode ?? "";
   return payload;
 }
 
 export async function createModelConfiguration(
   transport: WebUIMutationTransport,
   configuration: ModelConfigurationCreate,
-): Promise<SettingsPayload> {
-  return mutation<SettingsPayload>(
+  optimized = false,
+): Promise<Omit<SettingsPayload, "usage"> & Partial<Pick<SettingsPayload, "usage">>> {
+  return mutation<Omit<SettingsPayload, "usage">>(
     transport,
     "settings.model_configuration.create",
     {
       name: configuration.name,
       provider: configuration.provider,
       model: configuration.model,
+      ...(optimized ? { append_to_order: true, include_usage: false } : {}),
       ...modelGenerationSettingsPayload(configuration),
     },
   );
@@ -1417,12 +1375,14 @@ export async function createModelConfiguration(
 export async function updateModelConfiguration(
   transport: WebUIMutationTransport,
   configuration: ModelConfigurationUpdate,
-): Promise<SettingsPayload> {
-  return mutation<SettingsPayload>(
+  optimized = false,
+): Promise<Omit<SettingsPayload, "usage"> & Partial<Pick<SettingsPayload, "usage">>> {
+  return mutation<Omit<SettingsPayload, "usage">>(
     transport,
     "settings.model_configuration.update",
     {
       name: configuration.name,
+      ...(optimized ? { include_usage: false } : {}),
       ...(configuration.newName !== undefined ? { new_name: configuration.newName } : {}),
       ...(configuration.provider !== undefined ? { provider: configuration.provider } : {}),
       ...(configuration.model !== undefined ? { model: configuration.model } : {}),
@@ -1467,6 +1427,13 @@ export async function createProviderSettings(
   update: ProviderCreationUpdate,
 ): Promise<SettingsPayload> {
   return mutation<SettingsPayload>(transport, "settings.provider.create", { ...update });
+}
+
+export async function testProviderConnection(
+  transport: WebUIMutationTransport,
+  update: ProviderConnectionTestRequest,
+): Promise<ProviderConnectionTestPayload> {
+  return mutation<ProviderConnectionTestPayload>(transport, "settings.provider.test", { ...update });
 }
 
 export async function loginProviderOAuth(
@@ -1593,6 +1560,12 @@ export async function updateRuntimeConfigSettings(
   values: Record<string, import("@/lib/types").RuntimeConfigValue>,
 ): Promise<SettingsPayload> {
   return mutation<SettingsPayload>(transport, "settings.runtime_config.update", { values });
+}
+
+export async function checkSandboxSettings(
+  transport: WebUIMutationTransport,
+): Promise<{ sandbox: import("@/lib/types").SandboxCheck }> {
+  return mutation(transport, "settings.sandbox.check", {});
 }
 
 export function starPromptAction(
