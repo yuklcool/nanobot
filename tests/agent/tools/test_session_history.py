@@ -66,8 +66,14 @@ async def test_session_tools_search_and_read_full_compacted_and_canonical_histor
             finally:
                 await manager.state.aclose()
 
-            assert [item["content"] for item in matches] == [f"launch decision {i}" for i in expected]
-            assert [item["message_index"] for item in matches] == [i * 2 for i in expected]
+            if tool_name == "search":
+                assert [item["content"] for item in matches] == [
+                    text for i in expected for text in (f"launch decision {i}", f"acknowledged {i}")
+                ]
+                assert [item["message_index"] for item in matches] == [j for i in expected for j in (i * 2, i * 2 + 1)]
+            else:
+                assert [item["content"] for item in matches] == [f"launch decision {i}" for i in expected]
+                assert [item["message_index"] for item in matches] == [i * 2 for i in expected]
 
     # Tools query canonical session records only (ignoring display-only transcripts) without mutating files.
     for state in ("canonical", "transcript", "mixed"):

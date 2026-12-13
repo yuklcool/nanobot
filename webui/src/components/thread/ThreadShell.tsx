@@ -1501,7 +1501,7 @@ function ThreadShellContent({
   );
 
   return (
-    <OpenUIChatProvider client={client} chatId={temporary ? null : chatId} disabled={temporary} messages={displayMessages} send={send}>
+    <OpenUIChatProvider client={client} chatId={temporary ? null : chatId} disabled={temporary} messages={displayMessages} send={sendToThread}>
     <SubagentTasksProvider client={client} token={token}
       sessionKey={session?.key ?? null}
       liveEvents={webuiCapabilities.includes("webui.subagents.events.v1")}
