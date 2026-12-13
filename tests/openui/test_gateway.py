@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from agent.session_helpers import make_agent_loop
 
-from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.base import Tool
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.websocket.runtime import WebSocketChannel, WebSocketConfig
@@ -118,8 +118,8 @@ class Connection:
         self.sent.append(json.loads(raw))
 
 
-@pytest.fixture(params=[False, True], ids=["separate", "shared"])
-async def gateway(tmp_path, request):
+@pytest.fixture
+async def gateway(tmp_path):
     bus = MessageBus()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -128,7 +128,7 @@ async def gateway(tmp_path, request):
     services = build_gateway_services(
         config=config, bus=bus, session_manager=sessions, static_dist_path=None,
         workspace_path=workspace, default_restrict_to_workspace=True,
-        runtime_model_name=None, runtime_surface="browser", runtime_capabilities_overrides=None, unified_session=request.param,
+        runtime_model_name=None, runtime_surface="browser", runtime_capabilities_overrides=None,
         config_path=tmp_path / "config.json",
     )
     channel = WebSocketChannel(config, bus, gateway=services)
@@ -136,12 +136,16 @@ async def gateway(tmp_path, request):
     channel._webui_connections.add(connection)
     channel._attach(connection, "chat")
     collector = OpenUICollector(bus, enabled=True, adapters=config.openui.tables)
-    loop = AgentLoop(bus=bus, provider=Provider(provider_name="offline-p0"), workspace=workspace, session_manager=sessions, max_iterations=5, unified_session=request.param, hook_factories=[collector.hook])
+    provider = Provider(provider_name="offline-p0")
+    loop = make_agent_loop(
+        bus=bus, provider=provider, workspace=workspace, session_manager=sessions,
+        max_tool_iterations=5, hook_factories=[collector.hook],
+    )
     tool = Lookup()
     loop.tools.register(tool)
-    disconnect = WebuiTurnCoordinator(bus, sessions, schedule_background=asyncio.ensure_future).subscribe()
+    disconnect = WebuiTurnCoordinator(bus, sessions).subscribe()
     value = SimpleNamespace(bus=bus, sessions=sessions, config=config, services=services,
-                            channel=channel, connection=connection, loop=loop, tool=tool, collector=collector)
+                            channel=channel, connection=connection, loop=loop, provider=provider, tool=tool, collector=collector)
     try:
         yield value
     finally:
@@ -175,7 +179,7 @@ async def rpc(gateway, action, payload, connection=None):
 async def execute(gateway, *, wait_ui=True):
     message = await asyncio.wait_for(gateway.bus.consume_inbound(), 2)
     await gateway.loop._dispatch_inbound(message)
-    tasks = gateway.loop._active_tasks.get(gateway.loop._effective_session_key(message), ())
+    tasks = gateway.loop._active_tasks.get(message.session_key, ())
     await asyncio.gather(*tuple(tasks))
     while gateway.bus.outbound_size:
         await gateway.channel.send(await gateway.bus.consume_outbound())
@@ -227,7 +231,7 @@ async def test_confirmed_title_change_replays_receipt_without_agent_turn(gateway
 
     monkeypatch.setattr("nanobot.webui.sidebar_state.webui_sidebar_state_path", lambda: tmp_path / "sidebar.json")
     block = await first_card(gateway)
-    await gateway.services.http.sidebar_state.write({"archived_keys": ["websocket:chat"]})
+    await gateway.sessions.state.set_archived(["websocket:chat"], True)
     payload = {key: block[key] for key in ("chat_id", "session_generation", "block_id", "revision")}
     payload["form_id"] = "form-0"
     prepared = await rpc(gateway, "openui.rename", {**payload, "operation": "prepare", "title": "Project plan"})
@@ -241,7 +245,7 @@ async def test_confirmed_title_change_replays_receipt_without_agent_turn(gateway
     assert result["result"]["snapshot"]["state"]["$renames"]["form-0"]["status"] == "applied"
     saved = await gateway.services.http.sidebar_state.read()
     assert saved["title_overrides"]["websocket:chat"] == "Project plan"
-    assert saved["archived_keys"] == ["websocket:chat"]
+    assert await gateway.sessions.state.archived_keys() == ["websocket:chat"]
     assert any(event["event"] == "sidebar_state_updated" and event["state"] == saved for event in gateway.connection.sent)
     replay = await rpc(gateway, "openui.rename", confirm)
     status = await rpc(gateway, "openui.rename", {**confirm, "operation": "status"})
@@ -307,7 +311,8 @@ async def test_native_two_turn_card_action_and_refresh(gateway):
     from nanobot.webui.openui_runtime import OpenUIRuntime
     await gateway.channel._commands.close()
     services = replace(gateway.services, openui=OpenUIRuntime(gateway.sessions, gateway.bus))
-    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound)
+    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
     gateway.channel._webui_connections.add(gateway.connection)
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["turn-1"]})
     await dispatch(gateway, envelope)
@@ -403,7 +408,7 @@ async def test_form_context_survives_recap_restart_revision_and_ui_only_retry(ga
         # No questionnaire wording or routing keywords: the admitted action owns the intent signal.
         return LLMResponse(content="Current information is ready.", tool_calls=[])
 
-    monkeypatch.setattr(gateway.loop.provider, "chat", answer)
+    monkeypatch.setattr(gateway.provider, "chat", answer)
 
     async def act(source, content, request_id, form_id=None):
         await dispatch(gateway, {"type": "message", "chat_id": "chat", "turn_id": request_id,
@@ -415,18 +420,19 @@ async def test_form_context_survives_recap_restart_revision_and_ui_only_retry(ga
         return (await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": [request_id]}))["result"]["blocks"][0]
 
     recap = await act(block, ConversationForm.model_validate(form).content(), request_id, "form-0")
-    data = json.loads(gateway.loop.provider.ui_requests[-1][0][-1]["content"])
+    data = json.loads(gateway.provider.ui_requests[-1][0][-1]["content"])
     assert data["conversation_followup"]["form"]["values"] == ["ORIGINAL", ["UI", "Other"], "Keyboard", ""]
     assert '"when":{"field":1,"value":"Other"}' in agent_contexts[-1]
     # Reopen the actual sidecar to ensure no in-memory link is required by a later click.
     options = gateway.services.openui.options
     await gateway.channel._commands.close()
     gateway.services = replace(gateway.services, openui=OpenUIRuntime(gateway.sessions, gateway.bus, options=options))
-    gateway.channel._commands = WebUICommandRouter(gateway.channel, gateway.services, outbound=gateway.channel._outbound)
+    gateway.channel._commands = WebUICommandRouter(gateway.channel, gateway.services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
     gateway.channel._webui_connections.add(gateway.connection)
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": [request_id]})
     revision = await act(recap, "Adjust these details", "revision")
-    assert json.loads(gateway.loop.provider.ui_requests[-1][0][-1]["content"])["conversation_followup"] == data["conversation_followup"]
+    assert json.loads(gateway.provider.ui_requests[-1][0][-1]["content"])["conversation_followup"] == data["conversation_followup"]
     revision_form = {**form, "values": ["REVISED", ["API"], "", "NEW-PRIVATE"]}
     prepared = await rpc(gateway, "openui.form", {
         "chat_id": "chat", "session_generation": block["session_generation"], "block_id": revision["block_id"],
@@ -434,7 +440,7 @@ async def test_form_context_survives_recap_restart_revision_and_ui_only_retry(ga
     })
     request2 = prepared["result"]["snapshot"]["state"]["$forms"]["form-0"]["request_id"]
     revised_recap = await act(revision, ConversationForm.model_validate(revision_form).content(), request2, "form-0")
-    latest = json.loads(gateway.loop.provider.ui_requests[-1][0][-1]["content"])["conversation_followup"]
+    latest = json.loads(gateway.provider.ui_requests[-1][0][-1]["content"])["conversation_followup"]
     assert latest["form"]["values"] == ["REVISED", ["API"], "", ""]
     assert "PRIVATE" not in json.dumps(latest)
     before_agent, before_tools = len(agent_contexts), gateway.tool.calls
@@ -443,7 +449,7 @@ async def test_form_context_survives_recap_restart_revision_and_ui_only_retry(ga
     })
     assert retry["ok"]
     await gateway.services.openui.jobs.drain()
-    assert json.loads(gateway.loop.provider.ui_requests[-1][0][-1]["content"])["conversation_followup"] == latest
+    assert json.loads(gateway.provider.ui_requests[-1][0][-1]["content"])["conversation_followup"] == latest
     assert (len(agent_contexts), gateway.tool.calls) == (before_agent, before_tools)
     original_restored = (await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["turn-1"]}))["result"]["blocks"][0]
     assert original_restored["state"]["$forms"]["form-0"]["values"][0] == "ORIGINAL"
@@ -495,7 +501,7 @@ async def test_retired_session_cleans_drafts_actions_and_rejects_old_requests(ga
                              "webui": True, "ui_mode": "openui", "content": "Lookup"})
     await execute(gateway)
     other = (await rpc(gateway, "openui.subscribe", {"chat_id": "other", "turn_ids": ["other-turn"]}))["result"]
-    before = (gateway.loop.provider.agent_calls, gateway.loop.provider.ui_calls, gateway.tool.calls)
+    before = (gateway.provider.agent_calls, gateway.provider.ui_calls, gateway.tool.calls)
     if operation == "command-new":
         monkeypatch.setattr(gateway.loop.consolidator, "archive_session", AsyncMock())
         await dispatch(gateway, {"type": "message", "chat_id": "chat", "turn_id": "reset-command",
@@ -506,7 +512,7 @@ async def test_retired_session_cleans_drafts_actions_and_rejects_old_requests(ga
     else:
         assert await SessionClient(gateway.loop).delete("websocket:chat")
 
-    assert (gateway.loop.provider.agent_calls, gateway.loop.provider.ui_calls, gateway.tool.calls) == before
+    assert (gateway.provider.agent_calls, gateway.provider.ui_calls, gateway.tool.calls) == before
     assert any(row.get("event") == "session_updated" and row.get("chat_id") == "chat"
                and row.get("scope") == "thread" for row in gateway.connection.sent)
     restarted = UiSnapshotStore(runtime.store.path)
@@ -539,7 +545,7 @@ async def test_retired_session_cleans_drafts_actions_and_rejects_old_requests(ga
 
 
 async def test_reset_cancels_inflight_view_without_reviving_it_or_replaying_tools(gateway):
-    provider = gateway.loop.provider
+    provider = gateway.provider
     provider.ui_gate = asyncio.Event()
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat"})
     await dispatch(gateway, {"type": "message", "chat_id": "chat", "turn_id": "streaming-reset",
@@ -582,7 +588,7 @@ async def test_untrusted_client_and_disabled_mode_preserve_native_chat(gateway):
 
 @pytest.mark.parametrize("mode,generation", [("auto", "model"), ("markdown", "model"), ("openui", "preview")])
 async def test_in_chat_data_capability_reaches_only_negotiated_model_ui_turns(gateway, monkeypatch, mode, generation):
-    provider = gateway.loop.provider
+    provider = gateway.provider
     messages = []
     original = provider.chat
 
@@ -686,7 +692,7 @@ def enable_model_tables(gateway):
     )
     gateway.tool = TaskLookup()
     gateway.loop.tools.register(gateway.tool)
-    return gateway.loop.provider
+    return gateway.provider
 
 
 async def test_view_anchors_to_visible_media_answer_before_suppressed_stream(gateway, monkeypatch):
@@ -728,7 +734,7 @@ async def test_view_anchors_to_visible_media_answer_before_suppressed_stream(gat
 
 @pytest.mark.parametrize("with_tables", [False, True])
 async def test_preview_only_adds_captured_data_to_the_native_answer(gateway, with_tables):
-    provider = enable_model_tables(gateway) if with_tables else gateway.loop.provider
+    provider = enable_model_tables(gateway) if with_tables else gateway.provider
     gateway.services.openui.options.generation = "preview"
     await rpc(gateway, "openui.subscribe", {"chat_id": "chat"})
     await dispatch(gateway, {"type": "message", "chat_id": "chat", "turn_id": "preview", "webui": True,
@@ -935,7 +941,7 @@ async def test_auto_skips_plain_answers_but_preserves_explicit_mode_and_followup
         await dispatch(gateway, {"type": "message", "chat_id": "chat", "turn_id": turn_id,
                                  "webui": True, "ui_mode": mode, "content": content})
         await execute(gateway)
-        assert gateway.loop.provider.ui_calls == calls
+        assert gateway.provider.ui_calls == calls
         blocks = (await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": [turn_id]}))["result"]["blocks"]
         assert len(blocks) == (0 if turn_id in {"auto-plain", "disabled", "forced-text-only", "quoted-request"} else 1)
     assert gateway.tool.calls == 0
@@ -964,7 +970,7 @@ async def test_selected_search_results_survive_refresh_without_restoring_rejecte
     table = next(iter(block["tables"].values()))
     assert [row["id"] for row in table["rows"]] == ["websocket:saved-planning"]
     assert table["session_query"]["session_keys"] == ["websocket:saved-planning"]
-    counts = gateway.loop.provider.agent_calls, gateway.loop.provider.ui_calls
+    counts = gateway.provider.agent_calls, gateway.provider.ui_calls
     request = {"chat_id": "chat", "session_generation": block["session_generation"],
                "block_id": block["block_id"], "revision": block["revision"], "data_ref": table["data_ref"]}
     refreshed = await rpc(gateway, "openui.query", {**request, "operation": "refresh"})
@@ -975,7 +981,7 @@ async def test_selected_search_results_survive_refresh_without_restoring_rejecte
     assert not rejected["ok"]
     restored = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["turn-1"]})
     assert restored["result"]["blocks"][0]["tables"][table["data_ref"]] == updated
-    assert counts == (gateway.loop.provider.agent_calls, gateway.loop.provider.ui_calls)
+    assert counts == (gateway.provider.agent_calls, gateway.provider.ui_calls)
 
 
 async def test_readonly_queries_refresh_live_sessions_and_gate_details_without_agent(gateway, monkeypatch):
@@ -994,7 +1000,7 @@ async def test_readonly_queries_refresh_live_sessions_and_gate_details_without_a
     gateway.services.openui.options.tables["search_sessions"] = adapter
     gateway.loop.tools.register(SearchSessionsTool(gateway.sessions))
     gateway.loop.tools.register(ReadSessionTool(gateway.sessions))
-    provider = gateway.loop.provider
+    provider = gateway.provider
     block = await first_card(gateway, question="Find saved planning conversations")
     table = next(iter(block["tables"].values()))
     assert table["session_query"]["query"] == "planning"
@@ -1162,7 +1168,8 @@ async def test_restart_restores_model_snapshot_without_business_or_model_replay(
     block = await first_card(gateway)
     await gateway.channel._commands.close()
     services = replace(gateway.services, openui=OpenUIRuntime(gateway.sessions, gateway.bus))
-    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound)
+    gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
     gateway.channel._webui_connections.add(gateway.connection)
     restored = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": ["turn-1"]})
     assert restored["result"]["blocks"][0]["tables"] == block["tables"]
@@ -1261,11 +1268,12 @@ async def test_future_ui_schema_disables_views_and_keeps_native_chat(gateway, tm
         config=gateway.config, bus=gateway.bus, session_manager=gateway.sessions, static_dist_path=None,
         workspace_path=gateway.loop.workspace, default_restrict_to_workspace=True,
         runtime_model_name=None, runtime_surface="browser", runtime_capabilities_overrides=None,
-        unified_session=gateway.services.unified_session, config_path=tmp_path / "config.json",
+        config_path=tmp_path / "config.json",
     )
     try:
         assert services.openui is None
-        gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound)
+        gateway.channel._commands = WebUICommandRouter(gateway.channel, services, outbound=gateway.channel._outbound,
+                        dialogues=gateway.channel._commands._dialogues)
         services.endpoint.webui_connections.add(gateway.connection)
         response = await rpc(gateway, "openui.subscribe", {"chat_id": "chat", "turn_ids": [block["turn_id"]]})
         assert not response["ok"] and response["error"]["message"] == "UI_DISABLED"

@@ -16,6 +16,7 @@ from nanobot.session.manager import SessionInfo, SessionManager
 from nanobot.webui.session_identity import is_valid_webui_chat_id, webui_chat_id, webui_session_key
 
 HISTORY_IMPORT_MARKER = "webui_history_import_v1"
+MODEL_PROJECTED_INPUT = "_model_projected_input"
 _SEGMENT_NAME = re.compile(r"^\d{6}\.jsonl$")
 _EVENTS = {
     "user": HistoryKind.INPUT,
@@ -35,12 +36,17 @@ _MESSAGE_KINDS = {
     "progress": HistoryKind.PROGRESS,
     "tool_hint": HistoryKind.TOOL_ACTIVITY,
 }
+_FACT_KIND_TO_EVENT: dict[HistoryKind, tuple[str, str | None]] = {
+    **{kind: (event, None) for event, kind in _EVENTS.items()},
+    **{kind: ("message", name) for name, kind in _MESSAGE_KINDS.items()},
+}
 _CONTENT_FIELDS = frozenset({
     "text", "media_paths", "media", "media_urls", "reply_to", "agent_ui", "cli_apps", "mcp_presets", "session_mentions",
-    "session_message", INBOUND_META_LOCAL_MEDIA, "tool_events", "edits", "source", "response_sources", "resuming",
+    "session_message", "input_id", "response_input_ids", INBOUND_META_LOCAL_MEDIA, "tool_events", "edits", "source", "response_sources", "resuming",
     "merge_next", "latency_ms", "usage", "round_usages", "context_window_tokens", "goal_state",
     "outcome", "failure_kind", "failure_error_kind", "failure_attempts", "failure_message",
-    "transcript_incomplete", "stream_id", "compaction_id", "phase", "reason", "render_as",
+    "transcript_incomplete", "stream_id", "text_from_seq", "compaction_id", "phase", "reason", "render_as",
+    "side_channel", MODEL_PROJECTED_INPUT,
     "request_usage", "request_id", "run_id", "sequence", "context_graph", "context_snapshot",
 })
 
@@ -66,6 +72,10 @@ def fact_from_record(record: Mapping[str, Any]) -> HistoryFact:
     sequence = record.get("turn_seq")
     if sequence is not None and (isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0):
         raise ValueError("invalid history sequence")
+    start = record.get("text_from_seq")
+    if start is not None and (isinstance(start, bool) or not isinstance(start, int)
+                              or sequence is None or not 0 <= start <= sequence):
+        raise ValueError("invalid history text coverage")
     turn_id, phase = record.get("turn_id"), record.get("turn_phase")
     if turn_id is not None and (not isinstance(turn_id, str) or len(turn_id) > 128):
         raise ValueError("invalid history turn identity")
@@ -77,12 +87,7 @@ def fact_from_record(record: Mapping[str, Any]) -> HistoryFact:
 
 
 def record_from_fact(fact: HistoryFact, key: str, *, expand_graphs: bool = True) -> dict[str, Any]:
-    if fact.kind in _MESSAGE_KINDS.values():
-        event = "message"
-        message_kind = next(name for name, kind in _MESSAGE_KINDS.items() if kind is fact.kind)
-    else:
-        event = next(name for name, kind in _EVENTS.items() if kind is fact.kind)
-        message_kind = None
+    event, message_kind = _FACT_KIND_TO_EVENT[fact.kind]
     record = {"event": event, "chat_id": webui_chat_id(key), **(expand_graph_fields(fact.content) if expand_graphs else fact.content),
               "created_at_ms": fact.created_at_ms}
     if message_kind:
@@ -96,12 +101,25 @@ def record_from_fact(fact: HistoryFact, key: str, *, expand_graphs: bool = True)
     return record
 
 
-def turn_records(
-    history: HistoryReader, ordinal: int, *, max_records: int | None = None, max_bytes: int | None = None,
+def records_from_entries(
+    history: HistoryReader, ordinal: int, entries: Sequence[tuple[int, HistoryFact]],
 ) -> list[dict[str, Any]]:
     return [{**record_from_fact(fact, history.key, expand_graphs=False),
              "_webui_replay_identity": f"turn:{ordinal}:record:{position}"}
-            for position, fact in history.read_entries(ordinal, max_records=max_records, max_bytes=max_bytes)]
+            for position, fact in entries]
+
+
+def turn_record_page(
+    history: HistoryReader, ordinal: int, *, start: int, end: int, reverse: bool,
+    max_records: int, max_bytes: int, allow_oversized: bool = False,
+) -> tuple[list[dict[str, Any]], int, int, int]:
+    page = history.read_entry_page(ordinal, start=start, end=end, reverse=reverse,
+                                   max_records=max_records, max_bytes=max_bytes,
+                                   allow_oversized=allow_oversized)
+    if not page.entries:
+        return [], start, start, 0
+    return (records_from_entries(history, ordinal, page.entries), page.entries[0][0],
+            page.entries[-1][0] + 1, page.source_bytes)
 
 
 def _read_legacy_file(path: Path) -> list[dict[str, Any]]:
@@ -214,7 +232,7 @@ def collect_legacy_history(
     return imports
 
 
-# TODO(0.5.0): Remove legacy WebUI history import and startup hooks; retain throughout 0.4.x.
+# TODO(0.5.1): Remove legacy WebUI history import and startup hooks.
 async def initialize_history(sessions: SessionManager) -> None:
     """Finish the once-only import before recovery or transport admission."""
     await sessions.state.migrate_history(

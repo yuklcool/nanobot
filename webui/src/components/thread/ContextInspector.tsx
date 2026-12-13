@@ -21,13 +21,14 @@ function latestUsageSnapshot(snapshots: readonly ContextSnapshot[]) {
   }
 }
 
-export function ContextInspector({ context, rounds, snapshots, onOpenFile, sidebar = false, expandable = true }: {
+export function ContextInspector({ context, rounds, snapshots, onOpenFile, sidebar = false, expandable = true, onClose }: {
   context: ComposerContextUsage | null; rounds: readonly ComposerRoundUsage[];
-  snapshots: readonly ContextSnapshot[]; onOpenFile?: (path: string) => void; sidebar?: boolean; expandable?: boolean;
+  snapshots: readonly ContextSnapshot[]; onOpenFile?: (path: string) => void; sidebar?: boolean; expandable?: boolean; onClose?: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const layoutId = useId();
+  const panelId = useId();
   const reducedMotion = useReducedMotion();
+  const layoutId = reducedMotion ? undefined : panelId;
   const [expanded, setExpanded] = useState(false);
   const [replay, setReplay] = useState<{ frames: readonly ContextSnapshot[]; index: number; startedAt: number; interval: number } | null>(null);
   const [readyGraph, setReadyGraph] = useState<ContextGraph | null>(null);
@@ -63,22 +64,22 @@ export function ContextInspector({ context, rounds, snapshots, onOpenFile, sideb
   const openFile = useCallback((path: string) => { setExpanded(false); openFileCallback.current?.(path); }, []);
   const content = (large: boolean) => <motion.div layoutId={layoutId} transition={{ duration: reducedMotion ? 0 : 0.25, ease: [0.2, 0, 0, 1] }} className={cn("flex flex-col gap-3", sidebar && !large && "h-full min-h-0")}>
     <Suspense fallback={<div aria-busy="true" className={cn(surface, "min-h-[300px]", sidebar && !large && "min-h-0 flex-1")} />}>
-      <ContextGraphScene graph={snapshot?.graph ?? EMPTY_GRAPH} epoch={epoch} onReady={setReadyGraph} expanded={large} sidebar={sidebar && !large} onExpand={expandable ? toggleExpanded : undefined} onOpenFile={onOpenFile ? openFile : undefined} />
+      <ContextGraphScene graph={snapshot?.graph ?? EMPTY_GRAPH} epoch={epoch} onReady={setReadyGraph} expanded={large} sidebar={sidebar && !large} onExpand={expandable ? toggleExpanded : undefined} onClose={large ? undefined : onClose} onOpenFile={onOpenFile ? openFile : undefined} />
     </Suspense>
     <div className="flex shrink-0 items-center gap-3">
-    <div onPointerEnter={() => setMeterHover(true)} onPointerLeave={() => setMeterHover(false)} className={cn(surface, "relative flex h-14 min-w-0 flex-1 items-center gap-4 px-4 transition-transform duration-150 ease-out motion-reduce:transition-none", meterHover && "scale-[1.015]")}>
+    <div onPointerEnter={() => setMeterHover(true)} onPointerLeave={() => setMeterHover(false)} className={cn(surface, "relative flex h-14 min-w-0 flex-1 items-center gap-4 px-4")}>
       <div className="flex h-11 flex-1 items-center">
         <div role="progressbar" aria-label={t("thread.composer.context.contextTitle")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used === null ? undefined : Math.round(used)} className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted">
-          <span className="absolute inset-y-0 left-0 rounded-full bg-muted-foreground/45 transition-[width] duration-150 ease-out motion-reduce:transition-none" style={{ width: `${used ?? 0}%` }} />
-          <span className="absolute inset-y-0 left-0 rounded-full bg-orange-500 transition-[width] duration-150 ease-out motion-reduce:transition-none" style={{ width: `${cachedWidth}%` }} />
+          <span className="absolute inset-0 origin-left rounded-full bg-muted-foreground/45 transition-transform duration-150 motion-reduce:transition-none ease-out" style={{ transform: `scaleX(${(used ?? 0) / 100})` }} />
+          <span className="absolute inset-0 origin-left rounded-full bg-orange-500 transition-transform duration-150 motion-reduce:transition-none ease-out" style={{ transform: `scaleX(${cachedWidth / 100})` }} />
         </div>
       </div>
-      <span className="text-sm tabular-nums">{used === null ? "—" : `${estimated ? "≈" : ""}${Math.round(used)}%`}</span>
+      <span className="text-sm tabular-nums">{used === null ? "-" : `${estimated ? "≈" : ""}${Math.round(used)}%`}</span>
       {meterHover && (hasTokenUsage || cached !== undefined || duration !== undefined || replay !== null) && <div className="pointer-events-none absolute bottom-full right-0 z-20 mb-2 min-w-48 rounded-xl bg-popover px-3 py-2.5 font-sans text-xs font-normal leading-5 shadow-lg">
         <dl className="grid grid-cols-[auto_auto] items-baseline gap-x-6 gap-y-1">
           {hasTokenUsage && <><dt className="whitespace-nowrap text-muted-foreground">{t("thread.composer.context.panelTitle")}</dt><dd className="whitespace-nowrap text-right tabular-nums text-popover-foreground">{t("thread.composer.context.tokenUsage", {
-            used: tokens === undefined ? "—" : `${estimated ? "≈" : ""}${tokenNumbers.format(tokens / 1000)}k`,
-            limit: windowTokens ? `${tokenNumbers.format(windowTokens / 1000)}k` : "—",
+            used: tokens === undefined ? "-" : `${estimated ? "≈" : ""}${tokenNumbers.format(tokens / 1000)}k`,
+            limit: windowTokens ? `${tokenNumbers.format(windowTokens / 1000)}k` : "-",
           })}</dd></>}
           {cached !== undefined && !!input && <><dt className="text-muted-foreground">{t("thread.composer.context.cacheHitRate")}</dt><dd className="whitespace-nowrap text-right tabular-nums text-popover-foreground">{Math.round(cached / input * 100)}%</dd></>}
           {duration !== undefined && <><dt className="text-muted-foreground">{t("thread.composer.context.duration")}</dt><dd className="whitespace-nowrap text-right tabular-nums text-popover-foreground">{formatTurnLatency(duration)}</dd></>}
@@ -99,7 +100,7 @@ export function ContextInspector({ context, rounds, snapshots, onOpenFile, sideb
   return <LayoutGroup>
     {!expanded && content(false)}
     <Dialog open={expanded} onOpenChange={setExpanded}>
-      <DialogContent showCloseButton={false} aria-describedby={undefined} overlayClassName="context-expanded-overlay bg-background/30 backdrop-blur-md" className="w-[min(960px,calc(100vw-2rem))] max-w-none border-0 bg-transparent p-0 shadow-none !animate-none">
+      <DialogContent showCloseButton={false} aria-describedby={undefined} overlayClassName="context-expanded-overlay bg-background/30 backdrop-blur-md" className="w-[min(1440px,calc(100vw-2rem))] max-w-none border-0 bg-transparent p-0 shadow-none !animate-none">
         <DialogTitle className="sr-only">{t("thread.composer.context.panelTitle")}</DialogTitle>
         {content(true)}
       </DialogContent>

@@ -45,7 +45,7 @@ from nanobot.session.display_history import HISTORY_GENERATION_METADATA_KEY, His
 from nanobot.session.manager import SessionManager
 from nanobot.session.sqlite_store import SessionConflictError
 from nanobot.utils.llm_runtime import LLMRuntime
-from nanobot.webui.history import turn_records
+from nanobot.webui.history import turn_record_page
 from nanobot.webui.openui_rename import recent_title_operations, rename_operation
 from nanobot.webui.session_identity import is_valid_webui_chat_id, webui_chat_id, webui_session_key
 from nanobot.webui.sidebar_state import sidebar_title_snapshot
@@ -506,7 +506,11 @@ class OpenUIRuntime:
                     break
                 answer = None
                 media_delivered = False
-                for record in turn_records(history, turn.ordinal, max_records=100, max_bytes=512 * 1024):
+                records, _, _, _ = turn_record_page(
+                    history, turn.ordinal, start=0, end=turn.record_count, reverse=True,
+                    max_records=100, max_bytes=512 * 1024,
+                )
+                for record in records:
                     if (record.get("turn_id") == turn_id and record.get("turn_phase") == "answer"
                             and record.get("event") in {"message", "stream_end"}
                             and record.get("kind") not in {"progress", "tool_hint", "reasoning"}):

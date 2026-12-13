@@ -1,4 +1,4 @@
-import { Component, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Renderer, type OpenUIError } from "@openuidev/react-lang";
 import { MousePointer2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -6,7 +6,6 @@ import { z } from "zod";
 import manifest from "../../../nanobot/openui/generated/chat-library.json";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import type { UIMessage } from "@/lib/types";
-import { hasMarkdownTable } from "@/lib/markdown-streaming-blocks";
 import type { SendOptions, SubmittedTurn } from "@/hooks/useNanobotStream";
 import { MarkdownTableActions } from "@/components/MarkdownTableActions";
 import { acceptSnapshot, uiSnapshotSchema, type UiSnapshot } from "./snapshot";
@@ -399,16 +398,33 @@ function isBusinessTable(table: { source_tool: string; session_query?: unknown }
   return table.source_tool !== "search_sessions" && !table.session_query;
 }
 
+const MarkdownTableDetection = lazy(async () => {
+  const { hasMarkdownTable } = await import("@/lib/markdown-streaming-blocks");
+  return {
+    default: ({ source, render }: { source: string; render: (hasTable: boolean) => ReactNode }) =>
+      render(hasMarkdownTable(source)),
+  };
+});
+
 export function OpenUIMessage({ message, children }: { message: UIMessage; children?: ReactNode }) {
   const views = useContext(Views);
   if (!views || message.role !== "assistant" || message.kind === "trace") return <>{children}</>;
   const blocks = message.isStreaming ? [] : views.blocks.filter((block) =>
     block.turn_id === message.turnId && block.anchor_seq === message.turnSeq);
   const [snapshot, ...others] = blocks;
-  const preserveTable = !!snapshot && message.renderAs !== "text"
-    && Object.values(snapshot.tables ?? {}).some(isBusinessTable) && hasMarkdownTable(message.content);
-  const replacement = views.available && blocks.length === 1 && snapshot.status === "complete"
-    && !preserveTable && replacesAnswer(snapshot.source, snapshot.tables ?? {});
-  return <><Block snapshot={snapshot} views={views} answer={children} replacement={replacement} preserveTable={preserveTable} />
-    {others.map((block) => <Block key={`${block.session_generation}:${block.block_id}:${block.revision}`} snapshot={block} views={views} />)}</>;
+  const renderAnswer = (preserveTable: boolean) => {
+    const replacement = views.available && blocks.length === 1 && snapshot.status === "complete"
+      && !preserveTable && replacesAnswer(snapshot.source, snapshot.tables ?? {});
+    return <><Block snapshot={snapshot} views={views} answer={children} replacement={replacement} preserveTable={preserveTable} />
+      {others.map((block) => <Block key={`${block.session_generation}:${block.block_id}:${block.revision}`} snapshot={block} views={views} />)}</>;
+  };
+  if (snapshot && message.renderAs !== "text" && message.content.includes("|")
+    && Object.values(snapshot.tables ?? {}).some(isBusinessTable)) {
+    return <Boundary fallback={children}>
+      <Suspense fallback={children}>
+        <MarkdownTableDetection source={message.content} render={renderAnswer} />
+      </Suspense>
+    </Boundary>;
+  }
+  return renderAnswer(false);
 }

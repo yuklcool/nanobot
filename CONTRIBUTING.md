@@ -44,7 +44,7 @@ Collaborators can open PRs for:
 
 For riskier or larger changes, collaborators are encouraged to open a draft PR early after discussing the scope and approach in an issue.
 
-WebUI and remote-host interface changes must follow the [client/host compatibility review checklist](.agent/review-guide.md), including independent client/server upgrades, host isolation, and actionable update guidance.
+WebUI and remote-host interface changes must follow the [client/host compatibility review checklist](.agent/review-guide.md), including the same-version support policy, host isolation, and actionable update guidance.
 
 ### Starting Work
 
@@ -84,7 +84,7 @@ ruff check nanobot/
 # Format code — optional. The existing tree predates `ruff format`,
 # so running it broadly produces large unrelated diffs.
 # Do not mix mechanical formatting churn into a functional PR.
-# Use formatting only for the exact code your change intentionally touches.
+# For human contributors only: limit formatting to intentionally changed code.
 ruff format <files-you-changed>
 ```
 

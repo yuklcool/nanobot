@@ -16,6 +16,7 @@ from loguru import logger
 from nanobot.agent.hook import AgentHook
 from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.base import Tool
+from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.agent.tools.sessions import ReadSessionTool, SearchSessionsTool
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.manager import ChannelManager
@@ -27,6 +28,7 @@ from nanobot.llm_usage.context import current_llm_usage_source
 from nanobot.openui.collector import OpenUICollector
 from nanobot.openui.config import OpenUIOptions
 from nanobot.openui.snapshots import UiSnapshot
+from nanobot.prompt_assembly import build_context_builder
 from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 from nanobot.providers.factory import make_provider
 from nanobot.sdk.clients import SessionClient
@@ -432,9 +434,12 @@ async def run(port, live_config=None, evidence_path=None):
             runtime_capabilities_overrides=None, config_path=root / "config.json",
         )
         channel = WebSocketChannel(ws_config, bus, gateway=services) if live_config else RecoveryChannel(ws_config, bus, gateway=services)
-        agent = AgentLoop(bus=bus, provider=provider, model=preset.model,
-                          workspace=workspace, session_manager=sessions, max_iterations=5,
-                          hooks=[evidence] if evidence else [], hook_factories=[collector.hook])
+        config.agents.defaults.max_tool_iterations = 5
+        agent = AgentLoop.from_config(
+            config, bus, provider=provider, context_builder=build_context_builder(config),
+            tool_registry=ToolRegistry(), session_manager=sessions,
+            hooks=[evidence] if evidence else [], hook_factories=[collector.hook],
+        )
         if live_config:
             for name in agent.tools.tool_names:
                 agent.tools.unregister(name)
@@ -447,7 +452,7 @@ async def run(port, live_config=None, evidence_path=None):
             await seed_recovery_history(sessions, services.openui)
         agent.tools.register(SearchSessionsTool(sessions))
         agent.tools.register(ReadSessionTool(sessions))
-        disconnect = WebuiTurnCoordinator(bus, sessions, schedule_background=asyncio.ensure_future).subscribe()
+        disconnect = WebuiTurnCoordinator(bus, sessions).subscribe()
 
         async def outbound():
             while True:

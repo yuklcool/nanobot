@@ -6,8 +6,9 @@ This does not claim a real-provider or browser-to-gateway end-to-end test.
 import json
 from copy import deepcopy
 
+from agent.session_helpers import make_agent_loop
+
 from nanobot.agent.hook import AgentHook
-from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.base import Tool
 from nanobot.bus.queue import MessageBus
 from nanobot.bus.runtime_events import SessionTurnPersisted
@@ -67,7 +68,7 @@ async def test_tool_hook_persistence_and_same_session_continuation_after_restart
     store = UiSnapshotStore(tmp_path / "ui.sqlite3")
     provider = TaskProvider()
     bus = MessageBus()
-    loop = AgentLoop(bus=bus, provider=provider, workspace=tmp_path, model="offline-test")
+    loop = make_agent_loop(bus=bus, provider=provider, workspace=tmp_path, model="offline-test")
     loop.tools.register(InspectTask())
     results, order, contexts, persisted = [], [], [], []
 
@@ -114,7 +115,7 @@ async def test_tool_hook_persistence_and_same_session_continuation_after_restart
     assert restored.turn_id == original_turn
     assert restored.state == {"$period": "30"}
     fresh_provider = TaskProvider()
-    restarted = AgentLoop(bus=MessageBus(), provider=fresh_provider, workspace=tmp_path, model="offline-test")
+    restarted = make_agent_loop(bus=MessageBus(), provider=fresh_provider, workspace=tmp_path, model="offline-test")
     restarted.tools.register(InspectTask())
     try:
         await restarted.process_direct("Inspect task task_08 for 30 days.", session_key=session_key,
