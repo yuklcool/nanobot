@@ -131,3 +131,26 @@ def test_deployed_alarm_snapshot_upgrades_its_layout_and_partial_projection():
     })
     assert restored.library_hash == LIBRARY_HASH
     assert restored.tables["alarms"].rows[0].alarm_action == "details"
+
+
+def test_deployed_previous_and_earlier_library_hashes_upgrade_to_current():
+    from nanobot.webui.openui_runtime import LIBRARY_HASH
+
+    for legacy_hash in (
+        "91599721a5e5eb2e058e15424db9cc28182b04ebe94137fa391293d32c58459d",
+        "fd244e5ffb3c47f121cff843c8127f003b3b9ab5a0b351de969365ba62ed2ed3",
+        "df25b055fcb2bfa96e83154123dc6c04a2d9261553126dbc135549b0f278637c",
+        "d9b9864e7d1e988c3655ed54fa0d47f7cf6aa2be439343d69a79f6dccb057f70",
+        "be83d5026a5e4bc4212ab1028074db5a8eae845afdc4947b538c5155918defab",
+    ):
+        restored = UiSnapshot.model_validate({
+            "chat_id": "chat", "session_generation": "generation",
+            "turn_id": "original", "block_id": "saved", "library_hash": legacy_hash,
+        })
+        assert restored.library_hash == LIBRARY_HASH
+
+    unknown = UiSnapshot.model_validate({
+        "chat_id": "chat", "session_generation": "generation",
+        "turn_id": "original", "block_id": "saved", "library_hash": "unknown-legacy-hash",
+    })
+    assert unknown.library_hash == "unknown-legacy-hash"
