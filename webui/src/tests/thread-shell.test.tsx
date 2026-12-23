@@ -3,6 +3,8 @@ import { Profiler, StrictMode, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { preloadMarkdownText } from "@/components/MarkdownText";
+import { PromptRail } from "@/components/thread/PromptRail";
+import { ThreadComposer } from "@/components/thread/ThreadComposer";
 import { ThreadCameraController } from "@/components/thread/thread-camera";
 import { ThreadShell } from "@/components/thread/ThreadShell";
 import { SessionSearchDialog } from "@/components/SessionSearchDialog";
@@ -103,6 +105,7 @@ function makeClient() {
         errorHandlers.delete(handler);
       };
     },
+    setChannelSessions: vi.fn(),
     onSessionsChanged: () => () => {},
     onSessionUpdate: (handler: (chatId: string, scope?: string) => void) => {
       sessionUpdateHandlers.add(handler);
@@ -478,7 +481,8 @@ describe("ThreadShell", () => {
 
   async function changeOptions() {
     fireEvent.click(await screen.findByRole("button", { name: "Default" }));
-    fireEvent.change(screen.getByRole("slider", { name: "Reasoning effort" }), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("option", { selected: true }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "High (Deep)" }));
     fireEvent.click(screen.getByRole("button", { name: "Fast" }));
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Switch model" }), { key: "Escape" });
   }
@@ -529,7 +533,7 @@ describe("ThreadShell", () => {
       fireEvent.click(screen.getByRole("button", { name: "Default" }));
       fireEvent.click(await screen.findByRole("option", { name: "fast" }));
       fireEvent.click(await screen.findByRole("button", { name: "fast" }));
-      expect(screen.getByRole("slider", { name: "Reasoning effort" })).toHaveAttribute("aria-valuetext", "low");
+      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Light");
       expect(screen.getByRole("button", { name: "Fast" })).toHaveAttribute("aria-pressed", "true");
       expect(client.sendSystemCommand).toHaveBeenCalledWith("model-options", "/model fast");
       expect(client.sendMessage).toHaveBeenCalledTimes(1);
@@ -552,7 +556,7 @@ describe("ThreadShell", () => {
       await waitFor(() => expect(client.sendMessage).toHaveBeenCalledWith("options-created", "first selection", undefined,
         expect.objectContaining({ modelOptions: { reasoning_effort: "high", codex_fast_mode: false } })));
       fireEvent.click(await screen.findByRole("button", { name: "Default" }));
-      expect(screen.getByRole("slider", { name: "Reasoning effort" })).toHaveAttribute("aria-valuetext", "high");
+      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Deep");
       expect(screen.getByRole("button", { name: "Fast" })).toHaveAttribute("aria-pressed", "false");
       await resetThreadSubtest();
     }
@@ -632,6 +636,49 @@ describe("ThreadShell", () => {
     expect(screen.getByRole("textbox")).toHaveValue("Unsent follow-up");
   });
 
+  it("gates editing on the live turn without losing a draft and keeps field validation inline", async () => {
+    const requestMutation = vi.fn().mockRejectedValueOnce(new Error("edit_text_too_large"));
+    const client = Object.assign(makeClient(), { requestMutation });
+    const chat_id = "busy-edit";
+    render(wrap(client, <ThreadShell session={session(chat_id)} title="Busy edit" onToggleSidebar={() => {}} />));
+    const start = (turn_id: string) => act(() => client._emitChat(chat_id, {
+      event: "delta", chat_id, turn_id, stream_id: turn_id, turn_seq: 2, text: "Working",
+    }));
+    const finish = (turn_id: string) => act(() => client._emitChat(chat_id, { event: "turn_end", chat_id, turn_id, turn_seq: 3 }));
+    act(() => client._emitChat(chat_id, { event: "user_message", chat_id, turn_id: "first", starts_turn: true, turn_seq: 1, text: "First question" }));
+    start("first");
+    const actions = await findSideActions("First question");
+    expect(within(actions).queryByRole("button", { name: "Edit message" })).toBeNull();
+    finish("first");
+    act(() => client._emitChat(chat_id, { event: "user_message", chat_id, turn_id: "cmd", starts_turn: true, turn_seq: 1, text: "/command" }));
+    finish("cmd");
+    const commandActions = await findSideActions("/command");
+    expect(within(commandActions).getByRole("button", { name: "Edit message" })).toBeDisabled();
+    fireEvent.click(within(actions).getByRole("button", { name: "Edit message" }));
+    const editor = screen.getByRole("textbox", { name: "Edit message" });
+    const resend = screen.getByRole("button", { name: "Resend" });
+    fireEvent.change(editor, { target: { value: "Preserve this edit" } });
+    start("second");
+    expect(resend).toBeDisabled();
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+    expect(editor).not.toHaveAttribute("aria-invalid", "true");
+    expect(editor).toHaveValue("Preserve this edit");
+    expect(requestMutation).not.toHaveBeenCalled();
+
+    finish("second");
+    fireEvent.change(editor, { target: { value: "/command" } });
+    fireEvent.click(resend);
+    expect(editor).toHaveAttribute("aria-invalid", "true");
+    expect(editor).toHaveAccessibleDescription("Commands cannot be edited or resent here.");
+    expect(requestMutation).not.toHaveBeenCalled();
+    fireEvent.change(editor, { target: { value: "Edited text" } });
+    expect(editor).not.toHaveAttribute("aria-invalid", "true");
+    fireEvent.click(resend);
+    await waitFor(() => expect(editor).toHaveAccessibleDescription("The edited message exceeds the text limit."));
+    expect(editor).toHaveValue("Edited text");
+    expect(editor).toHaveAttribute("aria-invalid", "true");
+  });
+
   it("resends edited attachment captions by source identity when attachments are available or unavailable", async () => {
     for (const { text, available } of [
       { text: "", available: true },
@@ -657,7 +704,9 @@ describe("ThreadShell", () => {
       if (available) {
         await waitFor(() => expect(editor).not.toBeInTheDocument());
       } else {
-        expect(await screen.findByRole("alert")).toHaveTextContent("An original attachment is unavailable");
+        const notice = await screen.findByText(/An original attachment is unavailable/);
+        expect(notice.closest('[data-toast-viewport="thread"]')).not.toBeNull();
+        expect(editor).not.toHaveAttribute("aria-invalid", "true");
         expect(editor).toHaveValue(text);
         expect(screen.getByRole("button", { name: "notes.pdf" })).toBeVisible();
       }
@@ -906,6 +955,83 @@ describe("ThreadShell", () => {
     expect(new ComposerDraftStore().get("new:chat", true)).toBeUndefined();
   });
 
+  it("clears the composer immediately on attachment send, recalls failed uploads when empty, and offers toast retry when a new draft is started", async () => {
+    let finishFirstUpload!: () => void;
+    let failFirstUpload!: (error: Error) => void;
+    const client = {
+      ...makeClient(),
+      sendAttachments: vi.fn(() => new Promise<void>((resolve, reject) => {
+        finishFirstUpload = resolve;
+        failFirstUpload = reject;
+      })),
+    };
+    const store = new ComposerDraftStore();
+    store.set("websocket:active-attach", {
+      text: "inspect this clip",
+      sessionMentions: [],
+      quotedContext: null,
+      attachments: [{ path: "/project/demo.mp4", name: "demo.mp4", size: 12, mime: "video/mp4", kind: "video", url: "" }],
+    });
+    render(wrap(client, (
+      <ThreadShell
+        session={session("active-attach")}
+        title="Attachment handoff"
+        draftStore={store}
+        onToggleSidebar={() => {}}
+      />
+    )));
+    await screen.findByTestId("composer-chip");
+    expect(screen.getByRole("textbox")).toHaveValue("inspect this clip");
+
+    // 1. At t=0 on Send, composer clears immediately and stays unlocked while upload is pending.
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(client.sendAttachments).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.getByRole("textbox")).not.toBeDisabled();
+    expect(screen.queryByTestId("composer-chip")).not.toBeInTheDocument();
+    expect(screen.getByText("inspect this clip")).toBeVisible();
+
+    // 2. Upload failure while composer is empty recalls the single copy back into the composer.
+    await act(async () => {
+      failFirstUpload(new Error("upload interrupted"));
+    });
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue("inspect this clip"));
+    expect(within(await screen.findByTestId("composer-chip")).getByRole("button", { name: "demo.mp4" })).toBeVisible();
+    // Recalled out of the thread so there is never a duplicate failed bubble alongside the composer draft.
+    expect(screen.queryAllByText("inspect this clip")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("upload interrupted");
+
+    // 3. Re-send, then start typing a new draft in the composer before the upload fails.
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(client.sendAttachments).toHaveBeenCalledTimes(2);
+    const nextInput = screen.getByRole("textbox");
+    expect(nextInput).toHaveValue("");
+    fireEvent.change(nextInput, { target: { value: "follow-up question in progress" } });
+
+    const secondTurnId = (client.sendAttachments.mock.calls[1] as unknown[])[3] as { turnId: string };
+    await act(async () => {
+      client._emitError({
+        kind: "turn_rejected",
+        detail: "attachment_rejected",
+        reason: "temporary 503",
+        chatId: "active-attach",
+        turnId: secondTurnId.turnId,
+      });
+      failFirstUpload(new Error("temporary 503"));
+    });
+    // New composer draft is preserved untouched; failed bubble stays in thread and Toast offers Retry.
+    expect(screen.getByRole("textbox")).toHaveValue("follow-up question in progress");
+    expect(screen.queryByTestId("composer-chip")).not.toBeInTheDocument();
+    const retryBtn = await screen.findByRole("button", { name: "Retry" });
+
+    fireEvent.click(retryBtn);
+    expect(client.sendAttachments).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("textbox")).toHaveValue("follow-up question in progress");
+    await act(async () => {
+      finishFirstUpload();
+    });
+  });
+
   it("persists regular and new-topic drafts across reloads while excluding temporary chats and scoping quotes per session", async () => {
     for (const temporary of [false, true]) {
       const client = makeClient();
@@ -950,7 +1076,7 @@ describe("ThreadShell", () => {
       await resetThreadSubtest();
 
       const scopeClient = makeClient();
-      const scopedStore: ComposerDraftStore = new Map([
+      const scopedStore = new ComposerDraftStore([
         ["websocket:draft-a", { text: "draft A", attachments: [], sessionMentions: [], quotedContext: "quote A" }],
         ["websocket:draft-b", { text: "draft B", attachments: [], sessionMentions: [], quotedContext: "quote B" }],
       ]);
@@ -999,9 +1125,12 @@ describe("ThreadShell", () => {
         ? Promise.resolve(httpJson({ schemaVersion: 3, projection: "events", events }))
         : Promise.resolve({ ok: false, status: 404, json: async () => ({}) })));
       render(wrap(client, <ThreadShell session={session("command-history")} title="Command history" onToggleSidebar={() => {}} />));
-      const actions = await findSideActions("Command answer");
-      fireEvent.click(within(actions).getByRole("button", { name: /Worked/ }));
-      await waitFor(() => expect(document.body).toHaveTextContent("Command completed bun run test --token ••••"));
+      await screen.findByText("Command answer");
+      fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
+      await waitFor(() => {
+        const cmd = screen.getByText("bun run test --token ••••");
+        expect(cmd.closest("[data-trajectory-command]")).toHaveTextContent(/^\$\s*bun run test --token ••••/);
+      });
       expect(document.body).not.toHaveTextContent(id);
       expect(document.body).not.toHaveTextContent("secret-value");
       expect(screen.queryByText("older question 0")).not.toBeInTheDocument();
@@ -1062,11 +1191,11 @@ describe("ThreadShell", () => {
       />,
     ));
 
-    const actions = await findSideActions("done");
-    const activity = within(actions).getByRole("button", { name: /Worked/ });
+    await screen.findByText("done");
+    const activity = screen.getByRole("button", { name: /^Worked/ });
     fireEvent.click(activity);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Full activity details could not be loaded.",
+      "Could not load details",
     );
     expect(detailCalls).toBe(1);
 
@@ -1075,7 +1204,7 @@ describe("ThreadShell", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     await waitFor(() => expect(document.body).toHaveTextContent("echo full"));
 
-    fireEvent.click(screen.getByRole("button", { name: /Collapse activity details/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Collapse activity/ }));
     fireEvent.click(activity);
     await act(async () => Promise.resolve());
     expect(detailCalls).toBe(2);
@@ -1129,9 +1258,11 @@ describe("ThreadShell", () => {
       const navDialog = await screen.findByRole("dialog");
       fireEvent.click(within(navDialog).getByRole("button", { name: "Jump to message: Old question" }));
       await screen.findByText("old answer");
-      const actions = await findSideActions("old answer");
-      fireEvent.click(within(actions).getByRole("button", { name: /Worked/ }));
-      await waitFor(() => expect(document.body, String(fragment)).toHaveTextContent("Command completed echo historical"));
+      fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
+      await waitFor(() => {
+        const cmd = screen.getByText("echo historical");
+        expect(cmd.closest("[data-trajectory-command]"), String(fragment)).toHaveTextContent(/^\$\s*echo historical/);
+      });
       expect(detailCalls, String(fragment)).toBe(1);
       expect(document.body, String(fragment)).not.toHaveTextContent(id);
       fireEvent.click(screen.getByRole("button", { name: "Scroll to bottom" }));
@@ -1162,7 +1293,8 @@ describe("ThreadShell", () => {
       render(<ClientProvider client={client} token="tok">
         <ThreadShell session={session("trace-replaced")} title="Trace replacement" onToggleSidebar={() => {}} />
       </ClientProvider>);
-      fireEvent.click(within(await findSideActions("old answer")).getByRole("button", { name: /Worked/ }));
+      await screen.findByText("old answer");
+      fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
       await waitFor(() => expect(readDetail).toHaveBeenCalled());
       thread = newThread;
       act(() => receive({ event: "history_invalidated", chat_id: "trace-replaced" }));
@@ -1170,8 +1302,8 @@ describe("ThreadShell", () => {
       await act(async () => resolveOld(detail("obsolete suffix")));
       expect(screen.getByText("replacement answer")).toBeVisible();
       expect(document.body).not.toHaveTextContent("obsolete suffix");
-      if (!screen.queryByRole("button", { name: /Collapse activity details/ })) {
-        fireEvent.click(within(await findSideActions("replacement answer")).getByRole("button", { name: /Worked/ }));
+      if (!screen.queryByRole("button", { name: /Collapse activity/ })) {
+        fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
       }
       await waitFor(() => expect(document.body).toHaveTextContent("current details"));
       expect(document.body).not.toHaveTextContent("obsolete suffix");
@@ -1201,12 +1333,14 @@ describe("ThreadShell", () => {
       const view = (chatId: string) => wrap(client,
         <ThreadShell session={session(chatId)} title="Detail return" onToggleSidebar={() => {}} />);
       const { rerender } = render(view("detail-return-a"));
-      fireEvent.click(within(await findSideActions("answer-a")).getByRole("button", { name: /Worked/ }));
+      await screen.findByText("answer-a");
+      fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
       await waitFor(() => expect(detailCalls).toBe(1));
       rerender(view("detail-return-b"));
       await screen.findByText("answer-b");
       rerender(view("detail-return-a"));
-      fireEvent.click(within(await findSideActions("answer-a")).getByRole("button", { name: /Worked/ }));
+      await screen.findByText("answer-a");
+      fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
       await waitFor(() => expect(detailCalls).toBe(2));
       await waitFor(() => expect(document.body).toHaveTextContent("echo fresh"));
       await act(async () => resolveOld(httpJson({ message_id: "history-aaaaaaaaaaaaaaaaaaaa", events: [{
@@ -1242,7 +1376,8 @@ describe("ThreadShell", () => {
       const view = (chatId: string) => wrap(client,
         <ThreadShell session={session(chatId)} title={`Trace ${chatId}`} onToggleSidebar={() => {}} />);
       const { rerender } = render(view("trace-failure-a"));
-      fireEvent.click(within(await findSideActions("done-a")).getByRole("button", { name: /Worked/ }));
+      await screen.findByText("done-a");
+      fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
       rerender(view("trace-failure-b"));
       await screen.findByText("done-b");
       await act(async () => rejectDetail(new Error("late failure")));
@@ -1274,7 +1409,8 @@ describe("ThreadShell", () => {
     const view = (chatId: string) => wrap(client,
       <ThreadShell session={session(chatId)} title={`Trace ${chatId}`} onToggleSidebar={() => {}} />);
     const { rerender } = render(view("visible-failure-a"));
-    fireEvent.click(within(await findSideActions("failed-a")).getByRole("button", { name: /Worked/ }));
+    await screen.findByText("failed-a");
+    fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     rerender(view("visible-failure-b"));
     await screen.findByText("cached-b");
@@ -1653,8 +1789,7 @@ describe("ThreadShell", () => {
     }
   });
 
-  it("hides assistant-only actions until turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
-    // Hides actions for a complete assistant-only message until turn_end.
+  it("allows copying an automation reply before turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
     {
       const client = makeClient();
       vi.mocked(fetch).mockImplementation(async (input) => (
@@ -1675,9 +1810,8 @@ describe("ThreadShell", () => {
       act(() => client._emitChat("assistant-only-actions", {
         event: "message", chat_id: "assistant-only-actions", text: "new automation", turn_id: turnId,
       }));
-      await waitFor(() => expect(screen.getByText("new automation")).toBeInTheDocument());
-      expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(1);
-      expect(screen.getByText("new automation").closest("[data-thread-display-unit]")).not.toHaveAttribute("data-message-context-block");
+      const activeActions = await findSideActions("new automation");
+      expect(within(activeActions).getByRole("button", { name: "Copy" })).toBeInTheDocument();
       act(() => client._emitChat("assistant-only-actions", {
         event: "turn_end", chat_id: "assistant-only-actions", turn_id: turnId,
       }));
@@ -2734,7 +2868,7 @@ describe("ThreadShell", () => {
       expect(screen.queryByText("row from the expired latest window")).not.toBeInTheDocument();
       expect(client.reconcileCanonicalCompletion).toHaveBeenCalledWith(
         "window-reset-chat", expect.any(Number), expect.arrayContaining([canonicalTurnId]),
-        { observedTurnIds: [canonicalTurnId], hasPendingToolCalls: false, activeTurnId: null, completionIdsProvided: false },
+        { observedTurnIds: [canonicalTurnId], hasPendingToolCalls: false, activeTurnId: null },
       );
       await resetThreadSubtest();
     }
@@ -2824,7 +2958,7 @@ describe("ThreadShell", () => {
         if (String(input).includes("websocket%3Aempty-reset-chat/webui-thread")) {
           historyCalls += 1;
           if (historyCalls > 1) return httpJson({
-            schemaVersion: 3, projection: "events", events: [], has_pending_tool_calls: false,
+            schemaVersion: 3, projection: "events", events: [], completed_turn_ids: [], has_pending_tool_calls: false,
           });
         }
         return { ok: false, status: 404, json: async () => ({}) };
@@ -2851,7 +2985,7 @@ describe("ThreadShell", () => {
       await waitFor(() => expect(screen.queryByText("rejected local turn")).not.toBeInTheDocument());
       expect(client.reconcileCanonicalCompletion).toHaveBeenCalledWith(
         "empty-reset-chat", expect.any(Number), [],
-        { observedTurnIds: [], hasPendingToolCalls: false, activeTurnId: null, completionIdsProvided: false },
+        { observedTurnIds: [], hasPendingToolCalls: false, activeTurnId: null },
       );
       await resetThreadSubtest();
     }
@@ -3204,7 +3338,7 @@ describe("ThreadShell", () => {
         { event: "delta", chat_id: chatId, turn_id: newerTurnId, turn_seq: 2, stream_id: "new-local-answer", text: "new local stream" },
       ] satisfies ThreadProjectionEvent[];
       cachedEvents.forEach((event, index) => owner.project(event, { createId: () => `cached-${index}`, now: index + 2 }));
-      messageCache.set(chatId, owner.save());
+      messageCache.set(`websocket:${chatId}`, owner.save());
       client._emitChat(chatId, {
         event: "goal_status", chat_id: chatId, turn_id: newerTurnId, status: "running", started_at: 2_000,
       });
@@ -3260,7 +3394,7 @@ describe("ThreadShell", () => {
         { event: "delta", chat_id: chatId, turn_id: "new", turn_seq: 2, stream_id: "new-live-answer", text: "new live answer" },
       ] satisfies ThreadProjectionEvent[];
       cachedEvents.forEach((event, index) => owner.project(event, { createId: () => `cached-${index}`, now: index + 3 }));
-      messageCache.set(chatId, owner.save());
+      messageCache.set(`websocket:${chatId}`, owner.save());
       client._emitChat(chatId, {
         event: "goal_status", chat_id: chatId, turn_id: "new", status: "running", started_at: 2_000,
       });
@@ -3819,9 +3953,9 @@ describe("ThreadShell", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(screen.getByText("How is it going?")).toBeInTheDocument());
-    expect(screen.getByRole("button", { name: /^Working for / })).toBeInTheDocument();
-    expect(screen.queryByText("Worked for 1s")).not.toBeInTheDocument();
-    expect(screen.queryByRole("status", { name: /^Thinking for / })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Searching web / })).toBeInTheDocument();
+    expect(screen.queryByText("Worked 1s")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: /^Thinking\b/ })).not.toBeInTheDocument();
   });
 
   it("handles foreground visibility refreshes for running, idle, failed-hydration threads, and skips turn_end refetches", async () => {
@@ -4307,7 +4441,8 @@ describe("ThreadShell", () => {
         status: "recovered", reason: "input_rejected", failure_error_kind: errorKind,
       }));
       const toast = await screen.findByRole("alert");
-      expect(toast.closest('.thread-viewport [data-toast-tone="error"]')).not.toBeNull();
+      expect(document.querySelector(".thread-viewport [data-toast-anchor=thread]")).not.toBeNull();
+      expect(toast.closest('body > [data-toast-viewport="thread"] [data-toast-tone="error"]')).not.toBeNull();
       expect(toast).toHaveTextContent(toastTitle);
       expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "View preset" }));
@@ -4355,7 +4490,8 @@ describe("ThreadShell", () => {
       expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
       const recovery = { recovery_id: "recovery", status: "awaiting_user" as const, reason: "model_request_failed", failure_error_kind: errorKind };
       act(() => client._emitChat(chatId, { event: "recovery_state", chat_id: chatId, ...recovery }));
-      expect(screen.getByText(message).closest(".thread-viewport [data-toast-viewport=thread]")).not.toBeNull();
+      expect(document.querySelector(".thread-viewport [data-toast-anchor=thread]")).not.toBeNull();
+      expect(screen.getByText(message).closest("body > [data-toast-viewport=thread]")).not.toBeNull();
       expect(screen.getByText(message).closest(".toast-card")).toHaveAttribute("data-toast-timed", "false");
       expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
       await act(async () => rerender(scene("another-chat")));
@@ -4809,6 +4945,174 @@ describe("ThreadShell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     expect(client.sendMessage).not.toHaveBeenCalled();
     expect(await screen.findByText("Trigger name already exists.")).toBeVisible();
+  });
+
+  it("does not re-render ThreadComposer or PromptRail across 40 consecutive assistant streaming delta flushes", async () => {
+    const composerMemo = ThreadComposer as unknown as { type: (...args: unknown[]) => unknown };
+    const railMemo = PromptRail as unknown as { type: (...args: unknown[]) => unknown };
+
+    for (const capabilities of [
+      ["webui.model-options.v1", "webui.prompt-navigation.v1"],
+      ["webui.model-options.v1"],
+    ]) {
+      const composerSpy = vi.spyOn(composerMemo, "type");
+      const railSpy = vi.spyOn(railMemo, "type");
+      const onShellCommit = vi.fn();
+      const chatId = capabilities.includes("webui.prompt-navigation.v1")
+        ? "stream-perf-indexed"
+        : "stream-perf-local";
+      const client = makeClient();
+      const historyPayload = canonicalThreadPayload({
+        schemaVersion: 3,
+        messages: [
+          { id: "m-0", role: "user", content: "First question", turnId: "turn-1", createdAt: 1_000 },
+          {
+            id: "m-1",
+            role: "assistant",
+            content: "First answer",
+            turnId: "turn-1",
+            createdAt: 1_001,
+            usage: { prompt_tokens: 10_000, completion_tokens: 200, total_tokens: 10_200, context_tokens: 10_000 },
+            contextWindowTokens: 200_000,
+          },
+          { id: "m-2", role: "user", content: "Second question", turnId: "turn-2", createdAt: 1_002 },
+          {
+            id: "m-3",
+            role: "assistant",
+            content: "Second answer",
+            turnId: "turn-2",
+            createdAt: 1_003,
+            usage: { prompt_tokens: 14_000, completion_tokens: 250, total_tokens: 14_250, context_tokens: 14_000 },
+            contextWindowTokens: 200_000,
+          },
+        ],
+      })!;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/prompts")) {
+          return Response.json({
+            prompts: [
+              { id: "m-0", preview: "First question", answerPreview: "First answer", createdAt: 1_000, cursor: "0", turnId: "turn-1" },
+              { id: "m-2", preview: "Second question", answerPreview: "Second answer", createdAt: 1_002, cursor: "1", turnId: "turn-2" },
+            ],
+            revision: "rev-1",
+          });
+        }
+        if (url.includes(`/api/sessions/websocket%3A${chatId}/webui-thread`)) {
+          return httpJson(historyPayload);
+        }
+        return new Response("{}", { status: 404 });
+      }));
+
+      try {
+        render(wrap(
+          client,
+          <Profiler id="streaming-hot-path" onRender={onShellCommit}>
+            <ThreadShell
+              session={session(chatId)}
+              title="Streaming perf"
+              onToggleSidebar={() => {}}
+              settingsSnapshot={optionsSettings()}
+            />
+          </Profiler>,
+          null,
+          "tok",
+          capabilities,
+        ));
+
+        await screen.findByText("Second answer");
+        expect(screen.getByTestId("composer-context-usage")).toBeInTheDocument();
+        await waitFor(() => {
+          expect(screen.getAllByRole("button", { name: /Jump to message:/ })).toHaveLength(2);
+        });
+
+        const input = screen.getByLabelText("Message input");
+        fireEvent.change(input, { target: { value: "Third question" } });
+        fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+        expect(screen.getByRole("button", { name: "Stop response" })).toBeInTheDocument();
+        await waitFor(() => {
+          expect(screen.getAllByRole("button", { name: /Jump to message:/ })).toHaveLength(3);
+        });
+
+        const activeTurnId = client.getRunTurnId(chatId)!;
+        expect(activeTurnId).toEqual(expect.any(String));
+
+        vi.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+        });
+        await act(async () => {
+          client._emitChat(chatId, {
+            event: "delta",
+            chat_id: chatId,
+            turn_id: activeTurnId,
+            stream_id: "answer-3",
+            turn_seq: 2,
+            text: "chunk-0",
+            response_input_ids: [`user:${activeTurnId}`],
+          });
+          await vi.advanceTimersByTimeAsync(68);
+        });
+        expect(screen.getByText("chunk-0")).toBeInTheDocument();
+
+        composerSpy.mockClear();
+        railSpy.mockClear();
+        onShellCommit.mockClear();
+
+        for (let step = 1; step <= 40; step += 1) {
+          await act(async () => {
+            client._emitChat(chatId, {
+              event: "delta",
+              chat_id: chatId,
+              turn_id: activeTurnId,
+              stream_id: "answer-3",
+              turn_seq: step + 2,
+              text: ` chunk-${step}`,
+              response_input_ids: [`user:${activeTurnId}`],
+            });
+            await vi.advanceTimersByTimeAsync(68);
+          });
+        }
+
+        expect(onShellCommit.mock.calls.length).toBeGreaterThanOrEqual(40);
+        expect(composerSpy).toHaveBeenCalledTimes(0);
+        expect(railSpy).toHaveBeenCalledTimes(0);
+        expect(screen.getByText(/chunk-0 chunk-1 .* chunk-40/)).toBeInTheDocument();
+
+        const fullText = Array.from({ length: 41 }, (_, idx) => `chunk-${idx}`).join(" ");
+        act(() => {
+          client._emitChat(chatId, {
+            event: "stream_end",
+            chat_id: chatId,
+            turn_id: activeTurnId,
+            stream_id: "answer-3",
+            turn_seq: 44,
+            text_from_seq: 2,
+            text: fullText,
+            response_input_ids: [`user:${activeTurnId}`],
+          });
+          client._emitChat(chatId, {
+            event: "turn_end",
+            chat_id: chatId,
+            turn_id: activeTurnId,
+            turn_seq: 45,
+            outcome: "completed",
+          });
+        });
+
+        vi.useRealTimers();
+        await waitFor(() => {
+          expect(screen.queryByRole("button", { name: "Stop response" })).not.toBeInTheDocument();
+        });
+        expect(composerSpy).toHaveBeenCalled();
+        fireEvent.pointerEnter(screen.getByRole("button", { name: "Jump to message: Third question" }));
+        expect(await screen.findByTestId("prompt-rail-preview")).toHaveTextContent(/chunk-0 chunk-1/);
+      } finally {
+        vi.useRealTimers();
+        composerSpy.mockRestore();
+        railSpy.mockRestore();
+        await resetThreadSubtest();
+      }
+    }
   });
 
 });

@@ -89,9 +89,10 @@ describe("image presentation", () => {
     expect(within(screen.getByRole("dialog")).getByRole("img", { name: "portrait.png" })).toBeVisible();
     cleanup();
 
-    render(<ImageGallery size="compact" images={[{ url: "/api/media/local/wrappedPayload==#nb-size=600x900", name: "portrait.png" }]} />);
+    render(<ImageGallery size="compact" images={[{ url: "/api/media/local/wrappedPayload==#nb-size=600x4800", name: "portrait.png" }]} />);
     const hintedOpen = screen.getByRole("button", { name: "View image: portrait.png" });
-    expect(Number.parseFloat(hintedOpen.style.width)).toBeCloseTo(320 * 2 / 3);
+    expect(hintedOpen.closest("[data-image-gallery]")).toHaveStyle({ width: "40px" });
+    expect(hintedOpen.style.width).toBe("40px");
     expect(hintedOpen.style.height).toBe("320px");
     const hintedImage = screen.getByRole("img");
     Object.defineProperties(hintedImage, { naturalWidth: { value: 120 }, naturalHeight: { value: 90 } });
@@ -125,6 +126,50 @@ describe("image presentation", () => {
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "View image: 2.png" })).toBe(opener);
     expect(opener).toHaveFocus();
+    cleanup();
+
+    let resolveDecode!: () => void;
+    const originalDecode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = vi.fn(
+      () => new Promise<void>((resolve) => { resolveDecode = resolve; }),
+    );
+    try {
+      const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+      const swapView = render(
+        <ImageGallery
+          size="compact"
+          images={[{ url: dataUrl, name: "swap.png" }]}
+        />,
+      );
+      const swapButton = screen.getByRole("button", { name: "View image: swap.png" });
+      const swapImg = screen.getByRole("img", { name: "swap.png" });
+      Object.defineProperties(swapImg, { naturalWidth: { value: 600 }, naturalHeight: { value: 900 } });
+      fireEvent.load(swapImg);
+      expect(Number.parseFloat(swapButton.style.width)).toBeCloseTo(320 * 2 / 3);
+      expect(swapButton.style.height).toBe("320px");
+      expect(swapImg).toHaveAttribute("src", dataUrl);
+
+      swapView.rerender(
+        <ImageGallery
+          size="compact"
+          images={[{ url: "/api/media/sig/swap.png#nb-size=600x900", name: "swap.png" }]}
+        />,
+      );
+      // Same DOM node stays mounted with the decoded data: preview and exact #nb-size frame while remote media pre-decodes.
+      expect(screen.getByRole("button", { name: "View image: swap.png" })).toBe(swapButton);
+      expect(screen.getByRole("img", { name: "swap.png" })).toBe(swapImg);
+      expect(Number.parseFloat(swapButton.style.width)).toBeCloseTo(320 * 2 / 3);
+      expect(swapButton.style.height).toBe("320px");
+      expect(swapImg).toHaveAttribute("src", dataUrl);
+
+      await act(async () => {
+        resolveDecode();
+        await Promise.resolve();
+      });
+      expect(swapImg).toHaveAttribute("src", "/api/media/sig/swap.png#nb-size=600x900");
+    } finally {
+      HTMLImageElement.prototype.decode = originalDecode;
+    }
   });
 });
 

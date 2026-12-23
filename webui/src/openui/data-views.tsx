@@ -57,10 +57,10 @@ export function DataChartView({ table, props }: { table?: DisplayTable; props: C
     {props.kind === "pie" && <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption">
       {table.rows.map((row, index) => <li className="min-w-0 [overflow-wrap:anywhere]" key={row.id}>
         <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ backgroundColor: colors[index % colors.length] }} aria-hidden />
-        {String(row.values[props.category])}: {String(row.values[props.series[0]] ?? "—")}
+        {String(row.values[props.category])}: {String(row.values[props.series[0]] ?? "-")}
       </li>)}
     </ul>}
-    <p className="mt-2 text-caption text-muted-foreground">{table.columns[props.category]} · {props.series.map((key) => table.columns[key]).join(" / ")}</p>
+    <p className="mt-2 text-caption text-muted-foreground">{table.columns[props.category]} - {props.series.map((key) => table.columns[key]).join(" / ")}</p>
     <time className="text-caption text-muted-foreground" dateTime={new Date(table.captured_at * 1000).toISOString()}>
       {t("openui.snapshotTime", { time: new Date(table.captured_at * 1000).toLocaleString() })}
     </time>
@@ -77,7 +77,7 @@ export function MetricValueView({ table, field: key }: { table?: DisplayTable; f
   const value = table.rows[0].values[key];
   if (typeof value !== "number" || !Number.isFinite(value)) return <p role="status">{t("openui.unavailable")}</p>;
   return <figure className="rounded-control border border-border/70 p-4" aria-label={table.title}>
-    <figcaption className="text-reading-small text-muted-foreground">{table.title} · {table.columns[key]}</figcaption>
+    <figcaption className="text-reading-small text-muted-foreground">{table.title} - {table.columns[key]}</figcaption>
     <p className="my-2 text-title font-semibold tabular-nums">{String(value)}</p>
     <time className="text-caption text-muted-foreground" dateTime={new Date(table.captured_at * 1000).toISOString()}>
       {t("openui.snapshotTime", { time: new Date(table.captured_at * 1000).toLocaleString() })}

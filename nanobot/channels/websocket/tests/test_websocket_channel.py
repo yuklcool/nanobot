@@ -887,8 +887,8 @@ def test_websocket_config_validation_and_auth_helpers(bus: MagicMock, tmp_path) 
     client_connection = MagicMock()
     webui_token = auth_channel.gateway.tokens.issue_token(300, audience="webui")
     client_token = auth_channel.gateway.tokens.issue_token(300)
-    assert auth_channel._authorize_websocket_handshake(webui_connection, {"token": [webui_token]}) is None
-    assert auth_channel._authorize_websocket_handshake(client_connection, {"token": [client_token]}) is None
+    assert auth_channel.gateway.endpoint.authorize_websocket_handshake(webui_connection, {"token": [webui_token]}) is None
+    assert auth_channel.gateway.endpoint.authorize_websocket_handshake(client_connection, {"token": [client_token]}) is None
     assert webui_connection in auth_channel._webui_connections
     assert client_connection not in auth_channel._webui_connections
 
@@ -1473,8 +1473,11 @@ async def test_webui_sidebar_state_and_archive_broadcasts(
         arch_dir.mkdir()
         mp.setattr("nanobot.config.paths.get_data_dir", lambda: arch_dir)
         sessions = SessionManager(arch_dir)
-        for key in ("websocket:a", "websocket:b"):
+        for key in ("websocket:a", "websocket:b", "slack:C1"):
             await sessions.state.import_messages(key, [{"role": "user", "content": "saved"}])
+        await sessions.state.import_messages(
+            "slack:private", [{"role": "user", "content": "saved"}], metadata={"session_type": "private"},
+        )
         channel = _ch(bus, session_manager=sessions)
         source, peer = AsyncMock(), AsyncMock()
         source.request = SimpleNamespace(headers=Headers())
@@ -1497,15 +1500,33 @@ async def test_webui_sidebar_state_and_archive_broadcasts(
             assert await sessions.state.archived_keys() == ["websocket:a", "websocket:b"]
             assert (await request("restore", ["websocket:a"], False))["ok"]
             assert await sessions.state.archived_keys() == ["websocket:b"]
+            assert (await request("archive-channel", ["slack:C1"], True))["ok"]
+            assert await sessions.state.archived_keys() == ["slack:C1", "websocket:b"]
+            assert (await request("restore-channel", ["slack:C1"], False))["ok"]
             peer.send.reset_mock()
+            for key in ("slack:missing", "slack:private"):
+                unavailable = await request(f"unavailable-{key}", [key], True)
+                assert not unavailable["ok"] and unavailable["error"]["status"] == 404
             for i, (keys, archived) in enumerate([
-                (["websocket:b", 1], False), (["slack:C1"], True), ("websocket:b", True),
+                (["websocket:b", 1], False), (["cli:tty"], True), ("websocket:b", True),
                 (["websocket:b"], "false"), (["websocket:"], True),
             ]):
                 result = await request(f"invalid-{i}", keys, archived)
                 assert not result["ok"] and result["error"]["status"] == 400
             peer.send.assert_not_awaited()
             assert await sessions.state.archived_keys() == ["websocket:b"]
+
+            # A second delete of the same session must not trigger another list refresh.
+            for request_id, deleted in (("delete-a", True), ("delete-again", False)):
+                await channel._dispatch_envelope(source, "webui-client", {
+                    "type": "webui_request", "action": "session.delete", "request_id": request_id,
+                    "payload": {"key": "websocket:a"},
+                })
+                await asyncio.gather(*tuple(channel._commands.request_tasks.values()))
+                response = json.loads(source.send.await_args.args[0])
+                assert response["ok"] and response["result"]["deleted"] is deleted
+                peer.send.assert_awaited_once()
+                assert json.loads(peer.send.await_args.args[0]) == {"event": "sessions_changed"}
         finally:
             await channel.stop()
             await sessions.state.aclose()
@@ -4891,7 +4912,7 @@ async def test_sessions_list_context_snapshot_and_off_loop_session_io(
             ]
             session_manager.state.archives_imported = AsyncMock(return_value=True)
             session_manager.state.query_webui_catalog = AsyncMock(
-                side_effect=lambda project, *, archived=None: project([], []),
+                side_effect=lambda project, *, key_patterns, archived=None: project([], []),
             )
             mp.setattr(ws_http_module, "list_webui_sessions", lambda _sm, _stored, _s=sessions: _s)
             handle = session_handle_for_name("websocket:chat-1", "luma")

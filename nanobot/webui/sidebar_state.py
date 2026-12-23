@@ -275,12 +275,7 @@ def remove_legacy_archived_keys() -> None:
         except FileNotFoundError:
             return
         if isinstance(raw, dict) and "archived_keys" in raw:
-            _write_webui_sidebar_state(cast(dict[str, Any], raw))
-
-
-def write_webui_sidebar_state(raw: dict[str, Any]) -> dict[str, Any]:
-    with _SIDEBAR_STATE_WRITE_LOCK:
-        return _write_webui_sidebar_state(raw)
+            _persist_webui_sidebar_state(normalize_webui_sidebar_state(raw))
 
 
 def sidebar_title_snapshot(session_key: str) -> tuple[str | None, str]:
@@ -301,7 +296,7 @@ def rename_webui_sidebar_title(session_key: str, title: str, expected_revision: 
             return False
         state = read_webui_sidebar_state()
         state["title_overrides"][session_key] = title
-        saved = _write_webui_sidebar_state(state)
+        saved = _persist_webui_sidebar_state(normalize_webui_sidebar_state(state))
         if saved["title_overrides"].get(session_key) != title:
             raise ValueError("sidebar title could not be saved")
         return True
@@ -327,10 +322,6 @@ def write_webui_sidebar_preferences(raw: dict[str, Any]) -> dict[str, Any]:
                 if target == current:
                     return target
         return _persist_webui_sidebar_state(target)
-
-
-def _write_webui_sidebar_state(raw: dict[str, Any]) -> dict[str, Any]:
-    return _persist_webui_sidebar_state(normalize_webui_sidebar_state(raw))
 
 
 def _persist_webui_sidebar_state(state: dict[str, Any]) -> dict[str, Any]:

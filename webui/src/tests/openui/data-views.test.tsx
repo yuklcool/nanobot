@@ -28,7 +28,7 @@ it("shows exact single-record metric values, including zero, without selecting o
   const single = { ...table, rows: [table.rows[0]], total_rows: 1 };
   const view = render(<MetricValueView table={single} field="energy" />);
   expect(screen.getByText("0")).toBeVisible();
-  expect(screen.getByText("Captured energy · Energy (kWh)")).toBeVisible();
+  expect(screen.getByText("Captured energy - Energy (kWh)")).toBeVisible();
   const truncated = { ...single, total_rows: 2 };
   view.rerender(<MetricValueView table={truncated} field="energy" />);
   expect(screen.getByRole("status")).toHaveTextContent("openui.unavailable");

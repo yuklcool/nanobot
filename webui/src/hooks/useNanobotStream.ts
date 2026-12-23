@@ -86,12 +86,45 @@ export interface SendOptions {
 export interface SubmittedTurn {
   delivery?: Promise<void>;
   turnId: string;
-  userMessageId: string;
   sideChannel: boolean;
 }
 
 function eventTurnId(ev: InboundEvent): string | undefined {
   return "turn_id" in ev && typeof ev.turn_id === "string" ? ev.turn_id : undefined;
+}
+
+function sameStringArray(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function sameResponseSources(
+  left: UIMessage["responseSources"],
+  right: UIMessage["responseSources"],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      a !== b
+      && (a.provider !== b.provider
+        || a.model !== b.model
+        || a.preset !== b.preset
+        || a.fallback !== b.fallback)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function transitionTurnDelivery(
@@ -167,6 +200,7 @@ export function useNanobotStream(
     images?: SendAttachment[],
     options?: SendOptions,
   ) => SubmittedTurn | null;
+  recallTurn: (turnId: string) => void;
   transcribeAudio: (dataUrl: string, options?: { durationMs?: number }) => Promise<string>;
   stop: () => void;
   history: ThreadPaging;
@@ -185,8 +219,9 @@ export function useNanobotStream(
   const historyChatId = historyKey?.startsWith("websocket:") ? historyKey.slice("websocket:".length) : null;
   const temporary = history?.temporary === true;
   const messageCache = history?.cache;
+  const messageCacheKey = historyKey ?? chatId;
   const [initialTranscript] = useState(() => createTranscript(initialMessages,
-    chatId ? messageCache?.get(chatId) : undefined, historyKey, temporary));
+    messageCacheKey ? messageCache?.get(messageCacheKey) : undefined, historyKey, temporary));
   const transcriptRef = useRef(initialTranscript);
   const [historyState, setHistoryState] = useState(initialTranscript.paging);
   const publishHistory = useCallback(() => setHistoryState(transcriptRef.current.paging), []);
@@ -208,6 +243,7 @@ export function useNanobotStream(
     historyRunGenerationRef.current = { chatId, generation: chatId ? client.getRunGeneration(chatId) : 0 };
   }
   const [messages, setRenderedMessages] = useState<UIMessage[]>(initialTranscript.messages);
+  const [closedAssistantIds, setClosedAssistantIds] = useState(initialTranscript.projection.closedAssistantIds);
   const [liveInputs, setLiveInputs] = useState<{
     chatId: string;
     client: typeof client;
@@ -236,6 +272,7 @@ export function useNanobotStream(
     if (next !== prev) {
       setRenderedMessages(next);
     }
+    setClosedAssistantIds(transcriptRef.current.projection.closedAssistantIds);
     setModelRequests(transcriptRef.current.modelRequests);
     setHistoryState(transcriptRef.current.paging);
   }, []);
@@ -286,8 +323,8 @@ export function useNanobotStream(
             || nextEvent.streamId !== event.streamId
             || (nextEvent.kind === "delta" && event.kind === "delta"
               && (nextEvent.source !== event.source
-                || JSON.stringify(nextEvent.responseSources) !== JSON.stringify(event.responseSources)
-                || JSON.stringify(nextEvent.responseInputIds) !== JSON.stringify(event.responseInputIds)))) break;
+                || !sameResponseSources(nextEvent.responseSources, event.responseSources)
+                || !sameStringArray(nextEvent.responseInputIds, event.responseInputIds)))) break;
           chunks.push(nextEvent.text);
           parts.push(nextEvent);
           if (nextEvent.turn.turnSeq !== undefined) members.push(nextEvent.turn.turnSeq);
@@ -401,6 +438,48 @@ export function useNanobotStream(
     });
   }, [chatId, discardStreamEvents, setMessages]);
 
+  const recallTurn = useCallback((turnId: string) => {
+    discardStreamEvents((event) => event.turn.turnId === turnId);
+    sendingTurnIdsRef.current.delete(turnId);
+    transcriptRef.current.sideChannelTurnIds.delete(turnId);
+    setStreamError((current) => (current?.turnId === turnId ? null : current));
+    setMessages((prev) => {
+      const removedRows = prev.filter((message) => message.turnId === turnId);
+      if (removedRows.length === 0) return prev;
+      const removedIds = new Set(removedRows.map((message) => message.id));
+      const removedSegments = new Set(
+        removedRows
+          .map((message) => message.activitySegmentId)
+          .filter((segmentId): segmentId is string => typeof segmentId === "string"),
+      );
+      const projection = transcriptRef.current.projection;
+      const closedAssistantIds = new Set(projection.closedAssistantIds);
+      for (const id of removedIds) closedAssistantIds.delete(id);
+      const nextMessages = prev.filter((message) => message.turnId !== turnId);
+      transcriptRef.current.projection = {
+        ...projection,
+        messages: nextMessages,
+        activeAssistantId:
+          projection.activeAssistantId && removedIds.has(projection.activeAssistantId)
+            ? null
+            : projection.activeAssistantId,
+        closedAssistantIds,
+        activitySegmentId:
+          projection.activitySegmentId && removedSegments.has(projection.activitySegmentId)
+            ? null
+            : projection.activitySegmentId,
+        fileEditSegmentId:
+          projection.fileEditSegmentId && removedSegments.has(projection.fileEditSegmentId)
+            ? null
+            : projection.fileEditSegmentId,
+      };
+      transcriptRef.current.rejectTurn(turnId);
+      if (messageCacheKey) messageCache?.set(messageCacheKey, transcriptRef.current.save());
+      setExecSourceMessages(nextMessages);
+      return nextMessages;
+    });
+  }, [discardStreamEvents, messageCache, messageCacheKey, setMessages]);
+
   useEffect(() => client.onError(applyStreamError), [applyStreamError, client]);
 
   const flushPendingStreamEvents = useCallback((end?: Extract<ThreadProjectionEvent, { event: "stream_end" }>) => {
@@ -441,7 +520,7 @@ export function useNanobotStream(
   // ``initialMessages`` update: a brand-new chat can receive an empty/404
   // history response after the optimistic first message has already rendered.
   useEffect(() => {
-    transcriptRef.current = createTranscript(initialMessages, chatId ? messageCache?.get(chatId) : undefined, historyKey, temporary);
+    transcriptRef.current = createTranscript(initialMessages, messageCacheKey ? messageCache?.get(messageCacheKey) : undefined, historyKey, temporary);
     sendingTurnIdsRef.current = new Set(
       transcriptRef.current.messages
         .filter((m) => m.role === "user" && m.deliveryStatus === "sending" && m.turnId)
@@ -456,7 +535,7 @@ export function useNanobotStream(
     setGoalState(chatId ? client.getGoalState(chatId) : undefined);
     setRecoveryState(null);
     drainStreamEvents();
-  }, [chatId, client, historyKey, temporary, clearActivitySegment, drainStreamEvents, setMessages]);
+  }, [chatId, client, historyKey, messageCacheKey, temporary, drainStreamEvents, setMessages]);
 
   useEffect(() => {
     if (!chatId || (!hasPendingToolCalls && !initialStreaming)) return;
@@ -571,7 +650,7 @@ export function useNanobotStream(
       // Commit the received owner before cache listeners/ledger callbacks can reenter.
       setMessages(owner.messages);
       setExecSourceMessages(owner.messages);
-      if (accepted && chatId) messageCache?.set(chatId, owner.save());
+      if (accepted) messageCache?.set(historyKey, owner.save());
       if (ownRead) {
         publishing = true;
         if (body) webuiThreadCache.set(historyKey, body);
@@ -602,7 +681,7 @@ export function useNanobotStream(
       cancelOlderRead();
       install(body, false);
     });
-    void fetchLatestWebuiThread(client, getToken(), historyKey, controller.signal)
+    void fetchLatestWebuiThread(client, getToken(), historyKey, chatId, controller.signal)
       .then((body) => install(body, true))
       .catch((error: unknown) => {
         if (disposed || superseded || controller.signal.aborted || transcriptRef.current !== readOwner) return;
@@ -646,7 +725,7 @@ export function useNanobotStream(
         setMessages(owner.messages);
         setExecSourceMessages(owner.messages);
         if (accepted) {
-          if (chatId) messageCache?.set(chatId, owner.save());
+          messageCache?.set(historyKey, owner.save());
           settleFragment(owner);
         }
         if (!needsContent) break;
@@ -805,6 +884,12 @@ export function useNanobotStream(
         || ev.event === "reasoning_delta"
         || ev.event === "stream_end"
       ) setRetryStatus(null);
+      if ((ev.event === "delta" || ev.event === "reasoning_delta") && ev.text_from_seq !== undefined) {
+        // A cumulative attach frame replaces the prefix, never batch it with incremental text.
+        flushPendingStreamEvents();
+        applyProjectionEvent(ev);
+        return;
+      }
       if (ev.event === "delta") {
         if (transcriptRef.current.represented(ev)) return;
         const chunk = typeof ev.text === "string" ? ev.text : "";
@@ -922,7 +1007,7 @@ export function useNanobotStream(
           : null;
         // Recovery decides whether an image failure needs an action card or just a toast.
         if (modelFailure && !isImageRequestFailure(modelFailure.errorKind)) setStreamError(modelFailure);
-        applyProjectionEvent(ev);
+        applyProjectionEvent(ev, { sideChannel: sideChannelEvent });
         playTurnCompleteSound();
         onTurnEnd?.();
         return;
@@ -1055,7 +1140,7 @@ export function useNanobotStream(
         : messagesRef.current;
       onStreamDetach?.(snapshot);
       if (pending.length > 0) setMessages(snapshot);
-      messageCache?.set(chatId, transcriptRef.current.save());
+      if (messageCacheKey) messageCache?.set(messageCacheKey, transcriptRef.current.save());
     };
   }, [
     applyProjectionEvent,
@@ -1074,6 +1159,7 @@ export function useNanobotStream(
     onTurnEnd,
     onStreamDetach,
     messageCache,
+    messageCacheKey,
     invalidateHistory,
     enqueueStreamEvent,
     setMessages,
@@ -1168,7 +1254,7 @@ export function useNanobotStream(
       // Every caller may keep this promise to retain its draft until accepted.
       // Also observe it here for queued/landing sends without an active composer.
       void delivery?.catch(() => {});
-      return { turnId, userMessageId, sideChannel, delivery };
+      return { turnId, sideChannel, delivery };
     },
     [chatId, clearActivitySegment, client, flushPendingStreamEvents, setMessages],
   );
@@ -1206,15 +1292,17 @@ export function useNanobotStream(
   );
 
   const visibleMessages = useMemo(() => {
-    if (!liveInputs || liveInputs.chatId !== messageScope.chatId || liveInputs.client !== messageScope.client
-      || (!liveInputs.waiting.size && !liveInputs.consumed.size)) return messages;
+    const inputs = liveInputs?.chatId === messageScope.chatId && liveInputs?.client === messageScope.client
+      ? liveInputs : null;
+    if (!closedAssistantIds.size && !inputs?.waiting.size && !inputs?.consumed.size) return messages;
     return messages.map((row): UIMessage => {
-      if (row.role !== "user" || !row.inputId) return row;
-      if (liveInputs.waiting.has(row.inputId)) return { ...row, processingStatus: "pending" };
-      if (liveInputs.consumed.has(row.inputId)) return { ...row, processingStatus: "consumed" };
+      if (row.isStreaming && closedAssistantIds.has(row.id)) return { ...row, answerClosed: true };
+      if (row.role !== "user" || !row.inputId || !inputs) return row;
+      if (inputs.waiting.has(row.inputId)) return { ...row, processingStatus: "pending" };
+      if (inputs.consumed.has(row.inputId)) return { ...row, processingStatus: "consumed" };
       return row;
     });
-  }, [liveInputs, messageScope, messages]);
+  }, [closedAssistantIds, liveInputs, messageScope, messages]);
 
   return {
     messages: visibleMessages,
@@ -1231,6 +1319,7 @@ export function useNanobotStream(
     continueRecovery,
     dismissRecovery,
     send,
+    recallTurn,
     transcribeAudio,
     stop,
     history: historyState,

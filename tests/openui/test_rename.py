@@ -6,7 +6,7 @@ import pytest
 
 from nanobot.openui.snapshots import UiConflictError, UiScope, UiSnapshot, UiSnapshotStore
 from nanobot.webui.openui_rename import rename_operation
-from nanobot.webui.sidebar_state import read_webui_sidebar_state, write_webui_sidebar_state
+from nanobot.webui.sidebar_state import read_webui_sidebar_state, write_webui_sidebar_preferences
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def test_review_confirm_replay_and_restart_receipt(rename):
     before = read_webui_sidebar_state()
     before["pinned_keys"] = ["websocket:other"]
     before["title_overrides"] = {scope.session_key: "Before", "websocket:other": "Other"}
-    write_webui_sidebar_state(before)
+    write_webui_sidebar_preferences(before)
     prepared = entry(call("prepare", title="Project plan"))
     assert prepared["previous_title"] == "Before"
     assert read_webui_sidebar_state()["title_overrides"][scope.session_key] == "Before"
@@ -57,7 +57,7 @@ def test_conflict_and_revised_proposal_require_another_review(rename):
     old = entry(call("prepare", title="Proposal"))
     changed = read_webui_sidebar_state()
     changed["title_overrides"][scope.session_key] = "Changed elsewhere"
-    write_webui_sidebar_state(changed)
+    write_webui_sidebar_preferences(changed)
     assert entry(call("confirm", operation_id=old["operation_id"]))["status"] == "conflict"
     assert read_webui_sidebar_state()["title_overrides"][scope.session_key] == "Changed elsewhere"
     new = entry(call("prepare", title="Revised proposal"))

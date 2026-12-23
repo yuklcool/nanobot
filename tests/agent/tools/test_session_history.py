@@ -16,6 +16,7 @@ import pytest
 from nanobot.agent.tools.context import RequestContext, request_context
 from nanobot.agent.tools.sessions import ReadSessionTool, SearchSessionsTool
 from nanobot.runtime_context import RuntimeContextBlock, append_runtime_context
+from nanobot.session import display_history
 from nanobot.session.automation_spec import AUTOMATION_HISTORY_META
 from nanobot.session.history import SessionHistoryReader
 from nanobot.session.manager import SessionManager
@@ -79,47 +80,41 @@ async def test_session_tools_search_and_read_full_compacted_and_canonical_histor
     for state in ("canonical", "transcript", "mixed"):
         case_dir = tmp_path / f"canonical_{state}"
         case_dir.mkdir()
-        webui_dir = case_dir / "webui"
         manager = SessionManager(case_dir)
         try:
-            with monkeypatch.context() as mp:
-                mp.setattr("nanobot.webui.history.get_webui_dir", lambda _d=webui_dir: _d)
-                key = "websocket:history"
-                if state != "transcript":
-                    session = manager.get_or_create(key)
-                    session.metadata["title"] = "Project notes"
-                    session.add_message("user", "canonical needle")
-                    manager.save(session)
-                if state != "canonical":
-                    append_transcript_object(key, {
-                        "event": "user", "chat_id": "history", "text": "display-only needle",
-                    }, sessions=manager)
-                    append_transcript_object(key, {"event": "turn_end", "chat_id": "history"}, sessions=manager)
+            key = "websocket:history"
+            if state != "transcript":
+                session = manager.get_or_create(key)
+                session.metadata["title"] = "Project notes"
+                session.add_message("user", "canonical needle")
+                manager.save(session)
+            if state != "canonical":
+                append_transcript_object(key, {
+                    "event": "user", "chat_id": "history", "text": "display-only needle",
+                }, sessions=manager)
+                append_transcript_object(key, {"event": "turn_end", "chat_id": "history"}, sessions=manager)
 
-                def durable_files(_manager=manager, _webui_dir=webui_dir):
-                    return {
-                        path: path.read_bytes()
-                        for root in (_manager.sessions_dir, _webui_dir)
-                        for path in root.rglob("*.jsonl")
-                    }
+            def snapshot(manager=manager, key=key):
+                record = manager.read_session_file(key)
+                return record and record["messages"], manager.project_history(key, lambda history: history.all_facts())
 
-                original = durable_files()
-                for _ in range(2):
-                    with request_context(RequestContext(
-                        channel="websocket", chat_id="current", session_key="websocket:current",
-                    )):
-                        search = json.loads(await SearchSessionsTool(manager).execute(query="needle"))
-                        read = await ReadSessionTool(manager).execute(session_key=key, query="needle")
-                        display_search = json.loads(await SearchSessionsTool(manager).execute(query="display-only"))
-                    if state == "transcript":
-                        assert search["results"] == []
-                        assert json.loads(read)["messages"] == []
-                    else:
-                        assert [row["session_key"] for row in search["results"]] == [key]
-                        assert search["results"][0]["excerpts"][0]["content"] == "canonical needle"
-                        assert [item["content"] for item in json.loads(read)["messages"]] == ["canonical needle"]
-                    assert display_search["results"] == []
-                    assert durable_files() == original
+            original = snapshot()
+            for _ in range(2):
+                with request_context(RequestContext(
+                    channel="websocket", chat_id="current", session_key="websocket:current",
+                )):
+                    search = json.loads(await SearchSessionsTool(manager).execute(query="needle"))
+                    read = await ReadSessionTool(manager).execute(session_key=key, query="needle")
+                    display_search = json.loads(await SearchSessionsTool(manager).execute(query="display-only"))
+                if state == "transcript":
+                    assert search["results"] == []
+                    assert json.loads(read)["messages"] == []
+                else:
+                    assert [row["session_key"] for row in search["results"]] == [key]
+                    assert search["results"][0]["excerpts"][0]["content"] == "canonical needle"
+                    assert [item["content"] for item in json.loads(read)["messages"]] == ["canonical needle"]
+                assert display_search["results"] == []
+                assert snapshot() == original
         finally:
             if manager._state is not None:
                 await manager.state.aclose()
@@ -185,8 +180,6 @@ async def test_session_tools_search_and_read_full_compacted_and_canonical_histor
 
 
 def test_session_reader_ranking_visibility_snapshots_and_lazy_decoding(tmp_path, monkeypatch):
-    from nanobot.session import sqlite_store
-
     # Ranking, visibility filtering, and exclusion remain snapshot-based.
     ranking_dir = tmp_path / "ranking"
     ranking_dir.mkdir()
@@ -294,7 +287,7 @@ def test_session_reader_ranking_visibility_snapshots_and_lazy_decoding(tmp_path,
         "role": "user", "content": "hidden", "_marker": "history-row", "_hidden_history": True,
     })
     manager.save(session)
-    original_object = sqlite_store._object
+    original_object = display_history.decode_object
     decoded_rows = []
 
     def count_rows(raw):
@@ -304,7 +297,7 @@ def test_session_reader_ranking_visibility_snapshots_and_lazy_decoding(tmp_path,
         return result
 
     with monkeypatch.context() as mp:
-        mp.setattr(sqlite_store, "_object", count_rows)
+        mp.setattr(display_history, "decode_object", count_rows)
         reader = SessionHistoryReader(manager)
         result = reader.read(session.key, query="", limit=8)
         assert [message["message_index"] for message in result["messages"]] == list(range(92, 100))
@@ -385,8 +378,6 @@ async def test_session_tool_memory_is_bounded_for_long_persisted_history(tmp_pat
 
 @pytest.mark.asyncio
 async def test_history_tool_cancellation_queued_scanning_and_worker_errors(tmp_path, monkeypatch):
-    from nanobot.session import sqlite_store
-
     # 1. Queued history tool cancels without starting a database transaction.
     for tool_name in ("read", "search"):
         case_dir = tmp_path / f"queued_{tool_name}"
@@ -482,7 +473,7 @@ async def test_history_tool_cancellation_queued_scanning_and_worker_errors(tmp_p
         db.execute("PRAGMA wal_autocheckpoint=0")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         entered, release, done = threading.Event(), threading.Event(), threading.Event()
-        original_object = sqlite_store._object
+        original_object = display_history.decode_object
 
         def slow_rows(raw, _original=original_object, _entered=entered, _release=release):
             result = _original(raw)
@@ -494,7 +485,7 @@ async def test_history_tool_cancellation_queued_scanning_and_worker_errors(tmp_p
             return result
 
         with monkeypatch.context() as mp:
-            mp.setattr(sqlite_store, "_object", slow_rows)
+            mp.setattr(display_history, "decode_object", slow_rows)
             tool = ReadSessionTool(manager) if tool_name == "read" else SearchSessionsTool(manager)
             if tool_name == "search-refill":
                 lookup = tool._handles.alist_all_by_key
@@ -551,7 +542,7 @@ async def test_history_tool_cancellation_queued_scanning_and_worker_errors(tmp_p
     session.messages = [{"role": "user", "content": "needle", "_marker": "failing-row"}]
     manager.save(session)
     entered, release = threading.Event(), threading.Event()
-    original = sqlite_store._object
+    original = display_history.decode_object
 
     def fail_row(raw):
         record = original(raw)
@@ -562,7 +553,7 @@ async def test_history_tool_cancellation_queued_scanning_and_worker_errors(tmp_p
         return record
 
     with monkeypatch.context() as mp:
-        mp.setattr(sqlite_store, "_object", fail_row)
+        mp.setattr(display_history, "decode_object", fail_row)
         task = asyncio.create_task(ReadSessionTool(manager).execute(session_key=session.key))
         try:
             assert await asyncio.to_thread(entered.wait, 5)

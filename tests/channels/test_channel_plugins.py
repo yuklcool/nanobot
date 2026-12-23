@@ -805,11 +805,19 @@ def test_plugin_setup_save_validation_and_duplicate_feishu_rejection(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
+    from nanobot.channels.registry import load_channel_plugin
     from nanobot.channels.validation import validate_channel_config
     from nanobot.config import loader
     from nanobot.webui.settings_api import WebUISettingsError
-    from nanobot.webui.settings_routes import WebUISettingsRouter
     from nanobot.webui.settings_services import WebUISettingsServices
+    from nanobot.webui.settings_system import save_channel_config_values
+
+    def save_values(path, channel, values):
+        return WebUISettingsServices.create(path).config.update(
+            lambda config: save_channel_config_values(
+                config, channel, values, load_channel_plugin=load_channel_plugin,
+            )
+        )
 
     # Setup contract drives WebUI settings save and custom plugin validator.
     with monkeypatch.context() as mp:
@@ -819,11 +827,8 @@ def test_plugin_setup_save_validation_and_duplicate_feishu_rejection(
         save_config(Config(), config_path)
         mp.setattr(loader, "_current_config_path", config_path)
         _stub_channel_registry(mp, _channel_plugin(_SetupPlugin, setup=_SETUP_PLUGIN_SPEC))
-        router = object.__new__(WebUISettingsRouter)
-        router.settings = WebUISettingsServices.create(config_path)
-
-        saved = router._save_channel_config_values(
-            "setupplugin",
+        saved = save_values(
+            config_path, "setupplugin",
             {
                 "channels.setupplugin.token": "plugin-secret",
                 "channels.setupplugin.region": "eu",
@@ -904,15 +909,13 @@ def test_plugin_setup_save_validation_and_duplicate_feishu_rejection(
         )
         before = config_path.read_text(encoding="utf-8")
         mp.setattr(loader, "_current_config_path", config_path)
-        router = object.__new__(WebUISettingsRouter)
-        router.settings = WebUISettingsServices.create(config_path)
 
         with pytest.raises(
             WebUISettingsError,
             match="duplicate Feishu instance id 'default'",
         ) as error:
-            router._save_channel_config_values(
-                "feishu",
+            save_values(
+                config_path, "feishu",
                 {"channels.feishu.appId": "updated"},
             )
         assert error.value.status == 400
@@ -1029,8 +1032,8 @@ async def test_transcription_providers_api_base_and_language_handling(tmp_path: 
     )
     assert custom_provider.api_url == "http://override/v1/audio/transcriptions"
 
-    for idx, (provider_cls, language) in enumerate(
-        [(_GroqProvider, "ko"), (_OpenAIProvider, "en")]
+    for idx, (provider_cls, language, field) in enumerate(
+        [(_GroqProvider, "ko", "language"), (_OpenAIProvider, "en", "languages[]")]
     ):
         case_dir = tmp_path / f"with_lang_{idx}"
         case_dir.mkdir()
@@ -1045,7 +1048,7 @@ async def test_transcription_providers_api_base_and_language_handling(tmp_path: 
             result = await provider_cls(api_key="k", language=language).transcribe(audio)
 
         assert result == "hello", f"{provider_cls.__name__} language={language}"
-        assert captured["files"]["language"] == (None, language)
+        assert captured["files"][field] == (None, language)
 
     for idx, provider_cls in enumerate([_GroqProvider, _OpenAIProvider]):
         case_dir = tmp_path / f"no_lang_{idx}"
@@ -1062,6 +1065,7 @@ async def test_transcription_providers_api_base_and_language_handling(tmp_path: 
 
         assert result == "hello", f"{provider_cls.__name__} without language"
         assert "language" not in captured["files"]
+        assert "languages[]" not in captured["files"]
 
 
 def test_cli_channels_login_and_status_with_custom_config(

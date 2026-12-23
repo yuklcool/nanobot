@@ -319,7 +319,11 @@ vi.mock("@/lib/bootstrap", () => ({
 vi.mock("@/lib/nanobot-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/nanobot-client")>();
   class MockClient {
-    constructor(options: NanobotClientOptions) { clientOptions = options; }
+    private readonly identities: InstanceType<typeof actual.NanobotClient>;
+    constructor(options: NanobotClientOptions) {
+      clientOptions = options;
+      this.identities = new actual.NanobotClient(options);
+    }
     getOpenUI = () => null;
     getOpenUIMode = () => "markdown" as const;
     setOpenUIActive = vi.fn();
@@ -376,6 +380,8 @@ vi.mock("@/lib/nanobot-client", async (importOriginal) => {
     restorePendingRun = vi.fn();
     getRunTurnId = () => null;
     getUnsettledRunChatIds = () => [];
+    setChannelSessions = (sessions: readonly ChatSummary[]) => this.identities.setChannelSessions(sessions);
+    sessionKeyForChat = (chatId: string) => this.identities.sessionKeyForChat(chatId);
     getRunGeneration = () => 0;
     hasUnsettledRun = () => false;
     canReconcileCanonicalCompletion = () => true;
@@ -477,7 +483,6 @@ describe("App layout", () => {
     setNavigatorPlatform("Linux x86_64");
     localStorage.removeItem("nanobot-webui.sidebar");
     localStorage.removeItem("nanobot-webui.sidebar.width");
-    localStorage.removeItem("nanobot-webui.sidebar.completed-runs.v1");
     localStorage.removeItem("nanobot-webui.sidebar.session-updates.v1");
     localStorage.removeItem("nanobot-webui.restartStartedAt");
     localStorage.removeItem("nanobot-webui.restartRoute");
@@ -590,6 +595,7 @@ describe("App layout", () => {
       render(<App />);
 
       await user.type(await screen.findByLabelText("WebUI password"), "draft-password");
+      await screen.findByRole("combobox", { name: "Change language" });
       await user.tab({ shift: true });
       await user.tab({ shift: true });
       expect(screen.getByRole("combobox", { name: "Change language" })).toHaveFocus();
@@ -2696,7 +2702,7 @@ describe("App layout", () => {
       await openArchiveTarget(topicKey("a"), {}, topics);
       const rows = ["other", "viewed", "c", "b"].map((id, i) => ({ key: topicKey(id), sequence: i + 1,
         active_until_ms: 0, viewed_until_ms: Date.now() + 60_000, unread: id === "c" || id === "b",
-        running: false, recovery: false, queued: false }));
+        running: false, recovery: false, queued: false, pinned: false }));
       act(() => activeDialogueHandlers.forEach(handler => handler(rows)));
       for (const expected of [topicKey("c"), topicKey("b"), topicKey("viewed"), topicKey("other"), null]) {
         fireEvent.click(await within(getTopBar()).findByRole("button", { name: "Archive session" }));
@@ -3560,7 +3566,7 @@ describe("App layout", () => {
     }
   }, 30_000);
 
-  it("tracks session activity indicators, Chats panel pinning, lifecycle replay, and hash restore", async () => {
+  it("tracks session activity indicators, Active topics panel pinning, lifecycle replay, and hash restore", async () => {
     {
       mockSessions = [
         {
@@ -3709,14 +3715,16 @@ describe("App layout", () => {
       ]);
       act(() => activeDialogueHandlers.forEach(handler => handler([{
         key: "websocket:chat-b", sequence: 2, viewed_until_ms: Date.now() + 60_000, active_until_ms: 0,
-        running: false, queued: false, recovery: false, unread: false,
+        running: false, queued: false, recovery: false, unread: false, pinned: false,
       }])));
-      expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Active topics" })).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId("live-pulse-trigger"));
-      const activePanel = screen.getByRole("dialog", { name: "Chats" });
+      const activePanel = screen.getByRole("dialog", { name: "Active topics" });
       const activeRow = within(activePanel).getByRole("button", { name: /Scheduled update target/ });
       expect(activeRow).toBeVisible();
       expect(within(activeRow).queryByRole("img")).toBeNull();
+      fireEvent.click(within(activePanel).getByTestId("active-dialogue-pin-websocket:chat-b"));
+      expect(updateActiveDialogueSpy).toHaveBeenLastCalledWith("websocket:chat-b", { pinned: true });
     }
 
     await resetAppScenario();
@@ -3749,30 +3757,30 @@ describe("App layout", () => {
         });
         act(() => activeDialogueHandlers.forEach(handler => handler([{
           key: "websocket:chat-b", sequence: 1, viewed_until_ms: Date.now() + 60_000, active_until_ms: 0,
-          running: true, queued: false, recovery: false, unread: false,
+          running: true, queued: false, recovery: false, unread: false, pinned: false,
         }])));
         // Wide single-pane chat auto-pins by default.
-        expect(screen.getByRole("region", { name: "Chats" })).toBeVisible();
+        expect(screen.getByRole("region", { name: "Active topics" })).toBeVisible();
 
         // Untouched default yields on Overview and Settings so page content/controls are never blocked.
         await openOverview();
-        expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("region", { name: "Active topics" })).not.toBeInTheDocument();
         expect(screen.getByTestId("live-pulse-trigger")).toBeVisible();
 
         await clickTopBarMenuItem(/^Settings/);
-        expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("region", { name: "Active topics" })).not.toBeInTheDocument();
         expect(screen.getByTestId("live-pulse-trigger")).toBeVisible();
 
         // Explicitly pinning keeps the panel available across Overview, Settings, and Chat.
         fireEvent.click(screen.getByTestId("live-pulse-trigger"));
         fireEvent.click(screen.getByRole("button", { name: "Pin panel" }));
-        expect(screen.getByRole("region", { name: "Chats" })).toBeVisible();
+        expect(screen.getByRole("region", { name: "Active topics" })).toBeVisible();
 
         await openOverview();
-        expect(screen.getByRole("region", { name: "Chats" })).toBeVisible();
-        fireEvent.click(within(screen.getByRole("region", { name: "Chats" })).getByRole("button", { name: /Background chat/ }));
+        expect(screen.getByRole("region", { name: "Active topics" })).toBeVisible();
+        fireEvent.click(within(screen.getByRole("region", { name: "Active topics" })).getByRole("button", { name: /Background chat/ }));
         await waitFor(() => expect(screen.queryByTestId("mission-control-view")).not.toBeInTheDocument());
-        expect(screen.getByRole("region", { name: "Chats" })).toBeVisible();
+        expect(screen.getByRole("region", { name: "Active topics" })).toBeVisible();
       } finally {
         localStorage.removeItem("nanobot-webui.active-dialogues-panel");
         vi.unstubAllGlobals();

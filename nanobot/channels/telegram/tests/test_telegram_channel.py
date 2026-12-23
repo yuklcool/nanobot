@@ -17,6 +17,7 @@ from nanobot.bus.events import OutboundMessage
 from nanobot.bus.outbound_events import ProgressEvent, outbound_message_for_event
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.manager import ChannelManager
+from nanobot.channels.telegram.manifest import SETUP_SPEC
 from nanobot.channels.telegram.runtime import (
     TELEGRAM_HTML_MAX_LEN,
     TELEGRAM_MAX_MESSAGE_LEN,
@@ -442,10 +443,11 @@ async def test_start_registers_native_menus_without_blocking_polling(monkeypatch
         await channel._teardown_app()
 
     menus = app.bot.menus
-    assert set(menus) == {None, "zh", "fr", "ja", "ko", "es", "pt", "vi", "id", "he"}
+    assert set(menus) == {None, "zh", "fr", "ja", "ko", "es", "pt", "vi", "id", "he", "ru"}
     assert menus[None]["start"] == "Start the bot"
     assert menus["zh"]["start"] == "启动机器人 / 啟動機器人"
     assert menus["he"]["start"] == "הפעלת הבוט"
+    assert menus["ru"]["start"] == "Запустить бота"
     assert menus["pt"]["dream_log"] == command_text("palette.dream-log.description", "pt-BR")
     assert {"status", "skill", "dream", "dream_log", "dream_restore", "dream_prompt",
             "evaluator_prompt", "compact", "cancel_goal"} <= menus[None].keys()
@@ -1529,7 +1531,10 @@ def test_topic_session_key_extension_and_config_defaults() -> None:
     channel = TelegramChannel(TelegramConfig(), MessageBus())
     assert channel._get_extension("file", None, "report.pdf") == ".pdf"
     assert channel._get_extension("file", None, "archive.tar.gz") == ".tar.gz"
-    assert TelegramConfig().group_policy == "mention"
+
+    policy = SETUP_SPEC.fields["groupPolicy"]
+    assert policy.default == TelegramConfig().group_policy == "mention"
+    assert policy.choices == {"mention", "open"}
 
 
 def test_is_allowed_legacy_sender_formats() -> None:
@@ -1795,22 +1800,17 @@ async def test_extract_reply_context_variants() -> None:
     assert result.endswith("...]")
     assert len(result) == len("[Reply to: ]") + TELEGRAM_REPLY_CONTEXT_MAX_LEN + len("...")
 
-    # _on_message prepends reply context and keeps original message_id metadata.
-    handled: list[dict] = []
-
-    async def capture_handle(**kwargs) -> None:
-        handled.append(kwargs)
-
-    channel._handle_message = capture_handle
+    # The bus receives the incoming message's ID, not the quoted message's ID.
     channel._start_typing = lambda _chat_id: None
     reply = SimpleNamespace(text="Hello", message_id=2, from_user=SimpleNamespace(id=1))
     await channel._on_message(
         _make_telegram_update(text="translate this", reply_to_message=reply), None
     )
-    assert len(handled) == 1
-    assert handled[0]["metadata"]["message_id"] == "1"
-    assert handled[0]["content"].startswith("[Reply to: Hello]")
-    assert "translate this" in handled[0]["content"]
+    assert channel.bus.inbound_size == 1
+    inbound = await channel.bus.consume_inbound()
+    assert inbound.metadata["message_id"] == "1"
+    assert inbound.content.startswith("[Reply to: Hello]")
+    assert "translate this" in inbound.content
 
 
 @pytest.mark.asyncio

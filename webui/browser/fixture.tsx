@@ -52,6 +52,10 @@ async function loadFixture() {
       const { AppearanceFixture } = await import("./appearance-fixture");
       return <AppearanceFixture />;
     }
+    case "streaming-blur-in": {
+      const { StreamingBlurInFixture } = await import("./streaming-blur-in-fixture");
+      return <StreamingBlurInFixture parameters={parameters} />;
+    }
     case "loaded-session-search": {
       const { LoadedSessionSearchFixture } = await import("./loaded-session-search-fixture");
       return <LoadedSessionSearchFixture />;
@@ -76,7 +80,7 @@ async function loadFixture() {
     case "long-user-message": {
       const { LongUserMessageFixture } = await import("./long-user-message-fixture");
       const { MessageEditingProvider } = await import("@/components/thread/MessageEditing");
-      return withClient(<MessageEditingProvider chatId="long-user-message-preview" enabled busy={false}>
+      return withClient(<MessageEditingProvider chatId="long-user-message-preview" enabled busy={false} historyVersion={1} refreshHistory={() => {}}>
         <LongUserMessageFixture parameters={parameters} />
       </MessageEditingProvider>);
     }
@@ -116,6 +120,10 @@ async function loadFixture() {
     case "activity-wheel": {
       const { ActivityWheelFixture } = await import("./activity-wheel-fixture");
       return <ActivityWheelFixture />;
+    }
+    case "trajectory-growth": {
+      const { TrajectoryGrowthFixture } = await import("./trajectory-growth-fixture");
+      return <TrajectoryGrowthFixture parameters={parameters} />;
     }
     case "exec-session": {
       const { ExecSessionFixture } = await import("./exec-session-fixture");
@@ -219,6 +227,13 @@ async function loadFixture() {
     case "local-trigger": {
       const { LocalTriggerFixture } = await import("./local-trigger-fixture");
       return <LocalTriggerFixture />;
+    }
+    case "link-preview": {
+      const { LinkPreviewProvider } = await import("@/components/LinkPreview");
+      const { WebLink } = await import("@/components/WebLink");
+      return <LinkPreviewProvider token="fixture">
+        <WebLink href="https://example.org/notes" style={{ position: "fixed", left: 16, top: 208 }}>Release notes</WebLink>
+      </LinkPreviewProvider>;
     }
     case "history": {
       const { HistoryFixture } = await import("./history-fixture");

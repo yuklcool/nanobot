@@ -53,6 +53,7 @@ import {
   runMcpPresetAction,
   saveCustomMcpServer,
   searchMarketplaceSkills,
+  searchSessionHistory,
   startMcpOAuth,
   cancelChannelConnect,
   pollChannelConnect,
@@ -63,6 +64,7 @@ import {
   updateModelConfiguration,
   updateMcpServerTools,
   updateNetworkSafetySettings,
+  testProviderConnection,
   updateProviderSettings,
   updateSkillEnabled,
   updateWebSearchSettings,
@@ -102,6 +104,112 @@ describe("webui API helpers", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("searches a full catalog page in one read, then stops at the global match limit", async () => {
+    const ids = Array.from({ length: 9000 }, (_, i) => String(i).padStart(64, "0"));
+    const batches: string[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, { body }: RequestInit) => {
+      const { chatIds } = JSON.parse(String(body)) as { chatIds: string[] };
+      batches.push(chatIds);
+      expect(new Blob([String(body)]).size).toBeLessThan(320 * 1024);
+      return Response.json({ matches: chatIds.slice(0, 60).map(chatId => ({ chatId })) });
+    });
+    const { matches } = await searchSessionHistory("token", "查询", ids, new AbortController().signal);
+    expect(batches.map(b => b.length)).toEqual([4096, 4096]);
+    expect(matches.map(m => m.chatId)).toEqual([...ids.slice(0, 60), ...ids.slice(4096, 4136)]);
+  });
+
+  it("follows ranked channel suffixes until no unscanned chat can displace a top-100 hit", async () => {
+    const native = Array.from({ length: 100 }, (_, i) => `chat-${i}`);
+    const [first, second, last] = ["channel.z", "channel.a", "channel.m"];
+    const ids = [first, native[0], second, ...native.slice(1, 98), last, ...native.slice(98)];
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ matches: native.map(chatId => ({ chatId })) }))
+      .mockResolvedValueOnce(Response.json({ matches: [{ chatId: first }], nextChannel: second }))
+      .mockResolvedValueOnce(Response.json({ matches: [{ chatId: second }], nextChannel: last }));
+    vi.stubGlobal("fetch", fetch);
+    const { matches } = await searchSessionHistory("token", "body", ids, new AbortController().signal);
+    expect(fetch.mock.calls.map(([, req]) => JSON.parse(String(req?.body)).chatIds)).toEqual([
+      native, [first, second, last], [second, last],
+    ]);
+    expect(matches.map(m => m.chatId)).toEqual(ids.slice(0, 100));
+  });
+
+  it("publishes native hits beyond a full channel batch even when the channel read fails", async () => {
+    const channels = Array.from({ length: 4096 }, (_, i) => `channel.room${i}`);
+    const publish = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_, init) => {
+      const { chatIds } = JSON.parse(String(init?.body));
+      if (chatIds.some((id: string) => id.startsWith("channel."))) return new Response("Channel failed", { status: 503 });
+      return Response.json({ matches: [{ chatId: "native" }] });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(searchSessionHistory("token", "body", [...channels, "native"], new AbortController().signal, publish))
+      .rejects.toThrow("Channel failed");
+    expect(publish).toHaveBeenCalledWith([{ chatId: "native" }]);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).chatIds).toEqual(["native"]);
+  });
+
+  it("yields a long channel to later chats and resumes it alone without changing result rank", async () => {
+    const [first, long, last] = ["channel.a", "channel.b", "channel.c"];
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ matches: [{ chatId: first }], nextChannel: long, channelCursor: "page1" }))
+      .mockResolvedValueOnce(Response.json({ matches: [{ chatId: last }] }))
+      .mockResolvedValueOnce(Response.json({ matches: [], nextChannel: long, channelCursor: "page2" }))
+      .mockResolvedValueOnce(Response.json({ matches: [{ chatId: long }] }));
+    vi.stubGlobal("fetch", fetch);
+    const progress: string[][] = [];
+    const ids = [first, long, last];
+    await searchSessionHistory("token", "body", ids, new AbortController().signal, hits => progress.push(hits.map(h => h.chatId)));
+    expect(progress).toEqual([[first], [first, last], ids]);
+    expect(fetch.mock.calls.map(([, req]) => JSON.parse(String(req?.body)))).toEqual([
+      { query: "body", chatIds: ids }, { query: "body", chatIds: [last] },
+      { query: "body", chatIds: [long], channelCursor: "page1" }, { query: "body", chatIds: [long], channelCursor: "page2" },
+    ]);
+  });
+
+  it.each([
+    [["chat", "channel.a", "channel.b"], "channel.b"], // Native-only reads cannot yield channel cursors.
+    [["channel.a", "channel.b"], "channel.a"], // Channel-only reads must advance.
+    [["channel.a"], "channel.other"],
+    [["channel.a", "chat"], "chat"],
+    [["channel.a"], ""],
+    [["channel.a"], null],
+  ] as const)("rejects a malformed channel cursor for %j: %j", async (ids, nextChannel) => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ matches: [], nextChannel }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(searchSessionHistory("token", "body", [...ids], new AbortController().signal)).rejects.toThrow(/cursor/i);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("stops if a channel page repeats its checkpoint", async () => {
+    const read = vi.fn(async () => Response.json({ matches: [], nextChannel: "channel.a", channelCursor: "same" }));
+    vi.stubGlobal("fetch", read);
+    await expect(searchSessionHistory("token", "body", ["channel.a"], new AbortController().signal)).rejects.toThrow(/cursor/i);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("splits longer channel aliases by request size without dropping or reordering them", async () => {
+    const ids = Array.from({ length: 350 }, (_, i) => `channel.${"x".repeat(1800)}${i}`);
+    const batches: string[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, { body }: RequestInit) => {
+      expect(new Blob([String(body)]).size).toBeLessThanOrEqual(320 * 1024);
+      batches.push(JSON.parse(String(body)).chatIds);
+      return Response.json({ matches: [] });
+    });
+    await searchSessionHistory("token", "查".repeat(256), ids, new AbortController().signal);
+    expect(batches).toHaveLength(2);
+    expect(batches.flat()).toEqual(ids);
+  });
+
+  it("submits a single oversized ID once and propagates the gateway rejection", async () => {
+    const id = "a".repeat(320 * 1024);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ error: "Request too large" }, { status: 413 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(searchSessionHistory("token", "body", [id], new AbortController().signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).chatIds).toEqual([id]);
   });
 
   it("fetches subagent threads and splits large task windows into bounded reads", async () => {
@@ -791,7 +899,7 @@ describe("webui API helpers", () => {
       contextWindowTokens: 128000,
       temperature: 0.4,
       reasoningEffort: "high",
-    }, true);
+    });
     expect(requestMutation).toHaveBeenCalledWith(
       "settings.model_configuration.create",
       {
@@ -818,7 +926,7 @@ describe("webui API helpers", () => {
       contextWindowTokens: 65536,
       temperature: 0,
       reasoningEffort: null,
-    }, true);
+    });
     expect(requestMutation).toHaveBeenCalledWith(
       "settings.model_configuration.update",
       {
@@ -910,6 +1018,14 @@ describe("webui API helpers", () => {
     await vi.advanceTimersByTimeAsync(20_000);
 
     await pending;
+  });
+
+  it("sends unsaved provider checks only over the authenticated WebSocket", async () => {
+    const draft = { provider: "minimax", apiKey: "draft-key", apiBase: "https://api.minimax.cn/v1" };
+    requestMutation.mockResolvedValueOnce({ status: "ok", ok: true, provider: "minimax", model_count: 1 });
+    await expect(testProviderConnection(mutationTransport, draft)).resolves.toEqual({ status: "ok", ok: true, provider: "minimax", model_count: 1 });
+    expect(requestMutation).toHaveBeenCalledWith("settings.provider.test", draft, 20_000);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("serializes provider updates, custom creation, and fetches provider models", async () => {
