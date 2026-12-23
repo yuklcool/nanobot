@@ -326,19 +326,6 @@ def _missing_env_issues(
             yield from _missing_env_issues(value, (*path, key))
 
 
-def _resolve_env_vars(obj: object) -> object:
-    if isinstance(obj, str):
-        return _ENV_REF_PATTERN.sub(_env_replace, obj)
-    if isinstance(obj, dict):
-        return {
-            key: _resolve_env_vars(value)
-            for key, value in cast(dict[str, object], obj).items()
-        }
-    if isinstance(obj, list):
-        return [_resolve_env_vars(value) for value in cast(list[object], obj)]
-    return obj
-
-
 def _env_replace(match: re.Match[str]) -> str:
     name = match.group(1)
     value = os.environ.get(name)
@@ -361,26 +348,6 @@ def _migrate_config(data: dict[str, Any]) -> dict[str, Any]:
         and "restrictToWorkspace" not in tools
     ):
         tools["restrictToWorkspace"] = exec_cfg.pop("restrictToWorkspace")
-
-    # Move tools.myEnabled / tools.mySet → tools.my.{enable, allowSet}.
-    # The old flat keys shipped in the initial MyTool landing; wrapping them in a
-    # sub-config keeps `web` / `exec` / `my` symmetric and gives room to grow.
-    if "myEnabled" in tools or "mySet" in tools:
-        my_cfg = tools.get("my")
-        if my_cfg is None:
-            my_cfg = {}
-            tools["my"] = my_cfg
-        if not isinstance(my_cfg, dict):
-            return data
-        my_cfg = cast(dict[str, Any], my_cfg)
-        if "myEnabled" in tools and "enable" not in my_cfg:
-            my_cfg["enable"] = tools.pop("myEnabled")
-        else:
-            tools.pop("myEnabled", None)
-        if "mySet" in tools and "allowSet" not in my_cfg:
-            my_cfg["allowSet"] = tools.pop("mySet")
-        else:
-            tools.pop("mySet", None)
 
     return data
 

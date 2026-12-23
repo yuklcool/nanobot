@@ -149,8 +149,17 @@ test("tooltips honor hover delay and focus, and settings form rows highlight onl
 
       const presetNameInput = dialog.getByRole("textbox", { name: "Preset name" });
       const presetNameRow = dialog.locator(".settings-row").filter({ has: page.getByRole("textbox", { name: "Preset name" }) });
-      await presetNameInput.focus();
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const idleFill = await presetNameInput.evaluate(input => getComputedStyle(input).backgroundColor);
+      await presetNameInput.click();
+      await expect(presetNameInput).toBeFocused();
+      await expect(presetNameInput).not.toHaveCSS("background-color", idleFill);
+      await expect(presetNameInput).toHaveCSS("box-shadow", "none");
       await expect(presetNameRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(presetNameInput).toBeFocused();
+      await expect(presetNameInput).toHaveCSS("box-shadow", /0px 0px 0px 1px inset/);
 
       const modelRow = dialog.locator(".settings-row").filter({ hasText: "Model" }).first();
       await modelRow.hover();
@@ -218,5 +227,66 @@ test.describe("settings shell exit guard, restart notice, and narrow sign out", 
 
     await signOutItem.click();
     await expect(page.getByTestId("settings-fixture-events")).toHaveText("logout");
+  });
+
+  test("searches settings from the minimal sidebar magnifying glass popover on desktop and mobile", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${fixture}&mode=shell`);
+
+    await expect(page.getByRole("listbox", { name: "Search settings" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Search settings" }).click();
+
+    const searchInput = page.getByRole("textbox", { name: "Search settings" });
+    await expect(searchInput).toBeVisible();
+    await expect(page.getByRole("listbox", { name: "Search settings" })).toHaveCount(0);
+
+    // Continuous typing keeps the exact same popup instance mounted without closing/reopening between keystrokes.
+    await searchInput.pressSequentially("C");
+    const popup = page.getByRole("listbox", { name: "Search settings" });
+    await expect(popup).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { __searchPopup: Element | null }).__searchPopup =
+        document.querySelector('[role="listbox"][aria-label="Search settings"]');
+    });
+    for (const ch of "ode wrap") {
+      await searchInput.pressSequentially(ch, { delay: 25 });
+      expect(
+        await page.evaluate(
+          () =>
+            document.querySelector('[role="listbox"][aria-label="Search settings"]') ===
+            (window as unknown as { __searchPopup: Element | null }).__searchPopup,
+        ),
+      ).toBe(true);
+    }
+    await popup.getByRole("option", { name: /Code wrapping/ }).click();
+
+    await expect(popup).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Search settings" })).toBeVisible();
+    const codeWrapSwitch = page.getByRole("switch", { name: "Code wrapping" });
+    await expect(codeWrapSwitch).toBeVisible();
+    await expect(codeWrapSwitch).toBeFocused();
+
+    // Nested capability dialog jump
+    await page.getByRole("button", { name: "Search settings" }).click();
+    await page.getByRole("textbox", { name: "Search settings" }).fill("Jina reader");
+    await page.getByRole("listbox", { name: "Search settings" }).getByRole("option", { name: /Jina reader/ }).click();
+
+    const jinaSwitch = page.getByRole("switch", { name: "Jina reader" });
+    await expect(jinaSwitch).toBeVisible();
+    await expect(jinaSwitch).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(jinaSwitch).toHaveCount(0);
+
+    // Mobile header search popover
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Search settings" }).click();
+    const mobileInput = page.getByRole("textbox", { name: "Search settings" });
+    await expect(mobileInput).toBeVisible();
+    await mobileInput.fill("gateway.port");
+    await page.getByRole("listbox", { name: "Search settings" }).getByRole("option", { name: /Gateway port/ }).click();
+
+    const portInput = page.getByRole("spinbutton", { name: "Gateway port" });
+    await expect(portInput).toBeVisible();
+    await expect(portInput).toBeFocused();
   });
 });

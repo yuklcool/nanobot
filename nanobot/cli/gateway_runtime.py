@@ -33,7 +33,6 @@ from nanobot.cli.webui_support import (
     _gateway_health_bind_note,
     _gateway_health_ready,
     _gateway_health_url,
-    _host_for_local_browser,
     _launch_browser,
     _prepare_webui_bundle_for_gateway,
     _print_foreground_port_conflict,
@@ -88,20 +87,22 @@ async def _deliver_to_channel(
         else raw_generation if isinstance(raw_generation, str) else None
     )
     key = session_key or (raw_key if isinstance(raw_key, str) else None)
-    if key is None:
-        key = f"{msg.channel}:{msg.chat_id}"
     if msg.channel == "websocket":
-        from nanobot.agent.turn_delivery import TurnRoute
+        from nanobot.channels.notification_routes import TurnRoute
         from nanobot.session.display_history import HISTORY_GENERATION_METADATA_KEY
         from nanobot.session.webui_turns import WebuiTurnRoutePolicy
-        from nanobot.webui.session_identity import webui_session_key
+        from nanobot.webui.session_identity import webui_display_session_key
 
+        target_key = webui_display_session_key(msg.chat_id)
+        key = key or target_key
         route = await WebuiTurnRoutePolicy(session_manager).admit(
             TurnRoute(msg.channel, msg.chat_id, metadata), key, expected_generation,
         )
         metadata = route.metadata
-        if key == webui_session_key(msg.chat_id):
+        if key == target_key:
             expected_generation = cast(str, metadata[HISTORY_GENERATION_METADATA_KEY])
+    elif key is None:
+        key = f"{msg.channel}:{msg.chat_id}"
     if metadata != (msg.metadata or {}):
         msg = replace(msg, metadata=metadata)
     if record and msg.channel != "cli" and msg.content.strip():
@@ -527,7 +528,7 @@ def _run_claimed_gateway(
                     str(ws_cfg.get("host") or "127.0.0.1"),
                     int(ws_cfg.get("port") or 8765),
                 )
-    if endpoints is None and health_server_enabled and _tcp_endpoint_reachable(_host_for_local_browser(health_host), port):
+    if endpoints is None and health_server_enabled and _tcp_endpoint_reachable(health_host, port):
         webui_port_taken = _webui_channel_enabled(config) and _webui_endpoint_reachable(webui_url)
         _print_foreground_port_conflict(
             webui_url=webui_url,
@@ -663,22 +664,24 @@ def _run_claimed_gateway(
         async def _silent(*_args: Any, **_kwargs: Any) -> None:
             pass
 
-        # Dream is an internal job — run directly, not through the agent loop.
-        if job.name == "dream":
+        def _system_job_failure(error: str) -> CronRunResult:
+            return CronRunResult(run_id=f"{job.id}:{uuid4().hex}", response="", error=error)
+
+        if job.payload.kind == "system_event" and job.id == "dream":
             from nanobot.agent.dream import run_dream
 
             result = await run_dream(agent, commit_prefix="dream: periodic memory consolidation")
+            if result.commit_sha:
+                logger.info("Dream commit: {}", result.commit_sha)
             if result.error:
-                logger.warning("Dream did not complete ({})", result.error)
-            elif not result.had_input:
+                return _system_job_failure(result.error)
+            if not result.had_input:
                 logger.info("Dream: nothing to process")
             else:
                 logger.info("Dream completed the pending history range")
-            if result.commit_sha:
-                logger.info("Dream commit: {}", result.commit_sha)
             return None
 
-        if job.name == "heartbeat":
+        if job.payload.kind == "system_event" and job.id == "heartbeat":
             heartbeat_file = config.workspace_path / "HEARTBEAT.md"
             try:
                 content = heartbeat_file.read_text(encoding="utf-8")
@@ -693,7 +696,7 @@ def _run_claimed_gateway(
             if channel == "cli":
                 return None
             delivery_key = f"{channel}:{chat_id}"
-            delivery_session = await session_manager.state.read(delivery_key)
+            delivery_session = await session_manager.state.read_header(delivery_key)
             if delivery_session is None:
                 return None
             delivery_generation = delivery_session.generation
@@ -722,10 +725,7 @@ def _run_claimed_gateway(
                     message_tool.reset_suppress_delivery(suppress_token)
 
             if resp is not None and isinstance(resp.event, TurnFailureNotice):
-                return CronRunResult(
-                    run_id=f"{job.id}:{uuid4().hex}", response="",
-                    error=resp.event.failure_error_kind or resp.event.failure_kind,
-                )
+                return _system_job_failure(resp.event.failure_error_kind or resp.event.failure_kind)
             if not resp or not resp.content:
                 return
 
@@ -808,8 +808,7 @@ def _run_claimed_gateway(
         webui_refresh_runtime_config=_webui_refresh_runtime_config,
         settings_store=agent.settings_store,
         webui_apply_state=apply_state,
-        webui_cron_pending_job_ids=agent.pending_cron_job_ids_for_session,
-        webui_local_trigger_pending_ids=agent.pending_local_trigger_ids_for_session,
+        webui_pending_automations_for_session=agent.pending_automations_for_session,
         webui_static_dist=webui_static_dist,
         webui_socket=webui_socket,
         webui_runtime_surface=webui_runtime_surface,

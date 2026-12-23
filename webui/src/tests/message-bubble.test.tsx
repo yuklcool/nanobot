@@ -267,7 +267,7 @@ describe("MessageBubble", () => {
 
   it("keeps untimed source details accessible and explains fallback badges on focus and click", async () => {
     for (const entry of [
-      { name: "Review schedule", detail: "Triggered automatically", source: { kind: "cron", label: "Review schedule" } as const, responseSources: undefined },
+      { name: "Review schedule", detail: "trigger", source: { kind: "cron", label: "Review schedule" } as const, responseSources: undefined },
       {
         name: "This reply switched to a fallback model, answered by grok.", detail: "grok", source: undefined,
         responseSources: [{ provider: "xai", model: "grok-4.5", preset: "grok", fallback: true }],
@@ -312,6 +312,14 @@ describe("MessageBubble", () => {
     expect(notice).toHaveAttribute("aria-live", "polite");
     expect(screen.getByText("Context compacted")).toBeInTheDocument();
     expect(notice).toHaveTextContent(/^Context compacted$/);
+    cleanup();
+
+    const stopped = { id: "stop", role: "system", content: "", kind: "turn_stopped", createdAt: 1 } as const;
+    const stopView = render(<MessageBubble message={{ ...stopped, announceStop: true }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Response stopped");
+    stopView.rerender(<MessageBubble message={stopped} />);
+    expect(screen.getByText("Response stopped")).toBeVisible();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     cleanup();
 
     const pillView = render(<MessageBubble message={{ id: "u1", role: "user", content: "hello", createdAt: Date.now() }} />);
@@ -448,19 +456,35 @@ describe("MessageBubble", () => {
     }
 
     const message: UIMessage = {
-      id: "u-delivery", role: "user", content: "hello", createdAt: Date.now(), deliveryStatus: "sending",
+      id: "u-delivery",
+      turnId: "turn-delivery",
+      role: "user",
+      content: "hello",
+      createdAt: Date.now(),
+      deliveryStatus: "sending",
     };
     const { container, rerender } = render(<MessageBubble message={message} />);
     const sendingStatus = screen.getByRole("status");
     expect(sendingStatus).toHaveClass("sr-only");
     expect(sendingStatus).toHaveTextContent("Sending");
-    expect(screen.getByText("hello")).toHaveClass("opacity-65");
+    const deliveryBubble = screen.getByText("hello");
+    expect(deliveryBubble).not.toHaveClass("opacity-65");
+    expect(deliveryBubble).toHaveClass("user-message-surface-dashed");
+    expect(deliveryBubble).toHaveAttribute("data-pending-edge", "pending");
+    expect(deliveryBubble.querySelector("[data-pending-edge-overlay='pending']")).toBeInTheDocument();
     expect(container.querySelector("[data-sending-indicator]")).toBeInTheDocument();
 
     rerender(<MessageBubble message={{ ...message, deliveryStatus: "accepted" }} />);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    expect(screen.getByText("hello")).not.toHaveClass("opacity-65");
+    expect(deliveryBubble).not.toHaveClass("user-message-surface-dashed");
+    expect(deliveryBubble).toHaveAttribute("data-pending-edge", "sealing");
+    const deliverySeal = deliveryBubble.querySelector("[data-pending-edge-overlay='sealing']");
+    expect(deliverySeal).toBeInTheDocument();
     expect(container.querySelector("[data-sending-indicator]")).not.toBeInTheDocument();
+    const sealEnd = new Event("animationend", { bubbles: true });
+    Object.defineProperty(sealEnd, "animationName", { value: "pending-edge-seal" });
+    fireEvent(deliverySeal!, sealEnd);
+    expect(deliveryBubble).not.toHaveAttribute("data-pending-edge");
 
     rerender(<MessageBubble message={{ ...message, deliveryStatus: "failed", deliveryErrorKind: "message_too_big" }} />);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -827,9 +851,8 @@ describe("MessageBubble", () => {
       }} />,
     );
     const cronTime = screen.getByRole("time");
-    const automation = screen.getByText("Triggered automatically drink water");
+    const automation = screen.getByText("trigger drink water");
     expect(cronTime).toHaveTextContent(formatMessageEndTime(completedAt));
-    expect(automation).toHaveTextContent("Triggered automatically drink water");
     expect(cronTime.compareDocumentPosition(automation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     cleanup();
 
@@ -857,11 +880,14 @@ describe("MessageBubble", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
     cleanup();
 
-    const intermediate: UIMessage = { id: "a-intermediate", role: "assistant", content: "I will keep working.", createdAt: Date.now() };
+    const intermediate: UIMessage = { ...stableMessage, answerClosed: true };
     const turnView = render(<ThreadMessages messages={[intermediate]} isStreaming />);
-    expect(screen.getByText(intermediate.content)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    const continuation = { ...stableMessage, id: "next", content: "More text" };
+    turnView.rerender(<ThreadMessages messages={[intermediate, continuation]} isStreaming />);
+    expect(screen.getByText(continuation.content)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
-    turnView.rerender(<ThreadMessages messages={[intermediate]} />);
+    turnView.rerender(<ThreadMessages messages={[intermediate, { ...continuation, answerClosed: true }]} isStreaming />);
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
   });
 
@@ -1110,23 +1136,32 @@ describe("MessageBubble", () => {
 
       const wrapper = container.querySelector("[data-user-text-bubble]")!;
       const toggle = screen.getByRole("button", { name: "Show more" });
+      const chevron = toggle.querySelector("svg");
       const clip = container.querySelector("[data-user-message-clip]") as HTMLElement;
       expect(wrapper).toHaveAttribute("data-user-message-collapsible", "true");
       expect(wrapper).toHaveAttribute("data-user-message-collapsed", "true");
       expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(toggle).toHaveAttribute("data-thread-disclosure", "");
       expect(toggle.getAttribute("aria-controls")).toBe(container.querySelector("[data-user-message-body]")?.id);
+      expect(toggle.querySelector("[data-user-message-stack]")).toHaveAttribute("data-state", "visible");
+      expect(toggle.querySelector("[data-user-message-pull-tab]")).toBeInTheDocument();
+      expect(chevron).toHaveAttribute("aria-hidden", "true");
+      expect(chevron).not.toHaveClass("rotate-180");
       expect(clip).toHaveClass("user-message-collapsible-masked");
       expect(clip.style.height).toBe("304px");
 
       fireEvent.click(toggle);
       expect(wrapper).not.toHaveAttribute("data-user-message-collapsed");
-      expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+      const collapseToggle = screen.getByRole("button", { name: "Show less" });
+      expect(collapseToggle).toHaveAttribute("aria-expanded", "true");
+      expect(collapseToggle.querySelector("[data-user-message-stack]")).toHaveAttribute("data-state", "hidden");
+      expect(collapseToggle.querySelector("svg")).toHaveClass("rotate-180");
       expect(clip).not.toHaveClass("user-message-collapsible-masked");
       expect(clip.style.height).toBe("620px");
 
-      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      fireEvent.click(collapseToggle);
       expect(wrapper).toHaveAttribute("data-user-message-collapsed", "true");
+      expect(toggle.querySelector("svg")).not.toHaveClass("rotate-180");
       expect(clip.style.height).toBe("304px");
 
       textHeight = 320;

@@ -22,6 +22,7 @@ from nanobot.webui.link_preview import LINK_PREVIEW_PATH, LinkPreviewHTTP
 from nanobot.webui.media_gateway import WebUIMediaGateway
 from nanobot.webui.openui_runtime import OpenUIRuntime
 from nanobot.webui.session_projection import WebUISessionProjection
+from nanobot.webui.session_search import SESSION_SEARCH_PATH, SessionSearchHTTP
 from nanobot.webui.settings_services import WebUISettingsServices
 from nanobot.webui.temporary_chats import WebUITemporaryChats
 from nanobot.webui.transcript import WebUITranscriptRecorder
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from nanobot.bus.queue import MessageBus
     from nanobot.channels.websocket.runtime import WebSocketConfig
     from nanobot.cron.service import CronService
+    from nanobot.session.automation_spec import PendingAutomationLookup
     from nanobot.session.manager import SessionManager
     from nanobot.triggers.local_store import LocalTriggerStore
     from nanobot.webui.settings_apply import SettingsApplyState
@@ -54,6 +56,7 @@ class GatewayServices:
     media: WebUIMediaGateway
     uploads: AttachmentHTTP
     link_previews: LinkPreviewHTTP
+    session_search: SessionSearchHTTP
     ingress: WebUIIngressPolicy
     transcripts: WebUITranscriptRecorder
     workspaces: WebUIWorkspaceController
@@ -62,12 +65,13 @@ class GatewayServices:
     session_manager: SessionManager | None
     cron_service: CronService | None
     local_trigger_store: LocalTriggerStore | None
-    cron_pending_job_ids: Callable[[str], set[str]] | None
-    local_trigger_pending_ids: Callable[[str], set[str]] | None
+    pending_automations_for_session: PendingAutomationLookup | None
     openui: OpenUIRuntime | None = None
     enqueue_if_idle: EnqueueIfIdle | None = None
 
     async def handle_body_request(self, request: web.BaseRequest) -> web.StreamResponse:
+        if request.raw_path == SESSION_SEARCH_PATH:
+            return await self.session_search.handle(request)
         if request.raw_path == LINK_PREVIEW_PATH:
             return await self.link_previews.handle(request)
         return await self.uploads.handle(request)
@@ -90,8 +94,7 @@ def build_gateway_services(
     disabled_skills: set[str] | None = None,
     cron_service: CronService | None = None,
     local_trigger_store: LocalTriggerStore | None = None,
-    cron_pending_job_ids: Callable[[str], set[str]] | None = None,
-    local_trigger_pending_ids: Callable[[str], set[str]] | None = None,
+    pending_automations_for_session: PendingAutomationLookup | None = None,
     channel_feature_action: Callable[..., Any] | None = None,
     channel_runtime_status: Callable[[], dict[str, Any]] | None = None,
     mcp_runtime_snapshot: Callable[[], MCPRuntimeSnapshot] | None = None,
@@ -187,8 +190,7 @@ def build_gateway_services(
             workspaces=workspaces,
             cron_service=cron_service,
             local_trigger_store=local_trigger_store,
-            cron_pending_job_ids=cron_pending_job_ids,
-            local_trigger_pending_ids=local_trigger_pending_ids,
+            pending_automations_for_session=pending_automations_for_session,
             channel_runtime_status=channel_runtime_status,
             log=logger,
         ),
@@ -214,6 +216,7 @@ def build_gateway_services(
         media=media,
         uploads=uploads,
         link_previews=LinkPreviewHTTP(tokens, config, resolve_link_preview_proxy),
+        session_search=SessionSearchHTTP(tokens, config, session_manager),
         ingress=ingress,
         transcripts=transcripts,
         workspaces=workspaces,
@@ -222,8 +225,7 @@ def build_gateway_services(
         session_manager=session_manager,
         cron_service=cron_service,
         local_trigger_store=local_trigger_store,
-        cron_pending_job_ids=cron_pending_job_ids,
-        local_trigger_pending_ids=local_trigger_pending_ids,
+        pending_automations_for_session=pending_automations_for_session,
         openui=openui,
         enqueue_if_idle=enqueue_if_idle,
     )

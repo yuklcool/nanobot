@@ -294,7 +294,7 @@ async def test_mcp_provider_connect_cancellation_and_oauth_403_status(
         class AuthorizationRequiredError(RuntimeError):
             pass
 
-        async def create_auth(_name: str, _url: str, _handlers=None) -> httpx.Auth:
+        async def create_auth(*_args: object, **_kwargs: object) -> httpx.Auth:
             return OAuthAuth()
 
         @asynccontextmanager
@@ -314,7 +314,7 @@ async def test_mcp_provider_connect_cancellation_and_oauth_403_status(
         oauth_mod = ModuleType("nanobot.agent.tools.mcp_oauth")
         oauth_mod.MCPAuthorizationRequiredError = AuthorizationRequiredError  # type: ignore[attr-defined]
         oauth_mod.create_mcp_oauth_auth = create_auth  # type: ignore[attr-defined]
-        oauth_mod.mcp_oauth_has_credentials = lambda _name, _url: True  # type: ignore[attr-defined]
+        oauth_mod.mcp_oauth_has_credentials = lambda _name, _url, _client: True  # type: ignore[attr-defined]
         mp.setitem(sys.modules, "nanobot.agent.tools.mcp_oauth", oauth_mod)
         mp.setattr(mcp_mod, "validate_url_target", lambda _url, **_kwargs: (True, ""))
         mp.setattr(mcp_mod, "_probe_http_url", reachable)
@@ -390,7 +390,7 @@ async def test_mcp_provider_icons_and_server_directory_lifecycle(
         config, registry, server_loader=lambda: (config, mcp_mod.NetworkConfig())
     )
     session = _make_fake_session(["lookup", "reserve"])
-    handshake = SimpleNamespace(name="City Library", description="Public holdings")
+    handshake = SimpleNamespace(name="City Library", description="Public holdings " + "x" * 200 + "end of description")
     instructions = "Find the book by title.\n" + "保留原文" * 1400 + "。"
     session.initialize = AsyncMock(
         return_value=SimpleNamespace(
@@ -408,8 +408,15 @@ async def test_mcp_provider_icons_and_server_directory_lifecycle(
         await dir_provider.connect()
         prompt = system_message()
         assert prompt.count("- **City Library** — Public holdings") == 1
-        assert "  Instructions: " + instructions.replace("\n", "\n    ") in prompt
+        assert "end of description" not in prompt
+        assert "Find the book by title." not in prompt and "保留原文" not in prompt
         assert "mcp_catalog_lookup" not in prompt
+        view = tool_view(registry)
+        found = json.loads(await view.execute("tool_search", {"query": "City Library"}))
+        assert found["server_instructions"] == [{
+            "server": "City Library", "tools": [f["name"] for f in found["tools"]], "instructions": instructions,
+        }]
+        assert len(found["tools"]) == 2
         config["catalog"] = MCPServerConfig(command="second")
         session.initialize = AsyncMock(
             return_value=SimpleNamespace(
@@ -421,6 +428,9 @@ async def test_mcp_provider_icons_and_server_directory_lifecycle(
         await dir_provider.reload()
         updated = system_message()
         assert "- **Branch Library**" in updated and "Public holdings" not in updated
+        reloaded = json.loads(await view.execute("tool_search", {"query": "Branch Library"}))
+        assert "server_instructions" not in reloaded
+        assert len(reloaded["tools"]) == 2
         config.clear()
         await dir_provider.reload()
         assert "# MCP servers" not in system_message()
@@ -1788,8 +1798,10 @@ async def test_connect_mcp_servers_oauth_attachment_and_background_skip(
             oauth_handlers = object()
             captured: dict[str, object] = {}
 
-            async def _create_auth(name: str, url: str, handlers: object) -> object:
-                captured.update(name=name, url=url, handlers=handlers)
+            async def _create_auth(
+                name: str, url: str, handlers: object, *, client_metadata_url: str | None,
+            ) -> object:
+                captured.update(name=name, url=url, handlers=handlers, client_id=client_metadata_url)
                 return oauth_auth
 
             oauth_mod = ModuleType("nanobot.agent.tools.mcp_oauth")
@@ -1832,8 +1844,12 @@ async def test_connect_mcp_servers_oauth_attachment_and_background_skip(
                 if transport == "sse"
                 else "https://mcp.example.com/mcp"
             )
+            metadata_url = "https://org.example/client.json"
+            cfg = MCPServerConfig.model_validate({
+                "type": transport, "url": url, "auth": "oauth", "oauthClientMetadataUrl": metadata_url,
+            })
             stacks = await connect_mcp_servers(
-                {"remote": MCPServerConfig(type=transport, url=url, auth="oauth")},
+                {"remote": cfg},
                 ToolRegistry(),
                 oauth_handlers={"remote": oauth_handlers},  # type: ignore[arg-type]
             )
@@ -1843,6 +1859,7 @@ async def test_connect_mcp_servers_oauth_attachment_and_background_skip(
             assert captured["name"] == "remote", transport
             assert captured["url"] == url, transport
             assert captured["handlers"] is oauth_handlers, transport
+            assert captured["client_id"] == metadata_url, transport
             if transport == "sse":
                 assert captured["transport_auth"] is oauth_auth
             else:
@@ -1855,7 +1872,7 @@ async def test_connect_mcp_servers_oauth_attachment_and_background_skip(
         class AuthorizationRequiredError(RuntimeError):
             pass
 
-        async def _require_auth(*_args: object) -> object:
+        async def _require_auth(*_args: object, **_kwargs: object) -> object:
             raise AuthorizationRequiredError
 
         probe_called = False

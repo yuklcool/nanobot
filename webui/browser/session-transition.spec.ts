@@ -27,6 +27,42 @@ async function select(page: Page, topic: string) {
   await expect.poll(() => page.evaluate(() => document.documentElement.hasAttribute("data-session-transition"))).toBe(false);
 }
 
+test("collects passages in reading order without losing the draft or the source position", async ({ page }) => {
+  await installPreview(page);
+  await page.goto("/browser/fixture.html?case=session-transition");
+  const input = page.getByLabel("Message input");
+  const quotes = page.getByLabel("Quoted context");
+  const lines = page.locator("[data-assistant-selectable] p");
+  const pick = async (line: number, ask = false) => {
+    const passage = lines.nth(line);
+    await passage.click({ clickCount: 3 });
+    await page.getByRole("button", { name: ask ? "Ask about selection" : "Add quote and keep reading" }).click();
+  };
+  await input.fill("Compare these");
+  await pick(1);
+  const firstInk = lines.nth(1).locator(".selection-ink rect");
+  await expect(firstInk).toHaveAttribute("rx", "4");
+  await expect(input).not.toBeFocused();
+  await pick(1);
+  await pick(24, true);
+  await expect(input).toBeFocused();
+  await expect(quotes.getByRole("button", { name: /Remove quote/ })).toHaveCount(2);
+  await select(page, "cold");
+  await expect(quotes).toBeHidden();
+  await select(page, "plain");
+  await expect(input).toHaveValue("Compare these");
+  await quotes.getByRole("button", { name: /A long conversation/ }).first().click();
+  await expect(lines.nth(1)).toBeInViewport();
+  await expect(firstInk).toBeVisible();
+  await lines.nth(1).evaluate(p => { p.style.maxWidth = "20ch"; });
+  await expect(firstInk.nth(1)).toHaveAttribute("rx", "4");
+  await page.getByRole("button", { name: "Remove quote 1" }).click();
+  await expect(firstInk).toHaveCount(0);
+  await expect(lines.nth(24).locator(".selection-ink rect")).toHaveAttribute("rx", "4");
+  await quotes.getByRole("button", { name: /A long conversation/ }).click();
+  await expect(lines.nth(24)).toBeInViewport();
+});
+
 test.describe("touch message search", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
   test("opens message navigation without a hardware keyboard", async ({ page }) => {
@@ -183,24 +219,30 @@ for (const dark of [false, true]) {
           goal.click();
           await captured;
           document.startViewTransition = start;
-          const animations = document.getAnimations().filter(animation => animation.effect instanceof KeyframeEffect && animation.effect.pseudoElement);
-          const frames = animations.map(animation => ({
-            target: (animation.effect as KeyframeEffect).pseudoElement,
-            keyframes: (animation.effect as KeyframeEffect).getKeyframes(),
-          }));
+          const animations = document.getAnimations();
+          const frames = animations
+            .filter(animation => animation.effect instanceof KeyframeEffect && animation.effect.pseudoElement)
+            .map(animation => ({
+              target: (animation.effect as KeyframeEffect).pseudoElement,
+              keyframes: (animation.effect as KeyframeEffect).getKeyframes(),
+            }));
           for (const animation of animations) { animation.pause(); animation.currentTime = 100; }
           await new Promise(requestAnimationFrame);
           const transform = getComputedStyle(document.documentElement, "::view-transition-group(session-input)").transform;
           const inputMatrix = new DOMMatrix(transform);
           const frameHeight = Number.parseFloat(getComputedStyle(document.documentElement, "::view-transition-group(session-composer)").height);
-          const threadOut = getComputedStyle(document.documentElement, "::view-transition-old(session-thread-0)").opacity;
-          const threadIn = getComputedStyle(document.documentElement, "::view-transition-new(session-thread-0)").opacity;
+          const viewport = document.querySelector<HTMLElement>(".thread-message-viewport")!;
+          const viewportStyle = getComputedStyle(viewport);
+          const threadIn = viewportStyle.opacity;
+          const threadAnimation = viewportStyle.animationName;
+          const threadTransitionName = viewportStyle.viewTransitionName;
           for (const animation of animations) animation.play();
-          return { frames, scale: [inputMatrix.a, inputMatrix.d], frameHeight, threadOut: Number(threadOut), threadIn: Number(threadIn) };
+          return { frames, scale: [inputMatrix.a, inputMatrix.d], frameHeight, threadIn: Number(threadIn), threadAnimation, threadTransitionName };
         });
         expect(sample.scale).toEqual([1, 1]);
         expect(Math.abs(sample.frameHeight - composer!.height)).toBeLessThanOrEqual(1);
-        expect(sample.threadOut).toBe(0);
+        expect(sample.threadAnimation).toBe("session-thread-in");
+        expect(sample.threadTransitionName).toBe("none");
         expect(sample.threadIn).toBeGreaterThan(0);
         expect(sample.threadIn).toBeLessThan(1);
         await expect.poll(() => page.evaluate(() => document.documentElement.hasAttribute("data-session-transition"))).toBe(false);
@@ -357,11 +399,7 @@ test("rapid navigation, cold history, and split workbench scrolling and transiti
       await expect(page.getByText("Question for plain", { exact: true })).toBeVisible();
       for (const topic of ["goal", "tasks", "goal", "plain"]) {
         const sample = await page.evaluate(async topic => {
-          const root = document.documentElement;
           const pane = () => document.querySelector<HTMLElement>(".workbench-pane")!;
-          const snapshot = () => getComputedStyle(pane()).getPropertyValue("--session-thread-name").trim();
-          const oldName = snapshot();
-          const oldWidth = pane().offsetWidth;
           const start = document.startViewTransition.bind(document);
           const ready = new Promise<void>((resolve, reject) => {
             document.startViewTransition = callback => {
@@ -374,18 +412,20 @@ test("rapid navigation, cold history, and split workbench scrolling and transiti
           button.click();
           await ready;
           document.startViewTransition = start;
-          const groupWidth = (name: string) => parseFloat(getComputedStyle(root, `::view-transition-group(${name})`).width);
+          const viewport = pane().querySelector<HTMLElement>(".thread-message-viewport, .thread-empty-region")!;
+          const viewportStyle = getComputedStyle(viewport);
           return {
-            oldWidth, newWidth: pane().offsetWidth,
-            outgoing: groupWidth(oldName), incoming: groupWidth(snapshot()),
-            incomingAnimation: getComputedStyle(root, `::view-transition-new(${snapshot()})`).animationName,
+            newWidth: pane().offsetWidth,
+            viewportWidth: viewport.offsetWidth,
+            incomingAnimation: viewportStyle.animationName,
+            viewTransitionName: viewportStyle.viewTransitionName,
             paneMotion: [...document.querySelectorAll(".workbench-pane")].some(el => el.getAnimations().length > 0),
           };
         }, topic);
         expect(sample.paneMotion).toBe(false);
         expect(sample.incomingAnimation).toBe("session-thread-in");
-        expect(Math.abs(sample.outgoing - sample.oldWidth)).toBeLessThanOrEqual(1);
-        expect(Math.abs(sample.incoming - sample.newWidth)).toBeLessThanOrEqual(1);
+        expect(sample.viewTransitionName).toBe("none");
+        expect(Math.abs(sample.viewportWidth - sample.newWidth)).toBeLessThanOrEqual(1);
         await expect.poll(() => page.evaluate(() => document.documentElement.hasAttribute("data-session-transition"))).toBe(false);
       }
     } finally {

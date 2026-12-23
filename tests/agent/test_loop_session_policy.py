@@ -21,6 +21,7 @@ from nanobot.config.schema import ToolsConfig
 from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
 from nanobot.runtime_context import RuntimeContextBlock
 from nanobot.session.manager import SessionPolicy
+from nanobot.triggers.local_store import LocalTriggerStore
 from nanobot.webui.temporary_chats import WebUITemporaryChats
 from nanobot.webui.workspaces import WebUIWorkspaceController
 
@@ -58,7 +59,7 @@ async def test_transient_session_isolation_tools_and_file_access(tmp_path) -> No
     # Case 1: Transient session keeps history without persisting or exposing durable tools/private context
     case1 = tmp_path / "case_history_and_tools"
     case1.mkdir()
-    loop = _loop(case1, ["first answer", "second answer", "ordinary answer"])
+    loop = _loop(case1, ["first answer", "second answer", "ordinary answer"], local_trigger_store=LocalTriggerStore(case1))
     loop.context.memory.write_memory("private durable memory")
     (case1 / "SOUL.md").write_text("private agent profile", encoding="utf-8")
     (case1 / "USER.md").write_text("private user profile", encoding="utf-8")
@@ -105,8 +106,8 @@ async def test_transient_session_isolation_tools_and_file_access(tmp_path) -> No
         assert "Project cron procedure" in ordinary_messages[-1]["content"]
         tool_names = {item["function"]["name"] for item in calls[0].kwargs["tools"]}
         assert "read_session" in tool_names
-        assert {"create_goal", "update_goal", "subagent", "cron"}.isdisjoint(tool_names)
-        assert "subagent" in {item["function"]["name"] for item in calls[2].kwargs["tools"]}
+        assert {"create_goal", "update_goal", "subagent", "cron", "local_trigger"}.isdisjoint(tool_names)
+        assert {"subagent", "local_trigger"} <= {item["function"]["name"] for item in calls[2].kwargs["tools"]}
         assert "first answer" in str(calls[1].kwargs["messages"])
         session = loop.sessions.get_cached(key)
         assert session is not None
@@ -295,9 +296,11 @@ async def test_turn_tool_selection_and_privacy_offload(tmp_path, monkeypatch) ->
                 await loop.sessions.state.register_transient(key)
             else:
                 await loop.sessions.state.get(key)
-                await loop.sessions.state.set_policy(key, SessionPolicy(log_content=privacy != "quiet"))
+                policy = SessionPolicy(log_content=privacy != "quiet")
+                await loop.sessions.state.set_policy(key, policy)
+                assert loop.sessions.state.peek_identity(key).policy == policy
             secret = "synthetic-private-query-测试"
-            text = "synthetic-private-result-" * 1000
+            text = "synthetic-private-result-" * 1000 + "\nlast diagnostic"
             image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,c3ludGhldGlj"}}
             result = [{"type": "text", "text": text}, image] if structured else text
             loop.tools.prepare_call = MagicMock(return_value=(None, {"query": secret}, None))
@@ -325,8 +328,10 @@ async def test_turn_tool_selection_and_privacy_offload(tmp_path, monkeypatch) ->
                 assert content[1] == image
             if privacy == "temporary":
                 assert not offload_root.exists()
-                assert preview.endswith("... (truncated)")
-                assert len(preview) < len(text)
+                assert preview.startswith("synthetic-private-result-")
+                assert preview.endswith("last diagnostic")
+                assert "truncated; not saved" in preview
+                assert len(preview) <= 2048
                 await loop.discard_session(key)
                 assert loop.sessions.get_cached(key) is None
                 assert loop.sessions.read_session_file(key) is None

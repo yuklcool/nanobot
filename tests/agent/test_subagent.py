@@ -46,7 +46,7 @@ async def test_subagent_tool_building_isolation_and_config_toggles(tmp_path, mon
     tools = sm_default._build_tools()
     assert tools.has("read_file")
     assert tools.has("write_file")
-    for excluded in ("message", "spawn", "subagent", "send_session_message", "read_session", "my"):
+    for excluded in ("message", "spawn", "subagent", "send_session_message", "read_session", "learn_about_runtime"):
         assert not tools.has(excluded), excluded
 
     # Each _build_tools() call isolates file-read state.
@@ -330,7 +330,9 @@ async def test_subagent_error_recovery_and_pressure_transient_summary(tmp_path):
         ),
         LLMResponse(content="done", tool_calls=[]),
     ])
-    consolidator = MagicMock()
+    from nanobot.agent.memory import Consolidator, MemoryStore
+
+    consolidator = Consolidator(MemoryStore(press_dir), MagicMock(), MagicMock(), MagicMock())
     consolidator.summarize_transcript = AsyncMock(return_value="Subagent checkpoint.")
     consolidator.summarize_provider_compaction = AsyncMock(return_value=None)
     manager = SubagentManager(

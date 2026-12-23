@@ -14,6 +14,7 @@ import {
 import type { RuntimeConfigController } from "@/components/settings/system/RuntimeConfigSettings";
 import { LANGFUSE_TRACING_FIELD } from "@/components/settings/system/runtime-config-fields";
 import { Button } from "@/components/ui/button";
+import { AnimatedPresencePanel, BlurMorph } from "@/components/ui/motion-primitives";
 import { ToggleButton } from "@/components/ui/toggle-button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { getRuntimeHost, isNativeRuntime } from "@/lib/runtime";
@@ -181,6 +182,7 @@ export function RuntimeSettings({
         <SettingsSectionTitle>{tx("settings.observability.title", "Observability")}</SettingsSectionTitle>
         <SettingsGroup>
           <SettingsRow
+            targetId="runtime-agents.defaults.langfuse_enabled"
             title="Langfuse"
             description={
               settings.observability?.configured
@@ -191,32 +193,48 @@ export function RuntimeSettings({
                   )
             }
           >
-            {capabilitiesLoading ? (
-              <LoadingRing className="h-4 w-4 text-muted-foreground" />
-            ) : langfuseFeature?.installed ? (
-              <StatusPill tone={settings.observability?.configured ? "success" : "neutral"}>
-                {settings.observability?.configured
-                  ? t("settings.values.configured")
-                  : tx("settings.values.needsSetup", "Needs setup")}
-              </StatusPill>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={capabilityAction === "enable:langfuse"}
-                onClick={() => onInstallCapability("langfuse")}
-                className="rounded-full"
-              >
-                {capabilityAction === "enable:langfuse" ? (
-                  <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
-                ) : null}
-                {capabilityAction === "enable:langfuse"
-                  ? tx("settings.capabilities.installing", "Installing required packages…")
-                  : t("settings.observability.install")}
-              </Button>
-            )}
+            <BlurMorph
+              contentKey={
+                capabilitiesLoading
+                  ? "loading"
+                  : langfuseFeature?.installed
+                    ? settings.observability?.configured
+                      ? "configured"
+                      : "needs-setup"
+                    : capabilityAction === "enable:langfuse"
+                      ? "installing"
+                      : "install"
+              }
+              inline
+            >
+              {capabilitiesLoading ? (
+                <LoadingRing className="h-4 w-4 text-muted-foreground" />
+              ) : langfuseFeature?.installed ? (
+                <StatusPill tone={settings.observability?.configured ? "success" : "neutral"}>
+                  {settings.observability?.configured
+                    ? t("settings.values.configured")
+                    : tx("settings.values.needsSetup", "Needs setup")}
+                </StatusPill>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={capabilityAction === "enable:langfuse"}
+                  onClick={() => onInstallCapability("langfuse")}
+                  className="rounded-full"
+                >
+                  {capabilityAction === "enable:langfuse" ? (
+                    <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
+                  ) : null}
+                  {capabilityAction === "enable:langfuse"
+                    ? tx("settings.capabilities.installing", "Installing required packages…")
+                    : t("settings.observability.install")}
+                </Button>
+              )}
+            </BlurMorph>
             <span className="ms-3 inline-flex">
               <ToggleButton
+                id="runtime-agents.defaults.langfuse_enabled"
                 label={t("settings.observability.allow")}
                 checked={runtimeConfig.value(LANGFUSE_TRACING_FIELD.path) === true}
                 disabled={!settings.runtime_config || isRestarting || runtimeConfig.saving === LANGFUSE_TRACING_FIELD.group}
@@ -225,8 +243,12 @@ export function RuntimeSettings({
             </span>
           </SettingsRow>
         </SettingsGroup>
-        {runtimeConfig.errors.observability ? <p role="alert" className="mt-2 text-[12px] text-destructive">{runtimeConfig.errors.observability}</p> : null}
-        {capabilityError ? <p className="mt-2 text-[12px] text-destructive">{capabilityError}</p> : null}
+        <AnimatedPresencePanel open={Boolean(runtimeConfig.errors.observability)}>
+          {runtimeConfig.errors.observability ? <p role="alert" className="mt-2 text-[12px] text-destructive">{runtimeConfig.errors.observability}</p> : null}
+        </AnimatedPresencePanel>
+        <AnimatedPresencePanel open={Boolean(capabilityError)}>
+          {capabilityError ? <p className="mt-2 text-[12px] text-destructive">{capabilityError}</p> : null}
+        </AnimatedPresencePanel>
       </section>
 
       <section>
@@ -234,11 +256,12 @@ export function RuntimeSettings({
         <SettingsGroup>
           {!isNativeHost ? (
             <ReadOnlyRow
+              targetId="runtime:gateway"
               title={tx("settings.rows.gateway", "Gateway")}
               value={`${settings.runtime.gateway_host}:${settings.runtime.gateway_port}`}
             />
           ) : null}
-          <ReadOnlyRow title={t("settings.rows.configPath")} value={settings.runtime.config_path} />
+          <ReadOnlyRow targetId="runtime:config-path" title={t("settings.rows.configPath")} value={settings.runtime.config_path} />
           {!settings.runtime_config ? (
             <ReadOnlyRow title={tx("settings.rows.workspacePath", "Default workspace")} value={settings.runtime.workspace_path} />
           ) : null}

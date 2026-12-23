@@ -7,6 +7,7 @@ import { decodeNotification } from "../../../packages/client-events/notification
 import type {
   ActiveDialogueIntent,
   ActiveDialogueRow,
+  ChatSummary,
   ConnectionStatus,
   InboundEvent,
   Outbound,
@@ -22,6 +23,7 @@ import type {
 import { webuiThreadCache } from "./webui-thread-cache";
 import { pendingTurnReply, replyStreamKey } from "./received-turn-reply";
 import { createHostWebSocket } from "./runtime";
+import { isChannelChatAlias } from "./session-identity";
 import { ClientRunLedger } from "./client-run-ledger";
 import type { CanonicalRunSnapshot, RunEffect, RunObservation, RunState } from "./client-run-ledger";
 
@@ -101,7 +103,8 @@ function validDialogueRow(row: ActiveDialogueRow): boolean {
     && Number.isSafeInteger(row.viewed_until_ms) && row.viewed_until_ms >= 0
     && Number.isSafeInteger(row.active_until_ms) && row.active_until_ms >= 0
     && typeof row.queued === "boolean" && typeof row.unread === "boolean"
-    && typeof row.running === "boolean" && typeof row.recovery === "boolean";
+    && typeof row.running === "boolean" && typeof row.recovery === "boolean"
+    && typeof row.pinned === "boolean";
 }
 
 type SystemCommandReply = Extract<InboundEvent, { event: "message" }> | undefined;
@@ -111,6 +114,7 @@ type EventHandler = (ev: InboundEvent) => void;
 export interface TaskNotice {
   event: Extract<InboundEvent, { event: "turn_end" | "recovery_state" }>;
   temporary: boolean;
+  sessionKey?: string;
 }
 type StatusHandler = (status: ConnectionStatus) => void;
 type RunCompletionHandler = (chatId: string) => void;
@@ -194,13 +198,6 @@ interface PendingChatRequest extends PendingRequest<string> {
 }
 
 const SYSTEM_COMMAND_TURN_PREFIX = "webui-system:";
-const TURN_REJECTION_DETAILS = new Set([
-  "access_denied",
-  "attachment_rejected",
-  "message_rejected",
-  "missing content",
-  "workspace_scope_rejected",
-]);
 
 export function isSystemCommandTurnId(value: string | null | undefined): value is string {
   return typeof value === "string" && value.startsWith(SYSTEM_COMMAND_TURN_PREFIX);
@@ -306,6 +303,7 @@ export class NanobotClient {
   private knownChats = new Set<string>();
   /** Temporary chats are connection-owned and intentionally not reattached. */
   private temporaryChatIds = new Set<string>();
+  private sessionKeysByAlias = new Map<string, string>();
   private readonly runs = new ClientRunLedger();
   /** Last tracked application frame written, for conservative transport-error attribution. */
   private lastSocketMessageSend: { chatId: string; turnId: string } | null = null;
@@ -387,6 +385,17 @@ export class NanobotClient {
 
   get defaultChatId(): string | null {
     return this.readyChatId;
+  }
+
+  /** Channel aliases are scoped to this client's session list, never decoded. */
+  setChannelSessions(sessions: readonly ChatSummary[]): void {
+    this.sessionKeysByAlias = new Map(sessions
+      .filter(({ kind }) => kind === "channel")
+      .map(({ chatId, key }) => [chatId, key]));
+  }
+
+  sessionKeyForChat(chatId: string): string | null {
+    return isChannelChatAlias(chatId) ? this.sessionKeysByAlias.get(chatId) ?? null : `websocket:${chatId}`;
   }
 
   /** Stable browser preference namespace without authentication or query parameters. */
@@ -584,19 +593,6 @@ export class NanobotClient {
     return this.goalStateByChatId.get(chatId);
   }
 
-  private legacyRejectionTarget(ev: Extract<InboundEvent, { event: "error" }>): {
-    chatId: string;
-    turnId: string;
-  } | null {
-    if (!ev.detail || !TURN_REJECTION_DETAILS.has(ev.detail)) return null;
-    if (
-      ev.detail === "workspace_scope_rejected"
-      && ev.chat_id === undefined
-      && this.pendingChatRequest
-    ) return null;
-    return this.runs.soleSentTurn(this.lastSocketMessageSend, ev.chat_id);
-  }
-
   private applyRunEffects(effects: readonly RunEffect[]): void {
     for (const effect of effects) {
       switch (effect.kind) {
@@ -698,7 +694,7 @@ export class NanobotClient {
     const pending = this.pendingInboundByChat.get(chatId);
     this.pendingInboundByChat.delete(chatId);
     for (const event of pending ?? []) handler(event);
-    this.attach(chatId);
+    this.attach(chatId, { includeStreams: true });
     return () => {
       if (this.transcriptHandlers.get(chatId) === subscription) {
         this.transcriptHandlers.delete(chatId);
@@ -943,11 +939,11 @@ export class NanobotClient {
     }, timeoutMs, "forkChat");
   }
 
-  attach(chatId: string): void {
+  attach(chatId: string, { includeStreams = false } = {}): void {
     if (this.temporaryChatIds.has(chatId)) return;
     this.knownChats.add(chatId);
     if (this.socket?.readyState === WS_OPEN) {
-      this.queueSend({ type: "attach", chat_id: chatId });
+      this.rawSend({ type: "attach", chat_id: chatId, ...(includeStreams ? { include_streams: true } : {}) });
     }
   }
 
@@ -1140,7 +1136,7 @@ export class NanobotClient {
     this.setStatus("open");
     this.reconnectAttempts = 0;
     for (const chatId of this.knownChats) {
-      this.rawSend({ type: "attach", chat_id: chatId });
+      this.attach(chatId, { includeStreams: this.transcriptHandlers.has(chatId) });
     }
     for (const pending of this.pendingWebUIRequests.values()) {
       if (pending.replayFrame) this.rawSendSerialized(pending.replayFrame);
@@ -1200,7 +1196,8 @@ export class NanobotClient {
 
     if (parsed.event === "history_invalidated") {
       const chatId = parsed.chat_id;
-      webuiThreadCache.delete(`websocket:${chatId}`);
+      const key = this.sessionKeyForChat(chatId);
+      if (key) webuiThreadCache.delete(key);
       this.pendingInboundByChat.delete(chatId);
       this.disconnectedStreamsByChat.delete(chatId);
       this.turnPromptsByChat.delete(chatId);
@@ -1219,24 +1216,6 @@ export class NanobotClient {
         }
       }
       return;
-    }
-
-    if (parsed.event === "error" && !parsed.turn_id) {
-      const fallback = this.legacyRejectionTarget(parsed);
-      if (fallback) {
-        parsed = {
-          ...parsed,
-          chat_id: parsed.chat_id ?? fallback.chatId,
-          turn_id: fallback.turnId,
-        };
-      }
-    }
-    if (
-      (parsed.event === "goal_status" || parsed.event === "turn_end")
-      && !parsed.turn_id
-    ) {
-      const fallbackTurnId = this.runs.soleUnsettledTurn(parsed.chat_id);
-      if (fallbackTurnId) parsed = { ...parsed, turn_id: fallbackTurnId };
     }
 
     this.receipts.event(parsed);
@@ -1380,10 +1359,14 @@ export class NanobotClient {
       this.recordGoalStateSnapshot(correlatedChatId, parsed);
       if ((parsed.event === "turn_end" || parsed.event === "recovery_state")
         && (this.knownChats.has(correlatedChatId) || this.temporaryChatIds.has(correlatedChatId))) {
-        for (const handler of this.taskNoticeHandlers) {
-          // Optional browser features must not interrupt delivery or cleanup.
-          try { handler({ event: parsed, temporary: this.temporaryChatIds.has(correlatedChatId) }); }
-          catch { /* The notification owner reports its own delivery failure. */ }
+        const channelSession = isChannelChatAlias(correlatedChatId);
+        const sessionKey = this.sessionKeysByAlias.get(correlatedChatId);
+        if (!channelSession || sessionKey) {
+          for (const handler of this.taskNoticeHandlers) {
+            // Optional browser features must not interrupt delivery or cleanup.
+            try { handler({ event: parsed, temporary: this.temporaryChatIds.has(correlatedChatId), ...(sessionKey ? { sessionKey } : {}) }); }
+            catch { /* The notification owner reports its own delivery failure. */ }
+          }
         }
       }
       this.dispatch(correlatedChatId, parsed);

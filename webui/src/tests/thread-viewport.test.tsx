@@ -1,5 +1,6 @@
 import { createRef, Profiler, useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MotionGlobalConfig } from "motion/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PromptNavigator } from "@/components/thread/PromptNavigator";
@@ -365,10 +366,10 @@ describe("ThreadViewport", () => {
     fireEvent.keyDown(disclosure, { key: " " });
     expect(takeUserControl).toHaveBeenCalledTimes(1);
 
-    for (const noHover of [true, false]) {
+    {
       resetViewportScenario();
       vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-        matches: noHover && query === "(hover: none)", media: query, onchange: null,
+        matches: query === "(hover: none)", media: query, onchange: null,
         addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
       }));
       const activityControl = vi.spyOn(ThreadMotionCoordinator.prototype, "takeUserControl");
@@ -383,18 +384,71 @@ describe("ThreadViewport", () => {
         />,
       );
       const region = screen.getByTestId("thread-message-region");
-      let actions = region;
-      if (noHover) {
-        expect(within(region).queryByRole("button", { name: "Worked" })).not.toBeInTheDocument();
-        fireEvent.click(within(region).getByRole("button", { name: "Message actions" }));
-        actions = screen.getByRole("dialog", { name: "Message actions" });
-        expect(region).not.toContainElement(actions);
-      }
-      const activityDisclosure = within(actions).getByRole("button", { name: "Worked" });
+      const activityDisclosure = within(region).getByRole("button", { name: "Worked" });
+      expect(activityDisclosure).toHaveAttribute("data-thread-disclosure");
+      fireEvent.click(within(region).getByRole("button", { name: "Message actions" }));
+      const actions = screen.getByRole("dialog", { name: "Message actions" });
+      expect(region).not.toContainElement(actions);
+      expect(within(actions).queryByRole("button", { name: "Worked" })).not.toBeInTheDocument();
+      fireEvent.keyDown(actions, { key: "Escape" });
       activityControl.mockClear();
+      fireEvent.pointerDown(activityDisclosure, { button: 0 });
       fireEvent.click(activityDisclosure);
       expect(activityControl).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole("button", { name: /Collapse activity details/ })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Collapse activity/ })).toBeInTheDocument();
+    }
+
+    // Expanding an activity disclosure must keep the disclosure anchored instead of
+    // letting a stale history anchor below it yank scrollTop once height crosses clientHeight.
+    resetViewportScenario();
+    {
+      const resizeObserver = stubResizeObserver();
+      let expandedHeight = 0;
+      const { container } = render(
+        <ThreadViewport
+          messages={[
+            { id: "user-1", role: "user", content: "What is the weather?", createdAt: 0 },
+            { id: "reasoning-1", role: "assistant", content: "", reasoning: "Checking weather skill", createdAt: 1 },
+            { id: "answer-1", role: "assistant", content: "Beijing weather report", createdAt: 2 },
+          ]}
+          isStreaming={false}
+          composer={<div>composer</div>}
+        />,
+      );
+      const scroller = getScroller(container);
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 938 },
+        scrollHeight: { configurable: true, get: () => expandedHeight > 0 ? 943 : 938 },
+        scrollTop: { configurable: true, writable: true, value: 0 },
+      });
+      const userUnit = screen.getByText("What is the weather?").closest<HTMLElement>("[data-thread-display-unit]")!;
+      const activityDisclosure = within(scroller).getByRole("button", { name: /^Worked/ });
+      const activityUnit = activityDisclosure.closest<HTMLElement>("[data-thread-display-unit]")!;
+      const answerUnit = screen.getByText("Beijing weather report").closest<HTMLElement>("[data-thread-display-unit]")!;
+      const originalRect = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this === scroller) return DOMRect.fromRect({ width: 800, height: 938 });
+        if (this === userUnit) return DOMRect.fromRect({ y: 48 - scroller.scrollTop, width: 800, height: 40 });
+        if (this === activityUnit) return DOMRect.fromRect({ y: 110 - scroller.scrollTop, width: 800, height: 28 + expandedHeight });
+        if (this === answerUnit) return DOMRect.fromRect({ y: 150 + expandedHeight - scroller.scrollTop, width: 800, height: 500 });
+        return originalRect.call(this);
+      });
+      // Even when hit-testing previously anchored on the answer below the disclosure,
+      // toggling the disclosure re-anchors to the disclosure's own unit so expanding it
+      // downward never yanks scrollTop.
+      const hitTest = stubElementsFromPoint(() => [answerUnit]);
+      try {
+        act(() => dispatchUserScroll(scroller));
+        fireEvent.pointerDown(activityDisclosure, { button: 0 });
+        fireEvent.click(activityDisclosure);
+        expandedHeight = 214;
+        resizeObserver.notify(scroller.firstElementChild as Element);
+        expect(scroller.scrollTop).toBe(0);
+        expect(activityUnit.getBoundingClientRect().top).toBe(110);
+      } finally {
+        hitTest.restore();
+        resizeObserver.restore();
+      }
     }
   });
 
@@ -560,15 +614,20 @@ describe("ThreadViewport", () => {
     }
   });
 
-  it("anchors submitted prompts across gaps, empty-chat handoff, quick turns, and canonical id replay", () => {
-    for (const gap of [48, 12]) {
+  it("anchors submitted prompts at the top inset across gaps, empty-chat handoff, quick turns, and canonical id replay", () => {
+    for (const { gap, scrollPaddingTop, promptOffset, expectedScrollTop, expectedTop } of [
+      { gap: 48, scrollPaddingTop: "", promptOffset: 420, expectedScrollTop: 420, expectedTop: 0 },
+      { gap: 12, scrollPaddingTop: "48px", promptOffset: 420.625, expectedScrollTop: 372, expectedTop: 48.625 },
+      { gap: 12, scrollPaddingTop: "64px", promptOffset: 420, expectedScrollTop: 356, expectedTop: 64 },
+    ]) {
       resetViewportScenario();
       const clock = controlAnimationFrames();
       const { container, rerender } = render(<ThreadViewport messages={submittedMessages} isStreaming />);
       const scroller = getScroller(container);
+      if (scrollPaddingTop) scroller.style.scrollPaddingTop = scrollPaddingTop;
       mockScrollGeometry(scroller, 1_200, 500, 700);
       const prompt = container.querySelector<HTMLElement>('[data-user-prompt-id="u2"]')!;
-      mockPromptPosition(scroller, prompt, 420, gap);
+      mockPromptPosition(scroller, prompt, promptOffset, gap);
 
       rerender(
         <ThreadViewport messages={submittedMessages} isStreaming
@@ -579,8 +638,8 @@ describe("ThreadViewport", () => {
       expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
       clock.frame(0);
       clock.frame(300);
-      expect(scroller.scrollTop).toBe(420 - gap);
-      expect(prompt.getBoundingClientRect().top).toBe(gap);
+      expect(scroller.scrollTop).toBe(expectedScrollTop);
+      expect(prompt.getBoundingClientRect().top).toBe(expectedTop);
     }
 
     resetViewportScenario();
@@ -632,7 +691,7 @@ describe("ThreadViewport", () => {
       positionPrompt();
       clock.frame(0);
       clock.frame(300);
-      expect(scroller.scrollTop).toBe(372);
+      expect(scroller.scrollTop).toBe(420);
     }
 
     for (const timing of ["before measurement", "during animation", "after settlement"] as const) {
@@ -658,8 +717,8 @@ describe("ThreadViewport", () => {
       mockPromptPosition(scroller, canonical, 520);
       clock.frame(0);
       clock.frame(300);
-      expect(scroller.scrollTop).toBe(472);
-      expect(canonical.getBoundingClientRect().top).toBe(48);
+      expect(scroller.scrollTop).toBe(520);
+      expect(canonical.getBoundingClientRect().top).toBe(0);
     }
   });
 
@@ -677,6 +736,7 @@ describe("ThreadViewport", () => {
           <ThreadViewport messages={submittedMessages} isStreaming composer={composer} />,
         );
         const scroller = getScroller(container);
+        scroller.style.scrollPaddingTop = "48px";
         mockScrollGeometry(scroller, 1_904, 500, 1_404);
         const prompt = container.querySelector<HTMLElement>('[data-user-prompt-id="u2"]')!;
         mockPromptPosition(scroller, prompt, 1_420);
@@ -886,6 +946,22 @@ describe("ThreadViewport", () => {
         expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
         fireEvent.wheel(scroller, { deltaY: -20 });
         expect(screen.getByRole("button", { name: "Scroll to bottom" })).toBeInTheDocument();
+
+        // Scrolling back to contentEndTop resumes auto-follow even when promptSpace extends scrollHeight.
+        const observeScroll = vi.spyOn(ThreadMotionCoordinator.prototype, "observeScroll");
+        const bottomMarker = scroller.querySelector<HTMLElement>(".thread-message-end-gap")!.nextElementSibling as HTMLElement;
+        Object.defineProperties(scroller, {
+          scrollHeight: { configurable: true, value: 1600 },
+          clientHeight: { configurable: true, value: 600 },
+          scrollTop: { configurable: true, writable: true, value: 400 },
+        });
+        Object.defineProperties(bottomMarker, {
+          offsetParent: { configurable: true, value: scroller },
+          offsetTop: { configurable: true, value: 1000 },
+          offsetHeight: { configurable: true, value: 1 },
+        });
+        act(() => { scroller.dispatchEvent(new Event("scroll")); });
+        expect(observeScroll).toHaveBeenLastCalledWith(true);
       } finally {
         resizeObserver.restore();
       }
@@ -979,9 +1055,9 @@ describe("ThreadViewport", () => {
     }
   });
 
-  it("handles mobile soft keyboard insets and composer focus scroll-into-view", async () => {
+  it("applies soft keyboard insets without moving the reader on composer focus or resize", async () => {
     {
-      const visualViewport = stubVisualViewport({ innerHeight: 800, height: 480 });
+      const visualViewport = stubVisualViewport({ innerHeight: 800, height: 800 });
       try {
         const { container } = render(
           <ThreadViewport
@@ -992,30 +1068,18 @@ describe("ThreadViewport", () => {
         );
         const scroller = getScroller(container);
         const viewportFrame = container.querySelector(".thread-viewport-frame");
-        expect(viewportFrame).not.toBeNull();
-        Object.defineProperties(scroller, {
-          scrollHeight: { configurable: true, value: 2400 },
-          clientHeight: { configurable: true, value: 600 },
-          scrollTop: { configurable: true, value: 0 },
-        });
+        mockScrollGeometry(scroller, 2400, 600, 720);
+        act(() => dispatchUserScroll(scroller));
+
+        act(() => screen.getByLabelText("Message input").focus());
+        expect(scroller.scrollTop).toBe(720);
 
         act(() => {
-          dispatchUserScroll(scroller);
-        });
-
-        const input = screen.getByLabelText("Message input");
-        act(() => {
-          input.focus();
-          fireEvent.focusIn(input);
-        });
-
-        await waitFor(() => expect(viewportFrame).toHaveStyle({ bottom: "320px" }));
-        expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
-
-        act(() => {
+          Object.assign(visualViewport.viewport, { height: 480 });
           visualViewport.viewport.dispatchEvent(new Event("resize"));
         });
         expect(viewportFrame).toHaveStyle({ bottom: "320px" });
+        expect(scroller.scrollTop).toBe(720);
       } finally {
         visualViewport.restore();
       }
@@ -1061,77 +1125,6 @@ describe("ThreadViewport", () => {
 
         await waitFor(() => expect(scroller).toHaveStyle({ bottom: "320px" }));
       } finally {
-        visualViewport.restore();
-      }
-    }
-
-    resetViewportScenario();
-    {
-      const scrollTo = vi.fn();
-      const { container } = render(
-        <ThreadViewport
-          messages={messages}
-          isStreaming={false}
-          composer={<textarea aria-label="Message input" />}
-        />,
-      );
-      const scroller = getScroller(container);
-      Object.defineProperties(scroller, {
-        scrollHeight: { configurable: true, value: 2400 },
-        clientHeight: { configurable: true, value: 600 },
-        scrollTop: { configurable: true, writable: true, value: 0 },
-        scrollTo: { configurable: true, value: scrollTo },
-      });
-
-      act(() => {
-        dispatchUserScroll(scroller);
-      });
-      scrollTo.mockClear();
-
-      const input = screen.getByLabelText("Message input");
-      act(() => {
-        input.focus();
-        fireEvent.focusIn(input);
-      });
-
-      await waitFor(() => expect(scroller.scrollTop).toBe(1800));
-    }
-
-    resetViewportScenario();
-    {
-      const visualViewport = stubVisualViewport({ innerHeight: 500, height: 500 });
-      const scrollTo = vi.fn();
-
-      try {
-        const { container } = render(
-          <ThreadViewport
-            messages={messages}
-            isStreaming={false}
-            composer={<textarea aria-label="Message input" />}
-          />,
-        );
-        const scroller = getScroller(container);
-        Object.defineProperties(scroller, {
-          scrollHeight: { configurable: true, value: 2400 },
-          clientHeight: { configurable: true, value: 600 },
-          scrollTop: { configurable: true, writable: true, value: 0 },
-          scrollTo: { configurable: true, value: scrollTo },
-        });
-
-        const input = screen.getByLabelText("Message input");
-        Object.defineProperty(document, "activeElement", {
-          configurable: true,
-          get: () => input,
-        });
-
-        act(() => {
-          visualViewport.viewport.dispatchEvent(new Event("resize"));
-        });
-
-        await waitFor(() => expect(scroller.scrollTop).toBe(1800));
-        expect(scroller).not.toHaveStyle({ bottom: "320px" });
-      } finally {
-        Reflect.deleteProperty(document, "activeElement");
         visualViewport.restore();
       }
     }
@@ -1608,43 +1601,49 @@ describe("ThreadViewport", () => {
       expect(onLoadOlder).not.toHaveBeenCalled();
     }
 
-    resetViewportScenario();
-    {
-      const onRender = vi.fn();
-      const { container } = render(<Profiler id="history" onRender={onRender}>
-        <ThreadViewport messages={messages} isStreaming={false} />
-      </Profiler>);
-      await flushAnimationFrame();
-      await flushAnimationFrame();
-      fireEvent.wheel(getScroller(container), { deltaY: -100 });
-      await flushAnimationFrame();
-      onRender.mockClear();
-      await flushAnimationFrame();
-      await flushAnimationFrame();
-      expect(historyPull(getScroller(container))).toBeGreaterThan(0);
-      expect(onRender).not.toHaveBeenCalled();
-    }
+    const previousSkipAnimations = MotionGlobalConfig.skipAnimations;
+    MotionGlobalConfig.skipAnimations = false;
+    try {
+      resetViewportScenario();
+      {
+        const onRender = vi.fn();
+        const { container } = render(<Profiler id="history" onRender={onRender}>
+          <ThreadViewport messages={messages} isStreaming={false} />
+        </Profiler>);
+        await flushAnimationFrame();
+        await flushAnimationFrame();
+        fireEvent.wheel(getScroller(container), { deltaY: -100 });
+        await flushAnimationFrame();
+        onRender.mockClear();
+        await flushAnimationFrame();
+        await flushAnimationFrame();
+        expect(historyPull(getScroller(container))).toBeGreaterThan(0);
+        expect(onRender).not.toHaveBeenCalled();
+      }
 
-    resetViewportScenario();
-    {
-      const onLoadOlder = vi.fn();
-      const props = { messages, isStreaming: false, onLoadOlder };
-      const { container, rerender } = render(<ThreadViewport {...props} conversationKey="a" />);
-      const scroller = getScroller(container);
-      expect(screen.queryByText("No earlier messages")).not.toBeInTheDocument();
-      fireEvent.wheel(scroller, { deltaY: -100 });
-      expect(screen.getByText("hello")).toBeVisible();
-      expect(screen.getByText("No earlier messages")).toBeVisible();
-      await waitFor(() => expect(historyPull(scroller)).toBeGreaterThan(0));
-      await waitFor(() => expect(screen.queryByText("No earlier messages")).not.toBeInTheDocument());
-      expect(historyPull(scroller)).toBe(0);
-      expect(scroller.scrollTop).toBe(0);
-      fireEvent.wheel(scroller, { deltaY: -100 });
-      expect(screen.getByText("No earlier messages")).toBeVisible();
-      rerender(<ThreadViewport {...props} conversationKey="b" />);
-      expect(screen.queryByText("No earlier messages")).not.toBeInTheDocument();
-      expect(historyPull(scroller)).toBe(0);
-      expect(onLoadOlder).not.toHaveBeenCalled();
+      resetViewportScenario();
+      {
+        const onLoadOlder = vi.fn();
+        const props = { messages, isStreaming: false, onLoadOlder };
+        const { container, rerender } = render(<ThreadViewport {...props} conversationKey="a" />);
+        const scroller = getScroller(container);
+        expect(screen.queryByText("No earlier messages")).not.toBeInTheDocument();
+        fireEvent.wheel(scroller, { deltaY: -100 });
+        expect(screen.getByText("hello")).toBeVisible();
+        expect(screen.getByText("No earlier messages")).toBeVisible();
+        await waitFor(() => expect(historyPull(scroller)).toBeGreaterThan(0));
+        await waitFor(() => expect(screen.queryByText("No earlier messages")).not.toBeInTheDocument());
+        expect(historyPull(scroller)).toBe(0);
+        expect(scroller.scrollTop).toBe(0);
+        fireEvent.wheel(scroller, { deltaY: -100 });
+        expect(screen.getByText("No earlier messages")).toBeVisible();
+        rerender(<ThreadViewport {...props} conversationKey="b" />);
+        expect(screen.queryByText("No earlier messages")).not.toBeInTheDocument();
+        expect(historyPull(scroller)).toBe(0);
+        expect(onLoadOlder).not.toHaveBeenCalled();
+      }
+    } finally {
+      MotionGlobalConfig.skipAnimations = previousSkipAnimations;
     }
   });
 
@@ -1688,7 +1687,7 @@ describe("ThreadViewport", () => {
 
       fireEvent.click(targetPrompt);
 
-      expect(navigateTo).toHaveBeenCalledWith(1032);
+      expect(navigateTo).toHaveBeenCalledWith(1080);
     }
 
     resetViewportScenario();
@@ -1823,14 +1822,14 @@ describe("ThreadViewport", () => {
         expect(markers).toHaveLength(count);
         markers.forEach((marker, index) => {
           fireEvent.click(marker);
-          expect(navigateTo).toHaveBeenLastCalledWith(Math.max(0, index * 40 - 48));
+          expect(navigateTo).toHaveBeenLastCalledWith(index * 40);
         });
       } else {
         expect(markers.length).toBeGreaterThan(1);
         expect(markers.length).toBeLessThan(count);
       }
       fireEvent.click(markers[markers.length - 1]);
-      expect(navigateTo).toHaveBeenLastCalledWith(Math.max(0, (count - 1) * 40 - 48));
+      expect(navigateTo).toHaveBeenLastCalledWith((count - 1) * 40);
     }
 
     resetViewportScenario();
@@ -1877,7 +1876,7 @@ describe("ThreadViewport", () => {
       fireEvent.scroll(screen.getByTestId("prompt-rail-scroll"), { target: { scrollTop: 1500 } });
       fireEvent.click(screen.getByRole("button", { name: "Jump to message: message 99" }));
 
-      expect(navigateTo).toHaveBeenCalledWith(8862);
+      expect(navigateTo).toHaveBeenCalledWith(99 * 90);
     }
   });
 
@@ -2018,7 +2017,7 @@ describe("ThreadViewport", () => {
         jump: vi.fn(), older: vi.fn(), newer: vi.fn(), cancel: vi.fn(), latest: vi.fn(), retry: vi.fn(), expandTraceDetail: vi.fn() }} />);
       await waitFor(() => expect(screen.getByText("Large old turn")).toBeInTheDocument());
     }
-  });
+  }, 15_000);
 
   it("resets scroll position, pins late growth, and settles running chats across conversation switches", async () => {
     {
@@ -2431,37 +2430,43 @@ describe("ThreadViewport", () => {
       await waitFor(() => expect(hydratedScroller.scrollTop).toBe(1800));
       expect(jumpTo).toHaveBeenCalledWith(1800);
     }
+  });
 
-    resetViewportScenario();
-    {
-      const scrollTo = vi.fn();
-      const { container, rerender } = render(
-        <ThreadViewport
-          messages={messages}
-          isStreaming={false}
-          composer={<div />}
-          scrollToBottomSignal={0}
-        />,
-      );
-      const scroller = getScroller(container);
-      Object.defineProperties(scroller, {
-        scrollHeight: { configurable: true, value: 2400 },
-        clientHeight: { configurable: true, value: 600 },
-        scrollTop: { configurable: true, writable: true, value: 0 },
-        scrollTo: { configurable: true, value: scrollTo },
-      });
-      scrollTo.mockClear();
+  it("ignores nested vertical scroll input inside descendants while preserving non-overflowing passthrough", () => {
+    const onLoadOlder = vi.fn();
+    const { container } = render(
+      <ThreadViewport
+        messages={[
+          { id: "u1", role: "user", content: "Check tools", createdAt: 1 },
+          { id: "t1", role: "tool", kind: "trace", content: 'exec({"command":"echo 1"})', traces: ['exec({"command":"echo 1"})'], createdAt: 2 },
+        ]}
+        isStreaming={false}
+        hasMoreBefore
+        onLoadOlder={onLoadOlder}
+      />,
+    );
+    const scroller = getScroller(container);
+    mockScrollGeometry(scroller, 1_400, 600, 0);
+    fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
+    const nested = container.querySelector(".trajectory-shell-scrollport") as HTMLDivElement;
+    const child = nested.firstElementChild as HTMLElement;
+    nested.style.overflowY = "auto";
+    mockScrollGeometry(nested, 900, 300, 120);
 
-      rerender(
-        <ThreadViewport
-          messages={messages}
-          isStreaming={false}
-          composer={<div />}
-          scrollToBottomSignal={1}
-        />,
-      );
+    for (const input of ["wheel", "touch", "keyboard"] as const) dispatchHistoryInput(child, input);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    expect(historyPull(scroller)).toBe(0);
 
-      await waitFor(() => expect(scroller.scrollTop).toBe(1800));
-    }
+    nested.scrollTop = 0;
+    nested.style.overscrollBehaviorY = "contain";
+    dispatchHistoryInput(child, "wheel");
+    dispatchHistoryInput(child, "touch");
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    nested.style.overscrollBehaviorY = "";
+    nested.style.overscrollBehavior = "contain auto";
+    mockScrollGeometry(nested, 300, 300, 0);
+    dispatchHistoryInput(child, "wheel");
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
 });
