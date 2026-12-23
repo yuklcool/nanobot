@@ -24,8 +24,8 @@
     "openui:check": "node scripts-openui-manifest.mjs --check"
   },
   "dependencies": {
-    "@openuidev/lang-core": "1.0.2",
-    "@openuidev/react-lang": "1.0.2",
+    "@openuidev/lang-core": "1.4.1",
+    "@openuidev/react-lang": "1.4.1",
 
     "@pierre/diffs": "1.6.4",
     "@pierre/highlights": "0.4.0",

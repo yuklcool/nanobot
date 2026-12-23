@@ -28,7 +28,7 @@ Refs #1。本文说明当前实现和维护入口，已部署运行时代码为 
 
 ## 兼容与消息契约
 
-当前锁定 `@openuidev/react-lang` 和 `@openuidev/lang-core` 1.0.2，宿主使用 React 18.3、Vite 5、TypeScript 5.7；具体安装版本以提交中的锁文件为准。OpenUI 的可选协议为 1，与宿主 WebUI core protocol 1 分别协商，不按包版本猜测兼容。
+当前锁定 `@openuidev/react-lang` 和 `@openuidev/lang-core` 1.4.1，宿主使用 React 18.3、Vite 5、TypeScript 5.7；具体安装版本以提交中的锁文件为准。OpenUI 的可选协议为 1，与宿主 WebUI core protocol 1 分别协商，不按包版本猜测兼容。
 
 | 客户端与宿主能力 | 行为 |
 | --- | --- |
