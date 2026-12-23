@@ -5,3 +5,5 @@ In the WebUI, present transient, blocking, disconnection, or recoverable errors 
 If the owning code or tests are unclear, use the [navigation index](.agent/navigation.md).
 
 Avoid unrelated formatting churn. Do not run `ruff format`.
+
+当用户说“按照最新的合并流程执行”（或要求同步/合并上游）时，先通过 GitHub 读取远端 `yuklcool/nanobot` `develop` 分支最新的 [docs/upstream-merge.md](docs/upstream-merge.md)（避免本地副本落后），再严格按其中步骤与用户指定范围执行；不部署、不发布、不改动用户本地工作区、不在本地运行测试。
