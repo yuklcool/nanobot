@@ -68,7 +68,11 @@ class UiSnapshot(BaseModel):
 
     @property
     def has_saved_input(self) -> bool:
-        return any(self.state.get(key) for key in ("$question", "$forms", "$renames"))
+        # A confirmed/cancelled operation is a user decision; a pending proposal survives view retries.
+        operations = self.state.get("$operations")
+        decided = isinstance(operations, dict) and any(
+            not isinstance(entry, dict) or entry.get("status") != "prepared" for entry in operations.values())
+        return decided or any(self.state.get(key) for key in ("$question", "$forms", "$renames"))
 
     @field_validator("source")
     @classmethod
@@ -323,7 +327,7 @@ class UiSnapshotStore:
             snapshot = UiSnapshot.model_validate({
                 **current.model_dump(), "revision": revision + 1, "seq": 0,
                 "source": "", "status": "streaming",
-                "state": {"$followup": current.state["$followup"]} if "$followup" in current.state else {},
+                "state": {key: current.state[key] for key in ("$followup", "$operations") if key in current.state},
                 "state_version": 0,
                 "error_code": None, "usage": {},
             })

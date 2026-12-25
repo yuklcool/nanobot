@@ -189,6 +189,9 @@ def capture_table(
         source_truncated = truncated
         records: object = parsed.get("rows")
     else:
+        truncated = parsed.get("truncated") if isinstance(parsed, dict) else None
+        if isinstance(truncated, bool):
+            source_truncated = truncated
         records = parsed.get(config.records_key) if isinstance(parsed, dict) and config.records_key else parsed
     if not isinstance(records, list):
         raise ValueError("display records must be an array")
@@ -221,11 +224,12 @@ def capture_table(
         values = {key: str(value) if type(value) is int and abs(value) > 2**53 - 1 else value
                   for key in columns for value in [raw.get(key)]}
         row = DisplayRow.model_validate({"id": identity, "values": values})
-        if config.result_format == "sql_readonly":
-            action = lighting_summary_action(columns, row.values)
-            if action is not None:
-                # An unregistered grouping dimension cannot safely be carried into a drill-down.
-                row = row.model_copy(update={"lighting_action": action if raw.keys() == columns.keys() else "none"})
+        action = lighting_summary_action(columns, row.values)
+        if action is not None:
+            # An unregistered grouping dimension cannot safely be carried into a drill-down.
+            # A records adapter's row identity is not a grouping dimension.
+            identity_key: set[str] = {config.id_field} if config.result_format == "records" and config.id_field else set()
+            row = row.model_copy(update={"lighting_action": action if raw.keys() - identity_key == columns.keys() else "none"})
         rows.append(row)
     data_ref = "data_" + hashlib.sha256(f"{tool_name}:{call_id}".encode()).hexdigest()[:24]
     table = DisplayTable(data_ref=data_ref, title=config.title, columns=columns,

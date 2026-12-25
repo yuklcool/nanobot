@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from nanobot.cron.service import CronService
     from nanobot.session.manager import SessionManager
     from nanobot.triggers.local_store import LocalTriggerStore
+    from nanobot.webui.openui_operations import OperationService
     from nanobot.webui.settings_apply import SettingsApplyState
 
 
@@ -104,6 +105,7 @@ def build_gateway_services(
     subagent_manager: SubagentManager | None = None,
     discard_session: Callable[[str], Awaitable[None]] | None = None,
     enqueue_if_idle: EnqueueIfIdle | None = None,
+    smartlight_service: Callable[[], OperationService | None] | OperationService | None = None,
     logger: Any = default_logger,
 ) -> GatewayServices:
     settings = WebUISettingsServices.create(
@@ -151,10 +153,28 @@ def build_gateway_services(
         logger=logger,
     )
     session_projection = WebUISessionProjection(session_manager, subagent_manager=subagent_manager, log=logger)
+    def resolve_smartlight_service() -> OperationService | None:
+        try:
+            app_config = settings.config.load()
+            smartlight_cfg = getattr(app_config.tools, "smartlight", None)
+            if smartlight_cfg is None or not getattr(smartlight_cfg, "enabled", False):
+                return None
+            from nanobot.smartlight.service import get_smartlight_service
+
+            return get_smartlight_service(smartlight_cfg)
+        except Exception as exc:
+            logger.warning("SmartLight service unavailable for OpenUI: {}", exc)
+            return None
+
     openui = None
     if config.openui_enabled and session_manager is not None:
         try:
-            openui = OpenUIRuntime(session_manager, bus, options=config.openui)
+            openui = OpenUIRuntime(
+                session_manager, bus, options=config.openui,
+                smartlight_service=(
+                    smartlight_service if smartlight_service is not None else resolve_smartlight_service
+                ),
+            )
         except UiSchemaVersionError:
             logger.error("OpenUI disabled: unsupported UI database version; native chat remains available. "
                          "Use a compatible installation to reopen interactive views.")

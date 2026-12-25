@@ -2648,6 +2648,88 @@
     "renameUncertain": "执行结果尚未确认，请先查询结果，勿重复提交。",
     "renameFailed": "读取或准备修改失败，请重试。",
     "renameStatus": "查询结果",
-    "renameUnavailable": "此服务器暂不支持在对话中改名。"
+    "renameUnavailable": "此服务器暂不支持在对话中改名。",
+    "operation": {
+      "cardLabel": "操作确认单：{{title}}",
+      "risk": {
+        "low": "低风险",
+        "medium": "中风险",
+        "high": "高风险"
+      },
+      "sourceLive": "真实系统",
+      "sourceDemo": "演示环境",
+      "sourceLiveHint": "当前连接真实照明控制系统，确认后将下发实际指令",
+      "sourceDemoHint": "当前为演示仿真环境，仅在沙箱中模拟执行",
+      "status": {
+        "prepared": "待确认",
+        "unknown": "结果未知",
+        "applied": "已执行",
+        "failed": "执行失败",
+        "conflict": "状态冲突",
+        "cancelled": "已取消"
+      },
+      "warnings": "注意事项",
+      "targets": "影响对象（共 {{count}} 项）",
+      "moreTargets": "另有 {{count}} 项未展开",
+      "reviewLive": "将向真实系统下发“{{title}}”，影响 {{count}} 项对象，请再次核对后执行。",
+      "reviewDemo": "将在演示环境执行“{{title}}”，影响 {{count}} 项对象，确认继续？",
+      "back": "返回",
+      "confirm": "确认执行",
+      "confirmFinal": "再次确认并执行",
+      "cancel": "取消",
+      "working": "处理中…",
+      "unknownHint": "执行结果尚未确认，请先查询结果，切勿盲目重复下发。",
+      "queryStatus": "查询结果",
+      "querying": "查询中…",
+      "stillUnknown": "执行结果仍未确认，请稍后再次查询。",
+      "appliedReceipt": "操作已执行完成，影响对象 {{count}} 项。",
+      "failedHint": "操作未能成功完成，请查看原因。",
+      "conflictHint": "目标设备状态已变化或预览单已过期，请重新生成预览后再确认。",
+      "receiptCode": "回执编号：{{code}}",
+      "executedAt": "执行时间：{{time}}",
+      "cancelledHint": "已取消本次操作，未下发任何变更。",
+      "unavailable": "当前连接暂不可执行该操作。",
+      "confirmUncertain": "确认请求未收到明确响应，请先点击“查询结果”核对状态，勿重复提交。",
+      "errorStale": "页面状态已过期，请刷新或重新生成预览单。",
+      "errorUnavailable": "照明服务当前不可用，请稍后重试。",
+      "errorRequest": "操作请求失败，请稍后重试。"
+    },
+    "smartlight": {
+      "startersLabel": "智慧照明常用场景",
+      "startersTitle": "照明运维快捷入口",
+      "sendFailed": "发送快捷指令失败，请重试。",
+      "starters": {
+        "overview": {
+          "title": "今晚运行总览",
+          "description": "查看全区亮灯率、在线率、开关灯时间与重点异常",
+          "prompt": "查看今晚全区照明运行总览，汇总RTU和单灯的亮灯率、在线率、开关灯时间及当前重点异常"
+        },
+        "alarms": {
+          "title": "未处置报警研判",
+          "description": "按类型统计未处置报警并列出优先处置清单",
+          "prompt": "排查当前未处置的照明报警，按报警类型汇总并列出需要优先处置的报警明细"
+        },
+        "lightingRate": {
+          "title": "道路亮灯率异常排查",
+          "description": "对比各道路单灯亮灯率与在线率，定位异常路段",
+          "prompt": "查看近期各主要道路的单灯亮灯率和在线率，标出偏低道路并排查异常灯杆"
+        },
+        "darkArea": {
+          "title": "黑灯区域根因诊断",
+          "description": "联动排查控制箱跳闸与单灯故障，定位黑灯原因",
+          "prompt": "帮我诊断当前黑灯或大面积不亮区域的根因，区分控制箱跳闸与单灯故障并给出处理建议"
+        },
+        "control": {
+          "title": "安全控灯（预览后确认）",
+          "description": "生成开关灯或调光预览单，人工确认后再下发",
+          "prompt": "我要进行安全控灯或调光操作，请先帮我查询目标路段和灯杆状态，生成操作预览单待我确认后再执行"
+        },
+        "dataHealth": {
+          "title": "设备数据健康体检",
+          "description": "检查离线设备、残留电流与功率数据异常",
+          "prompt": "执行一次照明设备与数据健康体检，检查关灯残留电流、功率偏差、离线集中器等异常项"
+        }
+      }
+    }
   }
 }

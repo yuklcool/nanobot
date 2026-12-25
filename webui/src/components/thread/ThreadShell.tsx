@@ -32,6 +32,7 @@ import { LoadingRing } from "@/components/ui/loading-ring";
 import { useGatewayOfflineState } from "@/hooks/useGatewayOfflineState";
 import { ChatCreationCancelledError } from "@/lib/nanobot-client";
 import { ThreadWelcomeMark } from "@/components/thread/ThreadWelcomeMark";
+import { SmartLightQuickStarters, useSmartLightEnabled } from "@/components/thread/SmartLightQuickStarters";
 import {
   ComposerUsagePopover,
   type ComposerContextUsage,
@@ -1385,6 +1386,7 @@ function ThreadShellContent({
     </div>
   );
 
+  const smartLightEnabled = useSmartLightEnabled(client);
   const emptyState = !session && openingMessage?.draftKey === draftKey ? (
     <div
       role="status"
@@ -1427,6 +1429,11 @@ function ThreadShellContent({
           <p>{t("temporaryChat.retention")} {t("temporaryChat.expiration")}</p>
           <p>{t("temporaryChat.externalEffects")}</p>
         </div>
+      ) : smartLightEnabled ? (
+        <SmartLightQuickStarters
+          onSend={(content) => (session ? handleThreadSend : handleWelcomeSend)(content)}
+          disabled={session ? !chatId || !!pendingWorkspaceScope || temporaryReadOnly : booting}
+        />
       ) : null}
     </>
   );

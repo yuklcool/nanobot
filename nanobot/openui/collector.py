@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from loguru import logger
+from pydantic import JsonValue
 
 from nanobot.agent.hook import (
     AgentHook,
@@ -20,6 +21,14 @@ from nanobot.bus.queue import MessageBus
 from nanobot.events import AgentEvent
 from nanobot.openui.data import DisplayTable, SessionQuery, TableAdapterConfig, capture_table
 from nanobot.openui.forms import ConversationFollowup
+from nanobot.openui.smartlight import (
+    MAX_TURN_OPERATIONS,
+    PROPOSE_TOOL,
+    SMARTLIGHT_TABLE_PRESETS,
+    capture_proposal,
+    is_smartlight_tool,
+    with_smartlight_presets,
+)
 from nanobot.providers.base import ToolCallRequest
 from nanobot.runtime_context import runtime_context_blocks_from_metadata
 from nanobot.session.display_history import HISTORY_GENERATION_METADATA_KEY
@@ -36,13 +45,26 @@ class UITurnPrepared(AgentEvent):
     question: str
     followup: ConversationFollowup | None = None
     parent_block: str | None = None
+    # Validated SmartLight OperationProposal JSON captured from the first-party tool.
+    operations: tuple[dict[str, JsonValue], ...] = ()
 
 
 class OpenUICollector:
     def __init__(self, bus: MessageBus, *, enabled: bool, adapters: dict[str, TableAdapterConfig]) -> None:
         self.bus = bus
         self.enabled = enabled
-        self.adapters = adapters
+        self.adapters = with_smartlight_presets(adapters)
+        self._builtin_presets = frozenset(SMARTLIGHT_TABLE_PRESETS) - frozenset(adapters)
+
+    def adapter_for(self, tool_name: str, tool: object) -> TableAdapterConfig | None:
+        config = self.adapters.get(tool_name)
+        if config is None:
+            return None
+        if (tool_name in self._builtin_presets
+                and config is SMARTLIGHT_TABLE_PRESETS.get(tool_name)
+                and not is_smartlight_tool(tool)):
+            return None
+        return config
 
     def hook(self, context: AgentTurnHookContext) -> AgentHook | None:
         request = current_request_context()
@@ -76,12 +98,21 @@ class _Capture(AgentHook):
         self.parent_block = parent_block
         self.followup = followup
         self.tables: dict[str, DisplayTable] = {}
+        self.operations: dict[str, dict[str, JsonValue]] = {}
 
     async def after_execute_tool(
         self, context: AgentHookContext, tool_call: ToolCallRequest,
         tool: Any, params: Any, result: Any,
     ) -> None:
-        config = self.collector.adapters.get(tool_call.name)
+        if tool_call.name == PROPOSE_TOOL and is_smartlight_tool(tool):
+            proposal = capture_proposal(result)
+            operation_id = proposal.get("operation_id") if proposal is not None else None
+            if (proposal is not None and isinstance(operation_id, str)
+                    and len(self.operations) < MAX_TURN_OPERATIONS):
+                self.operations.setdefault(operation_id, proposal)
+            elif proposal is None:
+                logger.warning("OpenUI rejected SmartLight operation proposal tool={}", tool_call.name)
+        config = self.collector.adapter_for(tool_call.name, tool)
         if config is None:
             return
         try:
@@ -110,5 +141,5 @@ class _Capture(AgentHook):
     async def after_run(self, context: AgentRunHookContext) -> None:
         await self.collector.bus.publish(UITurnPrepared(
             self.chat_id, self.turn_id, self.generation, self.runtime, tuple(self.tables.values()), self.question,
-            self.followup, self.parent_block,
+            self.followup, self.parent_block, tuple(self.operations.values()),
         ))

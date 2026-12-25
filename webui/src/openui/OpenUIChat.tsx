@@ -15,6 +15,8 @@ import { sessionDetailSchema, type DataQuery, type SessionDetail } from "./data-
 import { formContent, formStateSchema, type FormInput, type FormState } from "./form-contract";
 import { SessionRename, renameReceiptSchema, type RenameRequest } from "./SessionRenameForm";
 import { matchTableRecords, rowActionLabel } from "./table-records";
+import { OperationCard } from "./OperationCard";
+import { readOperations, type OperationCommand, type OperationEntry } from "./operation-contract";
 
 // Keep the snapshot contract unchanged while rendering the original table in place.
 const nativeTableLibrary = {
@@ -42,6 +44,8 @@ interface ChatViews {
   updateForm: (snapshot: UiSnapshot, form: FormInput) => Promise<UiSnapshot>;
   sessionRename: boolean;
   rename: (snapshot: UiSnapshot, request: RenameRequest) => Promise<void>;
+  operations: boolean;
+  operation: (snapshot: UiSnapshot, operationId: string, command: OperationCommand) => Promise<UiSnapshot>;
 }
 const Views = createContext<ChatViews | null>(null);
 const responseSchema = z.object({ capability: z.object({ protocol: z.literal(1), library_hash: z.string() }),
@@ -61,6 +65,7 @@ export function OpenUIChatProvider({ client, chatId, disabled = false, messages,
   const [formRecovery, setFormRecovery] = useState(false);
   const [readonlyQuery, setReadonlyQuery] = useState(false);
   const [sessionRename, setSessionRename] = useState(false);
+  const [operations, setOperations] = useState(false);
   const latestBlocks = useRef(new Map<string, UiSnapshot>());
   const stateQueue = useRef<Promise<unknown>>(Promise.resolve());
   const generation = useRef<string | null>(null);
@@ -92,6 +97,7 @@ export function OpenUIChatProvider({ client, chatId, disabled = false, messages,
     setFormRecovery(false);
     setReadonlyQuery(false);
     setSessionRename(false);
+    setOperations(false);
   }, [client, chatId, disabled]);
 
   useEffect(() => {
@@ -104,6 +110,7 @@ export function OpenUIChatProvider({ client, chatId, disabled = false, messages,
       setFormRecovery(client.getOpenUI()?.form_recovery === true);
       setReadonlyQuery(client.getOpenUI()?.readonly_query === true);
       setSessionRename(client.getOpenUI()?.session_rename === true);
+      setOperations(client.getOpenUI()?.smartlight?.operations === true);
       mode.current = client.getOpenUIMode(chatId);
       setSelectedMode(mode.current);
       client.setOpenUIActive(chatId, true);
@@ -148,6 +155,7 @@ export function OpenUIChatProvider({ client, chatId, disabled = false, messages,
         setFormRecovery(false);
         setReadonlyQuery(false);
         setSessionRename(false);
+        setOperations(false);
       }
     });
     const unevent = client.onOpenUI((value) => {
@@ -247,9 +255,23 @@ export function OpenUIChatProvider({ client, chatId, disabled = false, messages,
       || current.revision !== snapshot.revision) throw new Error("View changed");
     merge(result.snapshot);
   }, [client, merge]);
+  const operation = useCallback(async (snapshot: UiSnapshot, operationId: string, command: OperationCommand) => {
+    if (client.getOpenUI()?.smartlight?.operations !== true) throw new Error("Operations unavailable");
+    const requestEpoch = epoch.current;
+    const result = z.object({ snapshot: uiSnapshotSchema }).strict().parse(await client.requestMutation("openui.operation", {
+      chat_id: snapshot.chat_id, session_generation: snapshot.session_generation,
+      block_id: snapshot.block_id, revision: snapshot.revision, operation_id: operationId, operation: command,
+    }));
+    const current = latestBlocks.current.get(snapshot.block_id);
+    if (requestEpoch !== epoch.current || current?.session_generation !== snapshot.session_generation
+      || current.revision !== snapshot.revision) throw new Error("View changed");
+    merge(result.snapshot);
+    return result.snapshot;
+  }, [client, merge]);
   const value = useMemo(() => ({ blocks, available, mode: selectedMode, autoAvailable, formRecovery, readonlyQuery, sessionRename, rename, query, updateForm, selectMode, save, control, prepareRecord,
+    operations, operation,
     send: (question: string, options: SendOptions) => send(question, undefined, options),
-  }), [blocks, available, selectedMode, autoAvailable, formRecovery, readonlyQuery, sessionRename, rename, query, updateForm, selectMode, save, control, prepareRecord, send]);
+  }), [blocks, available, selectedMode, autoAvailable, formRecovery, readonlyQuery, sessionRename, rename, query, updateForm, selectMode, save, control, prepareRecord, operations, operation, send]);
   return <Views.Provider value={value}>{children}</Views.Provider>;
 }
 
@@ -287,6 +309,13 @@ function Block({ snapshot, views, answer, replacement = false, preserveTable = f
   const confirmed = useRef(new Set<string>());
   const storedForms = z.record(z.string().regex(/^form-[0-5]$/), formStateSchema).safeParse(snapshot?.state.$forms ?? {});
   const renames = z.record(z.string().regex(/^form-[0-5]$/), renameReceiptSchema).safeParse(snapshot?.state.$renames ?? {});
+  const operations = readOperations(snapshot?.state.$operations);
+  async function requestOperation(entry: OperationEntry, command: OperationCommand) {
+    if (!snapshot) throw new Error("View unavailable");
+    const id = entry.proposal.operation_id;
+    const updated = await views.operation(snapshot, id, command);
+    return readOperations(updated.state.$operations).find((item) => item.proposal.operation_id === id)?.status ?? null;
+  }
   const onError = useCallback((errors: OpenUIError[]) => {
     setParseFailed(errors.some((error) => error.severity !== "warning"));
   }, []);
@@ -391,6 +420,11 @@ function Block({ snapshot, views, answer, replacement = false, preserveTable = f
     </DisplayDataContext.Provider>
     </ChatInteraction.Provider>
     </Boundary>}
+    {snapshot && operations.length > 0 && <div className="mt-3 flex flex-col gap-3">
+      {operations.map((entry) => <OperationCard key={entry.proposal.operation_id} entry={entry}
+        enabled={views.available && views.operations && snapshot.status !== "streaming"}
+        request={(command) => requestOperation(entry, command)} />)}
+    </div>}
   </>;
 }
 

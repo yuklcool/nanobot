@@ -327,19 +327,31 @@ export class NanobotClient {
   private readyChatId: string | null = null;
   private openui: OpenUICapability | null = null;
   private openuiHandlers = new Set<(event: unknown) => void>();
-  private openuiModes = new Map<string | null, OpenUIMode>();
+  /** Stored per-chat/scope preferences; `null` means the user never chose one. */
+  private openuiModes = new Map<string | null, OpenUIMode | null>();
   private openuiChats = new Set<string | null>();
 
   getOpenUI(): OpenUICapability | null { return this.openui; }
   getOpenUIMode(chatId: string | null): OpenUIMode {
     if (chatId && this.temporaryChatIds.has(chatId)) return "markdown";
+    const mode = this.preferredOpenUIMode(chatId);
+    return !this.openui || (mode === "auto" && !this.openui.modes?.includes("auto")) ? "markdown" : mode;
+  }
+  private storedOpenUIMode(chatId: string | null): OpenUIMode | null {
     if (!this.openuiModes.has(chatId)) {
       let saved: string | null = null;
       try { saved = localStorage.getItem(this.openUIModeKey(chatId)); } catch { /* Storage is optional. */ }
-      this.openuiModes.set(chatId, saved === "auto" || saved === "openui" ? saved : "markdown");
+      this.openuiModes.set(chatId, saved === "auto" || saved === "openui" || saved === "markdown" ? saved : null);
     }
-    const mode = this.openuiModes.get(chatId)!;
-    return !this.openui || (mode === "auto" && !this.openui.modes?.includes("auto")) ? "markdown" : mode;
+    return this.openuiModes.get(chatId) ?? null;
+  }
+  /** An explicit choice wins; otherwise follow the gateway's advertised default. */
+  private preferredOpenUIMode(chatId: string | null): OpenUIMode {
+    const stored = this.storedOpenUIMode(chatId);
+    if (stored) return stored;
+    const fallback = this.openui?.default_mode;
+    if (!fallback) return "markdown";
+    return (chatId !== null ? this.storedOpenUIMode(null) : null) ?? fallback;
   }
   setOpenUIMode(chatId: string | null, mode: OpenUIMode): void {
     if (chatId && this.temporaryChatIds.has(chatId)) throw new Error("UI_DISABLED");
@@ -787,7 +799,7 @@ export class NanobotClient {
   /** Ask the server to provision a new chat_id; resolves with the assigned id. */
   async newChat(timeoutMs: number = 5_000, workspaceScope?: WorkspaceScopePayload | null): Promise<string> {
     const selected = this.getOpenUIMode(null);
-    const preferred = this.openuiModes.get(null) ?? "markdown";
+    const preferred = this.storedOpenUIMode(null) ?? (this.openui?.default_mode ? null : "markdown");
     const mode = this.openuiChats.has(null) ? selected : "markdown";
     const chatId = await this.requestChat({
       type: "new_chat",
@@ -797,7 +809,7 @@ export class NanobotClient {
       await this.requestMutation("openui.subscribe", { chat_id: chatId, turn_ids: [] });
       this.setOpenUIActive(chatId, true);
     }
-    this.rememberOpenUIMode(chatId, preferred);
+    if (preferred) this.rememberOpenUIMode(chatId, preferred);
     return chatId;
   }
 

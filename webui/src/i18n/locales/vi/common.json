@@ -2648,6 +2648,88 @@
     "renameUncertain": "Chưa xác nhận được kết quả. Hãy kiểm tra trước khi gửi lại.",
     "renameFailed": "Không thể đọc hoặc chuẩn bị thay đổi. Vui lòng thử lại.",
     "renameStatus": "Kiểm tra kết quả",
-    "renameUnavailable": "Máy chủ này chưa hỗ trợ đổi tên trong cuộc trò chuyện."
+    "renameUnavailable": "Máy chủ này chưa hỗ trợ đổi tên trong cuộc trò chuyện.",
+    "operation": {
+      "cardLabel": "Operation confirmation: {{title}}",
+      "risk": {
+        "low": "Low risk",
+        "medium": "Medium risk",
+        "high": "High risk"
+      },
+      "sourceLive": "Live system",
+      "sourceDemo": "Demo sandbox",
+      "sourceLiveHint": "Connected to the live lighting control system",
+      "sourceDemoHint": "Running against the demo simulation environment",
+      "status": {
+        "prepared": "Pending confirmation",
+        "unknown": "Result unconfirmed",
+        "applied": "Executed",
+        "failed": "Failed",
+        "conflict": "State conflict",
+        "cancelled": "Cancelled"
+      },
+      "warnings": "Safety notices",
+      "targets": "Affected targets ({{count}})",
+      "moreTargets": "+{{count}} more targets",
+      "reviewLive": "Live control warning: execute \"{{title}}\" on {{count}} live target(s)?",
+      "reviewDemo": "Confirm demo execution of \"{{title}}\" on {{count}} target(s)?",
+      "back": "Back",
+      "confirm": "Confirm execution",
+      "confirmFinal": "Execute now",
+      "cancel": "Cancel",
+      "working": "Working...",
+      "unknownHint": "The execution outcome is not yet confirmed. Check the result before taking further action.",
+      "queryStatus": "Check result",
+      "querying": "Checking...",
+      "stillUnknown": "Execution result is still unconfirmed. Please check again shortly.",
+      "appliedReceipt": "Operation completed. Affected targets: {{count}}.",
+      "failedHint": "Operation failed before completion.",
+      "conflictHint": "Target state changed or the proposal expired. Request a new preview before retrying.",
+      "receiptCode": "Receipt code: {{code}}",
+      "executedAt": "Executed at: {{time}}",
+      "cancelledHint": "This operation was cancelled and no changes were sent.",
+      "unavailable": "Operation controls are currently unavailable on this connection.",
+      "confirmUncertain": "Execution confirmation was interrupted. Check the result before retrying.",
+      "errorStale": "This view is out of date. Refresh or request a new preview.",
+      "errorUnavailable": "The SmartLight service is currently unavailable.",
+      "errorRequest": "Could not process the operation request. Please try again."
+    },
+    "smartlight": {
+      "startersLabel": "SmartLight quick starters",
+      "startersTitle": "Common lighting operations",
+      "sendFailed": "Could not send the quick-start prompt. Please try again.",
+      "starters": {
+        "overview": {
+          "title": "Tonight operations overview",
+          "description": "Check district lighting rate, online rate, schedule, and priority alerts",
+          "prompt": "Show tonight's SmartLight operations overview including lighting rate, online rate, schedule, and priority issues."
+        },
+        "alarms": {
+          "title": "Active alarm triage",
+          "description": "Summarize unresolved alarms by type and prioritize action items",
+          "prompt": "Summarize unresolved lighting alarms by type and list the highest-priority active alarms to handle."
+        },
+        "lightingRate": {
+          "title": "Road lighting rate check",
+          "description": "Compare road lighting and online rates to pinpoint abnormal streets",
+          "prompt": "Check recent road single-lamp lighting rates and online rates, highlight low-performing roads, and inspect abnormal poles."
+        },
+        "darkArea": {
+          "title": "Dark area root cause",
+          "description": "Distinguish cabinet loop trips from scattered single-lamp faults",
+          "prompt": "Diagnose the root cause of dark areas, distinguishing control cabinet trips from single-lamp faults with recommended actions."
+        },
+        "control": {
+          "title": "Safe lamp control (preview first)",
+          "description": "Generate a switch or dimming preview card and confirm before dispatch",
+          "prompt": "I want to switch or dim lamps safely. Please inspect the target roads and poles first and prepare an operation preview for my confirmation."
+        },
+        "dataHealth": {
+          "title": "Device data health check",
+          "description": "Detect offline devices, daytime residual current, and power anomalies",
+          "prompt": "Run a SmartLight device and data health check for residual current, power deviations, and offline equipment."
+        }
+      }
+    }
   }
 }

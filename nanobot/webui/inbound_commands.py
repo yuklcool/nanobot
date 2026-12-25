@@ -77,6 +77,7 @@ from nanobot.webui.openui_runtime import (
     REQUEST_ERRORS,
     UiBlockRequest,
     UiFormRequest,
+    UiOperationRequest,
     UiQueryRequest,
     UiRecordRequest,
     UiRenameRequest,
@@ -1063,6 +1064,12 @@ class WebUICommandRouter:
                     title_context = await self.gateway.openui.title_context(chat_id)
                     if title_context:
                         context_blocks.append(RuntimeContextBlock(source="openui_title_receipts", content=title_context))
+                if (temporary_policy is None and not is_user_shell and self.gateway.openui is not None):
+                    operation_context = await self.gateway.openui.operation_context(chat_id)
+                    if operation_context:
+                        context_blocks.append(RuntimeContextBlock(
+                            source="openui_operation_receipts", content=operation_context,
+                        ))
                 context_blocks.extend(self._message_context_blocks(
                     envelope, session_mentions, is_user_shell=is_user_shell,
                 ))
@@ -1184,6 +1191,13 @@ class WebUICommandRouter:
                         await self.broadcast_webui_event(
                             "sidebar_state_updated", state=await self._http_router.sidebar_state.read(),
                         )
+                    result = {"snapshot": snapshot.model_dump()}
+                elif action == "openui.operation":
+                    op_request = UiOperationRequest.model_validate(envelope.get("payload"))
+                    if (connection not in self._openui_connections
+                            or op_request.chat_id not in self._transport.webui_connection_chats(connection)):
+                        raise ValueError("ACTION_NOT_ALLOWED")
+                    snapshot = await runtime.operation(op_request, emit=self.emit_openui)
                     result = {"snapshot": snapshot.model_dump()}
                 elif action == "openui.query":
                     query_request = UiQueryRequest.model_validate(envelope.get("payload"))
