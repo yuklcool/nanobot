@@ -9,6 +9,16 @@ import {
 import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
+import {
+  TILE_SIZE,
+  computeAutoFitView,
+  latToWorldPx,
+  lngToWorldPx,
+  worldPxToLat,
+  worldPxToLng,
+} from "../../smartlight/SlippyMapCanvas";
+import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
+import type { CanvasTopologyResponse } from "../../smartlight/types";
 
 class MockCanvasSocket {
   static instances: MockCanvasSocket[] = [];
@@ -772,6 +782,238 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
     } finally {
       view.unmount();
       client.close();
+    }
+  });
+});
+
+describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
+  function makeCorridorTopology(poleCount = 2): CanvasTopologyResponse {
+    const poles = Array.from({ length: poleCount }, (_, idx) => ({
+      pole_id: `p-${idx + 1}`,
+      pole_code: idx === 0 ? "爱莲西路001" : `潇贺大道西段${String(idx + 1).padStart(3, "0")}`,
+      road: poleCount > 10 ? "潇贺大道西段" : "桃源路",
+      cabinet_code: "07740084",
+      lng: 111.52 + idx * 0.00012,
+      lat: 24.405 + idx * 0.00005,
+      status: idx === 0 ? ("alarm" as const) : ("lit" as const),
+      voltage: 226.4,
+      current_a: 0.68,
+      power_w: idx === 0 ? 8.59 : 150.0,
+      arms: [
+        { effect: "主道灯", rated_w: 150, active_w: idx === 0 ? 8.59 : 148.5, switch_on: true, dimming: 100 },
+      ],
+    }));
+
+    return {
+      streets: [
+        { street_id: "s1", street_name: "桃源路", pole_count: 116, lamp_count: 232, open_rate_pct: 0.0 },
+        { street_id: "s2", street_name: "潇贺大道西段", pole_count: 452, lamp_count: 769, open_rate_pct: 99.3 },
+      ],
+      selected: {
+        road: poleCount > 10 ? "潇贺大道西段" : "桃源路",
+        cabinet_code: "07740084",
+        search: "",
+      },
+      cabinets: [
+        {
+          cabinet_id: "cab-84",
+          cabinet_code: "0084",
+          rtu_id: "rtu-84",
+          rtu_code: "07740084",
+          name: "桃源路1#配电箱",
+          road: "桃源路",
+          lng: 111.552,
+          lat: 24.413,
+          status: "alarm",
+          u_a: 228.1,
+          u_b: 229.0,
+          u_c: 227.5,
+          i_a: 0.0,
+          i_b: 12.3,
+          i_c: 11.8,
+          alarm_count: 2,
+          cop_date: "2026-12-25 23:45:00",
+        },
+        {
+          cabinet_id: "cab-85",
+          cabinet_code: "0085",
+          rtu_id: "rtu-85",
+          rtu_code: "07740085",
+          name: "潇贺大道2#配电箱",
+          road: "潇贺大道西段",
+          lng: 111.558,
+          lat: 24.418,
+          status: "online",
+          u_a: 230.2,
+          u_b: 229.8,
+          u_c: 230.0,
+          i_a: 15.2,
+          i_b: 14.9,
+          i_c: 15.1,
+          alarm_count: 0,
+          cop_date: "2026-12-25 23:45:00",
+        },
+      ],
+      poles,
+      causal_chain: {
+        verdict_level: "cabinet_root_cause",
+        verdict_title: "AI 判定：0084箱支路未吸合",
+        verdict_detail: "优先检修配电箱接触器",
+        nodes: [{ layer: "道路", title: "桃源路", subtitle: "116杆", status: "warn" }],
+      },
+    };
+  }
+
+  it("computes exact Web Mercator EPSG:3857 tile coordinates for Hezhou GCJ-02 points", () => {
+    const wx = lngToWorldPx(111.552, 15);
+    const wy = latToWorldPx(24.413, 15);
+    expect(Math.floor(wx / TILE_SIZE)).toBe(26537);
+    expect(Math.floor(wy / TILE_SIZE)).toBe(14091);
+    expect(worldPxToLng(wx, 15)).toBeCloseTo(111.552, 6);
+    expect(worldPxToLat(wy, 15)).toBeCloseTo(24.413, 6);
+
+    const topo = makeCorridorTopology(2);
+    const fit = computeAutoFitView(topo.cabinets, topo.poles, 640, 300);
+    expect(fit.zoom).toBeGreaterThanOrEqual(12);
+    expect(fit.zoom).toBeLessThanOrEqual(18);
+  });
+
+  it("switches 街道图 / 卫星图 / 矢量图, toggles 展开大图, handles + / - / 复位 & drag-pan vs <5px marker clicks, and falls back offline", async () => {
+    const onQuery = vi.fn();
+    const onNavigateTab = vi.fn();
+    const onSendPrompt = vi.fn();
+
+    const view = render(
+      <TopologySpatialView
+        data={makeCorridorTopology(2)}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={onQuery}
+        onNavigateTab={onNavigateTab}
+        onSendPrompt={onSendPrompt}
+      />,
+    );
+
+    try {
+      const viewport = screen.getByTestId("slippy-map-viewport");
+      const streetBtn = screen.getByTestId("map-layer-street");
+      const satBtn = screen.getByTestId("map-layer-satellite");
+      const vecBtn = screen.getByTestId("map-layer-vector");
+
+      // Default layer is street (高德街道底图) with referrerPolicy="no-referrer" 256x256 tiles
+      expect(streetBtn).toHaveAttribute("aria-pressed", "true");
+      expect(viewport).toHaveAttribute("data-map-layer", "street");
+      const streetTiles = viewport.querySelectorAll('img[data-tile-role="base"]');
+      expect(streetTiles.length).toBeGreaterThan(0);
+      expect(streetTiles[0]).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(streetTiles[0]?.getAttribute("src")).toMatch(/wprd0[1-4]\.is\.autonavi\.com\/appmaptile\?lang=zh_cn&size=1&style=7/);
+
+      // Switch to 卫星图 -> renders both satellite base (style=6) and road label overlay (style=8)
+      fireEvent.click(satBtn);
+      expect(satBtn).toHaveAttribute("aria-pressed", "true");
+      expect(viewport).toHaveAttribute("data-map-layer", "satellite");
+      const satBaseTiles = viewport.querySelectorAll('img[data-tile-role="base"]');
+      const satOverlayTiles = viewport.querySelectorAll('img[data-tile-role="overlay"]');
+      expect(satBaseTiles.length).toBeGreaterThan(0);
+      expect(satOverlayTiles.length).toBe(satBaseTiles.length);
+      expect(satBaseTiles[0]?.getAttribute("src")).toMatch(/webst0[1-4]\.is\.autonavi\.com\/appmaptile\?style=6/);
+      expect(satOverlayTiles[0]?.getAttribute("src")).toMatch(/webst0[1-4]\.is\.autonavi\.com\/appmaptile\?style=8/);
+
+      // Switch to 矢量图 -> zero external tile images
+      fireEvent.click(vecBtn);
+      expect(vecBtn).toHaveAttribute("aria-pressed", "true");
+      expect(viewport.querySelectorAll("img").length).toBe(0);
+
+      // Switch back to 街道图 and test 展开大图 / 收起 toggle
+      fireEvent.click(streetBtn);
+      const mapCard = screen.getByTestId("topology-map-card");
+      const expandBtn = screen.getByTestId("map-expand-toggle");
+      expect(mapCard.className).toContain("xl:col-span-7");
+      expect(viewport.style.height).toBe("300px");
+
+      fireEvent.click(expandBtn);
+      expect(expandBtn).toHaveTextContent("收起");
+      expect(mapCard.className).toContain("xl:col-span-12");
+      expect(viewport.style.height).toBe("420px");
+
+      fireEvent.click(expandBtn);
+      expect(expandBtn).toHaveTextContent("展开大图");
+      expect(viewport.style.height).toBe("300px");
+
+      // Zoom + / - / 复位 controls
+      const zoomIndicator = screen.getByTestId("map-zoom-indicator");
+      const initialZoom = Number(zoomIndicator.textContent?.replace("Z", ""));
+      fireEvent.click(screen.getByTestId("map-zoom-in"));
+      expect(zoomIndicator).toHaveTextContent(`Z${Math.min(18, initialZoom + 1)}`);
+
+      fireEvent.click(screen.getByTestId("map-zoom-out"));
+      fireEvent.click(screen.getByTestId("map-zoom-out"));
+      expect(zoomIndicator).toHaveTextContent(`Z${Math.max(11, initialZoom - 1)}`);
+
+      fireEvent.click(screen.getByTestId("map-zoom-reset"));
+      expect(zoomIndicator).toHaveTextContent(`Z${initialZoom}`);
+
+      // Clicking cabinet marker (<5px) updates inspector and queries cabinet topology
+      fireEvent.click(screen.getByTestId("map-cabinet-07740085"));
+      expect(screen.getByTestId("topology-inspector-card")).toHaveTextContent("潇贺大道2#配电箱");
+      expect(onQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ cabinet_code: "07740085" }),
+      );
+
+      // Dragging >= 5px pans map without selecting pole marker; clicking pole (<5px) selects pole
+      fireEvent.pointerDown(viewport, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+      fireEvent.pointerMove(viewport, { pointerId: 1, clientX: 245, clientY: 175 });
+      fireEvent.pointerUp(viewport, { pointerId: 1, clientX: 245, clientY: 175 });
+      await new Promise((r) => setTimeout(r, 5));
+
+      fireEvent.click(screen.getByTestId("map-pole-爱莲西路001"));
+      expect(screen.getByTestId("topology-inspector-card")).toHaveTextContent("爱莲西路001");
+
+      // Searching a specific pole zooms in to Z17
+      const searchInput = screen.getByLabelText("搜索道路或设备编码");
+      fireEvent.change(searchInput, { target: { value: "爱莲西路001" } });
+      fireEvent.submit(searchInput.closest("form")!);
+      expect(zoomIndicator).toHaveTextContent("Z17");
+
+      // Offline fallback ONLY when ALL base tiles in the batch error out
+      const currentBaseImgs = Array.from(viewport.querySelectorAll('img[data-tile-role="base"]'));
+      expect(currentBaseImgs.length).toBeGreaterThan(1);
+      // Partial error (1 tile) must NOT fallback
+      fireEvent.error(currentBaseImgs[0]!);
+      expect(viewport).toHaveAttribute("data-map-layer", "street");
+      expect(screen.queryByTestId("map-offline-fallback-notice")).toBeNull();
+
+      // Remaining tiles error -> batch fails -> automatic fallback to vector with notice
+      for (const img of currentBaseImgs.slice(1)) {
+        fireEvent.error(img);
+      }
+      await waitFor(() => expect(viewport).toHaveAttribute("data-map-layer", "vector"));
+      expect(screen.getByTestId("map-offline-fallback-notice")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("renders all 452 poles on long corridors like 潇贺大道西段 without truncating at 220", () => {
+    const view = render(
+      <TopologySpatialView
+        data={makeCorridorTopology(452)}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={() => {}}
+        onNavigateTab={() => {}}
+        onSendPrompt={() => {}}
+      />,
+    );
+    try {
+      const svg = screen.getByTestId("topology-spatial-svg");
+      const renderedPoles = svg.querySelectorAll('[data-testid^="map-pole-"]');
+      expect(renderedPoles.length).toBe(452);
+      expect(screen.getByTestId("map-pole-潇贺大道西段452")).toBeInTheDocument();
+    } finally {
+      view.unmount();
     }
   });
 });

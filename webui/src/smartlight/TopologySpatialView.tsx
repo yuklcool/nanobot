@@ -1,7 +1,27 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { MessageSquare, Minus, Plus, RotateCcw, Search, ShieldCheck, Zap } from "@/icons";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Minus,
+  Plus,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Zap,
+} from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  MAX_MAP_ZOOM,
+  MIN_MAP_ZOOM,
+  SlippyMapCanvas,
+  clampMapZoom,
+  computeAutoFitView,
+  hasValidCoord,
+  type SlippyMapLayer,
+  type SlippyMapViewState,
+} from "./SlippyMapCanvas";
 import type {
   CanvasCabinetNode,
   CanvasPoleNode,
@@ -14,110 +34,59 @@ type SelectedEntity =
   | { kind: "cabinet"; item: CanvasCabinetNode }
   | { kind: "pole"; item: CanvasPoleNode };
 
-interface ProjectedPoint {
-  x: number;
-  y: number;
-}
-
-const SVG_W = 540;
-const SVG_H = 250;
-const PAD_X = 38;
-const PAD_Y = 32;
-
-function hasValidCoord(lng: number, lat: number): boolean {
-  return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) > 1 && Math.abs(lat) > 1;
-}
-
-function projectNodes(
-  cabinets: CanvasCabinetNode[],
-  poles: CanvasPoleNode[],
-  zoom: number,
-): {
-  cabCoords: Map<string, ProjectedPoint>;
-  poleCoords: Map<string, ProjectedPoint>;
-} {
-  const validLngs: number[] = [];
-  const validLats: number[] = [];
-  for (const c of cabinets) {
-    if (hasValidCoord(c.lng, c.lat)) {
-      validLngs.push(c.lng);
-      validLats.push(c.lat);
-    }
-  }
-  for (const p of poles) {
-    if (hasValidCoord(p.lng, p.lat)) {
-      validLngs.push(p.lng);
-      validLats.push(p.lat);
-    }
-  }
-
-  const minLng = validLngs.length > 0 ? Math.min(...validLngs) : 111.5;
-  const maxLng = validLngs.length > 0 ? Math.max(...validLngs) : 111.6;
-  const minLat = validLats.length > 0 ? Math.min(...validLats) : 24.38;
-  const maxLat = validLats.length > 0 ? Math.max(...validLats) : 24.45;
-  const spanLng = Math.max(0.0004, maxLng - minLng);
-  const spanLat = Math.max(0.0004, maxLat - minLat);
-
-  const usableW = SVG_W - PAD_X * 2;
-  const usableH = SVG_H - PAD_Y * 2;
-  const cx = SVG_W / 2;
-  const cy = SVG_H / 2;
-
-  const scalePt = (rawX: number, rawY: number): ProjectedPoint => ({
-    x: Math.max(18, Math.min(SVG_W - 18, cx + (rawX - cx) * zoom)),
-    y: Math.max(18, Math.min(SVG_H - 18, cy + (rawY - cy) * zoom)),
-  });
-
-  const cabCoords = new Map<string, ProjectedPoint>();
-  cabinets.forEach((cab, idx) => {
-    if (hasValidCoord(cab.lng, cab.lat)) {
-      const rx = PAD_X + ((cab.lng - minLng) / spanLng) * usableW;
-      const ry = SVG_H - PAD_Y - ((cab.lat - minLat) / spanLat) * usableH;
-      cabCoords.set(cab.cabinet_id || cab.rtu_code, scalePt(rx, ry));
-    } else {
-      const rx = PAD_X + ((idx + 1) / (cabinets.length + 1)) * usableW;
-      const ry = 72 + (idx % 3) * 52;
-      cabCoords.set(cab.cabinet_id || cab.rtu_code, scalePt(rx, ry));
-    }
-  });
-
-  const poleCoords = new Map<string, ProjectedPoint>();
-  poles.forEach((pole, idx) => {
-    if (hasValidCoord(pole.lng, pole.lat)) {
-      const rx = PAD_X + ((pole.lng - minLng) / spanLng) * usableW;
-      const ry = SVG_H - PAD_Y - ((pole.lat - minLat) / spanLat) * usableH;
-      poleCoords.set(pole.pole_id || pole.pole_code, scalePt(rx, ry));
-    } else {
-      const cols = Math.max(6, Math.ceil(Math.sqrt(poles.length * 2)));
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const rows = Math.max(1, Math.ceil(poles.length / cols));
-      const rx = PAD_X + ((col + 0.5) / cols) * usableW;
-      const ry = PAD_Y + 24 + ((row + 0.5) / rows) * (usableH - 32);
-      poleCoords.set(pole.pole_id || pole.pole_code, scalePt(rx, ry));
-    }
-  });
-
-  return { cabCoords, poleCoords };
-}
-
-function cabinetFill(status: CanvasCabinetNode["status"]): string {
-  if (status === "offline" || status === "alarm") return "hsl(var(--destructive))";
-  if (status === "disabled") return "hsl(var(--muted-foreground))";
-  return "hsl(var(--primary))";
-}
-
-function poleFill(status: CanvasPoleNode["status"]): string {
-  if (status === "unlit" || status === "alarm") return "hsl(var(--destructive))";
-  if (status === "daytime_off") return "#0ea5e9";
-  return "#10b981";
-}
+const LAYER_OPTIONS: ReadonlyArray<{ id: SlippyMapLayer; label: string }> = [
+  { id: "street", label: "街道图" },
+  { id: "satellite", label: "卫星图" },
+  { id: "vector", label: "矢量图" },
+];
 
 function verdictBadgeClass(level: string): string {
   if (level === "cabinet_root_cause") return "bg-destructive text-destructive-foreground";
   if (level === "isolated_lamp") return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
   if (level === "daytime_cut") return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
   return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+}
+
+function resolveSpecificSearchView(
+  query: string,
+  cabinets: readonly CanvasCabinetNode[],
+  poles: readonly CanvasPoleNode[],
+): SlippyMapViewState | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+
+  // If the query matches an entire road name with multiple poles, let road auto-fit handle it.
+  const matchedPoles = poles.filter((p) => p.pole_code.toLowerCase().includes(q));
+  if (matchedPoles.length === 1 && hasValidCoord(matchedPoles[0]!.lng, matchedPoles[0]!.lat)) {
+    return {
+      centerLng: matchedPoles[0]!.lng,
+      centerLat: matchedPoles[0]!.lat,
+      zoom: 17,
+    };
+  }
+  const exactPole = poles.find((p) => p.pole_code.toLowerCase() === q && hasValidCoord(p.lng, p.lat));
+  if (exactPole) {
+    return {
+      centerLng: exactPole.lng,
+      centerLat: exactPole.lat,
+      zoom: 17,
+    };
+  }
+
+  const matchedCabs = cabinets.filter(
+    (c) =>
+      c.rtu_code.toLowerCase().includes(q)
+      || c.cabinet_code.toLowerCase().includes(q)
+      || c.name.toLowerCase() === q,
+  );
+  if (matchedCabs.length === 1 && hasValidCoord(matchedCabs[0]!.lng, matchedCabs[0]!.lat)) {
+    return {
+      centerLng: matchedCabs[0]!.lng,
+      centerLat: matchedCabs[0]!.lat,
+      zoom: 17,
+    };
+  }
+  return null;
 }
 
 export function TopologySpatialView({
@@ -139,8 +108,11 @@ export function TopologySpatialView({
 }) {
   const [roadInput, setRoadInput] = useState<string>("");
   const [searchInput, setSearchInput] = useState<string>("");
-  const [zoom, setZoom] = useState<number>(1);
   const [selectedKey, setSelectedKey] = useState<string>("");
+  const [mapLayer, setMapLayer] = useState<SlippyMapLayer>("street");
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
+  const [userAdjustedView, setUserAdjustedView] = useState<boolean>(false);
 
   useEffect(() => {
     if (!data) return;
@@ -153,7 +125,9 @@ export function TopologySpatialView({
     if (!focus) return;
     if (focus.road !== undefined) setRoadInput(focus.road);
     if (focus.pole_code) setSearchInput(focus.pole_code);
-    else if (focus.cabinet_code || focus.rtu_code) setSearchInput(focus.cabinet_code ?? focus.rtu_code ?? "");
+    else if ((focus.cabinet_code || focus.rtu_code) && !focus.road) {
+      setSearchInput(focus.cabinet_code ?? focus.rtu_code ?? "");
+    }
   }, [focus, focusSeq]);
 
   const filteredCabinets = useMemo(() => {
@@ -183,11 +157,47 @@ export function TopologySpatialView({
     return matched.length > 0 ? matched : data.poles;
   }, [data, searchInput]);
 
+  // Render up to ALL 500 poles returned for a road (e.g. 潇贺大道西段 452 poles) and all 150 cabinets.
+  const visiblePoles = useMemo(() => filteredPoles.slice(0, 500), [filteredPoles]);
+  const visibleCabinets = useMemo(() => filteredCabinets.slice(0, 150), [filteredCabinets]);
+
+  const [mapView, setMapView] = useState<SlippyMapViewState>(() =>
+    computeAutoFitView(visibleCabinets, visiblePoles, 640, 300),
+  );
+
+  const datasetSignature = useMemo(() => {
+    const firstPole = visiblePoles[0]?.pole_code ?? "";
+    const lastPole = visiblePoles[visiblePoles.length - 1]?.pole_code ?? "";
+    const firstCab = visibleCabinets[0]?.rtu_code ?? "";
+    return `${data?.selected.road ?? ""}|${data?.selected.search ?? ""}|${visibleCabinets.length}:${firstCab}|${visiblePoles.length}:${firstPole}:${lastPole}`;
+  }, [data?.selected.road, data?.selected.search, visibleCabinets, visiblePoles]);
+
+  // Auto-fit integer Web Mercator zoom (z=12..18) whenever road/data changes, or zoom to z=17 on specific pole/cabinet search.
+  useEffect(() => {
+    if (!data) return;
+    const searchQuery = data.selected.search || focus?.pole_code || "";
+    const focusedTargetView = searchQuery
+      ? resolveSpecificSearchView(searchQuery, data.cabinets, data.poles)
+      : null;
+    if (focusedTargetView) {
+      setMapView(focusedTargetView);
+      setUserAdjustedView(true);
+      return;
+    }
+    const estW = expanded ? 920 : 640;
+    const estH = expanded ? 420 : 300;
+    setMapView(computeAutoFitView(visibleCabinets, visiblePoles, estW, estH));
+    setUserAdjustedView(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasetSignature]);
+
   const selectedEntity = useMemo<SelectedEntity | null>(() => {
     if (!data) return null;
     if (selectedKey.startsWith("cab:")) {
       const id = selectedKey.slice(4);
-      const found = data.cabinets.find((c) => (c.cabinet_id || c.rtu_code) === id || c.rtu_code === id || c.cabinet_code === id);
+      const found = data.cabinets.find(
+        (c) => (c.cabinet_id || c.rtu_code) === id || c.rtu_code === id || c.cabinet_code === id,
+      );
       if (found) return { kind: "cabinet", item: found };
     }
     if (selectedKey.startsWith("pole:")) {
@@ -204,31 +214,75 @@ export function TopologySpatialView({
       const fc = data.cabinets.find((c) => c.cabinet_code.includes(code) || c.rtu_code.includes(code));
       if (fc) return { kind: "cabinet", item: fc };
     }
-    const anomalousCab = filteredCabinets.find((c) => c.status === "alarm" || c.status === "offline" || c.alarm_count > 0);
+    const anomalousCab = filteredCabinets.find(
+      (c) => c.status === "alarm" || c.status === "offline" || c.alarm_count > 0,
+    );
     if (anomalousCab) return { kind: "cabinet", item: anomalousCab };
     if (filteredCabinets[0]) return { kind: "cabinet", item: filteredCabinets[0] };
     if (filteredPoles[0]) return { kind: "pole", item: filteredPoles[0] };
     return null;
   }, [data, filteredCabinets, filteredPoles, focus, selectedKey]);
 
-  const visiblePoles = useMemo(() => filteredPoles.slice(0, 220), [filteredPoles]);
-  const visibleCabinets = useMemo(() => filteredCabinets.slice(0, 60), [filteredCabinets]);
+  const selectedKind = selectedEntity?.kind ?? null;
+  const selectedId = selectedEntity
+    ? selectedEntity.kind === "cabinet"
+      ? selectedEntity.item.cabinet_id || selectedEntity.item.rtu_code
+      : selectedEntity.item.pole_id || selectedEntity.item.pole_code
+    : "";
 
-  const { cabCoords, poleCoords } = useMemo(
-    () => projectNodes(visibleCabinets, visiblePoles, zoom),
-    [visibleCabinets, visiblePoles, zoom],
-  );
+  const handleViewChange = useCallback((nextView: SlippyMapViewState, isManual = false) => {
+    setMapView(nextView);
+    if (isManual) setUserAdjustedView(true);
+  }, []);
 
-  const cabLookupByCode = useMemo(() => {
-    const map = new Map<string, ProjectedPoint>();
-    for (const cab of visibleCabinets) {
-      const pt = cabCoords.get(cab.cabinet_id || cab.rtu_code);
-      if (!pt) continue;
-      if (cab.cabinet_code) map.set(cab.cabinet_code, pt);
-      if (cab.rtu_code) map.set(cab.rtu_code, pt);
+  const handleBatchTileErrorFallback = useCallback(() => {
+    setMapLayer("vector");
+    setOfflineFallback(true);
+  }, []);
+
+  function handleSelectLayer(nextLayer: SlippyMapLayer) {
+    setMapLayer(nextLayer);
+    if (nextLayer !== "vector") {
+      setOfflineFallback(false);
     }
-    return map;
-  }, [cabCoords, visibleCabinets]);
+  }
+
+  function handleToggleExpand() {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (!userAdjustedView) {
+        setMapView(
+          computeAutoFitView(
+            visibleCabinets,
+            visiblePoles,
+            next ? 920 : 640,
+            next ? 420 : 300,
+          ),
+        );
+      }
+      return next;
+    });
+  }
+
+  function handleZoomStep(delta: number) {
+    setMapView((prev) => ({
+      ...prev,
+      zoom: clampMapZoom(prev.zoom + delta),
+    }));
+    setUserAdjustedView(true);
+  }
+
+  function handleResetView() {
+    setMapView(
+      computeAutoFitView(
+        visibleCabinets,
+        visiblePoles,
+        expanded ? 920 : 640,
+        expanded ? 420 : 300,
+      ),
+    );
+    setUserAdjustedView(false);
+  }
 
   function handleSearchSubmit(ev: FormEvent) {
     ev.preventDefault();
@@ -237,12 +291,22 @@ export function TopologySpatialView({
       const exactPole = data.poles.find((p) => p.pole_code.toLowerCase().includes(q.toLowerCase()));
       if (exactPole) {
         setSelectedKey(`pole:${exactPole.pole_id || exactPole.pole_code}`);
+        if (hasValidCoord(exactPole.lng, exactPole.lat)) {
+          setMapView({ centerLng: exactPole.lng, centerLat: exactPole.lat, zoom: 17 });
+          setUserAdjustedView(true);
+        }
       } else {
         const exactCab = data.cabinets.find(
-          (c) => c.rtu_code.toLowerCase().includes(q.toLowerCase()) || c.cabinet_code.toLowerCase().includes(q.toLowerCase()),
+          (c) =>
+            c.rtu_code.toLowerCase().includes(q.toLowerCase())
+            || c.cabinet_code.toLowerCase().includes(q.toLowerCase()),
         );
         if (exactCab) {
           setSelectedKey(`cab:${exactCab.cabinet_id || exactCab.rtu_code}`);
+          if (hasValidCoord(exactCab.lng, exactCab.lat)) {
+            setMapView({ centerLng: exactCab.lng, centerLat: exactCab.lat, zoom: 17 });
+            setUserAdjustedView(true);
+          }
         }
       }
     }
@@ -255,6 +319,7 @@ export function TopologySpatialView({
   function handleRoadChange(nextRoad: string) {
     setRoadInput(nextRoad);
     setSelectedKey("");
+    setUserAdjustedView(false);
     onQuery({
       road: nextRoad || undefined,
       search: searchInput.trim() || undefined,
@@ -268,7 +333,7 @@ export function TopologySpatialView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">供电拓扑因果图谱 &amp; 空间点位联动台</h2>
           <p className="text-xs text-muted-foreground">
-            打通设施台账 / 箱变监控 / 单灯电参 / GCJ-02 空间矢量分布，秒级追溯 9 层供电因果链
+            打通设施台账 / 箱变监控 / 单灯电参 / GCJ-02 实景地图与卫星底图，秒级追溯 9 层供电因果链
           </p>
         </div>
 
@@ -304,214 +369,160 @@ export function TopologySpatialView({
         </form>
       </div>
 
-      {/* Interactive Spatial Vector Map + Live Electrical Inspector */}
+      {/* Interactive GIS Slippy Map + Live Electrical Inspector */}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-        <div className="space-y-2 rounded-xl border border-border/70 bg-muted/30 p-3 xl:col-span-7">
+        <div
+          data-testid="topology-map-card"
+          className={cn(
+            "space-y-2 rounded-xl border border-border/70 bg-muted/30 p-3",
+            expanded ? "xl:col-span-12" : "xl:col-span-7",
+          )}
+        >
+          {/* Map Toolbar: Title + Layer Pills (街道图 | 卫星图 | 矢量图) + Expand Toggle + Zoom Controls */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-foreground">
-              🗺️ 贺州实测 GCJ-02 空间矢量台（{visibleCabinets.length} 箱 / {filteredPoles.length} 杆）
-            </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-foreground">
+                🗺️ 贺州实测 GCJ-02 空间地图（{visibleCabinets.length} 箱 / {visiblePoles.length} 杆）
+              </span>
+              {offlineFallback ? (
+                <span
+                  data-testid="map-offline-fallback-notice"
+                  className="rounded border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-orange-700 dark:text-orange-300"
+                >
+                  外网瓦片不可达，已自动切换离线矢量网格
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Layer Switcher Pills: 街道图 | 卫星图 | 矢量图 */}
+              <div
+                aria-label="地图底图切换"
+                className="inline-flex items-center rounded-md border border-border/70 bg-background p-0.5"
+              >
+                {LAYER_OPTIONS.map((opt) => {
+                  const active = mapLayer === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`map-layer-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => handleSelectLayer(opt.id)}
+                      className={cn(
+                        "rounded px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        active
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Expand / Collapse Large Map Toggle */}
               <button
                 type="button"
-                aria-label="放大地图"
-                onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.3).toFixed(2))))}
-                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border/70 bg-background text-foreground hover:bg-accent"
+                data-testid="map-expand-toggle"
+                aria-pressed={expanded}
+                onClick={handleToggleExpand}
+                className="inline-flex h-6 items-center gap-1 rounded border border-border/70 bg-background px-2 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <Plus className="h-3 w-3" aria-hidden />
+                {expanded ? (
+                  <>
+                    <Minimize2 className="h-3 w-3" aria-hidden />
+                    <span>收起</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3 w-3" aria-hidden />
+                    <span>展开大图</span>
+                  </>
+                )}
               </button>
-              <button
-                type="button"
-                aria-label="缩小地图"
-                onClick={() => setZoom((z) => Math.max(0.8, Number((z - 0.3).toFixed(2))))}
-                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border/70 bg-background text-foreground hover:bg-accent"
-              >
-                <Minus className="h-3 w-3" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-label="重置地图缩放"
-                onClick={() => setZoom(1)}
-                className="inline-flex h-6 items-center gap-1 rounded border border-border/70 bg-background px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden />
-                <span>{Math.round(zoom * 100)}%</span>
-              </button>
+
+              {/* Web Mercator Zoom Controls: + / - / ↺ 复位 */}
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="放大地图"
+                  data-testid="map-zoom-in"
+                  disabled={mapView.zoom >= MAX_MAP_ZOOM}
+                  onClick={() => handleZoomStep(1)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-border/70 bg-background text-foreground hover:bg-accent disabled:opacity-40"
+                >
+                  <Plus className="h-3 w-3" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="缩小地图"
+                  data-testid="map-zoom-out"
+                  disabled={mapView.zoom <= MIN_MAP_ZOOM}
+                  onClick={() => handleZoomStep(-1)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-border/70 bg-background text-foreground hover:bg-accent disabled:opacity-40"
+                >
+                  <Minus className="h-3 w-3" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="重置地图缩放"
+                  data-testid="map-zoom-reset"
+                  onClick={handleResetView}
+                  className="inline-flex h-6 items-center gap-1 rounded border border-border/70 bg-background px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden />
+                  <span>复位</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="w-full overflow-hidden rounded-lg border border-border/70 bg-card">
-            <svg
-              viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-              className="h-auto w-full select-none"
-              aria-label="贺州智慧照明空间分布矢量图"
-              data-testid="topology-spatial-svg"
-            >
-              {/* Background grid lines */}
-              {[50, 100, 150, 200].map((gy) => (
-                <line
-                  key={`gy-${gy}`}
-                  x1={12}
-                  y1={gy}
-                  x2={SVG_W - 12}
-                  y2={gy}
-                  stroke="hsl(var(--border))"
-                  strokeOpacity={0.45}
-                  strokeDasharray="3 3"
-                  strokeWidth={1}
-                />
-              ))}
+          {/* True Web Mercator (EPSG:3857) Interactive Slippy Map */}
+          <SlippyMapCanvas
+            layer={mapLayer}
+            view={mapView}
+            expanded={expanded}
+            loading={loading}
+            cabinets={visibleCabinets}
+            poles={visiblePoles}
+            selectedKind={selectedKind}
+            selectedId={selectedId}
+            onViewChange={handleViewChange}
+            onSelectPole={(pole) => setSelectedKey(`pole:${pole.pole_id || pole.pole_code}`)}
+            onSelectCabinet={(cab) => {
+              const key = cab.cabinet_id || cab.rtu_code;
+              setSelectedKey(`cab:${key}`);
+              onQuery({
+                road: roadInput || cab.road || undefined,
+                cabinet_code: cab.rtu_code || cab.cabinet_code,
+              });
+            }}
+            onBatchTileErrorFallback={handleBatchTileErrorFallback}
+          />
 
-              {/* Feeder lines from cabinet -> downstream poles */}
-              {visiblePoles.map((pole) => {
-                const pPt = poleCoords.get(pole.pole_id || pole.pole_code);
-                const cPt = cabLookupByCode.get(pole.cabinet_code);
-                if (!pPt || !cPt) return null;
-                const isFault = pole.status === "unlit" || pole.status === "alarm";
-                return (
-                  <line
-                    key={`edge-${pole.pole_id || pole.pole_code}`}
-                    x1={cPt.x}
-                    y1={cPt.y}
-                    x2={pPt.x}
-                    y2={pPt.y}
-                    stroke={isFault ? "hsl(var(--destructive))" : "hsl(var(--border))"}
-                    strokeOpacity={isFault ? 0.35 : 0.4}
-                    strokeWidth={isFault ? 1.3 : 0.9}
-                  />
-                );
-              })}
-
-              {/* Pole circles */}
-              {visiblePoles.map((pole) => {
-                const key = pole.pole_id || pole.pole_code;
-                const pt = poleCoords.get(key);
-                if (!pt) return null;
-                const isSelected =
-                  selectedEntity?.kind === "pole"
-                  && (selectedEntity.item.pole_id || selectedEntity.item.pole_code) === key;
-                const isAnomaly = pole.status === "unlit" || pole.status === "alarm";
-                return (
-                  <g
-                    key={`pole-${key}`}
-                    data-testid={`map-pole-${pole.pole_code}`}
-                    onClick={() => setSelectedKey(`pole:${key}`)}
-                    className="cursor-pointer"
-                  >
-                    {isSelected ? (
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={10}
-                        fill="none"
-                        stroke="hsl(var(--primary))"
-                        strokeWidth={2}
-                        strokeDasharray="3 2"
-                      />
-                    ) : null}
-                    <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={isSelected ? 6.5 : isAnomaly ? 5.5 : 4.5}
-                      fill={poleFill(pole.status)}
-                      stroke="hsl(var(--card))"
-                      strokeWidth={1.2}
-                    />
-                    <title>{`${pole.pole_code} (${pole.road}) - ${pole.voltage}V / ${pole.power_w}W`}</title>
-                  </g>
-                );
-              })}
-
-              {/* Cabinet squares */}
-              {visibleCabinets.map((cab) => {
-                const key = cab.cabinet_id || cab.rtu_code;
-                const pt = cabCoords.get(key);
-                if (!pt) return null;
-                const isSelected =
-                  selectedEntity?.kind === "cabinet"
-                  && (selectedEntity.item.cabinet_id || selectedEntity.item.rtu_code) === key;
-                const shortLabel = (cab.cabinet_code || cab.rtu_code).slice(-4);
-                return (
-                  <g
-                    key={`cab-${key}`}
-                    data-testid={`map-cabinet-${cab.rtu_code || cab.cabinet_code}`}
-                    onClick={() => {
-                      setSelectedKey(`cab:${key}`);
-                      onQuery({
-                        road: roadInput || cab.road || undefined,
-                        cabinet_code: cab.rtu_code || cab.cabinet_code,
-                      });
-                    }}
-                    className="cursor-pointer"
-                  >
-                    {isSelected ? (
-                      <rect
-                        x={pt.x - 19}
-                        y={pt.y - 16}
-                        width={38}
-                        height={32}
-                        rx={8}
-                        fill="none"
-                        stroke="hsl(var(--foreground))"
-                        strokeWidth={1.8}
-                        strokeDasharray="3 2"
-                      />
-                    ) : null}
-                    <rect
-                      x={pt.x - 15}
-                      y={pt.y - 12}
-                      width={30}
-                      height={24}
-                      rx={5}
-                      fill={cabinetFill(cab.status)}
-                      stroke="hsl(var(--card))"
-                      strokeWidth={1.5}
-                    />
-                    <text
-                      x={pt.x}
-                      y={pt.y + 3.5}
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize="9.5"
-                      fontWeight="bold"
-                    >
-                      {shortLabel}
-                    </text>
-                    <title>{`配电箱 ${cab.name} (RTU ${cab.rtu_code})`}</title>
-                  </g>
-                );
-              })}
-
-              {visibleCabinets.length === 0 && visiblePoles.length === 0 ? (
-                <text
-                  x={SVG_W / 2}
-                  y={SVG_H / 2}
-                  textAnchor="middle"
-                  fill="hsl(var(--muted-foreground))"
-                  fontSize="12"
-                >
-                  {loading ? "正在加载贺州空间拓扑点位..." : "当前筛选条件下暂无空间点位"}
-                </text>
-              ) : null}
-            </svg>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-2.5 w-3 rounded-sm bg-primary" />
-              <span>配电箱正常</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
-              <span>亮灯正常</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-2.5 w-2.5 rounded-full bg-destructive" />
-              <span>不亮/故障告警</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-2.5 w-2.5 rounded-full bg-sky-500" />
-              <span>白天断电静默</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-2.5 w-3 rounded-sm bg-blue-600" />
+                <span>配电箱正常</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                <span>亮灯正常</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-2.5 w-2.5 rounded-full bg-destructive" />
+                <span>不亮/故障告警</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-2.5 w-2.5 rounded-full bg-sky-500" />
+                <span>白天断电静默</span>
+              </span>
+            </div>
+            <span className="hidden text-[11px] sm:inline">
+              支持滚轮缩放 / 拖拽漫游 / 点击箱杆联动研判
             </span>
           </div>
         </div>
@@ -519,7 +530,10 @@ export function TopologySpatialView({
         {/* Selected Asset Live Electrical & Dual-Arm Detail Card */}
         <div
           data-testid="topology-inspector-card"
-          className="flex flex-col justify-between space-y-3 rounded-xl border border-border/70 bg-muted/30 p-3 xl:col-span-5"
+          className={cn(
+            "flex flex-col justify-between space-y-3 rounded-xl border border-border/70 bg-muted/30 p-3",
+            expanded ? "xl:col-span-12" : "xl:col-span-5",
+          )}
         >
           {selectedEntity?.kind === "cabinet" ? (
             <CabinetInspector
@@ -556,7 +570,7 @@ export function TopologySpatialView({
             />
           ) : (
             <div className="py-8 text-center text-xs text-muted-foreground">
-              点击左侧矢量图中的配电箱（方块）或路灯杆（圆点）查看实时三相电参与双臂功率明细。
+              点击地图中的配电箱（方块）或路灯杆（圆点）查看实时三相电参与双臂功率明细。
             </div>
           )}
         </div>
@@ -671,7 +685,7 @@ function CabinetInspector({
           </div>
           {hasValidCoord(cabinet.lng, cabinet.lat) ? (
             <div>
-              <span className="text-muted-foreground">空间坐标：</span>
+              <span className="text-muted-foreground">GCJ-02 坐标：</span>
               <span className="font-mono text-foreground">
                 {cabinet.lng.toFixed(5)}°E, {cabinet.lat.toFixed(5)}°N
               </span>
