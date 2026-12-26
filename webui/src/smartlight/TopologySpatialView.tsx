@@ -110,6 +110,7 @@ export function TopologySpatialView({
   const [searchInput, setSearchInput] = useState<string>("");
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [mapLayer, setMapLayer] = useState<SlippyMapLayer>("street");
+  const [showCables, setShowCables] = useState<boolean>(true);
   const [expanded, setExpanded] = useState<boolean>(false);
   const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
   const [userAdjustedView, setUserAdjustedView] = useState<boolean>(false);
@@ -163,9 +164,17 @@ export function TopologySpatialView({
   // Render up to ALL 500 poles returned for a road (e.g. 潇贺大道西段 452 poles) and all 150 cabinets.
   const visiblePoles = useMemo(() => filteredPoles.slice(0, 500), [filteredPoles]);
   const visibleCabinets = useMemo(() => filteredCabinets.slice(0, 150), [filteredCabinets]);
+  const mappedPolesCount = useMemo(
+    () => visiblePoles.filter((p) => hasValidCoord(p.lng, p.lat)).length,
+    [visiblePoles],
+  );
+  const unmappedPolesCount = visiblePoles.length - mappedPolesCount;
+  const activeRoadName = roadInput || data?.selected.road || "";
 
   const [mapView, setMapView] = useState<SlippyMapViewState>(() =>
-    computeAutoFitView(visibleCabinets, visiblePoles, 640, 300),
+    computeAutoFitView(visibleCabinets, visiblePoles, 640, 300, {
+      includeAllCabinets: !activeRoadName,
+    }),
   );
 
   const datasetSignature = useMemo(() => {
@@ -194,7 +203,11 @@ export function TopologySpatialView({
     }
     const estW = expanded ? 920 : 640;
     const estH = expanded ? 420 : 300;
-    setMapView(computeAutoFitView(visibleCabinets, visiblePoles, estW, estH));
+    setMapView(
+      computeAutoFitView(visibleCabinets, visiblePoles, estW, estH, {
+        includeAllCabinets: !activeRoadName,
+      }),
+    );
     setUserAdjustedView(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasetSignature]);
@@ -303,6 +316,7 @@ export function TopologySpatialView({
             visiblePoles,
             next ? 920 : 640,
             next ? 420 : 300,
+            { includeAllCabinets: !activeRoadName },
           ),
         );
       }
@@ -325,6 +339,7 @@ export function TopologySpatialView({
         visiblePoles,
         expanded ? 920 : 640,
         expanded ? 420 : 300,
+        { includeAllCabinets: !activeRoadName },
       ),
     );
     setUserAdjustedView(false);
@@ -372,8 +387,6 @@ export function TopologySpatialView({
       search: searchInput.trim() || undefined,
     });
   }
-
-  const activeRoadName = roadInput || data?.selected.road || "";
 
   function handleShowFullRoadSummary() {
     preserveMapViewportRef.current = true;
@@ -436,11 +449,16 @@ export function TopologySpatialView({
             expanded ? "xl:col-span-12" : "xl:col-span-7",
           )}
         >
-          {/* Map Toolbar: Title + Layer Pills (街道图 | 卫星图 | 矢量图) + Expand Toggle + Zoom Controls */}
+          {/* Map Toolbar: Title + Layer Pills (街道图 | 卫星图 | 矢量图) + 走线 Toggle + Expand Toggle + Zoom Controls */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-medium text-foreground">
-                🗺️ 贺州实测 GCJ-02 空间地图（{visibleCabinets.length} 箱 / {visiblePoles.length} 杆）
+                🗺️ 贺州实测 GCJ-02 空间地图（{visibleCabinets.length} 箱 / {mappedPolesCount} 杆）
+                {unmappedPolesCount > 0 ? (
+                  <span data-testid="map-unmapped-poles-note" className="font-normal text-muted-foreground">
+                    （另 {unmappedPolesCount} 杆未录入坐标）
+                  </span>
+                ) : null}
               </span>
               {offlineFallback ? (
                 <span
@@ -479,6 +497,23 @@ export function TopologySpatialView({
                   );
                 })}
               </div>
+
+              {/* Cable Polyline Toggle Pill: [走线] (default ON) vs 仅看点位 */}
+              <button
+                type="button"
+                data-testid="map-cables-toggle"
+                aria-pressed={showCables}
+                title={showCables ? "当前显示沿街供电走线，点击切换为仅看点位" : "当前仅看点位，点击显示沿街供电走线"}
+                onClick={() => setShowCables((prev) => !prev)}
+                className={cn(
+                  "inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  showCables
+                    ? "border-primary/50 bg-primary/10 text-primary"
+                    : "border-border/70 bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                <span>{showCables ? "走线" : "走线（仅看点位）"}</span>
+              </button>
 
               {/* Expand / Collapse Large Map Toggle */}
               <button
@@ -543,6 +578,7 @@ export function TopologySpatialView({
             view={mapView}
             expanded={expanded}
             loading={loading}
+            showCables={showCables}
             cabinets={visibleCabinets}
             poles={visiblePoles}
             selectedKind={selectedKind}
@@ -558,6 +594,20 @@ export function TopologySpatialView({
                 cabinet_code: cab.rtu_code || cab.cabinet_code,
               });
             }}
+            onJumpToCabinet={(cab) => {
+              const key = cab.cabinet_id || cab.rtu_code;
+              preserveMapViewportRef.current = true;
+              setSelectedKey(`cab:${key}`);
+              if (hasValidCoord(cab.lng, cab.lat)) {
+                setMapView({ centerLng: cab.lng, centerLat: cab.lat, zoom: 17 });
+                setUserAdjustedView(true);
+              }
+              onQuery({
+                road: roadInput || data?.selected.road || cab.road || undefined,
+                cabinet_code: cab.rtu_code || cab.cabinet_code,
+              });
+            }}
+            onReturnToRoadPoles={handleResetView}
             onBatchTileErrorFallback={handleBatchTileErrorFallback}
           />
 

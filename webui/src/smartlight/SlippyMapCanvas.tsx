@@ -23,9 +23,36 @@ export interface SlippyMapViewState {
   zoom: number;
 }
 
+export interface AutoFitOptions {
+  includeAllCabinets?: boolean;
+}
+
+export interface CablePolylineGroup {
+  groupKey: string;
+  cabinetCode: string;
+  cabinet: CanvasCabinetNode | null;
+  segments: CanvasPoleNode[][];
+  leadInPole: CanvasPoleNode | null;
+  nearestDistanceMeters: number | null;
+  poleCount: number;
+  faultPoleCount: number;
+}
+
+export interface DistantCabinetAssociation {
+  cabinet: CanvasCabinetNode;
+  shortCode: string;
+  distanceMeters: number;
+  distanceLabel: string;
+  poleCount: number;
+}
+
 export const TILE_SIZE = 256;
 export const MIN_MAP_ZOOM = 11;
 export const MAX_MAP_ZOOM = 18;
+export const MAX_POLE_SEGMENT_METERS = 160;
+export const MAX_CABINET_LEAD_IN_METERS = 600;
+export const MAX_CABINET_AUTOFIT_METERS = 800;
+export const MIN_POLE_LABEL_SPACING_PX = 44;
 export const DEFAULT_HEZHOU_CENTER: GeoCenter = {
   lng: 111.5525,
   lat: 24.4135,
@@ -42,6 +69,207 @@ export function hasValidCoord(lng: number, lat: number): boolean {
     && Math.abs(lat) > 1
     && Math.abs(lat) <= MAX_MERCATOR_LAT
   );
+}
+
+export function geoDistanceMeters(lng1: number, lat1: number, lng2: number, lat2: number): number {
+  const toRad = Math.PI / 180;
+  const earthRadiusMeters = 6_371_000;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLng = (lng2 - lng1) * toRad;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2)
+    + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * earthRadiusMeters * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function formatDistanceLabel(meters: number): string {
+  if (meters >= 1000) {
+    return `${(meters / 1000).toFixed(1)}km`;
+  }
+  return `${Math.round(meters)}m`;
+}
+
+export function getPoleMarkerStyle(zoom: number): { r: number; strokeWidth: number } {
+  const z = clampMapZoom(zoom);
+  if (z <= 13) return { r: 3, strokeWidth: 0.7 };
+  if (z === 14) return { r: 3.8, strokeWidth: 0.9 };
+  if (z === 15) return { r: 4.6, strokeWidth: 1.1 };
+  if (z === 16) return { r: 5.5, strokeWidth: 1.3 };
+  return { r: 6.5, strokeWidth: 1.5 };
+}
+
+export function extractPoleSuffixLabel(poleCode: string): string {
+  const clean = poleCode.trim();
+  const tailMatch = /(\d+[A-Za-z]?)$/.exec(clean);
+  if (tailMatch?.[1]) return tailMatch[1];
+  return clean.slice(-4);
+}
+
+function extractPoleOrder(poleCode: string): number {
+  const match = /(\d+)(?!.*\d)/.exec(poleCode);
+  if (!match?.[1]) return Number.POSITIVE_INFINITY;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+export function poleBelongsToCabinet(pole: CanvasPoleNode, cabinet: CanvasCabinetNode): boolean {
+  const pCode = pole.cabinet_code.trim().toLowerCase();
+  if (!pCode) return false;
+  const rtu = cabinet.rtu_code.trim().toLowerCase();
+  const cab = cabinet.cabinet_code.trim().toLowerCase();
+  const id = cabinet.cabinet_id.trim().toLowerCase();
+  return (rtu !== "" && pCode === rtu) || (cab !== "" && pCode === cab) || (id !== "" && pCode === id);
+}
+
+export function buildSequentialCableRoutes(
+  cabinets: readonly CanvasCabinetNode[],
+  poles: readonly CanvasPoleNode[],
+): {
+  groups: CablePolylineGroup[];
+  distantCabinets: DistantCabinetAssociation[];
+} {
+  const cabByCode = new Map<string, CanvasCabinetNode>();
+  for (const cab of cabinets) {
+    for (const rawKey of [cab.rtu_code, cab.cabinet_code, cab.cabinet_id]) {
+      const normalized = rawKey.trim().toLowerCase();
+      if (normalized && !cabByCode.has(normalized)) {
+        cabByCode.set(normalized, cab);
+      }
+    }
+  }
+
+  const buckets = new Map<
+    string,
+    { cabinet: CanvasCabinetNode | null; cabinetCode: string; poles: CanvasPoleNode[] }
+  >();
+
+  for (const pole of poles) {
+    if (!hasValidCoord(pole.lng, pole.lat)) continue;
+    const rawCab = pole.cabinet_code.trim();
+    const matchedCab = rawCab ? (cabByCode.get(rawCab.toLowerCase()) ?? null) : null;
+    const groupKey = matchedCab
+      ? `cab:${matchedCab.cabinet_id || matchedCab.rtu_code || matchedCab.cabinet_code}`
+      : rawCab
+        ? `code:${rawCab.toLowerCase()}`
+        : `road:${pole.road.trim() || "default"}`;
+    let bucket = buckets.get(groupKey);
+    if (!bucket) {
+      bucket = {
+        cabinet: matchedCab,
+        cabinetCode: matchedCab?.rtu_code || matchedCab?.cabinet_code || rawCab,
+        poles: [],
+      };
+      buckets.set(groupKey, bucket);
+    }
+    bucket.poles.push(pole);
+  }
+
+  const groups: CablePolylineGroup[] = [];
+  const distantCabinets: DistantCabinetAssociation[] = [];
+
+  for (const [groupKey, bucket] of buckets.entries()) {
+    const sorted = [...bucket.poles].sort((a, b) => {
+      const diff = extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code);
+      return diff !== 0 ? diff : a.pole_code.localeCompare(b.pole_code, "zh-CN");
+    });
+    if (sorted.length === 0) continue;
+
+    const cab = bucket.cabinet;
+    const cabHasCoord = cab !== null && hasValidCoord(cab.lng, cab.lat);
+
+    let nearestIdx = 0;
+    let nearestDist: number | null = null;
+    if (cab && cabHasCoord) {
+      let bestDist = Infinity;
+      for (let i = 0; i < sorted.length; i += 1) {
+        const p = sorted[i]!;
+        const d = geoDistanceMeters(cab.lng, cab.lat, p.lng, p.lat);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestIdx = i;
+        }
+      }
+      nearestDist = bestDist;
+    }
+
+    const startIdx =
+      nearestDist !== null && nearestDist <= MAX_CABINET_LEAD_IN_METERS ? nearestIdx : 0;
+
+    const visited = new Set<number>([startIdx]);
+    const segments: CanvasPoleNode[][] = [];
+    let currentIdx = startIdx;
+    let currentSegment: CanvasPoleNode[] = [sorted[currentIdx]!];
+
+    while (visited.size < sorted.length) {
+      const cur = sorted[currentIdx]!;
+      let bestNextIdx = -1;
+      let bestNextDist = Infinity;
+      for (let i = 0; i < sorted.length; i += 1) {
+        if (visited.has(i)) continue;
+        const cand = sorted[i]!;
+        const dist = geoDistanceMeters(cur.lng, cur.lat, cand.lng, cand.lat);
+        if (dist < bestNextDist) {
+          bestNextDist = dist;
+          bestNextIdx = i;
+        }
+      }
+
+      if (bestNextIdx >= 0 && bestNextDist <= MAX_POLE_SEGMENT_METERS) {
+        visited.add(bestNextIdx);
+        currentIdx = bestNextIdx;
+        currentSegment.push(sorted[currentIdx]!);
+      } else {
+        if (currentSegment.length >= 2) {
+          segments.push(currentSegment);
+        }
+        let restartIdx = -1;
+        for (let i = 0; i < sorted.length; i += 1) {
+          if (!visited.has(i)) {
+            restartIdx = i;
+            break;
+          }
+        }
+        if (restartIdx < 0) break;
+        visited.add(restartIdx);
+        currentIdx = restartIdx;
+        currentSegment = [sorted[currentIdx]!];
+      }
+    }
+    if (currentSegment.length >= 2) {
+      segments.push(currentSegment);
+    }
+
+    const leadInPole =
+      cab && cabHasCoord && nearestDist !== null && nearestDist <= MAX_CABINET_LEAD_IN_METERS
+        ? sorted[nearestIdx]!
+        : null;
+
+    if (cab && cabHasCoord && nearestDist !== null && nearestDist > MAX_CABINET_LEAD_IN_METERS) {
+      const shortCode = cab.cabinet_code || cab.rtu_code;
+      distantCabinets.push({
+        cabinet: cab,
+        shortCode,
+        distanceMeters: nearestDist,
+        distanceLabel: formatDistanceLabel(nearestDist),
+        poleCount: sorted.length,
+      });
+    }
+
+    const faultPoleCount = sorted.filter((p) => p.status === "unlit" || p.status === "alarm").length;
+    groups.push({
+      groupKey,
+      cabinetCode: bucket.cabinetCode,
+      cabinet: cab,
+      segments,
+      leadInPole,
+      nearestDistanceMeters: nearestDist,
+      poleCount: sorted.length,
+      faultPoleCount,
+    });
+  }
+
+  distantCabinets.sort((a, b) => b.poleCount - a.poleCount || b.distanceMeters - a.distanceMeters);
+  return { groups, distantCabinets };
 }
 
 export function clampMapZoom(zoom: number): number {
@@ -97,30 +325,47 @@ export function computeAutoFitView(
   poles: readonly CanvasPoleNode[],
   viewportW: number,
   viewportH: number,
+  options?: AutoFitOptions,
 ): SlippyMapViewState {
-  let minLng = Infinity;
-  let maxLng = -Infinity;
-  let minLat = Infinity;
-  let maxLat = -Infinity;
-  let validCount = 0;
+  let poleMinLng = Infinity;
+  let poleMaxLng = -Infinity;
+  let poleMinLat = Infinity;
+  let poleMaxLat = -Infinity;
+  let validPoleCount = 0;
 
-  for (const cab of cabinets) {
-    if (hasValidCoord(cab.lng, cab.lat)) {
-      minLng = Math.min(minLng, cab.lng);
-      maxLng = Math.max(maxLng, cab.lng);
-      minLat = Math.min(minLat, cab.lat);
-      maxLat = Math.max(maxLat, cab.lat);
-      validCount += 1;
-    }
-  }
   for (const pole of poles) {
     if (hasValidCoord(pole.lng, pole.lat)) {
-      minLng = Math.min(minLng, pole.lng);
-      maxLng = Math.max(maxLng, pole.lng);
-      minLat = Math.min(minLat, pole.lat);
-      maxLat = Math.max(maxLat, pole.lat);
-      validCount += 1;
+      poleMinLng = Math.min(poleMinLng, pole.lng);
+      poleMaxLng = Math.max(poleMaxLng, pole.lng);
+      poleMinLat = Math.min(poleMinLat, pole.lat);
+      poleMaxLat = Math.max(poleMaxLat, pole.lat);
+      validPoleCount += 1;
     }
+  }
+
+  let minLng = validPoleCount > 0 ? poleMinLng : Infinity;
+  let maxLng = validPoleCount > 0 ? poleMaxLng : -Infinity;
+  let minLat = validPoleCount > 0 ? poleMinLat : Infinity;
+  let maxLat = validPoleCount > 0 ? poleMaxLat : -Infinity;
+  let validCount = validPoleCount;
+
+  const includeAllCabs = Boolean(options?.includeAllCabinets) || validPoleCount === 0;
+
+  for (const cab of cabinets) {
+    if (!hasValidCoord(cab.lng, cab.lat)) continue;
+    if (!includeAllCabs) {
+      const clampedLng = Math.max(poleMinLng, Math.min(poleMaxLng, cab.lng));
+      const clampedLat = Math.max(poleMinLat, Math.min(poleMaxLat, cab.lat));
+      const distToPolesBbox = geoDistanceMeters(cab.lng, cab.lat, clampedLng, clampedLat);
+      if (distToPolesBbox > MAX_CABINET_AUTOFIT_METERS) {
+        continue;
+      }
+    }
+    minLng = Math.min(minLng, cab.lng);
+    maxLng = Math.max(maxLng, cab.lng);
+    minLat = Math.min(minLat, cab.lat);
+    maxLat = Math.max(maxLat, cab.lat);
+    validCount += 1;
   }
 
   if (validCount === 0) {
@@ -139,11 +384,11 @@ export function computeAutoFitView(
     };
   }
 
-  const usableW = Math.max(180, viewportW - 88);
-  const usableH = Math.max(140, viewportH - 80);
+  const usableW = Math.max(180, viewportW - 72);
+  const usableH = Math.max(140, viewportH - 76);
   let chosenZoom = 12;
 
-  for (let z = MAX_MAP_ZOOM; z >= 12; z -= 1) {
+  for (let z = 17; z >= 12; z -= 1) {
     const spanX = Math.abs(lngToWorldPx(maxLng, z) - lngToWorldPx(minLng, z));
     const spanY = Math.abs(latToWorldPx(minLat, z) - latToWorldPx(maxLat, z));
     if (spanX <= usableW && spanY <= usableH) {
@@ -220,6 +465,7 @@ export function SlippyMapCanvas({
   view,
   expanded,
   loading,
+  showCables = true,
   cabinets,
   poles,
   selectedKind,
@@ -227,12 +473,15 @@ export function SlippyMapCanvas({
   onViewChange,
   onSelectPole,
   onSelectCabinet,
+  onJumpToCabinet,
+  onReturnToRoadPoles,
   onBatchTileErrorFallback,
 }: {
   layer: SlippyMapLayer;
   view: SlippyMapViewState;
   expanded: boolean;
   loading: boolean;
+  showCables?: boolean;
   cabinets: readonly CanvasCabinetNode[];
   poles: readonly CanvasPoleNode[];
   selectedKind: "cabinet" | "pole" | null;
@@ -240,6 +489,8 @@ export function SlippyMapCanvas({
   onViewChange: (next: SlippyMapViewState, isManual?: boolean) => void;
   onSelectPole: (pole: CanvasPoleNode) => void;
   onSelectCabinet: (cabinet: CanvasCabinetNode) => void;
+  onJumpToCabinet?: (cabinet: CanvasCabinetNode) => void;
+  onReturnToRoadPoles?: () => void;
   onBatchTileErrorFallback: () => void;
 }) {
   const viewportHeight = expanded ? 420 : 300;
@@ -408,78 +659,71 @@ export function SlippyMapCanvas({
     [batchSignature, onBatchTileErrorFallback],
   );
 
-  // Resolve effective GCJ-02 coordinates and project cabinets & poles into Web Mercator viewport pixels.
-  const { cabCoords, poleCoords, cabLookupByCode } = useMemo(() => {
-    const poleCentroidsByCab = new Map<string, { sumLng: number; sumLat: number; count: number }>();
-    for (const pole of poles) {
-      if (!pole.cabinet_code || !hasValidCoord(pole.lng, pole.lat)) continue;
-      const cur = poleCentroidsByCab.get(pole.cabinet_code) ?? { sumLng: 0, sumLat: 0, count: 0 };
-      cur.sumLng += pole.lng;
-      cur.sumLat += pole.lat;
-      cur.count += 1;
-      poleCentroidsByCab.set(pole.cabinet_code, cur);
-    }
-
-    const cabGeoMap = new Map<string, GeoCenter>();
+  // Project ONLY honest valid GCJ-02 coordinates into Web Mercator viewport pixels (skipping (0,0) unmapped rows).
+  const { cabCoords, poleCoords } = useMemo(() => {
     const cabPxMap = new Map<string, ProjectedPoint>();
-    const codeLookup = new Map<string, ProjectedPoint>();
-
-    cabinets.forEach((cab, idx) => {
+    for (const cab of cabinets) {
+      if (!hasValidCoord(cab.lng, cab.lat)) continue;
       const key = cab.cabinet_id || cab.rtu_code;
-      let geo: GeoCenter;
-      if (hasValidCoord(cab.lng, cab.lat)) {
-        geo = { lng: cab.lng, lat: cab.lat };
-      } else {
-        const centroid =
-          poleCentroidsByCab.get(cab.rtu_code) ?? poleCentroidsByCab.get(cab.cabinet_code);
-        if (centroid && centroid.count > 0) {
-          geo = { lng: centroid.sumLng / centroid.count, lat: centroid.sumLat / centroid.count };
-        } else {
-          const offset = (idx - (cabinets.length - 1) / 2) * 0.0006;
-          geo = { lng: view.centerLng + offset, lat: view.centerLat };
-        }
-      }
-      cabGeoMap.set(key, geo);
-      if (cab.rtu_code) cabGeoMap.set(cab.rtu_code, geo);
-      if (cab.cabinet_code) cabGeoMap.set(cab.cabinet_code, geo);
-
       const pt: ProjectedPoint = {
-        x: lngToWorldPx(geo.lng, zoom) - originX,
-        y: latToWorldPx(geo.lat, zoom) - originY,
+        x: lngToWorldPx(cab.lng, zoom) - originX,
+        y: latToWorldPx(cab.lat, zoom) - originY,
       };
       cabPxMap.set(key, pt);
-      if (cab.rtu_code) codeLookup.set(cab.rtu_code, pt);
-      if (cab.cabinet_code) codeLookup.set(cab.cabinet_code, pt);
-    });
+    }
 
     const polePxMap = new Map<string, ProjectedPoint>();
-    poles.forEach((pole, idx) => {
+    for (const pole of poles) {
+      if (!hasValidCoord(pole.lng, pole.lat)) continue;
       const key = pole.pole_id || pole.pole_code;
-      let geo: GeoCenter;
-      if (hasValidCoord(pole.lng, pole.lat)) {
-        geo = { lng: pole.lng, lat: pole.lat };
-      } else {
-        const parentGeo = cabGeoMap.get(pole.cabinet_code);
-        const angle = idx * 0.72;
-        const radius = 0.0003 + (idx % 5) * 0.00008;
-        const base = parentGeo ?? { lng: view.centerLng, lat: view.centerLat };
-        geo = {
-          lng: base.lng + Math.cos(angle) * radius,
-          lat: base.lat + Math.sin(angle) * radius,
-        };
-      }
       polePxMap.set(key, {
-        x: lngToWorldPx(geo.lng, zoom) - originX,
-        y: latToWorldPx(geo.lat, zoom) - originY,
+        x: lngToWorldPx(pole.lng, zoom) - originX,
+        y: latToWorldPx(pole.lat, zoom) - originY,
       });
-    });
+    }
 
     return {
       cabCoords: cabPxMap,
       poleCoords: polePxMap,
-      cabLookupByCode: codeLookup,
     };
-  }, [cabinets, originX, originY, poles, view.centerLat, view.centerLng, zoom]);
+  }, [cabinets, originX, originY, poles, zoom]);
+
+  // Build along-street sequential cable polylines (<=160m step) + single nearest-pole cabinet lead-in (<=600m).
+  const { groups: cableGroups, distantCabinets } = useMemo(
+    () => buildSequentialCableRoutes(cabinets, poles),
+    [cabinets, poles],
+  );
+
+  const focusedCabinet = useMemo<CanvasCabinetNode | null>(() => {
+    if (selectedKind !== "cabinet" || !selectedId) return null;
+    return (
+      cabinets.find(
+        (c) =>
+          (c.cabinet_id || c.rtu_code) === selectedId
+          || c.rtu_code === selectedId
+          || c.cabinet_code === selectedId,
+      ) ?? null
+    );
+  }, [cabinets, selectedId, selectedKind]);
+
+  const activeDistantCabinet = useMemo<DistantCabinetAssociation | null>(() => {
+    if (distantCabinets.length === 0) return null;
+    if (focusedCabinet) {
+      const matched = distantCabinets.find(
+        (item) =>
+          (item.cabinet.cabinet_id || item.cabinet.rtu_code)
+          === (focusedCabinet.cabinet_id || focusedCabinet.rtu_code),
+      );
+      if (matched) return matched;
+    }
+    return distantCabinets[0] ?? null;
+  }, [distantCabinets, focusedCabinet]);
+
+  const isCenteredNearDistantCabinet = useMemo(() => {
+    if (!activeDistantCabinet) return false;
+    const { lng, lat } = activeDistantCabinet.cabinet;
+    return geoDistanceMeters(view.centerLng, view.centerLat, lng, lat) <= 250;
+  }, [activeDistantCabinet, view.centerLat, view.centerLng]);
 
   const scaleBar = useMemo(() => computeScaleBar(view.centerLat, zoom), [view.centerLat, zoom]);
 
@@ -562,7 +806,7 @@ export function SlippyMapCanvas({
     onSelectCabinet(cab);
   }
 
-  const basePoleRadius = zoom >= 16 ? 5.2 : zoom >= 14 ? 4.4 : 3.6;
+  const poleStyle = getPoleMarkerStyle(zoom);
   const poleHaloColor = layer === "satellite" ? "#0f172a" : "#ffffff";
   const feederNormalColor = layer === "satellite" ? "#38bdf8" : "#0284c7";
   const layerLabel =
@@ -579,12 +823,115 @@ export function SlippyMapCanvas({
     return null;
   }, [hoveredPoleKey, poles, selectedId, selectedKind]);
 
+  // Greedy >=44px pixel-collision-checked street-level pole suffix labels at Z17-Z18.
+  const poleSuffixLabels = useMemo(() => {
+    if (zoom < 17) return [];
+    const placed: ProjectedPoint[] = [];
+
+    // Reserve cabinet badge centers so pole suffix labels never collide with cabinet badges.
+    for (const pt of cabCoords.values()) {
+      if (
+        pt.x >= -36
+        && pt.x <= viewportSize.width + 36
+        && pt.y >= -36
+        && pt.y <= viewportSize.height + 36
+      ) {
+        placed.push(pt);
+      }
+    }
+
+    const activeKey = activeCalloutPole ? (activeCalloutPole.pole_id || activeCalloutPole.pole_code) : "";
+    if (activeKey) {
+      const activePt = poleCoords.get(activeKey);
+      if (activePt) placed.push(activePt);
+    }
+
+    const sortedCandidates = [...poles]
+      .filter((p) => hasValidCoord(p.lng, p.lat))
+      .sort((a, b) => {
+        const diff = extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code);
+        return diff !== 0 ? diff : a.pole_code.localeCompare(b.pole_code, "zh-CN");
+      });
+
+    const labels: Array<{
+      key: string;
+      poleCode: string;
+      text: string;
+      x: number;
+      y: number;
+      opacity: number;
+    }> = [];
+
+    for (const pole of sortedCandidates) {
+      const key = pole.pole_id || pole.pole_code;
+      if (key === activeKey) continue;
+      const pt = poleCoords.get(key);
+      if (!pt) continue;
+      if (
+        pt.x < 14
+        || pt.x > viewportSize.width - 14
+        || pt.y < 14
+        || pt.y > viewportSize.height - 22
+      ) {
+        continue;
+      }
+
+      let collides = false;
+      for (const existing of placed) {
+        if (Math.hypot(pt.x - existing.x, pt.y - existing.y) < MIN_POLE_LABEL_SPACING_PX) {
+          collides = true;
+          break;
+        }
+      }
+      if (collides) continue;
+
+      placed.push(pt);
+      const dimmed = focusedCabinet !== null && !poleBelongsToCabinet(pole, focusedCabinet);
+      labels.push({
+        key,
+        poleCode: pole.pole_code,
+        text: extractPoleSuffixLabel(pole.pole_code),
+        x: pt.x,
+        y: pt.y + poleStyle.r + 10.5,
+        opacity: dimmed ? 0.35 : 0.95,
+      });
+    }
+    return labels;
+  }, [
+    activeCalloutPole,
+    cabCoords,
+    focusedCabinet,
+    poleCoords,
+    poleStyle.r,
+    poles,
+    viewportSize.height,
+    viewportSize.width,
+    zoom,
+  ]);
+
+  function handleDistantCabinetChipClick(ev: ReactMouseEvent<HTMLButtonElement>) {
+    ev.stopPropagation();
+    if (!activeDistantCabinet) return;
+    if (isCenteredNearDistantCabinet && onReturnToRoadPoles) {
+      onReturnToRoadPoles();
+      return;
+    }
+    const cab = activeDistantCabinet.cabinet;
+    if (onJumpToCabinet) {
+      onJumpToCabinet(cab);
+    } else {
+      onViewChange({ centerLng: cab.lng, centerLat: cab.lat, zoom: 17 }, true);
+      onSelectCabinet(cab);
+    }
+  }
+
   return (
     <div
       ref={viewportRef}
       data-testid="slippy-map-viewport"
       data-map-layer={layer}
       data-map-zoom={zoom}
+      data-show-cables={showCables ? "true" : "false"}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointerDrag}
@@ -654,6 +1001,25 @@ export function SlippyMapCanvas({
         </div>
       ) : null}
 
+      {/* Distant Cross-District Cabinet Overlay Banner (>600m away — zero cross-city radial lines!) */}
+      {activeDistantCabinet ? (
+        <div className="pointer-events-none absolute top-2 right-2 left-2 z-20 flex justify-start">
+          <button
+            type="button"
+            data-testid="map-distant-cabinet-chip"
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={handleDistantCabinetChipClick}
+            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-md border border-amber-400/50 bg-slate-900/85 px-2.5 py-1 text-left text-[11px] font-medium text-amber-100 shadow-sm backdrop-blur-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+          >
+            <span className="truncate">
+              {isCenteredNearDistantCabinet && onReturnToRoadPoles
+                ? `⚡ 已定位跨片区配电箱 ${activeDistantCabinet.shortCode}（距本路段 ${activeDistantCabinet.distanceLabel}，点此返回本路段灯杆）`
+                : `⚡ 关联配电箱 ${activeDistantCabinet.shortCode} 距本路段 ${activeDistantCabinet.distanceLabel}（跨片区台账关联，点此跳转查看配电箱位置）`}
+            </span>
+          </button>
+        </div>
+      ) : null}
+
       {/* Overlaid Web Mercator SVG Topology Layer */}
       <svg
         width={viewportSize.width}
@@ -701,41 +1067,90 @@ export function SlippyMapCanvas({
           </g>
         ) : null}
 
-        {/* Feeder lines from Cabinet -> Downstream Poles */}
-        {poles.map((pole) => {
-          const pPt = poleCoords.get(pole.pole_id || pole.pole_code);
-          const cPt = cabLookupByCode.get(pole.cabinet_code);
-          if (!pPt || !cPt) return null;
-          const isFault = pole.status === "unlit" || pole.status === "alarm";
-          return (
-            <line
-              key={`edge-${pole.pole_id || pole.pole_code}`}
-              x1={cPt.x}
-              y1={cPt.y}
-              x2={pPt.x}
-              y2={pPt.y}
-              stroke={isFault ? "#ef4444" : feederNormalColor}
-              strokeOpacity={isFault ? 0.68 : layer === "vector" ? 0.36 : 0.48}
-              strokeWidth={isFault ? 1.5 : 1.05}
-              strokeDasharray={isFault ? "4 2" : undefined}
-              className="pointer-events-none"
-            />
-          );
-        })}
+        {/* Along-Street Sequential Cable Polylines (<=160m step) + Single Nearest-Pole Cabinet Lead-In (<=600m) */}
+        {showCables ? (
+          <g data-testid="map-cable-layer" className="pointer-events-none">
+            {cableGroups.map((group) => {
+              const isOtherCabinetDimmed =
+                focusedCabinet !== null
+                && (group.cabinet
+                  ? (group.cabinet.cabinet_id || group.cabinet.rtu_code)
+                    !== (focusedCabinet.cabinet_id || focusedCabinet.rtu_code)
+                  : group.cabinetCode.trim().toLowerCase() !== focusedCabinet.rtu_code.trim().toLowerCase()
+                    && group.cabinetCode.trim().toLowerCase() !== focusedCabinet.cabinet_code.trim().toLowerCase());
+              const isCabFault =
+                group.cabinet?.status === "alarm"
+                || group.cabinet?.status === "offline"
+                || (group.poleCount > 0 && group.faultPoleCount > group.poleCount * 0.5);
+              const strokeColor = isCabFault ? "#ef4444" : feederNormalColor;
+              const cabKey = group.cabinet ? (group.cabinet.cabinet_id || group.cabinet.rtu_code) : "";
+              const cabPt = cabKey ? cabCoords.get(cabKey) : undefined;
+              const leadPolePt = group.leadInPole
+                ? poleCoords.get(group.leadInPole.pole_id || group.leadInPole.pole_code)
+                : undefined;
 
-        {/* Up to 500 Pole Markers */}
+              return (
+                <g key={`cable-group-${group.groupKey}`}>
+                  {cabPt && leadPolePt ? (
+                    <line
+                      data-testid={`map-leadin-${group.cabinet?.rtu_code || group.cabinet?.cabinet_code || group.cabinetCode}`}
+                      x1={cabPt.x}
+                      y1={cabPt.y}
+                      x2={leadPolePt.x}
+                      y2={leadPolePt.y}
+                      stroke={strokeColor}
+                      strokeWidth={1.8}
+                      strokeDasharray="5 4"
+                      strokeLinecap="round"
+                      strokeOpacity={isOtherCabinetDimmed ? 0.22 : 0.72}
+                    />
+                  ) : null}
+                  {group.segments.map((segment, segIdx) => {
+                    const pointsAttr = segment
+                      .map((p) => {
+                        const pt = poleCoords.get(p.pole_id || p.pole_code);
+                        return pt ? `${pt.x.toFixed(1)},${pt.y.toFixed(1)}` : "";
+                      })
+                      .filter(Boolean)
+                      .join(" ");
+                    if (!pointsAttr) return null;
+                    return (
+                      <polyline
+                        key={`poly-${group.groupKey}-${segIdx}`}
+                        data-testid="map-cable-polyline"
+                        data-cabinet-code={group.cabinetCode}
+                        points={pointsAttr}
+                        fill="none"
+                        stroke={strokeColor}
+                        strokeWidth={1.8}
+                        strokeDasharray="none"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeOpacity={isOtherCabinetDimmed ? 0.22 : 0.65}
+                      />
+                    );
+                  })}
+                </g>
+              );
+            })}
+          </g>
+        ) : null}
+
+        {/* Up to 500 Crisp Zoom-Adaptive Pole Markers */}
         {poles.map((pole) => {
           const key = pole.pole_id || pole.pole_code;
           const pt = poleCoords.get(key);
           if (!pt) return null;
           const isSelected = selectedKind === "pole" && selectedId === key;
-          const isAnomaly = pole.status === "unlit" || pole.status === "alarm";
-          const radius = isSelected ? basePoleRadius + 2 : isAnomaly ? basePoleRadius + 1 : basePoleRadius;
+          const radius = isSelected ? poleStyle.r + 1.5 : poleStyle.r;
+          const poleOpacity =
+            focusedCabinet === null || poleBelongsToCabinet(pole, focusedCabinet) ? 1 : 0.35;
 
           return (
             <g
               key={`pole-${key}`}
               data-testid={`map-pole-${pole.pole_code}`}
+              opacity={poleOpacity}
               onClick={(ev) => handlePoleMarkerClick(ev, pole)}
               onMouseEnter={() => setHoveredPoleKey(key)}
               onMouseLeave={() => setHoveredPoleKey((prev) => (prev === key ? null : prev))}
@@ -745,10 +1160,10 @@ export function SlippyMapCanvas({
                 <circle
                   cx={pt.x}
                   cy={pt.y}
-                  r={radius + 4.5}
+                  r={radius + 4}
                   fill="none"
                   stroke={layer === "satellite" ? "#fbbf24" : "#2563eb"}
-                  strokeWidth={2.2}
+                  strokeWidth={2}
                   strokeDasharray="3 2"
                 />
               ) : null}
@@ -758,12 +1173,37 @@ export function SlippyMapCanvas({
                 r={radius}
                 fill={poleFillColor(pole.status)}
                 stroke={poleHaloColor}
-                strokeWidth={1.6}
+                strokeWidth={poleStyle.strokeWidth}
               />
               <title>{`${pole.pole_code} (${pole.road}) - ${pole.voltage}V / ${pole.power_w}W`}</title>
             </g>
           );
         })}
+
+        {/* Non-Overlapping Street-Level Pole Suffix Labels (Z17-Z18, >=44px spacing) */}
+        {poleSuffixLabels.length > 0 ? (
+          <g data-testid="map-pole-labels-layer" className="pointer-events-none" aria-hidden="true">
+            {poleSuffixLabels.map((lbl) => (
+              <text
+                key={`lbl-${lbl.key}`}
+                data-testid={`map-pole-label-${lbl.poleCode}`}
+                x={lbl.x}
+                y={lbl.y}
+                opacity={lbl.opacity}
+                textAnchor="middle"
+                fontSize="9.5"
+                fontWeight="600"
+                fill={layer === "satellite" ? "#f8fafc" : "#0f172a"}
+                stroke={layer === "satellite" ? "#0f172a" : "#ffffff"}
+                strokeWidth={2.5}
+                strokeLinejoin="round"
+                style={{ paintOrder: "stroke" }}
+              >
+                {lbl.text}
+              </text>
+            ))}
+          </g>
+        ) : null}
 
         {/* Cabinet Badges */}
         {cabinets.map((cab) => {
@@ -855,7 +1295,7 @@ export function SlippyMapCanvas({
           );
         })() : null}
 
-        {cabinets.length === 0 && poles.length === 0 ? (
+        {cabCoords.size === 0 && poleCoords.size === 0 ? (
           <text
             x={viewportSize.width / 2}
             y={viewportSize.height / 2}

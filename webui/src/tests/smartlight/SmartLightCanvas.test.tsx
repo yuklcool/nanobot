@@ -11,8 +11,10 @@ import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
 import {
   TILE_SIZE,
+  buildSequentialCableRoutes,
   cabinetFillColor,
   computeAutoFitView,
+  getPoleMarkerStyle,
   latToWorldPx,
   lngToWorldPx,
   worldPxToLat,
@@ -1225,6 +1227,330 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
       fireEvent.click(screen.getByTestId("topology-scope-reset-road"));
       expect(onQuery).toHaveBeenLastCalledWith({ road: "江北路", search: undefined });
       expect(screen.getByTestId("map-zoom-indicator").textContent).toBe(userZoomText);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("eliminates radial spiderweb lines on 永丰路 (132 poles + 3.9km cabinet 0117), zooms straight to Z16, toggles 走线, and jumps via distant cabinet chip", () => {
+    const yongfengPoles: CanvasTopologyResponse["poles"] = Array.from({ length: 132 }, (_, idx) => {
+      const pairIdx = Math.floor(idx / 2);
+      const isNorthSide = idx % 2 === 0;
+      return {
+        pole_id: `yf-${idx + 1}`,
+        pole_code: `永丰路${String(idx + 1).padStart(3, "0")}`,
+        road: "永丰路",
+        cabinet_code: "07740117",
+        lng: 111.545018 - pairIdx * 0.000169,
+        lat: (isNorthSide ? 24.430646 : 24.430334) + pairIdx * 0.000012,
+        status: "daytime_off" as const,
+        voltage: 0,
+        current_a: 0,
+        power_w: 0,
+        arms: [{ effect: "主道灯", rated_w: 120, active_w: 0, switch_on: false, dimming: 100 }],
+      };
+    });
+
+    const yongfengData: CanvasTopologyResponse = {
+      streets: [{ street_id: "st-yf", street_name: "永丰路", pole_count: 132, lamp_count: 264, open_rate_pct: 99.2 }],
+      selected: { road: "永丰路", cabinet_code: "", search: "" },
+      cabinets: [
+        {
+          cabinet_id: "cab-0117",
+          cabinet_code: "0117",
+          rtu_id: "rtu-0117",
+          rtu_code: "07740117",
+          name: "爱莲湖公园2#AL-Z2",
+          road: "爱莲湖公园",
+          lng: 111.574886,
+          lat: 24.408378,
+          status: "online",
+          u_a: 231.2,
+          u_b: 230.8,
+          u_c: 231.0,
+          i_a: 0,
+          i_b: 0,
+          i_c: 0,
+          alarm_count: 0,
+          cop_date: "2026-12-26 13:20:00",
+          downstream_poles: 132,
+          downstream_faults: 0,
+        },
+      ],
+      poles: yongfengPoles,
+      causal_chain: {
+        verdict_level: "daytime_cut",
+        verdict_title: "白天断电静默期：永丰路昨晚 132/132 杆正常点亮",
+        verdict_detail: "当前处于常规分闸断电时段",
+        scope: "road",
+        focus_cabinet_code: "07740117",
+        nodes: [{ layer: "1. 道路走廊", title: "永丰路", subtitle: "纳管 132 杆", status: "ok" }],
+      },
+    };
+
+    const onQuery = vi.fn();
+    const view = render(
+      <TopologySpatialView
+        data={yongfengData}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={onQuery}
+        onNavigateTab={() => {}}
+        onSendPrompt={() => {}}
+      />,
+    );
+
+    try {
+      // 1) Auto-fit ignores 3.9km distant cabinet 0117 (>800m) and zooms straight into Z16 on 永丰路!
+      const zoomIndicator = screen.getByTestId("map-zoom-indicator");
+      expect(zoomIndicator).toHaveTextContent("Z16");
+
+      const svg = screen.getByTestId("topology-spatial-svg");
+      // ZERO radial lines and ZERO cross-city lead-in lines (>600m)!
+      expect(svg.querySelectorAll("line").length).toBe(0);
+      expect(screen.queryByTestId("map-leadin-07740117")).toBeNull();
+
+      // Clean sequential road-following cable polyline is rendered by default (1.8px, opacity 0.65)
+      const polylines = screen.getAllByTestId("map-cable-polyline");
+      expect(polylines.length).toBeGreaterThanOrEqual(1);
+      expect(polylines[0]).toHaveAttribute("stroke-width", "1.8");
+      expect(polylines[0]).toHaveAttribute("stroke-opacity", "0.65");
+
+      // 132 crisp Z16 pole markers (r = 5.5, stroke-width = 1.3)
+      const pole001 = screen.getByTestId("map-pole-永丰路001");
+      const poleCircle = pole001.querySelector("circle");
+      expect(poleCircle).toHaveAttribute("r", "5.5");
+      expect(poleCircle).toHaveAttribute("stroke-width", "1.3");
+
+      // 2) Distant cabinet chip is displayed with exact 3.9km message
+      const distantChip = screen.getByTestId("map-distant-cabinet-chip");
+      expect(distantChip).toHaveTextContent(
+        "⚡ 关联配电箱 0117 距本路段 3.9km（跨片区台账关联，点此跳转查看配电箱位置）",
+      );
+
+      // 3) Toggle [走线] pill OFF -> hides all polylines (仅看点位), click again -> restores polylines
+      const cablesToggle = screen.getByTestId("map-cables-toggle");
+      expect(cablesToggle).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(cablesToggle);
+      expect(cablesToggle).toHaveAttribute("aria-pressed", "false");
+      expect(cablesToggle).toHaveTextContent("仅看点位");
+      expect(screen.queryAllByTestId("map-cable-polyline").length).toBe(0);
+
+      fireEvent.click(cablesToggle);
+      expect(cablesToggle).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByTestId("map-cable-polyline").length).toBeGreaterThanOrEqual(1);
+
+      // 4) Zoom in to Z17 -> r = 6.5, stroke-width = 1.5 + non-overlapping (>=44px) compact pole suffix labels!
+      fireEvent.click(screen.getByTestId("map-zoom-in"));
+      expect(zoomIndicator).toHaveTextContent("Z17");
+      expect(screen.getByTestId("map-pole-永丰路001").querySelector("circle")).toHaveAttribute("r", "6.5");
+      const labelsLayer = screen.getByTestId("map-pole-labels-layer");
+      const labelTexts = Array.from(labelsLayer.querySelectorAll("text"));
+      expect(labelTexts.length).toBeGreaterThan(0);
+      expect(labelTexts.length).toBeLessThan(yongfengPoles.length);
+      for (let i = 0; i < labelTexts.length; i += 1) {
+        for (let j = i + 1; j < labelTexts.length; j += 1) {
+          const xi = Number(labelTexts[i]!.getAttribute("x"));
+          const yi = Number(labelTexts[i]!.getAttribute("y"));
+          const xj = Number(labelTexts[j]!.getAttribute("x"));
+          const yj = Number(labelTexts[j]!.getAttribute("y"));
+          expect(Math.hypot(xi - xj, yi - yj)).toBeGreaterThanOrEqual(43.9);
+        }
+      }
+
+      // 5) Clicking distant cabinet chip jumps to 0117 at Z17, and clicking again returns to Z16 on 永丰路!
+      fireEvent.click(distantChip);
+      expect(zoomIndicator).toHaveTextContent("Z17");
+      expect(onQuery).toHaveBeenCalledWith({ road: "永丰路", cabinet_code: "07740117" });
+      expect(distantChip).toHaveTextContent("返回本路段灯杆");
+
+      fireEvent.click(distantChip);
+      expect(zoomIndicator).toHaveTextContent("Z16");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("breaks cable polylines across >160m gaps, draws 1 dashed lead-in when <=600m, dims sibling cabinet poles to 0.35, and reports unmapped (0,0) poles honestly", () => {
+    // Verify zoom-adaptive marker sizing ladder
+    expect(getPoleMarkerStyle(12)).toEqual({ r: 3, strokeWidth: 0.7 });
+    expect(getPoleMarkerStyle(13)).toEqual({ r: 3, strokeWidth: 0.7 });
+    expect(getPoleMarkerStyle(14)).toEqual({ r: 3.8, strokeWidth: 0.9 });
+    expect(getPoleMarkerStyle(15)).toEqual({ r: 4.6, strokeWidth: 1.1 });
+    expect(getPoleMarkerStyle(16)).toEqual({ r: 5.5, strokeWidth: 1.3 });
+    expect(getPoleMarkerStyle(17)).toEqual({ r: 6.5, strokeWidth: 1.5 });
+    expect(getPoleMarkerStyle(18)).toEqual({ r: 6.5, strokeWidth: 1.5 });
+
+    const multiSegData: CanvasTopologyResponse = {
+      streets: [{ street_id: "st-jb", street_name: "江北路", pole_count: 6, lamp_count: 12, open_rate_pct: 80 }],
+      selected: { road: "江北路", cabinet_code: "07740085", search: "" },
+      cabinets: [
+        {
+          cabinet_id: "cab-0085",
+          cabinet_code: "0085",
+          rtu_id: "rtu-0085",
+          rtu_code: "07740085",
+          name: "江北路2#贺州税务局",
+          road: "江北路",
+          lng: 111.5535,
+          lat: 24.4132,
+          status: "alarm",
+          u_a: 228.7,
+          u_b: 228.5,
+          u_c: 228.4,
+          i_a: 0,
+          i_b: 6.2,
+          i_c: 0,
+          alarm_count: 1,
+          cop_date: "2026-12-26 13:21:00",
+        },
+        {
+          cabinet_id: "cab-0086",
+          cabinet_code: "0086",
+          rtu_id: "rtu-0086",
+          rtu_code: "07740086",
+          name: "帝景湾",
+          road: "江北路",
+          lng: 111.556,
+          lat: 24.414,
+          status: "online",
+          u_a: 229,
+          u_b: 229,
+          u_c: 229,
+          i_a: 4,
+          i_b: 4,
+          i_c: 4,
+          alarm_count: 0,
+          cop_date: "2026-12-26 13:21:00",
+        },
+      ],
+      poles: [
+        // Cluster A near cab-0085 (~30m apart)
+        {
+          pole_id: "p1",
+          pole_code: "江北路001",
+          road: "江北路",
+          cabinet_code: "07740085",
+          lng: 111.5537,
+          lat: 24.4133,
+          status: "alarm",
+          voltage: 0,
+          current_a: 0,
+          power_w: 0,
+          arms: [],
+        },
+        {
+          pole_id: "p2",
+          pole_code: "江北路002",
+          road: "江北路",
+          cabinet_code: "07740085",
+          lng: 111.55395,
+          lat: 24.4134,
+          status: "alarm",
+          voltage: 0,
+          current_a: 0,
+          power_w: 0,
+          arms: [],
+        },
+        // Cluster B for cab-0085 >300m away (>160m threshold -> MUST break polyline segment!)
+        {
+          pole_id: "p3",
+          pole_code: "江北路050",
+          road: "江北路",
+          cabinet_code: "07740085",
+          lng: 111.5572,
+          lat: 24.4152,
+          status: "alarm",
+          voltage: 0,
+          current_a: 0,
+          power_w: 0,
+          arms: [],
+        },
+        {
+          pole_id: "p4",
+          pole_code: "江北路051",
+          road: "江北路",
+          cabinet_code: "07740085",
+          lng: 111.55745,
+          lat: 24.4153,
+          status: "alarm",
+          voltage: 0,
+          current_a: 0,
+          power_w: 0,
+          arms: [],
+        },
+        // Sibling cabinet 0086 pole -> dimmed to opacity 0.35 when 0085 is focused!
+        {
+          pole_id: "p5",
+          pole_code: "江北路101",
+          road: "江北路",
+          cabinet_code: "07740086",
+          lng: 111.5562,
+          lat: 24.4141,
+          status: "lit",
+          voltage: 228,
+          current_a: 0.5,
+          power_w: 110,
+          arms: [],
+        },
+        // Unmapped pole with honest (0, 0) coordinates -> skipped on SVG and counted in header!
+        {
+          pole_id: "p-unmapped",
+          pole_code: "江北路景观灯001",
+          road: "江北路",
+          cabinet_code: "07740085",
+          lng: 0,
+          lat: 0,
+          status: "lit",
+          voltage: 228,
+          current_a: 0.4,
+          power_w: 90,
+          arms: [],
+        },
+      ],
+      causal_chain: {
+        verdict_level: "cabinet_root_cause",
+        verdict_title: "回路断路",
+        verdict_detail: "0085 回路断路",
+        scope: "cabinet",
+        focus_cabinet_code: "07740085",
+        nodes: [{ layer: "1. 道路走廊", title: "江北路", subtitle: "单箱", status: "fault" }],
+      },
+    };
+
+    const routes = buildSequentialCableRoutes(multiSegData.cabinets, multiSegData.poles);
+    const group85 = routes.groups.find((g) => g.cabinetCode === "07740085")!;
+    expect(group85.segments).toHaveLength(2); // Broken across the >160m gap!
+    expect(group85.leadInPole?.pole_code).toBe("江北路001"); // Single nearest pole <=600m!
+    expect(routes.distantCabinets).toHaveLength(0);
+
+    const view = render(
+      <TopologySpatialView
+        data={multiSegData}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={() => {}}
+        onNavigateTab={() => {}}
+        onSendPrompt={() => {}}
+      />,
+    );
+
+    try {
+      // Single dashed lead-in line from 0085 to nearest pole ONLY
+      const leadIn85 = screen.getByTestId("map-leadin-07740085");
+      expect(leadIn85).toHaveAttribute("stroke-dasharray", "5 4");
+      expect(leadIn85).toHaveAttribute("stroke-width", "1.8");
+
+      // Unmapped (0, 0) pole is NOT rendered as a fake marker, and header reports "（另 1 杆未录入坐标）"
+      expect(screen.queryByTestId("map-pole-江北路景观灯001")).toBeNull();
+      expect(screen.getByTestId("map-unmapped-poles-note")).toHaveTextContent("（另 1 杆未录入坐标）");
+      expect(screen.getByTestId("topology-map-card")).toHaveTextContent("2 箱 / 5 杆");
+
+      // Focused cabinet 07740085 poles have opacity="1", while sibling cabinet 07740086 pole has opacity="0.35"
+      expect(screen.getByTestId("map-pole-江北路001")).toHaveAttribute("opacity", "1");
+      expect(screen.getByTestId("map-pole-江北路101")).toHaveAttribute("opacity", "0.35");
     } finally {
       view.unmount();
     }

@@ -63,8 +63,6 @@ from nanobot.smartlight.operations import (
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
-_HEZHOU_CENTER_LNG = 111.5525
-_HEZHOU_CENTER_LAT = 24.4140
 _TARIFF_CNY_PER_KWH = 0.78
 
 
@@ -100,16 +98,14 @@ def _valid_hezhou_coord(lng: float, lat: float) -> bool:
     return 110.4 <= lng <= 112.6 and 23.4 <= lat <= 25.6
 
 
-def _resolve_coord(row: dict[str, Any], idx: int = 0) -> tuple[float, float]:
-    """Pick clean GCJ-02 coordinates in Hezhou bounds, falling back gracefully so SVG maps never collapse to (0,0)."""
+def _resolve_coord(row: dict[str, Any]) -> tuple[float, float]:
+    """Pick clean GCJ-02 coordinates in Hezhou bounds; return (0.0, 0.0) when unmapped in DB."""
     for lk, ak in (("gcj_lng", "gcj_lat"), ("wgs84_lng", "wgs84_lat"), ("bd09_lng", "bd09_lat")):
         lng = _to_float(row.get(lk), 0.0)
         lat = _to_float(row.get(ak), 0.0)
         if _valid_hezhou_coord(lng, lat):
             return round(lng, 6), round(lat, 6)
-    offset_lng = ((idx % 17) - 8) * 0.0012
-    offset_lat = (((idx // 17) % 11) - 5) * 0.0009
-    return round(_HEZHOU_CENTER_LNG + offset_lng, 6), round(_HEZHOU_CENTER_LAT + offset_lat, 6)
+    return 0.0, 0.0
 
 
 def _parse_arms(raw_arms: Any) -> list[dict[str, Any]]:
@@ -148,8 +144,8 @@ def _match_focused_cabinet(cabinets: list[dict[str, Any]], sel_cab: str) -> dict
     return None
 
 
-def _convert_pole_row(p: dict[str, Any], *, idx: int, fallback_road: str, is_daytime: bool) -> dict[str, Any]:
-    lng, lat = _resolve_coord(p, idx + 20)
+def _convert_pole_row(p: dict[str, Any], *, fallback_road: str, is_daytime: bool) -> dict[str, Any]:
+    lng, lat = _resolve_coord(p)
     active_alarms = _to_int(p.get("active_alarm_count"))
     last_lit = _to_int(p.get("last_lit_arms"))
     last_v = round(_to_float(p.get("last_energized_v")), 1)
@@ -1620,8 +1616,8 @@ class HezhouSmartLightService:
                 )
 
         cabinets_out: list[dict[str, Any]] = []
-        for idx, c in enumerate(matched_cabs[:131]):
-            lng, lat = _resolve_coord(c, idx)
+        for c in matched_cabs[:131]:
+            lng, lat = _resolve_coord(c)
             online_state = str(c.get("online_state") or "online")
             rtu_alarms = _to_int(c.get("active_rtu_alarms"))
             downstream_poles = _to_int(
@@ -1664,8 +1660,8 @@ class HezhouSmartLightService:
 
         capped_pole_rows = pole_rows[:500]
         poles_out: list[dict[str, Any]] = [
-            _convert_pole_row(p, idx=idx, fallback_road=sel_road, is_daytime=is_daytime)
-            for idx, p in enumerate(capped_pole_rows)
+            _convert_pole_row(p, fallback_road=sel_road, is_daytime=is_daytime)
+            for p in capped_pole_rows
         ]
 
         # Strictly resolve single focused cabinet when sel_cab is requested so sibling cabinets never bleed in!
@@ -1705,8 +1701,8 @@ class HezhouSmartLightService:
                         request_id="canvas-topo-focused-poles",
                     )
                     scoped_poles = [
-                        _convert_pole_row(p, idx=idx, fallback_road=sel_road, is_daytime=is_daytime)
-                        for idx, p in enumerate(focused_pole_rows[:500])
+                        _convert_pole_row(p, fallback_road=sel_road, is_daytime=is_daytime)
+                        for p in focused_pole_rows[:500]
                     ]
 
             q23_cab_key = str(

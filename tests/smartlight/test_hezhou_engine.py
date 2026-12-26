@@ -29,6 +29,7 @@ from nanobot.smartlight import (
     sql_ilike_contains,
     sql_quote,
 )
+from nanobot.smartlight.hezhou_service import _resolve_coord
 from nanobot.smartlight.hezhou_sql import Q2_1_ALL_CABINETS, build_q2_3_causal_topology_sql
 
 NOW_HEZHOU = datetime(2026, 12, 26, 13, 30, 0)
@@ -1713,3 +1714,108 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
     assert healthy_with_poles["verdict_level"] == "healthy"
     assert "该配电箱及下游 1 杆供电全部正常" in healthy_with_poles["verdict_title"]
     assert all(node["status"] == "ok" for node in healthy_with_poles["nodes"])
+
+
+async def test_honest_missing_coord_returns_zero_without_fake_hezhou_center_offsets() -> None:
+    """Missing/zero/out-of-bounds DB coords must return (0.0, 0.0) instead of fabricated grid offsets."""
+    assert _resolve_coord({}) == (0.0, 0.0)
+    assert _resolve_coord({"gcj_lng": 0.0, "gcj_lat": 0.0}) == (0.0, 0.0)
+    assert _resolve_coord({"gcj_lng": None, "gcj_lat": None, "wgs84_lng": "", "wgs84_lat": ""}) == (0.0, 0.0)
+    assert _resolve_coord({"gcj_lng": 121.47, "gcj_lat": 31.23}) == (0.0, 0.0)
+    assert _resolve_coord({"gcj_lng": 0.0, "gcj_lat": 0.0, "wgs84_lng": 111.545018, "wgs84_lat": 24.430646}) == (
+        111.545018,
+        24.430646,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sql = str(body["sql"])
+        if "yesterday_total_kwh" in sql:
+            return httpx.Response(
+                200,
+                json={"ok": True, "rows": [{"sun_date": "2026-12-26", "is_daytime_cut": True}]},
+            )
+        if "st_assets" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "street_id": "st-jb",
+                            "street_name": "江北路",
+                            "pole_count": 3,
+                            "lamp_count": 6,
+                            "open_rate_pct": 100.0,
+                        }
+                    ],
+                },
+            )
+        if "coord_anomaly" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "control_cabinet_id": "cab-0087",
+                            "control_cabinet_code": "0087",
+                            "control_cabinet_name": "灵峰巷（变电房）",
+                            "rtu_id": "rtu-0087",
+                            "rtu_code": "07740087",
+                            "street_name": "江北路",
+                            "gcj_lng": 111.549538,
+                            "gcj_lat": 24.409234,
+                            "online_state": "online",
+                        }
+                    ],
+                },
+            )
+        if "JSON_AGG" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "lamp_post_id": "lp-jb-1",
+                            "lamp_post_code": "江北路001",
+                            "street_name": "江北路",
+                            "rtu_code": "07740087",
+                            "gcj_lng": 111.549612,
+                            "gcj_lat": 24.409301,
+                            "last_lit_arms": 1,
+                            "arms": [],
+                        },
+                        {
+                            "lamp_post_id": "lp-jb-missing",
+                            "lamp_post_code": "江北路景观灯001",
+                            "street_name": "江北路",
+                            "rtu_code": "07740087",
+                            "gcj_lng": None,
+                            "gcj_lat": None,
+                            "wgs84_lng": 0.0,
+                            "wgs84_lat": 0.0,
+                            "last_lit_arms": 1,
+                            "arms": [],
+                        },
+                    ],
+                },
+            )
+        if "diagnosis_verdict" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
+        raise AssertionError(f"Unexpected SQL:\n{sql}")
+
+    diag_transport, _ = _make_diag_mock()
+    svc = HezhouSmartLightService(
+        _hezhou_config(allow_live_control=False),
+        sql_transport=httpx.MockTransport(handler),
+        diagnosis_transport=diag_transport,
+        clock=lambda: NOW_HEZHOU,
+    )
+    topo = await svc.get_canvas_topology(road="江北路")
+    poles_by_code = {p["pole_code"]: p for p in topo["poles"]}
+    assert poles_by_code["江北路001"]["lng"] == 111.549612
+    assert poles_by_code["江北路001"]["lat"] == 24.409301
+    assert poles_by_code["江北路景观灯001"]["lng"] == 0.0
+    assert poles_by_code["江北路景观灯001"]["lat"] == 0.0
