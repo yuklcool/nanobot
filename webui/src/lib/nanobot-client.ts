@@ -1,6 +1,13 @@
 import i18n from "i18next";
 import { resolveInitialLocale } from "../i18n/config";
-import { openUICapability, type OpenUICapability, type OpenUIAction, type OpenUIMode } from "../../../packages/client-events/openui";
+import {
+  openUICapability,
+  parseSmartLightCanvasFocus,
+  type OpenUICapability,
+  type OpenUIAction,
+  type OpenUIMode,
+  type SmartLightCanvasFocusEvent,
+} from "../../../packages/client-events/openui";
 import { uploadAttachments, uploadCapability, type AttachmentReference, type UploadCapability } from "../../../packages/client-events/attachments";
 import { DeliveryReceipts } from "../../../packages/client-events/delivery";
 import { decodeNotification } from "../../../packages/client-events/notifications";
@@ -327,6 +334,7 @@ export class NanobotClient {
   private readyChatId: string | null = null;
   private openui: OpenUICapability | null = null;
   private openuiHandlers = new Set<(event: unknown) => void>();
+  private smartlightCanvasFocusHandlers = new Set<(event: SmartLightCanvasFocusEvent) => void>();
   /** Stored per-chat/scope preferences; `null` means the user never chose one. */
   private openuiModes = new Map<string | null, OpenUIMode | null>();
   private openuiChats = new Set<string | null>();
@@ -372,6 +380,10 @@ export class NanobotClient {
   onOpenUI(handler: (event: unknown) => void): Unsubscribe {
     this.openuiHandlers.add(handler);
     return () => { this.openuiHandlers.delete(handler); };
+  }
+  onSmartLightCanvasFocus(handler: (event: SmartLightCanvasFocusEvent) => void): Unsubscribe {
+    this.smartlightCanvasFocusHandlers.add(handler);
+    return () => { this.smartlightCanvasFocusHandlers.delete(handler); };
   }
   sendUIAction(chatId: string, content: string, action: OpenUIAction): Promise<void> {
     if (this.socket?.readyState !== WS_OPEN || !this.openui) return Promise.reject(new Error("UI_DISABLED"));
@@ -928,7 +940,10 @@ export class NanobotClient {
         resolve: (value) => resolve(value as T),
         reject,
         timer,
-        replayFrame: action === "gateway.stop" || action.startsWith("openui.") ? undefined : serializedFrame,
+        replayFrame:
+          action === "gateway.stop" || action.startsWith("openui.") || action.startsWith("smartlight.")
+            ? undefined
+            : serializedFrame,
       });
       try {
         socket.send(serializedFrame);
@@ -1168,6 +1183,15 @@ export class NanobotClient {
       parsed = JSON.parse(typeof ev.data === "string" ? ev.data : "") as InboundEvent;
       if ((parsed as { event?: unknown }).event === "openui.snapshot") {
         if (this.openui) for (const handler of this.openuiHandlers) handler(parsed);
+        return;
+      }
+      if ((parsed as { event?: unknown }).event === "smartlight.canvas_focus") {
+        const focusEvent = parseSmartLightCanvasFocus(parsed);
+        if (focusEvent) {
+          for (const handler of this.smartlightCanvasFocusHandlers) {
+            try { handler(focusEvent); } catch { /* One listener must not block another consumer. */ }
+          }
+        }
         return;
       }
       if (decodeNotification(parsed) === null) return;

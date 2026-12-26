@@ -50,6 +50,7 @@ from nanobot.gateway.home_endpoints import HomeEndpoints, ListenerSpec, reserve_
 from nanobot.gateway.runtime import GatewayHealthIdentity, GatewayInstance, GatewayRuntime
 from nanobot.installation_lock import installation_access
 from nanobot.openui.collector import OpenUICollector
+from nanobot.openui.smartlight import create_smartlight_canvas_focus_hook
 from nanobot.security.network import is_loopback_host
 from nanobot.session.keys import HEARTBEAT_SESSION_KEY
 from nanobot.session.manager import SessionManager
@@ -637,7 +638,12 @@ def _run_claimed_gateway(
         turn_delivery_factory=turn_delivery_factory,
         local_trigger_store=trigger_store,
         hooks=[_MCPReadinessHook(mcp_provider)],
-        hook_factories=[create_file_edit_activity_hook, create_context_source_hook, openui_collector.hook],
+        hook_factories=[
+            create_file_edit_activity_hook,
+            create_context_source_hook,
+            openui_collector.hook,
+            create_smartlight_canvas_focus_hook(bus),
+        ],
         tool_registry=tools,
         context_builder=build_context_builder(config),
         recovery_admission=recovery,

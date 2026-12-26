@@ -1,0 +1,705 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { Columns2, PanelRightClose, RefreshCw, Sparkles, X } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { HoverHint } from "@/components/ui/tooltip";
+import { useToastAttempt } from "@/hooks/useToastAttempt";
+import type { NanobotClient } from "@/lib/nanobot-client";
+import { cn } from "@/lib/utils";
+import type { SmartLightCapability } from "../../../packages/client-events/openui";
+import { AlarmsFunnelView } from "./AlarmsFunnelView";
+import { BriefingView } from "./BriefingView";
+import { ControlSimulatorView } from "./ControlSimulatorView";
+import { EnergyAuditView } from "./EnergyAuditView";
+import { TopologySpatialView } from "./TopologySpatialView";
+import {
+  normalizeAlarms,
+  normalizeAlarmsDispose,
+  normalizeAudit,
+  normalizeBriefing,
+  normalizeControlAct,
+  normalizeControlSim,
+  normalizeExportXlsx,
+  normalizeTopology,
+  type CanvasAlarmFilter,
+  type CanvasAlarmsDisposeResponse,
+  type CanvasAlarmsResponse,
+  type CanvasAuditResponse,
+  type CanvasBriefingResponse,
+  type CanvasControlActResponse,
+  type CanvasControlSimResponse,
+  type CanvasExportXlsxResponse,
+  type CanvasTopologyResponse,
+  type SmartLightCanvasFocusTarget,
+  type SmartLightCanvasTab,
+} from "./types";
+import { useSmartLightCanvasResize } from "./useSmartLightCanvasResize";
+
+const CANVAS_OPEN_STORAGE_KEY = "nanobot.smartlight.canvasOpen.v1";
+
+export function readStoredCanvasOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(CANVAS_OPEN_STORAGE_KEY);
+    if (raw === "false" || raw === "0") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function writeStoredCanvasOpen(open: boolean): void {
+  try {
+    localStorage.setItem(CANVAS_OPEN_STORAGE_KEY, open ? "true" : "false");
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+const TAB_ITEMS: ReadonlyArray<{ id: SmartLightCanvasTab; label: string; shortLabel: string }> = [
+  { id: "briefing", label: "🧠 AI 值班总览", shortLabel: "总览" },
+  { id: "topology", label: "⚡ 拓扑根因与空间台", shortLabel: "拓扑" },
+  { id: "control", label: "🎛️ 智能控灯与策略沙盘", shortLabel: "控灯" },
+  { id: "alarms", label: "🛡️ 告警降噪处置台", shortLabel: "告警" },
+  { id: "audit", label: "📊 能耗稽核与亚健康体检", shortLabel: "体检" },
+];
+
+export function SmartLightCanvasToggleButton({
+  open,
+  activeTab,
+  hasUnreadFocus = false,
+  onToggle,
+}: {
+  open: boolean;
+  activeTab: SmartLightCanvasTab;
+  hasUnreadFocus?: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const label = t("openui.smartlight.canvasToggle");
+  const hint = open ? t("openui.smartlight.canvasToggleClose") : t("openui.smartlight.canvasToggleOpen");
+  const shortTab = t(`openui.smartlight.tabsShort.${activeTab}`);
+
+  return (
+    <HoverHint content={hint} side="bottom">
+      <Button
+        type="button"
+        variant={open ? "secondary" : "outline"}
+        size="sm"
+        aria-label={label}
+        aria-pressed={open}
+        data-testid="smartlight-canvas-toggle"
+        onClick={onToggle}
+        className={cn(
+          "host-no-drag relative h-7 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+          open ? "border border-primary/40 text-foreground" : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <Columns2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
+        <span>照明工作台</span>
+        <span className="rounded-full bg-primary/15 px-1.5 py-0.2 text-[10px] font-semibold text-primary">
+          {shortTab}
+        </span>
+        {hasUnreadFocus && !open ? (
+          <span
+            data-testid="smartlight-canvas-pulse"
+            className="inline-block h-2 w-2 rounded-full bg-primary"
+            aria-hidden
+          />
+        ) : null}
+      </Button>
+    </HoverHint>
+  );
+}
+
+export function SmartLightCanvasPane({
+  client,
+  capability,
+  shellRef,
+  mode,
+  open,
+  activeTab,
+  focus,
+  focusSeq,
+  aiSynced,
+  onSelectTab,
+  onClose,
+  onSendPrompt,
+}: {
+  client: NanobotClient;
+  capability: SmartLightCapability;
+  shellRef: RefObject<HTMLElement>;
+  mode: "docked" | "sheet";
+  open: boolean;
+  activeTab: SmartLightCanvasTab;
+  focus: SmartLightCanvasFocusTarget | null;
+  focusSeq: number;
+  aiSynced: boolean;
+  onSelectTab: (tab: SmartLightCanvasTab, nextFocus?: SmartLightCanvasFocusTarget) => void;
+  onClose: () => void;
+  onSendPrompt: (prompt: string) => void;
+}) {
+  const { width, panelRef, startResize } = useSmartLightCanvasResize(shellRef, mode === "docked" && open);
+  const beginAttempt = useToastAttempt("smartlight-canvas-rpc");
+
+  const [briefing, setBriefing] = useState<CanvasBriefingResponse | null>(null);
+  const [topology, setTopology] = useState<CanvasTopologyResponse | null>(null);
+  const [controlSim, setControlSim] = useState<CanvasControlSimResponse | null>(null);
+  const [alarms, setAlarms] = useState<CanvasAlarmsResponse | null>(null);
+  const [audit, setAudit] = useState<CanvasAuditResponse | null>(null);
+
+  const [alarmFilter, setAlarmFilter] = useState<CanvasAlarmFilter>("all");
+  const [auditChartMode, setAuditChartMode] = useState<"rate" | "energy">("rate");
+  const [auditHealthNode, setAuditHealthNode] = useState<string | null>(null);
+
+  const [loadingMap, setLoadingMap] = useState<Record<SmartLightCanvasTab, boolean>>({
+    briefing: false,
+    topology: false,
+    control: false,
+    alarms: false,
+    audit: false,
+  });
+
+  const loadedTabsRef = useRef<Set<SmartLightCanvasTab>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const setTabLoading = useCallback((tab: SmartLightCanvasTab, loading: boolean) => {
+    if (!mountedRef.current) return;
+    setLoadingMap((prev) => (prev[tab] === loading ? prev : { ...prev, [tab]: loading }));
+  }, []);
+
+  const reportRpcError = useCallback(
+    (tab: SmartLightCanvasTab, err: unknown) => {
+      if (!mountedRef.current) return;
+      const attempt = beginAttempt();
+      const detail = err instanceof Error && err.message ? err.message : "照明工作台数据请求失败";
+      attempt.show?.({
+        tone: "error",
+        message: detail,
+        dedupeKey: `smartlight-rpc:${tab}`,
+      });
+    },
+    [beginAttempt],
+  );
+
+  const fetchBriefing = useCallback(async () => {
+    if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+    setTabLoading("briefing", true);
+    try {
+      const raw = await client.requestMutation("smartlight.canvas.briefing", {});
+      if (!mountedRef.current) return;
+      setBriefing(normalizeBriefing(raw));
+      loadedTabsRef.current.add("briefing");
+    } catch (err) {
+      reportRpcError("briefing", err);
+    } finally {
+      setTabLoading("briefing", false);
+    }
+  }, [client, reportRpcError, setTabLoading]);
+
+  const fetchTopology = useCallback(
+    async (params: { road?: string; cabinet_code?: string; search?: string } = {}) => {
+      if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      setTabLoading("topology", true);
+      try {
+        const payload: Record<string, unknown> = {};
+        if (params.road) payload.road = params.road;
+        if (params.cabinet_code) payload.cabinet_code = params.cabinet_code;
+        if (params.search) payload.search = params.search;
+        const raw = await client.requestMutation("smartlight.canvas.topology", payload);
+        if (!mountedRef.current) return;
+        setTopology(normalizeTopology(raw));
+        loadedTabsRef.current.add("topology");
+      } catch (err) {
+        reportRpcError("topology", err);
+      } finally {
+        setTabLoading("topology", false);
+      }
+    },
+    [client, reportRpcError, setTabLoading],
+  );
+
+  const fetchControlSim = useCallback(
+    async (
+      params: {
+        target_type?: "street" | "pole";
+        target?: string;
+        main_enabled?: boolean;
+        main_dimming?: number;
+        aux_enabled?: boolean;
+        aux_dimming?: number;
+      } = {},
+    ) => {
+      if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      setTabLoading("control", true);
+      try {
+        const payload: Record<string, unknown> = {};
+        if (params.target_type) payload.target_type = params.target_type;
+        if (params.target) payload.target = params.target;
+        if (typeof params.main_enabled === "boolean") payload.main_enabled = params.main_enabled;
+        if (typeof params.main_dimming === "number") payload.main_dimming = params.main_dimming;
+        if (typeof params.aux_enabled === "boolean") payload.aux_enabled = params.aux_enabled;
+        if (typeof params.aux_dimming === "number") payload.aux_dimming = params.aux_dimming;
+        const raw = await client.requestMutation("smartlight.canvas.control_sim", payload);
+        if (!mountedRef.current) return;
+        setControlSim(normalizeControlSim(raw));
+        loadedTabsRef.current.add("control");
+      } catch (err) {
+        reportRpcError("control", err);
+      } finally {
+        setTabLoading("control", false);
+      }
+    },
+    [client, reportRpcError, setTabLoading],
+  );
+
+  const fetchAlarms = useCallback(
+    async (filterVal: CanvasAlarmFilter = alarmFilter) => {
+      if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      setTabLoading("alarms", true);
+      try {
+        const raw = await client.requestMutation("smartlight.canvas.alarms", { filter: filterVal });
+        if (!mountedRef.current) return;
+        setAlarms(normalizeAlarms(raw));
+        loadedTabsRef.current.add("alarms");
+      } catch (err) {
+        reportRpcError("alarms", err);
+      } finally {
+        setTabLoading("alarms", false);
+      }
+    },
+    [alarmFilter, client, reportRpcError, setTabLoading],
+  );
+
+  const fetchAudit = useCallback(
+    async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode) => {
+      if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      setTabLoading("audit", true);
+      try {
+        const payload: Record<string, unknown> = { chart_mode: modeVal };
+        if (nodeVal) payload.health_node = nodeVal;
+        const raw = await client.requestMutation("smartlight.canvas.audit", payload);
+        if (!mountedRef.current) return;
+        setAudit(normalizeAudit(raw));
+        loadedTabsRef.current.add("audit");
+      } catch (err) {
+        reportRpcError("audit", err);
+      } finally {
+        setTabLoading("audit", false);
+      }
+    },
+    [auditChartMode, auditHealthNode, client, reportRpcError, setTabLoading],
+  );
+
+  // Load briefing whenever canvas opens or socket becomes open.
+  useEffect(() => {
+    if (!open) return;
+    if (!loadedTabsRef.current.has("briefing")) {
+      void fetchBriefing();
+    }
+    const unstatus = client.onStatus((st) => {
+      if (st === "open" && open && !loadedTabsRef.current.has("briefing")) {
+        void fetchBriefing();
+      }
+    });
+    return unstatus;
+  }, [client, fetchBriefing, open]);
+
+  // Load active tab data on open / tab switch / focus arrival.
+  useEffect(() => {
+    if (!open || client.status !== "open") return;
+    if (activeTab === "briefing") {
+      if (!loadedTabsRef.current.has("briefing") || focusSeq > 0) {
+        void fetchBriefing();
+      }
+      return;
+    }
+    if (activeTab === "topology") {
+      if (focus && (focus.road || focus.cabinet_code || focus.rtu_code || focus.pole_code)) {
+        void fetchTopology({
+          road: focus.road,
+          cabinet_code: focus.cabinet_code ?? focus.rtu_code,
+          search: focus.pole_code,
+        });
+      } else if (!loadedTabsRef.current.has("topology")) {
+        void fetchTopology();
+      }
+      return;
+    }
+    if (activeTab === "control") {
+      if (!loadedTabsRef.current.has("control")) {
+        void fetchControlSim({
+          target_type: focus?.target_type ?? (focus?.pole_code ? "pole" : focus?.road ? "street" : undefined),
+          target: focus?.target ?? focus?.pole_code ?? focus?.road,
+          main_enabled: focus?.main_enabled,
+          main_dimming: focus?.main_dimming,
+          aux_enabled: focus?.aux_enabled,
+          aux_dimming: focus?.aux_dimming,
+        });
+      }
+      return;
+    }
+    if (activeTab === "alarms") {
+      if (!loadedTabsRef.current.has("alarms") || focusSeq > 0) {
+        void fetchAlarms(alarmFilter);
+      }
+      return;
+    }
+    if (activeTab === "audit") {
+      const targetNode = focus?.health_node ?? auditHealthNode;
+      if (focus?.health_node && focus.health_node !== auditHealthNode) {
+        setAuditHealthNode(focus.health_node);
+      }
+      if (!loadedTabsRef.current.has("audit") || Boolean(focus?.health_node)) {
+        void fetchAudit(auditChartMode, targetNode);
+      }
+    }
+  }, [activeTab, focusSeq, open]);
+
+  const handleRefresh = useCallback(() => {
+    void fetchBriefing();
+    if (activeTab === "topology") {
+      void fetchTopology({
+        road: topology?.selected.road || focus?.road || undefined,
+        cabinet_code: topology?.selected.cabinet_code || focus?.cabinet_code || undefined,
+        search: topology?.selected.search || undefined,
+      });
+    } else if (activeTab === "control") {
+      void fetchControlSim({
+        target_type: controlSim?.selected_target.target_type,
+        target: controlSim?.selected_target.target || undefined,
+      });
+    } else if (activeTab === "alarms") {
+      void fetchAlarms(alarmFilter);
+    } else if (activeTab === "audit") {
+      void fetchAudit(auditChartMode, auditHealthNode);
+    }
+  }, [
+    activeTab,
+    alarmFilter,
+    auditChartMode,
+    auditHealthNode,
+    controlSim,
+    fetchAlarms,
+    fetchAudit,
+    fetchBriefing,
+    fetchControlSim,
+    fetchTopology,
+    focus,
+    topology,
+  ]);
+
+  const handleControlAct = useCallback(
+    async (params: {
+      step: "prepare" | "confirm" | "revert";
+      operation_id?: string;
+      target_type: "street" | "pole";
+      target: string;
+      main_enabled: boolean;
+      main_dimming: number;
+      aux_enabled: boolean;
+      aux_dimming: number;
+    }): Promise<CanvasControlActResponse> => {
+      const raw = await client.requestMutation("smartlight.canvas.control_act", params);
+      return normalizeControlAct(raw);
+    },
+    [client],
+  );
+
+  const handleAlarmsDispose = useCallback(
+    async (payload: { event_ids?: string[]; recovered_only?: boolean }): Promise<CanvasAlarmsDisposeResponse> => {
+      const raw = await client.requestMutation("smartlight.canvas.alarms_dispose", payload);
+      const parsed = normalizeAlarmsDispose(raw);
+      if (mountedRef.current) {
+        setAlarms(parsed.alarms);
+        void fetchBriefing();
+      }
+      return parsed;
+    },
+    [client, fetchBriefing],
+  );
+
+  const handleExportXlsx = useCallback(
+    async (
+      kind: "repair_sheet" | "subhealth_sheet" | "energy_audit",
+      node?: string,
+    ): Promise<CanvasExportXlsxResponse> => {
+      const payload: Record<string, unknown> = { kind };
+      if (node) payload.node = node;
+      const raw = await client.requestMutation("smartlight.canvas.export_xlsx", payload);
+      return normalizeExportXlsx(raw);
+    },
+    [client],
+  );
+
+  const liveControl = briefing?.live_control ?? capability.live_control === true;
+  const sourceMode = briefing?.source_mode ?? capability.source_mode;
+  const scaleText = briefing
+    ? `${briefing.scale.roads}路 / ${briefing.scale.cabinets}箱 / ${briefing.scale.poles.toLocaleString()}杆`
+    : "连接贺州实测台账...";
+  const clock = briefing?.clock;
+  const activeAlarmCount = alarms
+    ? alarms.clusters.filter((c) => !c.disposed).length
+    : briefing?.kpis.root_cause_clusters ?? 0;
+  const anyLoading = loadingMap[activeTab];
+
+  const workspaceBody = (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-testid="smartlight-canvas-surface">
+      {/* Top Workspace Header Strip */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
+            羲
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-foreground sm:text-sm">
+                小羲·AI智慧照明工作台
+              </span>
+              <span
+                data-testid="smartlight-scale-badge"
+                className="rounded-full border border-border/70 bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+              >
+                {scaleText}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          {clock ? (
+            <span
+              data-testid="smartlight-clock-badge"
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium",
+                clock.is_daytime_cut
+                  ? "border-border/70 bg-background text-orange-700 dark:text-orange-300"
+                  : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+              )}
+            >
+              <span
+                className={cn(
+                  "inline-block h-1.5 w-1.5 rounded-full",
+                  clock.is_daytime_cut ? "bg-orange-500" : "bg-emerald-500",
+                )}
+              />
+              <span>
+                {clock.is_daytime_cut
+                  ? `白天断电静默期 (${clock.sunrise}-${clock.sunset})`
+                  : `夜间带电运行 (${clock.sunset}-${clock.sunrise})`}
+              </span>
+            </span>
+          ) : null}
+
+          <span
+            data-testid="smartlight-mode-badge"
+            className={cn(
+              "rounded-md px-2 py-0.5 font-medium",
+              liveControl
+                ? "bg-destructive/15 text-destructive"
+                : "bg-primary/10 text-primary",
+            )}
+          >
+            {sourceMode === "demo"
+              ? "演示数据·安全预演"
+              : liveControl
+                ? "真实数据·实控已开启"
+                : "真实数据·安全预演"}
+          </span>
+
+          <button
+            type="button"
+            aria-label="刷新照明工作台数据"
+            title="刷新照明工作台数据"
+            onClick={handleRefresh}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", anyLoading && "animate-spin")} aria-hidden />
+          </button>
+
+          <button
+            type="button"
+            aria-label="收起照明工作台"
+            title="收起照明工作台"
+            onClick={onClose}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            {mode === "sheet" ? (
+              <X className="h-4 w-4" aria-hidden />
+            ) : (
+              <PanelRightClose className="h-4 w-4" aria-hidden />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* 5-Tab Navigation Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/60 bg-background/60 px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div role="tablist" aria-label="智慧照明工作台视图" className="flex items-center gap-1.5">
+          {TAB_ITEMS.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`smartlight-tab-${tab.id}`}
+                onClick={() => onSelectTab(tab.id)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  selected
+                    ? "bg-primary text-primary-foreground"
+                    : "border border-border/70 bg-card text-foreground hover:bg-accent",
+                )}
+              >
+                <span>{tab.label}</span>
+                {tab.id === "alarms" && activeAlarmCount > 0 ? (
+                  <span
+                    className={cn(
+                      "ml-0.5 rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold",
+                      selected
+                        ? "bg-primary-foreground/20 text-primary-foreground"
+                        : "bg-destructive/15 text-destructive",
+                    )}
+                  >
+                    {activeAlarmCount}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        {aiSynced ? (
+          <span
+            data-testid="smartlight-ai-synced-pill"
+            className="hidden shrink-0 items-center gap-1 text-[11px] font-medium text-primary sm:inline-flex"
+          >
+            <Sparkles className="h-3 w-3" aria-hidden />
+            <span>已由小羲 AI 自动联动定位</span>
+          </span>
+        ) : null}
+      </div>
+
+      {/* Scrollable Active Tab Content */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {activeTab === "briefing" ? (
+          <BriefingView
+            data={briefing}
+            loading={loadingMap.briefing}
+            onNavigateTab={onSelectTab}
+            onSendPrompt={onSendPrompt}
+          />
+        ) : activeTab === "topology" ? (
+          <TopologySpatialView
+            data={topology}
+            loading={loadingMap.topology}
+            focus={focus}
+            focusSeq={focusSeq}
+            onQuery={(params) => { void fetchTopology(params); }}
+            onNavigateTab={onSelectTab}
+            onSendPrompt={onSendPrompt}
+          />
+        ) : activeTab === "control" ? (
+          <ControlSimulatorView
+            data={controlSim}
+            loading={loadingMap.control}
+            focus={focus}
+            focusSeq={focusSeq}
+            onSimulate={(params) => { void fetchControlSim(params); }}
+            onControlAct={handleControlAct}
+            onSendPrompt={onSendPrompt}
+          />
+        ) : activeTab === "alarms" ? (
+          <AlarmsFunnelView
+            data={alarms}
+            loading={loadingMap.alarms}
+            filter={alarmFilter}
+            onFilterChange={(next) => {
+              setAlarmFilter(next);
+              void fetchAlarms(next);
+            }}
+            onDispose={handleAlarmsDispose}
+            onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
+            onNavigateTab={onSelectTab}
+            onSendPrompt={onSendPrompt}
+          />
+        ) : (
+          <EnergyAuditView
+            data={audit}
+            loading={loadingMap.audit}
+            chartMode={auditChartMode}
+            selectedHealthNode={auditHealthNode}
+            onSelectChartMode={(nextMode) => {
+              setAuditChartMode(nextMode);
+              void fetchAudit(nextMode, auditHealthNode);
+            }}
+            onSelectHealthNode={(nextNode) => {
+              setAuditHealthNode(nextNode);
+              void fetchAudit(auditChartMode, nextNode);
+            }}
+            onExportXlsx={handleExportXlsx}
+            onNavigateTab={onSelectTab}
+            onSendPrompt={onSendPrompt}
+          />
+        )}
+      </div>
+    </div>
+  );
+
+  if (mode === "sheet") {
+    return (
+      <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          aria-label="小羲·AI智慧照明工作台"
+          className="w-[min(96vw,720px)] max-w-none gap-0 p-0 sm:max-w-none"
+        >
+          <SheetTitle className="sr-only">小羲·AI智慧照明工作台</SheetTitle>
+          <SheetDescription className="sr-only">
+            贺州实时智慧照明五合一动态工作台
+          </SheetDescription>
+          {workspaceBody}
+        </SheetContent>
+      </Sheet>
+    );
+  }
+
+  if (!open) return null;
+
+  return (
+    <aside
+      ref={panelRef}
+      aria-label="小羲·AI智慧照明工作台"
+      data-testid="smartlight-canvas-pane"
+      style={{ width: `${width}px` }}
+      className="relative flex min-h-0 shrink-0 flex-col pt-[var(--sidebar-top-inset,0.5rem)] pr-2 pb-2"
+    >
+      <button
+        type="button"
+        aria-label="调整照明工作台宽度"
+        onPointerDown={startResize}
+        className="group absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-col-resize touch-none items-center justify-center focus-visible:outline-none"
+      >
+        <span
+          aria-hidden
+          className="h-24 w-1 rounded-full bg-foreground/20 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+        />
+      </button>
+
+      <div className={cn(sidePanelSurfaceClassName, "flex min-h-0 flex-1 flex-col border border-border/60")}>
+        {workspaceBody}
+      </div>
+    </aside>
+  );
+}

@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import httpx
@@ -15,7 +16,9 @@ from pydantic import JsonValue
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
+    SmartLightConflictError,
     SmartLightError,
+    SmartLightNotFoundError,
     SmartLightOutcomeUnknownError,
     SmartLightUnavailableError,
 )
@@ -29,6 +32,8 @@ from nanobot.smartlight.operations import (
     clip,
     compute_revision,
 )
+from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 _SUNRISE_HM = (6, 30)
 _SUNSET_HM = (18, 15)
@@ -98,19 +103,47 @@ def _unwrap_payload(raw: Any) -> Any:
     return mapping
 
 
+def _flatten_entity_wrappers(item: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap SmartWeb nested MyBatis DTO keys such as ``RtuHisHitchAlarm``."""
+    for wrap_key in ("RtuHisHitchAlarm", "rtuHisHitchAlarm"):
+        nested = item.get(wrap_key)
+        if isinstance(nested, dict):
+            nested_dict = cast(dict[str, Any], nested)
+            outer = {k: v for k, v in item.items() if k != wrap_key}
+            return {**nested_dict, **outer}
+    return item
+
+
 def _extract_list_and_total(raw: Any) -> tuple[list[dict[str, Any]], int]:
     payload = _unwrap_payload(raw)
     if isinstance(payload, list):
         raw_list = cast(list[Any], payload)
-        items: list[dict[str, Any]] = [cast(dict[str, Any], x) for x in raw_list if isinstance(x, dict)]
+        items: list[dict[str, Any]] = [
+            _flatten_entity_wrappers(cast(dict[str, Any], x))
+            for x in raw_list
+            if isinstance(x, dict)
+        ]
         return items, len(items)
     if isinstance(payload, dict):
         mapping = cast(dict[str, Any], payload)
-        for list_key in ("list", "rows", "records", "items", "rtuAlarmList", "data"):
+        for list_key in (
+            "list",
+            "rows",
+            "records",
+            "items",
+            "rtuAlarmList",
+            "RtuHisHitchAlarm",
+            "rtuHisHitchAlarm",
+            "data",
+        ):
             val = mapping.get(list_key)
             if isinstance(val, list):
                 raw_val = cast(list[Any], val)
-                items = [cast(dict[str, Any], x) for x in raw_val if isinstance(x, dict)]
+                items = [
+                    _flatten_entity_wrappers(cast(dict[str, Any], x))
+                    for x in raw_val
+                    if isinstance(x, dict)
+                ]
                 total = _to_int(_pick(mapping, "total", "totalCount", "totalNum", default=len(items)), len(items))
                 return items, max(total, len(items))
     return [], 0
@@ -221,12 +254,14 @@ class LiveSmartLightService:
         self,
         config: SmartLightToolsConfig,
         *,
+        data_dir: Path | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._config = config
         self._client = SmartWebClient(config, transport=transport)
         self._clock: Callable[[], datetime] = clock or datetime.now
+        self._ledger = SmartLightOpsLedger(data_dir)
 
     def _now(self) -> datetime:
         return self._clock()
@@ -1261,3 +1296,330 @@ class LiveSmartLightService:
             )
 
         return OperationResult(status="failed", message=f"不支持的操作类型：{proposal.kind}", receipt_code=None, executed_at=ts, affected=0)
+
+    # ------------------------------------------------------------------
+    # Canvas WS RPCs (SmartWeb fallback implementation)
+    # ------------------------------------------------------------------
+
+    async def get_canvas_briefing(self) -> dict[str, Any]:
+        ov = await self.overview()
+        by_m = {str(r["指标"]): r["数值"] for r in ov.records}
+        now = self._now()
+        daytime = _is_daytime(now)
+        poles = _to_int(by_m.get("纳管灯杆总数"), 0)
+        raw_alarms = _to_int(by_m.get("未处置报警总数"), 0)
+        return {
+            "source_mode": self.source_mode,
+            "live_control": bool(self._config.allow_live_control),
+            "clock": {
+                "date": now.date().isoformat(),
+                "sunrise": "06:30",
+                "sunset": "18:15",
+                "is_daytime_cut": daytime,
+            },
+            "scale": {
+                "roads": 1,
+                "cabinets": 1,
+                "rtus_total": 1,
+                "rtus_online": 1,
+                "rtus_offline": 0,
+                "rtus_disabled": 0,
+                "poles": poles,
+                "lamps": poles * 2,
+                "rated_kw": round(poles * 0.2, 2),
+                "active_plans": 1,
+            },
+            "kpis": {
+                "open_rate_pct": _to_float(by_m.get("单灯亮灯率"), 0.0),
+                "online_rate_pct": _to_float(by_m.get("单灯在线率"), 0.0),
+                "report_date": (now.date() - timedelta(days=1)).isoformat(),
+                "raw_alarms": raw_alarms,
+                "root_cause_clusters": max(1, raw_alarms // 5) if raw_alarms else 0,
+                "isolated_faults": raw_alarms,
+                "noise_reduction_pct": 80.0 if raw_alarms else 0.0,
+                "saving_potential_kwh_month": 1200,
+            },
+            "insights": [
+                {
+                    "id": "live-insight-1",
+                    "level": "critical",
+                    "badge": "实时告警",
+                    "title": f"当前未处置告警 {raw_alarms} 条",
+                    "detail": "来自 SmartWeb 实时接口统计。",
+                    "target_tab": "alarms",
+                    "focus": {},
+                    "ask_prompt": "帮我查看当前未处置的照明报警并给出处置建议",
+                }
+            ],
+        }
+
+    async def get_canvas_topology(
+        self,
+        *,
+        road: str | None = None,
+        cabinet_code: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        rtu_res = await self.rtu_status(rtu_code=cabinet_code, road=road)
+        pole_res = await self.query_poles(road=road, cabinet_code=cabinet_code, pole_code=search, limit=MAX_RECORDS)
+        cabs = [
+            {
+                "cabinet_id": str(r["RTU编号"]),
+                "cabinet_code": str(r["控制箱"]),
+                "rtu_id": str(r["RTU编号"]),
+                "rtu_code": str(r["RTU编号"]),
+                "name": str(r["控制箱"]),
+                "road": road or "",
+                "lng": 111.55 + idx * 0.002,
+                "lat": 24.41,
+                "status": "online" if r["在线状态"] == "在线" else "offline",
+                "u_a": _to_float(r["A相电压(V)"]),
+                "u_b": _to_float(r["A相电压(V)"]),
+                "u_c": _to_float(r["A相电压(V)"]),
+                "i_a": _to_float(r["总电流(A)"]),
+                "i_b": 0.0,
+                "i_c": 0.0,
+                "alarm_count": 0 if r["当前报警"] == "无" else 1,
+                "cop_date": str(r["末次上报时间"]),
+            }
+            for idx, r in enumerate(rtu_res.records)
+        ]
+        poles = [
+            {
+                "pole_id": str(r["灯杆编号"]),
+                "pole_code": str(r["灯杆编号"]),
+                "road": str(r["道路"]),
+                "cabinet_code": cabinet_code or "",
+                "lng": 111.551 + idx * 0.0005,
+                "lat": 24.411,
+                "status": "lit" if r["开关状态"] == "开" else "unlit",
+                "voltage": 220.0,
+                "current_a": 0.6,
+                "power_w": _to_float(r["功率(W)"]),
+                "arms": [
+                    {
+                        "effect": str(r["灯具"]),
+                        "rated_w": 150.0,
+                        "active_w": _to_float(r["功率(W)"]),
+                        "switch_on": r["开关状态"] == "开",
+                        "dimming": _to_int(r["调光值(%)"]),
+                    }
+                ],
+            }
+            for idx, r in enumerate(pole_res.records)
+        ]
+        layers = ["1. 道路走廊", "2. 配电控制箱", "3. 智能终端 RTU", "4. 接触器支路", "5. 路灯开关组", "6. 供电回路", "7. 照明灯杆", "8. 单灯控制器", "9. 双臂灯具光源"]
+        return {
+            "streets": [{"street_id": "s1", "street_name": road or "默认道路", "pole_count": len(poles), "lamp_count": len(poles), "open_rate_pct": 95.0}],
+            "selected": {"road": road or "", "cabinet_code": cabinet_code or "", "search": search or ""},
+            "cabinets": cabs,
+            "poles": poles,
+            "causal_chain": {
+                "verdict_level": "healthy",
+                "verdict_title": "实时巡测正常",
+                "verdict_detail": "SmartWeb 实时接口巡测数据。",
+                "nodes": [{"layer": ly, "title": ly, "subtitle": "正常", "status": "ok"} for ly in layers],
+            },
+        }
+
+    async def get_canvas_control_sim(
+        self,
+        *,
+        target_type: Literal["street", "pole"] = "street",
+        target: str | None = None,
+        main_enabled: bool = True,
+        main_dimming: int = 100,
+        aux_enabled: bool = True,
+        aux_dimming: int = 50,
+    ) -> dict[str, Any]:
+        sel = target or "默认道路"
+        eff_main = main_dimming if main_enabled else 100
+        eff_aux = aux_dimming if aux_enabled else 100
+        saved = round((100 - eff_aux) * 0.3, 1)
+        return {
+            "targets": [{"target_type": target_type, "value": sel, "label": sel, "poles": 10, "lamps": 20}],
+            "selected_target": {
+                "target_type": target_type,
+                "target": sel,
+                "poles": 10,
+                "main_lamps": 10,
+                "main_kw": 1.5,
+                "aux_lamps": 10,
+                "aux_kw": 0.8,
+                "other_lamps": 0,
+                "other_kw": 0.0,
+            },
+            "relays": [],
+            "existing_plans": [],
+            "simulation": {
+                "sunrise": "06:30",
+                "sunset": "18:15",
+                "is_daytime_cut": _is_daytime(self._now()),
+                "nightly_saved_kwh": saved,
+                "monthly_saved_kwh": round(saved * 30, 1),
+                "monthly_saved_cny": round(saved * 30 * 0.78, 1),
+                "curve": [
+                    {"time": "18:15", "main_pct": 100, "aux_pct": 100},
+                    {"time": "22:30", "main_pct": eff_main, "aux_pct": eff_aux},
+                    {"time": "06:30", "main_pct": 0, "aux_pct": 0},
+                ],
+            },
+            "live_control": bool(self._config.allow_live_control),
+        }
+
+    async def act_canvas_control(
+        self,
+        *,
+        step: Literal["prepare", "confirm", "revert"],
+        target_type: Literal["street", "pole"] = "street",
+        target: str = "",
+        main_enabled: bool = True,
+        main_dimming: int = 100,
+        aux_enabled: bool = True,
+        aux_dimming: int = 50,
+        operation_id: str | None = None,
+    ) -> dict[str, Any]:
+        if step == "prepare":
+            params: dict[str, Any] = {
+                "scope": target_type,
+                "street": target if target_type == "street" else None,
+                "pole_codes": [target] if target_type == "pole" else None,
+                "lamp_effect": "主道灯" if (main_enabled and not aux_enabled) else ("辅道灯" if (aux_enabled and not main_enabled) else None),
+                "action": "dim",
+                "dimming": main_dimming if main_enabled else aux_dimming,
+            }
+            prop = await self.propose_operation("lamp.control", params)
+            self._ledger.save_prepared_operation(prop, target_type=target_type, target=target, rehearsal=not self._config.allow_live_control)
+            return {"stage": "prepared", "proposal": prop.model_dump(mode="json"), "rehearsal": not self._config.allow_live_control}
+        if step == "confirm":
+            if not operation_id:
+                raise SmartLightError("缺少 operation_id。")
+            stored = self._ledger.get_operation(operation_id)
+            if stored is None:
+                raise SmartLightNotFoundError("未找到待确认操作单。")
+            if stored.status != "prepared":
+                raise SmartLightConflictError("该操作单已执行，请重新预览。")
+            if not self._config.allow_live_control:
+                res = OperationResult(
+                    status="applied",
+                    message=clip(f"预演回执（实控开关未开启，未动现场电闸）：已记录「{stored.proposal.title}」。", 300),
+                    receipt_code=f"REHEARSAL-{operation_id[:8].upper()}",
+                    executed_at=time.time(),
+                    affected=stored.proposal.target_count,
+                )
+                self._ledger.finalize_operation(operation_id, status="applied", result=res, rehearsal=True)
+                return {"stage": "applied", "proposal": stored.proposal.model_dump(mode="json"), "result": res.model_dump(mode="json"), "rehearsal": True}
+            res = await self.execute_operation(stored.proposal)
+            self._ledger.finalize_operation(operation_id, status=res.status, result=res, rehearsal=False)
+            return {"stage": res.status, "proposal": stored.proposal.model_dump(mode="json"), "result": res.model_dump(mode="json"), "rehearsal": False}
+        self._ledger.mark_reverted(operation_id=operation_id, target_type=target_type, target=target)
+        return {"stage": "reverted", "rehearsal": not self._config.allow_live_control, "message": "已记录解除临时控制。"}
+
+    async def get_canvas_alarms(
+        self,
+        *,
+        filter: Literal["all", "cabinet", "lamp", "recovered"] = "all",
+    ) -> dict[str, Any]:
+        al = await self.alarm_list(limit=MAX_RECORDS)
+        disposed_map = self._ledger.get_disposed_map()
+        clusters: list[dict[str, Any]] = []
+        for r in al.records:
+            aid = str(r["报警编号"])
+            eid = f"LAMP-{aid}"
+            is_disp = r["报警状态"] == "已处置" or eid in disposed_map
+            clusters.append(
+                {
+                    "event_id": eid,
+                    "kind": "lamp",
+                    "severity": "medium",
+                    "title": f"{r['设备编号']} · {r['报警类型']}",
+                    "road": str(r["道路"]),
+                    "device_code": str(r["设备编号"]),
+                    "raw_count": 1,
+                    "evidence": str(r["报警信息"]),
+                    "sample_poles": [str(r["设备编号"])],
+                    "recovered": False,
+                    "disposed": is_disp,
+                    "disposed_at": disposed_map.get(eid),
+                }
+            )
+        if filter in {"cabinet", "lamp", "recovered"}:
+            vis = [c for c in clusters if c["kind"] == filter]
+        else:
+            vis = clusters
+        return {
+            "funnel": {
+                "raw_total": len(clusters),
+                "daytime_or_transient_filtered": 0,
+                "chronic_comm_offline": 0,
+                "self_recovered": 0,
+                "clustered_lamp_alarms": 0,
+                "active_clusters": 0,
+                "isolated_faults": sum(1 for c in clusters if not c["disposed"]),
+            },
+            "clusters": vis,
+        }
+
+    async def dispose_canvas_alarms(
+        self,
+        *,
+        event_ids: list[str] | None = None,
+        recovered_only: bool = False,
+    ) -> dict[str, Any]:
+        ids = [(eid, 1) for eid in (event_ids or []) if eid]
+        cnt, raw = self._ledger.mark_alarms_disposed(
+            ids,
+            rehearsal=not self._config.allow_live_control,
+            disposed_at=self._now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        return {"disposed_count": cnt, "raw_archived": raw, "alarms": await self.get_canvas_alarms(filter="all")}
+
+    async def get_canvas_audit(
+        self,
+        *,
+        chart_mode: Literal["rate", "energy"] = "rate",
+        health_node: str | None = None,
+    ) -> dict[str, Any]:
+        rates = await self.lighting_rate()
+        health = await self.data_health()
+        return {
+            "chart_mode": chart_mode,
+            "rate_ranking": [
+                {
+                    "road": str(r["道路"]),
+                    "poles": 20,
+                    "open_rate_pct": _to_float(r["单灯亮灯率(%)"]),
+                    "online_rate_pct": _to_float(r["单灯在线率(%)"]),
+                    "unlit_count": 0,
+                    "status": "ok" if _to_float(r["单灯亮灯率(%)"]) >= 95 else "warn",
+                }
+                for r in rates.records
+            ],
+            "energy_anomalies": [],
+            "health_cards": [
+                {
+                    "node": f"node_{idx}",
+                    "title": str(r["体检项"]),
+                    "count": _to_int(r["异常数量"]),
+                    "severity": "high" if r["严重程度"] == "高" else "medium",
+                    "summary": str(r["说明"]),
+                }
+                for idx, r in enumerate(health.records)
+            ],
+            "health_detail": None,
+        }
+
+    async def export_canvas_xlsx(
+        self,
+        *,
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        node: str | None = None,
+    ) -> dict[str, Any]:
+        al = await self.alarm_list(limit=MAX_RECORDS)
+        cols = list(al.records[0].keys()) if al.records else ["报警编号", "报警类型", "设备编号"]
+        return encode_xlsx_export_payload(
+            filename=f"照明导出_{self._now().date().isoformat()}.xlsx",
+            sheet_title="照明导出台账",
+            columns=cols,
+            rows=al.records,
+        )

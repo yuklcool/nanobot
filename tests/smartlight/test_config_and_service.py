@@ -1,6 +1,8 @@
-"""Unit tests for SmartLight config, service cache, and ToolLoader registration."""
+"""Unit tests for SmartLight V2 config, service cache, protocol compliance, and ToolLoader."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +13,11 @@ from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.config.schema import Config, ToolsConfig
 from nanobot.smartlight import (
     TOOL_COLUMNS,
+    DemoSmartLightService,
+    HezhouSmartLightService,
+    LiveSmartLightService,
     SmartLightConfigError,
+    SmartLightService,
     clear_service_cache,
     get_smartlight_service,
 )
@@ -25,11 +31,15 @@ def teardown_function() -> None:
     clear_service_cache()
 
 
-def test_config_defaults_and_camel_case_aliases() -> None:
+def test_config_defaults_hezhou_live_and_camel_case_aliases() -> None:
     default_cfg = SmartLightToolsConfig()
     assert default_cfg.enabled is False
-    assert default_cfg.mode == "auto"
-    assert default_cfg.resolved_mode() == "demo"
+    assert default_cfg.mode == "hezhou"
+    assert default_cfg.resolved_mode() == "hezhou"
+    assert default_cfg.sql_query_url == "http://http-sql-server:8787/v1/query"
+    assert default_cfg.sql_login_id == "hezhou"
+    assert default_cfg.diagnosis_base_url == "http://10.10.50.138:5100"
+    assert default_cfg.organ_id == "org934271147826487296"
     assert default_cfg.allow_live_control is False
     assert default_cfg.timeout_seconds == 15.0
 
@@ -39,6 +49,10 @@ def test_config_defaults_and_camel_case_aliases() -> None:
                 "smartlight": {
                     "enabled": True,
                     "mode": "auto",
+                    "sqlQueryUrl": "http://http-sql-server:8787/v1/query/",
+                    "sqlLoginId": " hezhou ",
+                    "sqlApiToken": "sql-secret-tok",
+                    "diagnosisBaseUrl": "http://10.10.50.138:5100/",
                     "apiBase": "http://127.0.0.1:9090/smartlight/",
                     "organId": " ORG-01 ",
                     "organroleId": " ROLE-01 ",
@@ -51,57 +65,96 @@ def test_config_defaults_and_camel_case_aliases() -> None:
     )
     sl = parsed.tools.smartlight
     assert sl.enabled is True
-    assert sl.resolved_mode() == "live"
+    assert sl.resolved_mode() == "hezhou"
+    assert sl.sql_query_url == "http://http-sql-server:8787/v1/query"
+    assert sl.sql_login_id == "hezhou"
+    assert sl.diagnosis_base_url == "http://10.10.50.138:5100"
     assert sl.api_base == "http://127.0.0.1:9090/smartlight"
     assert sl.organ_id == "ORG-01"
     assert sl.organrole_id == "ROLE-01"
     assert sl.allow_live_control is True
     assert sl.timeout_seconds == 20.0
     assert "secret-token" not in repr(sl)
+    assert "sql-secret-tok" not in repr(sl)
 
 
-def test_config_rejects_invalid_api_base() -> None:
+def test_auto_mode_never_silently_falls_back_to_demo() -> None:
+    # auto + sql_query_url -> hezhou
+    cfg_auto_hezhou = SmartLightToolsConfig(enabled=True, mode="auto")
+    assert cfg_auto_hezhou.resolved_mode() == "hezhou"
+
+    # auto + no sql_query_url + api_base -> live
+    cfg_auto_live = SmartLightToolsConfig(
+        enabled=True,
+        mode="auto",
+        sql_query_url="",
+        api_base="http://127.0.0.1:9090/smartlight",
+    )
+    assert cfg_auto_live.resolved_mode() == "live"
+
+    # auto + neither sql_query_url nor api_base -> error (never demo!)
+    cfg_auto_empty = SmartLightToolsConfig(
+        enabled=True,
+        mode="auto",
+        sql_query_url="",
+        api_base="",
+    )
+    with pytest.raises(SmartLightConfigError):
+        get_smartlight_service(cfg_auto_empty)
+
+
+def test_config_rejects_invalid_urls_and_missing_required_fields() -> None:
     with pytest.raises(ValueError, match="http"):
         SmartLightToolsConfig(api_base="ftp://example.com/smartlight")
+    with pytest.raises(ValueError, match="http"):
+        SmartLightToolsConfig(sql_query_url="tcp://127.0.0.1:8787")
 
+    cfg_hezhou_no_url = SmartLightToolsConfig(enabled=True, mode="hezhou", sql_query_url="")
+    with pytest.raises(SmartLightConfigError):
+        get_smartlight_service(cfg_hezhou_no_url)
 
-def test_live_mode_requires_tenant_scope() -> None:
-    cfg_no_tenant = SmartLightToolsConfig(
+    cfg_hezhou_no_login = SmartLightToolsConfig(enabled=True, mode="hezhou", sql_login_id="")
+    with pytest.raises(SmartLightConfigError):
+        get_smartlight_service(cfg_hezhou_no_login)
+
+    cfg_live_no_tenant = SmartLightToolsConfig(
         enabled=True,
         mode="live",
         api_base="http://127.0.0.1:9090/smartlight",
+        organ_id="",
+        organrole_id="",
     )
-    assert cfg_no_tenant.live_config_error() is not None
+    assert cfg_live_no_tenant.live_config_error() is not None
     with pytest.raises(SmartLightConfigError):
-        get_smartlight_service(cfg_no_tenant)
+        get_smartlight_service(cfg_live_no_tenant)
 
-    cfg_auto_no_tenant = SmartLightToolsConfig(
-        enabled=True,
-        mode="auto",
-        api_base="http://127.0.0.1:9090/smartlight",
-    )
-    with pytest.raises(SmartLightConfigError):
-        get_smartlight_service(cfg_auto_no_tenant)
-
-    cfg_no_base = SmartLightToolsConfig(
+    cfg_live_no_base = SmartLightToolsConfig(
         enabled=True,
         mode="live",
         organ_id="ORG-01",
     )
     with pytest.raises(SmartLightConfigError):
-        get_smartlight_service(cfg_no_base)
+        get_smartlight_service(cfg_live_no_base)
 
 
-def test_get_smartlight_service_disabled_and_value_cached() -> None:
+def test_get_smartlight_service_caching_data_dir_and_protocol(tmp_path: Path) -> None:
     assert get_smartlight_service(SmartLightToolsConfig(enabled=False)) is None
 
-    cfg_a = SmartLightToolsConfig(enabled=True, mode="demo")
-    cfg_b = SmartLightToolsConfig(enabled=True, mode="demo")
-    svc_a = get_smartlight_service(cfg_a)
-    svc_b = get_smartlight_service(cfg_b)
-    assert svc_a is not None
-    assert svc_a is svc_b
-    assert svc_a.source_mode == "demo"
+    cfg_demo = SmartLightToolsConfig(enabled=True, mode="demo")
+    svc_demo = get_smartlight_service(cfg_demo)
+    assert isinstance(svc_demo, DemoSmartLightService)
+    assert isinstance(svc_demo, SmartLightService)
+    assert svc_demo.source_mode == "demo"
+
+    cfg_hezhou = SmartLightToolsConfig(enabled=True, mode="hezhou")
+    svc_hezhou_dir = get_smartlight_service(cfg_hezhou, data_dir=tmp_path)
+    # 1-arg lookup reuses the gateway's disk-backed instance for the same config!
+    svc_hezhou_shared = get_smartlight_service(cfg_hezhou)
+    assert isinstance(svc_hezhou_dir, HezhouSmartLightService)
+    assert isinstance(svc_hezhou_dir, SmartLightService)
+    assert svc_hezhou_dir is svc_hezhou_shared
+    assert svc_hezhou_dir.source_mode == "live"
+    assert (tmp_path / "smartlight_ops.sqlite3").exists()
 
     cfg_live = SmartLightToolsConfig(
         enabled=True,
@@ -110,24 +163,22 @@ def test_get_smartlight_service_disabled_and_value_cached() -> None:
         organrole_id="ROLE-1",
     )
     svc_live = get_smartlight_service(cfg_live)
-    assert svc_live is not None
-    assert svc_live is not svc_a
+    assert isinstance(svc_live, LiveSmartLightService)
+    assert isinstance(svc_live, SmartLightService)
     assert svc_live.source_mode == "live"
 
 
 async def test_tool_loader_discovery_and_runtime_context() -> None:
     loader = ToolLoader()
 
-    # Disabled by default -> 0 smartlight tools registered.
     reg_disabled = ToolRegistry()
     ctx_disabled = ToolContext(config=ToolsConfig(), workspace=".")
     loader.load(ctx_disabled, reg_disabled)
     assert not any(name.startswith("smartlight_") for name in reg_disabled.tool_names)
 
-    # Enabled -> all 12 contract tools registered with proper read_only flags.
     reg_enabled = ToolRegistry()
     ctx_enabled = ToolContext(
-        config=ToolsConfig(smartlight=SmartLightToolsConfig(enabled=True, mode="demo")),
+        config=ToolsConfig(smartlight=SmartLightToolsConfig(enabled=True, mode="hezhou")),
         workspace=".",
     )
     loader.load(ctx_enabled, reg_enabled)
@@ -148,12 +199,12 @@ async def test_tool_loader_discovery_and_runtime_context() -> None:
         if prov is not None:
             providers.append(prov)
 
-    # Exactly one tool registers the SmartLight runtime context provider (no duplicate blocks).
     assert len(providers) == 1
     block = await providers[0](RequestContext(channel="websocket", chat_id="c1"))
     assert block is not None
     assert block.source == "smartlight"
     assert "小羲" in block.content
+    assert "真实系统" in block.content
+    assert "演示环境" not in block.content
     assert "白天" in block.content
     assert "smartlight_propose_operation" in block.content
-    assert "确认执行" in block.content

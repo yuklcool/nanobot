@@ -1,0 +1,179 @@
+"""Async client for the Hezhou `:5100` lighting diagnosis & sub-health engine.
+
+Rules enforced per ``hezhou_verified_queries.md`` §5:
+- Pagination parameters MUST use camelCase ``pageNum`` & ``pageSize``.
+- Fast endpoints only (``<2s``) on synchronous tab loads; NEVER call
+  ``/api/v0/light/ops/abnormal-device`` (`~17.8s`) during tab load.
+- Negative counts in ``/summary`` (e.g. ``C1: -1``) denote disabled/N/A nodes,
+  never abnormal counts.
+- Graceful partial fallback: timeouts or HTTP errors from ``:5100`` return
+  ``None`` / empty lists so the Canvas and Agent tools remain 100% available
+  via PostgreSQL.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, cast
+
+import httpx
+
+
+@dataclass(frozen=True)
+class DiagnosisNodeSpec:
+    node: str
+    path: str
+    title: str
+    severity: str
+    summary_keys: tuple[str, ...]
+    default_desc: str
+
+
+# Fast (< 2.0s) verified `:5100` sub-health endpoints.
+FAST_DIAGNOSIS_NODES: tuple[DiagnosisNodeSpec, ...] = (
+    DiagnosisNodeSpec(
+        node="power_deviation",
+        path="/api/v0/light/power/deviation",
+        title="满亮有功功率严重偏离额定值",
+        severity="high",
+        summary_keys=("E1",),
+        default_desc="100%调光下实测有功功率显著低于登记额定功率，疑似驱动电源或灯珠模组衰减",
+    ),
+    DiagnosisNodeSpec(
+        node="dimming_zero",
+        path="/api/v0/light/ops/dimming-zero",
+        title="夜间带电期调光值为0%异常",
+        severity="high",
+        summary_keys=("F1",),
+        default_desc="夜间亮灯时段控制器在线有电压但调光指令停留在0%，导致灯具不亮",
+    ),
+    DiagnosisNodeSpec(
+        node="lamppost_coplog",
+        path="/api/v0/light/audit/lamppost-coplog",
+        title="单灯控制器长期无巡测上报",
+        severity="medium",
+        summary_keys=("D2_T2",),
+        default_desc="单灯控制器近30天无有效巡测记录，建议排查NB-IoT/通信卡或供电",
+    ),
+    DiagnosisNodeSpec(
+        node="rtu_energy",
+        path="/api/v0/light/audit/rtu-energy",
+        title="配电箱日用电量剧烈异动",
+        severity="high",
+        summary_keys=("A2",),
+        default_desc="控制箱日抄表电量相比近期基准出现断崖跌落或异常激增",
+    ),
+    DiagnosisNodeSpec(
+        node="electric_mutation",
+        path="/api/v0/light/electric/mutation",
+        title="供电回路电流日间突变",
+        severity="medium",
+        summary_keys=("D4_T2",),
+        default_desc="同一回路连续夜间巡测电流发生显著比例突变，提示支路负载异常",
+    ),
+    DiagnosisNodeSpec(
+        node="coords_quality",
+        path="/api/v0/light/quality/coords",
+        title="控制箱空间坐标缺失或越界",
+        severity="low",
+        summary_keys=("B1",),
+        default_desc="控制箱登记经纬度缺失或偏离贺州辖区范围，需现场复核补录",
+    ),
+)
+
+DIAGNOSIS_NODE_BY_KEY: dict[str, DiagnosisNodeSpec] = {spec.node: spec for spec in FAST_DIAGNOSIS_NODES}
+
+
+class HezhouDiagnosisClient:
+    """Bounded async HTTP client for ``http://10.10.50.138:5100/api/v0/light/*``."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        timeout_seconds: float = 6.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.strip().rstrip("/")
+        # Bound `:5100` fast-endpoint timeout so slow analytics never block live SQL views.
+        self._timeout = min(max(1.0, timeout_seconds), 8.0)
+        self._transport = transport
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._base_url)
+
+    async def get_summary(self) -> dict[str, int] | None:
+        """Fetch ``GET /api/v0/light/summary`` (`~65ms`), filtering out ``< 0`` N/A flags."""
+        if not self._base_url:
+            return None
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=httpx.Timeout(self._timeout),
+                trust_env=False,
+                transport=self._transport,
+            ) as client:
+                resp = await client.get("/api/v0/light/summary")
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+
+        if not isinstance(payload, dict):
+            return None
+        payload_dict = cast(dict[str, Any], payload)
+        raw_data = payload_dict.get("data")
+        if not isinstance(raw_data, dict):
+            return None
+        clean: dict[str, int] = {}
+        for k, v in cast(dict[str, Any], raw_data).items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                iv = int(v)
+                if iv >= 0:
+                    clean[str(k)] = iv
+        return clean
+
+    async def get_paged(
+        self,
+        path: str,
+        *,
+        page_num: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """Fetch a paged `:5100` diagnosis endpoint using camelCase ``pageNum`` & ``pageSize``."""
+        if not self._base_url:
+            return None
+        # Hard guard: never invoke the 17.8s /ops/abnormal-device endpoint via fast paged helper.
+        if "abnormal-device" in path:
+            return None
+        params = {
+            "pageNum": str(max(1, int(page_num))),
+            "pageSize": str(max(1, min(int(page_size), 100))),
+        }
+        endpoint = path if path.startswith("/") else f"/{path}"
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=httpx.Timeout(self._timeout),
+                trust_env=False,
+                transport=self._transport,
+            ) as client:
+                resp = await client.get(endpoint, params=params)
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+
+        if not isinstance(payload, dict):
+            return None
+        payload_dict = cast(dict[str, Any], payload)
+        raw_rows = payload_dict.get("data")
+        if not isinstance(raw_rows, list):
+            return None
+        rows = [cast(dict[str, Any], item) for item in cast(list[Any], raw_rows) if isinstance(item, dict)]
+        raw_total = payload_dict.get("total")
+        total = int(raw_total) if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool) else len(rows)
+        return rows, max(total, len(rows))

@@ -32,7 +32,14 @@ import { LoadingRing } from "@/components/ui/loading-ring";
 import { useGatewayOfflineState } from "@/hooks/useGatewayOfflineState";
 import { ChatCreationCancelledError } from "@/lib/nanobot-client";
 import { ThreadWelcomeMark } from "@/components/thread/ThreadWelcomeMark";
-import { SmartLightQuickStarters, useSmartLightEnabled } from "@/components/thread/SmartLightQuickStarters";
+import { SmartLightQuickStarters, useSmartLightCapability } from "@/components/thread/SmartLightQuickStarters";
+import {
+  SmartLightCanvasPane,
+  SmartLightCanvasToggleButton,
+  readStoredCanvasOpen,
+  writeStoredCanvasOpen,
+} from "@/smartlight/SmartLightCanvasPane";
+import type { SmartLightCanvasFocusTarget, SmartLightCanvasTab } from "@/smartlight/types";
 import {
   ComposerUsagePopover,
   type ComposerContextUsage,
@@ -512,7 +519,43 @@ function ThreadShellContent({
   const visiblePreview = filePreviewClosing ? closingPreview.state : previewState;
   const activePreview = contextSidebarOpen ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
   const previewOpen = Boolean(activePreview);
-  const sidebarOpen = previewOpen || contextSidebarOpen;
+  const legacyPreviewSidebarOpen = previewOpen || contextSidebarOpen;
+  const smartLightCapability = useSmartLightCapability(client);
+  const smartLightEnabled = smartLightCapability?.enabled === true;
+  const smartLightCanvasEnabled =
+    smartLightEnabled && smartLightCapability?.canvas === true && !temporary && !temporaryChatEnabled;
+  const isDesktopCanvasViewport = useMediaQuery("(min-width: 1024px)", true);
+  const [canvasShellWidth, setCanvasShellWidth] = useState<number>(() =>
+    typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280,
+  );
+  useLayoutEffect(() => {
+    if (!smartLightCanvasEnabled) return;
+    const measure = () => {
+      const rectW = contextSidebarHost?.getBoundingClientRect().width ?? 0;
+      setCanvasShellWidth(
+        rectW > 0 ? rectW : (typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280),
+      );
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" || !contextSidebarHost ? null : new ResizeObserver(measure);
+    if (contextSidebarHost) observer?.observe(contextSidebarHost);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [contextSidebarHost, smartLightCanvasEnabled]);
+  const canDockSmartLightCanvas = isDesktopCanvasViewport && canvasShellWidth >= 960 && !multiplePanes;
+  const [desktopCanvasPrefOpen, setDesktopCanvasPrefOpen] = useState<boolean>(() => readStoredCanvasOpen());
+  const [mobileCanvasOpen, setMobileCanvasOpen] = useState<boolean>(false);
+  const [canvasActiveTab, setCanvasActiveTab] = useState<SmartLightCanvasTab>("briefing");
+  const [canvasFocus, setCanvasFocus] = useState<SmartLightCanvasFocusTarget | null>(null);
+  const [canvasFocusSeq, setCanvasFocusSeq] = useState<number>(0);
+  const [canvasAiSynced, setCanvasAiSynced] = useState<boolean>(false);
+  const [mobileCanvasUnreadFocus, setMobileCanvasUnreadFocus] = useState<boolean>(false);
+  const desktopCanvasOpen =
+    smartLightCanvasEnabled && canDockSmartLightCanvas && desktopCanvasPrefOpen && !legacyPreviewSidebarOpen;
+  const sidebarOpen = legacyPreviewSidebarOpen || desktopCanvasOpen;
   const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
   const [composerMount] = useState(() => document.createElement("div"));
   const inlineComposer = composerPortalTarget === undefined || (!multiplePanes && sidebarOpen && composerActive);
@@ -1386,7 +1429,76 @@ function ThreadShellContent({
     </div>
   );
 
-  const smartLightEnabled = useSmartLightEnabled(client);
+  const smartLightHeaderToggle = smartLightCanvasEnabled ? (
+    <SmartLightCanvasToggleButton
+      open={canDockSmartLightCanvas ? desktopCanvasOpen : mobileCanvasOpen}
+      activeTab={canvasActiveTab}
+      hasUnreadFocus={mobileCanvasUnreadFocus}
+      onToggle={() => {
+        if (canDockSmartLightCanvas) {
+          if (desktopCanvasOpen) {
+            setDesktopCanvasPrefOpen(false);
+            writeStoredCanvasOpen(false);
+          } else {
+            setContextSidebarOpen(false);
+            handleCloseFilePreview();
+            setDesktopCanvasPrefOpen(true);
+            writeStoredCanvasOpen(true);
+          }
+        } else {
+          setMobileCanvasOpen((prev) => {
+            const next = !prev;
+            if (next) setMobileCanvasUnreadFocus(false);
+            return next;
+          });
+        }
+      }}
+    />
+  ) : null;
+
+  const handleSelectCanvasTab = useCallback(
+    (tab: SmartLightCanvasTab, nextFocus?: SmartLightCanvasFocusTarget) => {
+      setCanvasActiveTab(tab);
+      if (nextFocus) {
+        setCanvasFocus(nextFocus);
+        setCanvasFocusSeq((seq) => seq + 1);
+      }
+      setCanvasAiSynced(false);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!smartLightCanvasEnabled || typeof client.onSmartLightCanvasFocus !== "function") return;
+    return client.onSmartLightCanvasFocus((event) => {
+      const activeTargetChat = streamChatId ?? pendingFirstTargetChatId;
+      if (activeTargetChat) {
+        if (event.chat_id !== activeTargetChat) return;
+      } else if (client.defaultChatId && event.chat_id !== client.defaultChatId) {
+        return;
+      }
+      setCanvasActiveTab(event.tab);
+      setCanvasFocus(event.focus);
+      setCanvasFocusSeq((seq) => seq + 1);
+      setCanvasAiSynced(true);
+      if (canDockSmartLightCanvas) {
+        setContextSidebarOpen(false);
+        handleCloseFilePreview();
+        setDesktopCanvasPrefOpen(true);
+        writeStoredCanvasOpen(true);
+      } else {
+        setMobileCanvasUnreadFocus(true);
+      }
+    });
+  }, [
+    canDockSmartLightCanvas,
+    client,
+    handleCloseFilePreview,
+    pendingFirstTargetChatId,
+    smartLightCanvasEnabled,
+    streamChatId,
+  ]);
+
   const emptyState = !session && openingMessage?.draftKey === draftKey ? (
     <div
       role="status"
@@ -1432,6 +1544,7 @@ function ThreadShellContent({
       ) : smartLightEnabled ? (
         <SmartLightQuickStarters
           onSend={(content) => (session ? handleThreadSend : handleWelcomeSend)(content)}
+          onSelectTab={smartLightCanvasEnabled ? (tab) => handleSelectCanvasTab(tab) : undefined}
           disabled={session ? !chatId || !!pendingWorkspaceScope || temporaryReadOnly : booting}
         />
       ) : null}
@@ -1465,7 +1578,7 @@ function ThreadShellContent({
     <ThreadHeaderActions
       sessionInfoAction={sessionInfoAction}
       promptNavigatorAction={promptNavigatorAction}
-      actions={<><OpenUIControls />{headerActions}</>}
+      actions={<><OpenUIControls />{smartLightHeaderToggle}{headerActions}</>}
       temporaryChatEnabled={temporaryChatEnabled}
       temporaryChatDisabled={booting || turnActive}
       onTemporaryChatEnabledChange={
@@ -1486,7 +1599,7 @@ function ThreadShellContent({
       hideSidebarToggle={hideSidebarToggle}
       hideThemeButton={hideThemeButton}
       hideTitle={hideHeaderTitle}
-      actions={actionsPortaled ? undefined : <><OpenUIControls />{headerActions}</>}
+      actions={actionsPortaled ? undefined : <><OpenUIControls />{smartLightHeaderToggle}{headerActions}</>}
       minimal={!session && !loading}
       promptNavigatorAction={actionsPortaled ? undefined : promptNavigatorAction}
       sessionInfoAction={actionsPortaled ? undefined : sessionInfoAction}
@@ -1517,7 +1630,7 @@ function ThreadShellContent({
       windowReady={messagesReady && visibleWindow?.key === historyKey && (!initialHistoryLoading || visibleWindow.hasMessages)}
       active={composerActive}
       enabled={!temporary && !!session?.key.startsWith("websocket:") && webuiCapabilities.includes("webui.subagents.v1")}>
-    <section ref={setSidebarHost} data-preview-open={sidebarOpen || undefined} data-temporary-readonly={temporaryReadOnly || undefined} className="thread-preview-layout relative flex min-h-0 flex-1 overflow-hidden">
+    <section ref={setSidebarHost} data-preview-open={legacyPreviewSidebarOpen || undefined} data-temporary-readonly={temporaryReadOnly || undefined} className="thread-preview-layout relative flex min-h-0 flex-1 overflow-hidden">
       <div ref={setConversationElement} className={cn(
         "thread-conversation relative flex min-w-0 flex-1 flex-col overflow-hidden",
         headerPortalTarget === undefined && !hideHeader && "thread-workspace",
@@ -1686,6 +1799,31 @@ function ThreadShellContent({
         </PreviewPane>
         </FileActionsProvider>
         </ToastProvider>
+      ) : null}
+      {smartLightCanvasEnabled && smartLightCapability ? (
+        <SmartLightCanvasPane
+          client={client}
+          capability={smartLightCapability}
+          shellRef={shellRef}
+          mode={canDockSmartLightCanvas ? "docked" : "sheet"}
+          open={canDockSmartLightCanvas ? desktopCanvasOpen : mobileCanvasOpen}
+          activeTab={canvasActiveTab}
+          focus={canvasFocus}
+          focusSeq={canvasFocusSeq}
+          aiSynced={canvasAiSynced}
+          onSelectTab={handleSelectCanvasTab}
+          onClose={() => {
+            if (canDockSmartLightCanvas) {
+              setDesktopCanvasPrefOpen(false);
+              writeStoredCanvasOpen(false);
+            } else {
+              setMobileCanvasOpen(false);
+            }
+          }}
+          onSendPrompt={(prompt) => {
+            void (session ? handleThreadSend : handleWelcomeSend)(prompt);
+          }}
+        />
       ) : null}
     </section>
     </SubagentTasksProvider>

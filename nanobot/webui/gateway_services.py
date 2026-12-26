@@ -66,7 +66,13 @@ class GatewayServices:
     cron_pending_job_ids: Callable[[str], set[str]] | None
     local_trigger_pending_ids: Callable[[str], set[str]] | None
     openui: OpenUIRuntime | None = None
+    smartlight_service: Callable[[], OperationService | None] | OperationService | None = None
     enqueue_if_idle: EnqueueIfIdle | None = None
+
+    @property
+    def smartlight(self) -> OperationService | None:
+        service = self.smartlight_service
+        return service() if callable(service) else service
 
     async def handle_body_request(self, request: web.BaseRequest) -> web.StreamResponse:
         if request.raw_path == LINK_PREVIEW_PATH:
@@ -153,6 +159,8 @@ def build_gateway_services(
         logger=logger,
     )
     session_projection = WebUISessionProjection(session_manager, subagent_manager=subagent_manager, log=logger)
+    data_dir = session_manager.sessions_dir if session_manager is not None else None
+
     def resolve_smartlight_service() -> OperationService | None:
         try:
             app_config = settings.config.load()
@@ -161,19 +169,36 @@ def build_gateway_services(
                 return None
             from nanobot.smartlight.service import get_smartlight_service
 
-            return get_smartlight_service(smartlight_cfg)
+            return get_smartlight_service(smartlight_cfg, data_dir=data_dir)
         except Exception as exc:
-            logger.warning("SmartLight service unavailable for OpenUI: {}", exc)
+            logger.warning("SmartLight service unavailable for WebUI: {}", exc)
             return None
+
+    def resolve_smartlight_live_control() -> bool:
+        if smartlight_service is not None:
+            injected = smartlight_service() if callable(smartlight_service) else smartlight_service
+            if injected is not None:
+                explicit = getattr(injected, "allow_live_control", getattr(injected, "live_control", None))
+                if isinstance(explicit, bool):
+                    return explicit
+        try:
+            app_config = settings.config.load()
+            smartlight_cfg = getattr(app_config.tools, "smartlight", None)
+            return bool(getattr(smartlight_cfg, "allow_live_control", False))
+        except Exception:
+            return False
+
+    resolved_smartlight = (
+        smartlight_service if smartlight_service is not None else resolve_smartlight_service
+    )
 
     openui = None
     if config.openui_enabled and session_manager is not None:
         try:
             openui = OpenUIRuntime(
                 session_manager, bus, options=config.openui,
-                smartlight_service=(
-                    smartlight_service if smartlight_service is not None else resolve_smartlight_service
-                ),
+                smartlight_service=resolved_smartlight,
+                live_control=resolve_smartlight_live_control,
             )
         except UiSchemaVersionError:
             logger.error("OpenUI disabled: unsupported UI database version; native chat remains available. "
@@ -245,5 +270,6 @@ def build_gateway_services(
         cron_pending_job_ids=cron_pending_job_ids,
         local_trigger_pending_ids=local_trigger_pending_ids,
         openui=openui,
+        smartlight_service=resolved_smartlight,
         enqueue_if_idle=enqueue_if_idle,
     )

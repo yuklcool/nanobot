@@ -53,7 +53,8 @@ class _SmartLightTool(Tool):
     @classmethod
     def create(cls, ctx: ToolContext) -> Tool:
         cfg = ctx.config.smartlight
-        service = get_smartlight_service(cfg)
+        data_dir = ctx.sessions.sessions_dir if ctx.sessions is not None else None
+        service = get_smartlight_service(cfg, data_dir=data_dir)
         if service is None:
             raise RuntimeError("SmartLight tools are disabled")
         return cls(service=service, config=cfg)

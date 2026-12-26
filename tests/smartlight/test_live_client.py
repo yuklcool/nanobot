@@ -343,3 +343,49 @@ async def test_live_write_never_auto_retries_on_timeout() -> None:
     with pytest.raises(SmartLightOutcomeUnknownError):
         await svc.execute_operation(prop)
     assert write_attempts == 1
+
+
+async def test_extract_list_and_total_unwraps_rtu_his_hitch_alarm_variants() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/smartlight")
+        if path == "/rHisHitchAlarm/getDataByRtuAlarm":
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "data": {
+                        "total": 2,
+                        "RtuHisHitchAlarm": [
+                            {
+                                "RtuHisHitchAlarm": {
+                                    "hitchAlarmId": "RH-901",
+                                    "hitchDicId": "htch012",
+                                    "occurDate": "2026-12-25 22:10:00",
+                                    "conductStatue": 1,
+                                    "hitchIntro": "回路断路",
+                                },
+                                "hitchName": "回路断路",
+                                "rtuCode": "07740085",
+                                "streetName": "江北路",
+                            },
+                            {
+                                "hitchAlarmId": "RH-902",
+                                "hitchName": "支路漏电报警",
+                                "rtuCode": "07740072",
+                                "streetName": "潇贺大道",
+                                "occurDate": "2026-12-25 22:15:00",
+                                "conductStatue": 1,
+                            },
+                        ],
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected path: {path}")
+
+    svc = LiveSmartLightService(_live_config(), transport=httpx.MockTransport(handler), clock=lambda: NIGHT_NOW)
+    res = await svc.alarm_list(source="rtu")
+    assert len(res.records) == 2
+    assert res.records[0]["报警编号"] == "RH-901"
+    assert res.records[0]["设备编号"] == "07740085"
+    assert res.records[0]["报警类型"] == "回路断路"
+    assert res.records[1]["报警编号"] == "RH-902"

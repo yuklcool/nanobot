@@ -216,10 +216,12 @@ class OpenUIRuntime:
     def __init__(
         self, sessions: SessionManager, bus: MessageBus, *, options: OpenUIOptions | None = None,
         smartlight_service: Callable[[], OperationService | None] | OperationService | None = None,
+        live_control: Callable[[], bool] | bool = False,
     ) -> None:
         self.sessions = sessions
         self.options = (options or OpenUIOptions()).model_copy(deep=True)
         self._smartlight_service = smartlight_service
+        self._live_control = live_control
         self.store = UiSnapshotStore(sessions.sessions_dir / "openui.sqlite3")
         self.store.interrupt_streams()
         self.actions = UiActionLedger(self.store)
@@ -236,6 +238,10 @@ class OpenUIRuntime:
         service = self._smartlight_service
         return service() if callable(service) else service
 
+    def _is_live_control(self) -> bool:
+        flag = self._live_control
+        return bool(flag() if callable(flag) else flag)
+
     def capability(self) -> dict[str, object]:
         result: dict[str, object] = {
             "protocol": 1, "library_hash": LIBRARY_HASH, "modes": ["markdown", "openui", "auto"],
@@ -248,6 +254,8 @@ class OpenUIRuntime:
                 "enabled": True,
                 "source_mode": service.source_mode,
                 "operations": True,
+                "canvas": True,
+                "live_control": self._is_live_control(),
             }
         return result
 

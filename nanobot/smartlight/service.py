@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Protocol, runtime_checkable
+from pathlib import Path
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.client import LiveSmartLightService
 from nanobot.smartlight.errors import SmartLightConfigError
+from nanobot.smartlight.hezhou_service import HezhouSmartLightService
 from nanobot.smartlight.models import SmartLightReadResult
 from nanobot.smartlight.operations import (
     OperationKind,
@@ -22,6 +24,7 @@ from nanobot.smartlight.sandbox import DemoSmartLightService
 class SmartLightService(Protocol):
     source_mode: SourceMode
 
+    # 13 Agent tool & two-step confirmation methods
     async def overview(self) -> SmartLightReadResult: ...
     async def alarm_summary(
         self,
@@ -95,33 +98,113 @@ class SmartLightService(Protocol):
     ) -> OperationProposal: ...
     async def execute_operation(self, proposal: OperationProposal) -> OperationResult: ...
 
+    # 8 Split-Pane Dynamic Canvas WebSocket RPC methods
+    async def get_canvas_briefing(self) -> dict[str, Any]: ...
+    async def get_canvas_topology(
+        self,
+        *,
+        road: str | None = None,
+        cabinet_code: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, Any]: ...
+    async def get_canvas_control_sim(
+        self,
+        *,
+        target_type: Literal["street", "pole"] = "street",
+        target: str | None = None,
+        main_enabled: bool = True,
+        main_dimming: int = 100,
+        aux_enabled: bool = True,
+        aux_dimming: int = 50,
+    ) -> dict[str, Any]: ...
+    async def act_canvas_control(
+        self,
+        *,
+        step: Literal["prepare", "confirm", "revert"],
+        target_type: Literal["street", "pole"] = "street",
+        target: str = "",
+        main_enabled: bool = True,
+        main_dimming: int = 100,
+        aux_enabled: bool = True,
+        aux_dimming: int = 50,
+        operation_id: str | None = None,
+    ) -> dict[str, Any]: ...
+    async def get_canvas_alarms(
+        self,
+        *,
+        filter: Literal["all", "cabinet", "lamp", "recovered"] = "all",
+    ) -> dict[str, Any]: ...
+    async def dispose_canvas_alarms(
+        self,
+        *,
+        event_ids: list[str] | None = None,
+        recovered_only: bool = False,
+    ) -> dict[str, Any]: ...
+    async def get_canvas_audit(
+        self,
+        *,
+        chart_mode: Literal["rate", "energy"] = "rate",
+        health_node: str | None = None,
+    ) -> dict[str, Any]: ...
+    async def export_canvas_xlsx(
+        self,
+        *,
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        node: str | None = None,
+    ) -> dict[str, Any]: ...
+
 
 _SERVICE_CACHE_LOCK = threading.Lock()
-_SERVICE_CACHE: dict[str, SmartLightService] = {}
+_SERVICE_CACHE: dict[tuple[str, str], SmartLightService] = {}
+_DEFAULT_DIR_CACHE: dict[str, SmartLightService] = {}
 
 
 def _cache_key(config: SmartLightToolsConfig) -> str:
-    # Value-based cache key so gateway & tools sharing equal config values share the SAME twin instance.
     return config.model_dump_json(by_alias=False)
 
 
-def get_smartlight_service(config: SmartLightToolsConfig) -> SmartLightService | None:
+def get_smartlight_service(
+    config: SmartLightToolsConfig,
+    data_dir: Path | None = None,
+) -> SmartLightService | None:
     """Return the cached SmartLightService for ``config``, or ``None`` when disabled."""
     if not config.enabled:
         return None
-    mode = config.resolved_mode()
-    if mode == "live":
+    try:
+        mode = config.resolved_mode()
+    except ValueError as exc:
+        raise SmartLightConfigError(str(exc)) from exc
+
+    if mode == "hezhou":
+        err = config.hezhou_config_error()
+        if err is not None:
+            raise SmartLightConfigError(err)
+    elif mode == "live":
         err = config.live_config_error()
         if err is not None:
             raise SmartLightConfigError(err)
 
-    key = _cache_key(config)
+    cfg_key = _cache_key(config)
+    dir_key = str(Path(data_dir).resolve()) if data_dir is not None else ""
+
     with _SERVICE_CACHE_LOCK:
-        service = _SERVICE_CACHE.get(key)
+        if data_dir is None and cfg_key in _DEFAULT_DIR_CACHE:
+            return _DEFAULT_DIR_CACHE[cfg_key]
+
+        service = _SERVICE_CACHE.get((cfg_key, dir_key))
         if service is not None:
             return service
-        service = LiveSmartLightService(config) if mode == "live" else DemoSmartLightService()
-        _SERVICE_CACHE[key] = service
+
+        if mode == "hezhou":
+            service = HezhouSmartLightService(config, data_dir=data_dir)
+        elif mode == "live":
+            service = LiveSmartLightService(config, data_dir=data_dir)
+        else:
+            service = DemoSmartLightService(data_dir=data_dir)
+
+        _SERVICE_CACHE[(cfg_key, dir_key)] = service
+        if data_dir is not None:
+            _DEFAULT_DIR_CACHE[cfg_key] = service
         return service
 
 
@@ -129,3 +212,4 @@ def clear_service_cache() -> None:
     """Clear cached SmartLightService instances (intended for tests)."""
     with _SERVICE_CACHE_LOCK:
         _SERVICE_CACHE.clear()
+        _DEFAULT_DIR_CACHE.clear()

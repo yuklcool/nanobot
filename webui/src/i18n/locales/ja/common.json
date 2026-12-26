@@ -2698,6 +2698,16 @@
       "startersLabel": "SmartLight quick starters",
       "startersTitle": "Common lighting operations",
       "sendFailed": "Could not send the quick-start prompt. Please try again.",
+      "canvasToggle": "照明ワークスペース",
+      "canvasToggleOpen": "照明ワークスペースを開く",
+      "canvasToggleClose": "照明ワークスペースを閉じる",
+      "tabsShort": {
+        "briefing": "概要",
+        "topology": "トポロジ",
+        "control": "調光制御",
+        "alarms": "警報対応",
+        "audit": "省エネ診断"
+      },
       "starters": {
         "overview": {
           "title": "Tonight operations overview",

@@ -2698,6 +2698,16 @@
       "startersLabel": "SmartLight quick starters",
       "startersTitle": "Common lighting operations",
       "sendFailed": "Could not send the quick-start prompt. Please try again.",
+      "canvasToggle": "Lighting Studio",
+      "canvasToggleOpen": "Show Lighting Studio",
+      "canvasToggleClose": "Hide Lighting Studio",
+      "tabsShort": {
+        "briefing": "Briefing",
+        "topology": "Topology",
+        "control": "Control",
+        "alarms": "Alarms",
+        "audit": "Audit"
+      },
       "starters": {
         "overview": {
           "title": "Tonight operations overview",

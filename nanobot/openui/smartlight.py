@@ -8,11 +8,26 @@ explicit WebUI confirmation (see ``nanobot.webui.openui_operations``).
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
+from nanobot.agent.hook import (
+    AgentHook,
+    AgentHookContext,
+    AgentTurnHookContext,
+    AgentTurnHookFactory,
+)
+from nanobot.agent.tools.base import ToolResult
+from nanobot.bus.events import INBOUND_META_TURN_ID
+from nanobot.bus.queue import MessageBus
 from nanobot.openui.data import TableAdapterConfig
+from nanobot.providers.base import ToolCallRequest
+from nanobot.smartlight.events import (
+    SmartLightCanvasFocus,
+    SmartLightCanvasTab,
+    canvas_focus_from_tool_call,
+)
 
 PROPOSE_TOOL = "smartlight_propose_operation"
 MAX_TURN_OPERATIONS = 3
@@ -149,5 +164,73 @@ def recent_receipts(states: list[JsonValue], *, limit: int = 6) -> list[dict[str
             if len(receipts) >= limit:
                 return receipts
     return receipts
+
+
+class _CanvasFocusHook(AgentHook):
+    def __init__(self, bus: MessageBus, *, chat_id: str, turn_id: str | None) -> None:
+        super().__init__()
+        self._bus = bus
+        self._chat_id = chat_id
+        self._turn_id = turn_id
+
+    async def after_execute_tool(
+        self,
+        context: AgentHookContext,
+        tool_call: ToolCallRequest,
+        tool: Any,
+        params: Any,
+        result: Any,
+    ) -> None:
+        if not is_smartlight_tool(tool):
+            return
+        if isinstance(result, ToolResult) and result.is_error:
+            return
+        params_dict = cast(dict[str, Any], params) if isinstance(params, dict) else {}
+        mapped = canvas_focus_from_tool_call(tool_call.name, params_dict, result)
+        if mapped is None:
+            return
+        tab, focus = mapped
+        await self._bus.publish(
+            SmartLightCanvasFocus(
+                chat_id=self._chat_id,
+                tab=tab,
+                focus=focus,
+                turn_id=self._turn_id,
+            )
+        )
+
+
+def create_smartlight_canvas_focus_hook(bus: MessageBus) -> AgentTurnHookFactory:
+    """Create a per-turn WebSocket hook emitting SmartLightCanvasFocus in all UI modes."""
+
+    def factory(context: AgentTurnHookContext) -> AgentHook | None:
+        if context.channel != "websocket" or context.ephemeral or not context.chat_id:
+            return None
+        raw_turn_id = context.metadata.get(INBOUND_META_TURN_ID)
+        turn_id = raw_turn_id if isinstance(raw_turn_id, str) and raw_turn_id else None
+        return _CanvasFocusHook(bus, chat_id=context.chat_id, turn_id=turn_id)
+
+    return factory
+
+
+__all__ = [
+    "MAX_TURN_OPERATIONS",
+    "OPERATIONS_CAPTURE_BYTES",
+    "OPERATION_ENTRIES",
+    "OperationEntry",
+    "OperationStatus",
+    "PROPOSE_TOOL",
+    "SMARTLIGHT_TABLE_PRESETS",
+    "SmartLightCanvasFocus",
+    "SmartLightCanvasTab",
+    "canvas_focus_from_tool_call",
+    "capture_proposal",
+    "compact_operations",
+    "create_smartlight_canvas_focus_hook",
+    "is_smartlight_tool",
+    "operations_state",
+    "recent_receipts",
+    "with_smartlight_presets",
+]
 
 

@@ -1,0 +1,438 @@
+"""WebSocket RPC validation and dispatch for the 5-Tab SmartLight AI Canvas."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import inspect
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+
+from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from nanobot.openui.snapshots import UiConflictError
+from nanobot.runtime_admission import RuntimeMaintenanceError
+from nanobot.smartlight.errors import (
+    SmartLightConfigError,
+    SmartLightConflictError,
+    SmartLightError,
+    SmartLightNotFoundError,
+    SmartLightOutcomeUnknownError,
+    SmartLightUnavailableError,
+)
+from nanobot.smartlight.operations import clip
+
+if TYPE_CHECKING:
+    from nanobot.webui.gateway_services import GatewayServices
+
+SMARTLIGHT_CANVAS_TIMEOUT_S = 25.0
+_MAX_ERROR_CHARS = 240
+
+_URL_RE = re.compile(r"https?://[^\s\"'<>，。；）)]+", re.IGNORECASE)
+_HOST_PORT_RE = re.compile(
+    r"\b(?:(?:\d{1,3}\.){3}\d{1,3}|localhost|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*)"
+    r":\d{2,5}(?:/[^\s\"'<>，。；）)]*)?",
+    re.IGNORECASE,
+)
+_IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(?:bearer|authorization|token|api[_-]?token|api[_-]?key|secret|password|jsessionid|cookie|x-login-id)"
+    r"\s*(?:[:=]\s*|\s+)[^\s,;\"'<>，。；）)]+"
+)
+
+
+@dataclass(frozen=True)
+class SmartLightRouteResponse:
+    """Normalized outcome for a ``smartlight.*`` WebSocket RPC."""
+
+    result: Any = None
+    status: int | None = None
+    message: str | None = None
+
+
+class CanvasBriefingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class CanvasTopologyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    road: Annotated[str, Field(max_length=160)] | None = None
+    cabinet_code: Annotated[str, Field(max_length=160)] | None = None
+    search: Annotated[str, Field(max_length=160)] | None = None
+
+
+class CanvasControlSimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    target_type: Literal["street", "pole"] | None = None
+    target: Annotated[str, Field(max_length=160)] | None = None
+    main_enabled: bool | None = None
+    main_dimming: Annotated[int, Field(ge=0, le=100)] | None = None
+    aux_enabled: bool | None = None
+    aux_dimming: Annotated[int, Field(ge=0, le=100)] | None = None
+
+
+class CanvasControlActRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    step: Literal["prepare", "confirm", "revert"]
+    operation_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    target_type: Literal["street", "pole"] | None = None
+    target: Annotated[str, Field(max_length=160)] | None = None
+    main_enabled: bool | None = None
+    main_dimming: Annotated[int, Field(ge=0, le=100)] | None = None
+    aux_enabled: bool | None = None
+    aux_dimming: Annotated[int, Field(ge=0, le=100)] | None = None
+
+    @model_validator(mode="after")
+    def _validate_step_requirements(self) -> CanvasControlActRequest:
+        if self.step == "prepare":
+            if (
+                self.target_type is None
+                or self.target is None
+                or not self.target.strip()
+                or self.main_enabled is None
+                or self.main_dimming is None
+                or self.aux_enabled is None
+                or self.aux_dimming is None
+            ):
+                raise ValueError("prepare requires target_type, target, main_enabled, main_dimming, aux_enabled, and aux_dimming")
+        elif self.step == "confirm":
+            if self.operation_id is None or not self.operation_id.strip():
+                raise ValueError("confirm requires operation_id")
+        elif self.step == "revert":
+            has_target = self.target is not None and bool(self.target.strip())
+            has_op = self.operation_id is not None and bool(self.operation_id.strip())
+            if not has_target and not has_op:
+                raise ValueError("revert requires target or operation_id")
+        return self
+
+
+class CanvasAlarmsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    filter: Literal["all", "cabinet", "lamp", "recovered"] | None = None
+
+
+class CanvasAlarmsDisposeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    event_ids: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=128)]],
+        Field(max_length=500),
+    ] | None = None
+    recovered_only: bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_selection(self) -> CanvasAlarmsDisposeRequest:
+        has_ids = bool(self.event_ids)
+        if not has_ids and self.recovered_only is not True:
+            raise ValueError("event_ids or recovered_only=true is required")
+        return self
+
+
+class CanvasAuditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    chart_mode: Literal["rate", "energy"] | None = None
+    health_node: Annotated[str, Field(max_length=120)] | None = None
+
+
+class CanvasExportXlsxRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"]
+    node: Annotated[str, Field(max_length=120)] | None = None
+
+
+def sanitize_smartlight_error(
+    raw_message: str | None,
+    *,
+    fallback: str = "照明工作台请求处理失败，请稍后重试。",
+) -> str:
+    """Scrub internal URLs, host:port endpoints, IP addresses, and tokens/headers."""
+    if not raw_message or not raw_message.strip():
+        return fallback
+    cleaned = _SECRET_KV_RE.sub("[已脱敏]", raw_message)
+    cleaned = _URL_RE.sub("[内部接口]", cleaned)
+    cleaned = _HOST_PORT_RE.sub("[内部节点]", cleaned)
+    cleaned = _IP_RE.sub("[内部地址]", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+    if not cleaned:
+        return fallback
+    return clip(cleaned, _MAX_ERROR_CHARS)
+
+
+def _to_jsonable(value: Any) -> Any:
+    """Convert nested Pydantic models and dataclasses into plain JSON-serializable structures."""
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {k: _to_jsonable(v) for k, v in dataclasses.asdict(value).items()}
+    if isinstance(value, dict):
+        return {str(k): _to_jsonable(v) for k, v in cast(dict[Any, Any], value).items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_jsonable(item) for item in cast(list[Any] | tuple[Any, ...], value)]
+    return value
+
+
+def _status_for_smartlight_error(exc: SmartLightError) -> int:
+    if isinstance(exc, (SmartLightConfigError, SmartLightUnavailableError)):
+        return 503
+    if isinstance(exc, (SmartLightConflictError, SmartLightOutcomeUnknownError)):
+        return 409
+    if isinstance(exc, SmartLightNotFoundError):
+        return 404
+    code = (exc.code or "").upper()
+    if any(token in code for token in ("UNAVAILABLE", "CONFIG", "TIMEOUT")):
+        return 503
+    if any(token in code for token in ("CONFLICT", "UNKNOWN", "STALE")):
+        return 409
+    if "NOT_FOUND" in code:
+        return 404
+    if any(token in code for token in ("INVALID", "BAD_REQUEST", "PARAM")):
+        return 400
+    msg = exc.message or ""
+    if any(word in msg for word in ("过期", "冲突", "已执行", "已应用", "已取消", "未处于待确认", "状态已变", "不能重复")):
+        return 409
+    if any(word in msg for word in ("不存在", "未找到", "找不到")):
+        return 404
+    return 400
+
+
+async def _invoke_service_method(
+    method: Callable[..., Awaitable[Any]],
+    kwargs: dict[str, Any],
+    *,
+    aliases: dict[str, tuple[str, ...]] | None = None,
+) -> Any:
+    """Bind validated kwargs to ``method`` respecting optional parameter names."""
+    try:
+        sig = inspect.signature(method)
+    except (TypeError, ValueError):
+        return await method(**kwargs)
+
+    params = sig.parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    bound: dict[str, Any] = {}
+    alias_map = aliases or {}
+
+    for key, value in kwargs.items():
+        if key in params or accepts_var_kw:
+            bound[key] = value
+            continue
+        for candidate in alias_map.get(key, ()):
+            if candidate in params:
+                bound[candidate] = value
+                break
+
+    return await method(**bound)
+
+
+def _strip_or_none(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]) -> Any:
+    if action == "smartlight.canvas.briefing":
+        CanvasBriefingRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_briefing", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用总览工作台接口。")
+        return await cast("Callable[..., Awaitable[Any]]", method)()
+
+    if action == "smartlight.canvas.topology":
+        req = CanvasTopologyRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_topology", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用拓扑空间工作台接口。")
+        kwargs: dict[str, Any] = {}
+        if (road := _strip_or_none(req.road)) is not None:
+            kwargs["road"] = road
+        if (cabinet_code := _strip_or_none(req.cabinet_code)) is not None:
+            kwargs["cabinet_code"] = cabinet_code
+        if (search := _strip_or_none(req.search)) is not None:
+            kwargs["search"] = search
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
+
+    if action == "smartlight.canvas.control_sim":
+        req = CanvasControlSimRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_control_sim", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用控灯策略沙盘接口。")
+        kwargs = {}
+        if req.target_type is not None:
+            kwargs["target_type"] = req.target_type
+        if (target := _strip_or_none(req.target)) is not None:
+            kwargs["target"] = target
+        if req.main_enabled is not None:
+            kwargs["main_enabled"] = req.main_enabled
+        if req.main_dimming is not None:
+            kwargs["main_dimming"] = req.main_dimming
+        if req.aux_enabled is not None:
+            kwargs["aux_enabled"] = req.aux_enabled
+        if req.aux_dimming is not None:
+            kwargs["aux_dimming"] = req.aux_dimming
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
+
+    if action == "smartlight.canvas.control_act":
+        req = CanvasControlActRequest.model_validate(payload)
+        method = getattr(service, "act_canvas_control", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用受控操作执行接口。")
+        kwargs = {
+            "step": req.step,
+            "operation_id": _strip_or_none(req.operation_id),
+            "target_type": req.target_type or "street",
+            "target": (req.target or "").strip(),
+            "main_enabled": True if req.main_enabled is None else req.main_enabled,
+            "main_dimming": 100 if req.main_dimming is None else req.main_dimming,
+            "aux_enabled": True if req.aux_enabled is None else req.aux_enabled,
+            "aux_dimming": 100 if req.aux_dimming is None else req.aux_dimming,
+        }
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
+
+    if action == "smartlight.canvas.alarms":
+        req = CanvasAlarmsRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_alarms", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用告警降噪工作台接口。")
+        kwargs = {"filter": req.filter} if req.filter is not None else {}
+        return await _invoke_service_method(
+            cast("Callable[..., Awaitable[Any]]", method),
+            kwargs,
+            aliases={"filter": ("filter_kind", "alarm_filter", "kind")},
+        )
+
+    if action == "smartlight.canvas.alarms_dispose":
+        req = CanvasAlarmsDisposeRequest.model_validate(payload)
+        method = getattr(service, "dispose_canvas_alarms", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用告警处置接口。")
+        kwargs = {}
+        if req.event_ids is not None:
+            kwargs["event_ids"] = [item.strip() for item in req.event_ids if item.strip()]
+        if req.recovered_only is not None:
+            kwargs["recovered_only"] = req.recovered_only
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
+
+    if action == "smartlight.canvas.audit":
+        req = CanvasAuditRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_audit", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用能耗稽核与体检接口。")
+        kwargs = {}
+        if req.chart_mode is not None:
+            kwargs["chart_mode"] = req.chart_mode
+        if (health_node := _strip_or_none(req.health_node)) is not None:
+            kwargs["health_node"] = health_node
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
+
+    if action == "smartlight.canvas.export_xlsx":
+        req = CanvasExportXlsxRequest.model_validate(payload)
+        method = getattr(service, "export_canvas_xlsx", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前照明数据源未启用台账导出接口。")
+        kwargs = {"kind": req.kind}
+        if (node := _strip_or_none(req.node)) is not None:
+            kwargs["node"] = node
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
+
+    return None
+
+
+CANVAS_ACTIONS: frozenset[str] = frozenset(
+    {
+        "smartlight.canvas.briefing",
+        "smartlight.canvas.topology",
+        "smartlight.canvas.control_sim",
+        "smartlight.canvas.control_act",
+        "smartlight.canvas.alarms",
+        "smartlight.canvas.alarms_dispose",
+        "smartlight.canvas.audit",
+        "smartlight.canvas.export_xlsx",
+    }
+)
+
+
+async def dispatch_smartlight_request(
+    gateway: GatewayServices,
+    *,
+    action: Any,
+    payload: Any,
+    timeout_s: float = SMARTLIGHT_CANVAS_TIMEOUT_S,
+) -> SmartLightRouteResponse:
+    """Validate and execute one ``smartlight.*`` WebSocket RPC."""
+    if not isinstance(action, str) or action not in CANVAS_ACTIONS:
+        return SmartLightRouteResponse(status=404, message="未知的照明工作台请求动作。")
+    if payload is None:
+        payload_dict: dict[str, Any] = {}
+    elif isinstance(payload, dict):
+        payload_dict = cast(dict[str, Any], payload)
+    else:
+        return SmartLightRouteResponse(status=400, message="请求参数必须为 JSON 对象。")
+
+    service = gateway.smartlight
+    if service is None:
+        return SmartLightRouteResponse(status=404, message="智慧照明服务未启用。")
+
+    try:
+        with gateway.http.bus.admission.activity():
+            async with asyncio.timeout(timeout_s):
+                raw_result = await _dispatch_validated(service, action, payload_dict)
+        return SmartLightRouteResponse(result=_to_jsonable(raw_result))
+    except ValidationError:
+        return SmartLightRouteResponse(status=400, message="请求参数校验未通过，请检查输入项。")
+    except RuntimeMaintenanceError:
+        return SmartLightRouteResponse(status=503, message="系统正在维护更新，请稍后重试。")
+    except TimeoutError:
+        logger.warning("SmartLight canvas RPC timed out action={}", action)
+        return SmartLightRouteResponse(status=503, message="照明业务查询超时，请稍后重试。")
+    except UiConflictError as exc:
+        return SmartLightRouteResponse(
+            status=409,
+            message=sanitize_smartlight_error(str(exc), fallback="当前操作状态冲突，请刷新后重试。"),
+        )
+    except SmartLightError as exc:
+        status = _status_for_smartlight_error(exc)
+        fallback = (
+            "照明业务系统暂时无法访问，请稍后重试。"
+            if status == 503
+            else "当前操作状态冲突，请刷新后重试。"
+            if status == 409
+            else "未找到对应的照明设备或方案。"
+            if status == 404
+            else "请求参数无效，请检查后重试。"
+        )
+        if status >= 500 and (_URL_RE.search(exc.message) or _HOST_PORT_RE.search(exc.message) or _SECRET_KV_RE.search(exc.message)):
+            return SmartLightRouteResponse(status=status, message=fallback)
+        return SmartLightRouteResponse(
+            status=status,
+            message=sanitize_smartlight_error(exc.message, fallback=fallback),
+        )
+    except KeyError:
+        return SmartLightRouteResponse(status=404, message="未找到对应的照明记录或方案。")
+    except ValueError as exc:
+        return SmartLightRouteResponse(
+            status=400,
+            message=sanitize_smartlight_error(str(exc), fallback="请求参数无效，请检查后重试。"),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning(
+            "SmartLight canvas RPC failed action={} error_type={}",
+            action,
+            type(exc).__name__,
+        )
+        return SmartLightRouteResponse(
+            status=503,
+            message="照明业务系统暂时无法访问，请稍后重试。",
+        )

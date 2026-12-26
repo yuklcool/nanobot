@@ -3,19 +3,36 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import manifest from "../../../../nanobot/openui/generated/chat-library.json";
 import { NanobotClient } from "../../lib/nanobot-client";
-import { SmartLightQuickStarters, SMARTLIGHT_STARTERS, useSmartLightEnabled } from "../../components/thread/SmartLightQuickStarters";
+import {
+  SmartLightQuickStarters,
+  SMARTLIGHT_STARTERS,
+  useSmartLightEnabled,
+} from "../../components/thread/SmartLightQuickStarters";
 import { ThreadToastViewport, ToastProvider } from "../../components/ui/toast";
 import { ThreadShell } from "../../components/thread/ThreadShell";
 import { ClientProvider } from "../../providers/ClientProvider";
 import { createStreamClient } from "../stream-client";
 
+let currentTestLanguage = "zh-CN";
+
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: "zh-CN", language: "zh-CN" } }),
+  useTranslation: () => ({
+    t: (key: string) => key,
+    i18n: {
+      get resolvedLanguage() {
+        return currentTestLanguage;
+      },
+      get language() {
+        return currentTestLanguage;
+      },
+    },
+  }),
 }));
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  currentTestLanguage = "zh-CN";
 });
 
 function makeConnectedClient(openui?: Record<string, unknown>) {
@@ -41,24 +58,31 @@ function makeConnectedClient(openui?: Record<string, unknown>) {
 }
 
 describe("SmartLightQuickStarters", () => {
-  it("renders all 6 starter cards and sends the chosen prompt once while guarding double clicks", async () => {
+  it("renders all 6 starter cards with target tab hints and always sends canonical Chinese prompts even when UI locale is en", async () => {
+    currentTestLanguage = "en";
     let resolveSend!: (ok: boolean) => void;
     const onSend = vi.fn(() => new Promise<boolean>((resolve) => { resolveSend = resolve; }));
+    const onSelectTab = vi.fn();
     render(
       <ToastProvider>
         <ThreadToastViewport />
-        <SmartLightQuickStarters onSend={onSend} />
+        <SmartLightQuickStarters onSend={onSend} onSelectTab={onSelectTab} />
       </ToastProvider>,
     );
 
     const buttons = screen.getAllByRole("button");
     expect(buttons).toHaveLength(6);
     expect(SMARTLIGHT_STARTERS).toHaveLength(6);
+    for (const starter of SMARTLIGHT_STARTERS) {
+      expect(starter.prompt).toMatch(/[\u4e00-\u9fff]/);
+    }
 
     fireEvent.click(buttons[0]);
     fireEvent.click(buttons[0]);
+    expect(onSelectTab).toHaveBeenCalledTimes(1);
+    expect(onSelectTab).toHaveBeenCalledWith("briefing");
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(onSend).toHaveBeenCalledWith("openui.smartlight.starters.overview.prompt");
+    expect(onSend).toHaveBeenCalledWith(SMARTLIGHT_STARTERS[0].prompt);
     expect(buttons[0]).toBeDisabled();
 
     await act(async () => { resolveSend(true); });
@@ -82,7 +106,7 @@ describe("SmartLightQuickStarters", () => {
     const { client, socket } = makeConnectedClient({
       protocol: 1,
       library_hash: manifest.library_hash,
-      smartlight: { enabled: true, source_mode: "demo", operations: true },
+      smartlight: { enabled: true, source_mode: "live", operations: true, canvas: true, live_control: false },
     });
 
     function Probe() {
@@ -117,6 +141,7 @@ describe("SmartLightQuickStarters", () => {
   });
 
   it("renders quick starters in ThreadShell empty state only when smartlight is enabled and not temporary", async () => {
+    currentTestLanguage = "en";
     const { client, receive } = createStreamClient();
     const onCreateChat = vi.fn(async () => "smartlight-chat");
     const view = render(
@@ -137,7 +162,7 @@ describe("SmartLightQuickStarters", () => {
             library_hash: manifest.library_hash,
             modes: ["markdown", "auto", "openui"],
             default_mode: "auto",
-            smartlight: { enabled: true, source_mode: "demo", operations: true },
+            smartlight: { enabled: true, source_mode: "live", operations: true },
           },
         } as unknown as Parameters<typeof receive>[0]);
       });
@@ -149,7 +174,7 @@ describe("SmartLightQuickStarters", () => {
       fireEvent.click(cards[0]);
       await waitFor(() => expect(onCreateChat).toHaveBeenCalledWith(
         null,
-        "openui.smartlight.starters.overview.prompt",
+        SMARTLIGHT_STARTERS[0].prompt,
         null,
       ));
 

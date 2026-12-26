@@ -1,0 +1,416 @@
+import { useState } from "react";
+import { Download, MessageSquare, Zap } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { useToastAttempt } from "@/hooks/useToastAttempt";
+import { cn } from "@/lib/utils";
+import type {
+  CanvasAuditResponse,
+  CanvasExportXlsxResponse,
+  CanvasHealthCard,
+  SmartLightCanvasFocusTarget,
+  SmartLightCanvasTab,
+} from "./types";
+import { triggerBase64XlsxDownload } from "./xlsx-download";
+
+function severityBadgeClass(sev: string): string {
+  if (sev === "critical" || sev === "high") return "bg-destructive text-destructive-foreground";
+  if (sev === "medium") return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
+  return "border border-border/70 bg-card text-foreground";
+}
+
+export function EnergyAuditView({
+  data,
+  loading,
+  chartMode,
+  selectedHealthNode,
+  onSelectChartMode,
+  onSelectHealthNode,
+  onExportXlsx,
+  onNavigateTab,
+  onSendPrompt,
+}: {
+  data: CanvasAuditResponse | null;
+  loading: boolean;
+  chartMode: "rate" | "energy";
+  selectedHealthNode: string | null;
+  onSelectChartMode: (mode: "rate" | "energy") => void;
+  onSelectHealthNode: (node: string | null) => void;
+  onExportXlsx: (kind: "subhealth_sheet" | "energy_audit", node?: string) => Promise<CanvasExportXlsxResponse>;
+  onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
+  onSendPrompt: (prompt: string) => void;
+}) {
+  const beginAttempt = useToastAttempt("smartlight-audit");
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  async function handleExport(kind: "subhealth_sheet" | "energy_audit", node?: string) {
+    if (exportingKey) return;
+    const key = `${kind}:${node ?? ""}`;
+    setExportingKey(key);
+    const attempt = beginAttempt();
+    try {
+      const res = await onExportXlsx(kind, node);
+      triggerBase64XlsxDownload(res);
+      if (!attempt.current()) return;
+      attempt.show?.({
+        tone: "success",
+        message: `已导出《${res.filename}》（共 ${res.row_count} 行）`,
+      });
+    } catch (err) {
+      if (!attempt.current()) return;
+      attempt.show?.({
+        tone: "error",
+        message: err instanceof Error ? err.message : "导出台账 Excel 失败",
+      });
+    } finally {
+      setExportingKey(null);
+    }
+  }
+
+  function handleHealthCardClick(card: CanvasHealthCard) {
+    const nextNode = selectedHealthNode === card.node ? null : card.node;
+    onSelectHealthNode(nextNode);
+  }
+
+  const maxKwh = Math.max(
+    1,
+    ...(data?.energy_anomalies ?? []).flatMap((item) => [item.prev_avg_kwh, item.latest_kwh]),
+  );
+
+  return (
+    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-audit">
+      {/* Header & Chart Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">真实能耗精算稽核 &amp; 28项硬件亚健康体检台</h2>
+          <p className="text-xs text-muted-foreground">
+            直连贺州去重日结电表台账与 :5100 诊断引擎，精准揪出电量断崖暴跌控制箱与功率衰减老化灯头
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <button
+            type="button"
+            aria-pressed={chartMode === "rate"}
+            onClick={() => onSelectChartMode("rate")}
+            className={cn(
+              "rounded-lg px-2.5 py-1.5 font-medium transition-colors",
+              chartMode === "rate"
+                ? "bg-primary text-primary-foreground"
+                : "border border-border/70 bg-card text-foreground hover:bg-accent",
+            )}
+          >
+            主干道亮灯率/上线率排行
+          </button>
+          <button
+            type="button"
+            aria-pressed={chartMode === "energy"}
+            onClick={() => onSelectChartMode("energy")}
+            className={cn(
+              "rounded-lg px-2.5 py-1.5 font-medium transition-colors",
+              chartMode === "energy"
+                ? "bg-primary text-primary-foreground"
+                : "border border-border/70 bg-card text-foreground hover:bg-accent",
+            )}
+          >
+            配电箱日用电异动稽核
+          </button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={exportingKey !== null}
+            onClick={() => { void handleExport("energy_audit"); }}
+            className="h-7 gap-1 px-2 text-xs"
+          >
+            <Download className="h-3 w-3" aria-hidden />
+            <span>{exportingKey?.startsWith("energy_audit") ? "导出中..." : "导出能耗稽核"}</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Visual Horizontal Bar / Comparison Chart */}
+      <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/30 p-3">
+        {chartMode === "rate" ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground">
+                主干道单灯亮灯率与上线率实测排行（点击任意道路一键下钻空间拓扑）
+              </span>
+              <span className="text-muted-foreground">源表：sl.open_rate (calc_mode=2) / sl.l_lamp_online_rate</span>
+            </div>
+
+            {(data?.rate_ranking ?? []).length === 0 ? (
+              <div className="py-4 text-xs text-muted-foreground">
+                {loading ? "正在加载道路亮灯率排行..." : "暂无道路亮灯率排行数据"}
+              </div>
+            ) : (
+              <div className="space-y-2 pt-1">
+                {(data?.rate_ranking ?? []).slice(0, 10).map((row) => {
+                  const isBad = row.status === "critical" || row.open_rate_pct < 85;
+                  const isWarn = !isBad && (row.status === "warn" || row.open_rate_pct < 95);
+                  return (
+                    <div
+                      key={row.road}
+                      className="rounded-lg border border-border/50 bg-card/70 p-2 transition-colors hover:border-primary/50"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab("topology", { road: row.road })}
+                          className="flex items-center gap-1.5 font-medium text-foreground hover:text-primary"
+                        >
+                          <Zap className="h-3 w-3 text-primary" aria-hidden />
+                          <span>
+                            {row.road}（{row.poles}杆）
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-2 font-mono tabular-nums">
+                          <span className={cn(isBad ? "font-semibold text-destructive" : isWarn ? "text-orange-700 dark:text-orange-300" : "text-foreground")}>
+                            亮灯 {row.open_rate_pct.toFixed(1)}%
+                          </span>
+                          <span className="text-muted-foreground">上线 {row.online_rate_pct.toFixed(1)}%</span>
+                          {row.unlit_count > 0 ? (
+                            <span className="text-destructive">未亮 {row.unlit_count}盏</span>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendPrompt(`帮我排查 ${row.road} 亮灯率 ${row.open_rate_pct.toFixed(1)}%（未亮 ${row.unlit_count} 盏）的具体异常配电箱与灯杆`)
+                            }
+                            className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
+                          >
+                            问小羲
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full border border-border/60 bg-muted/50">
+                        <div
+                          className={cn(
+                            "h-full rounded-full transition-all",
+                            isBad ? "bg-destructive" : isWarn ? "bg-orange-500" : "bg-primary",
+                          )}
+                          style={{ width: `${Math.min(100, Math.max(2, row.open_rate_pct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground">
+                配电箱日用电量对比稽核（去重校准 sl.r_energy_report，自动识别暴跌与异常突增）
+              </span>
+              <span className="text-muted-foreground">点击配电箱直接定位供电拓扑</span>
+            </div>
+
+            {(data?.energy_anomalies ?? []).length === 0 ? (
+              <div className="py-4 text-xs text-muted-foreground">
+                {loading ? "正在加载配电箱日用电异动稽核..." : "近期配电箱日用电平稳，未检出显著突增或骤降"}
+              </div>
+            ) : (
+              <div className="space-y-2 pt-1">
+                {(data?.energy_anomalies ?? []).slice(0, 10).map((item) => {
+                  const isDrop = item.flag === "drop" || item.delta_pct <= -40;
+                  const isSpike = item.flag === "spike" || item.delta_pct >= 40;
+                  const prevWidth = Math.min(100, Math.max(3, (item.prev_avg_kwh / maxKwh) * 100));
+                  const currWidth = Math.min(100, Math.max(3, (item.latest_kwh / maxKwh) * 100));
+                  return (
+                    <div
+                      key={item.rtu_code}
+                      className="rounded-lg border border-border/50 bg-card/70 p-2 transition-colors hover:border-primary/50"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onNavigateTab("topology", {
+                              road: item.road || undefined,
+                              cabinet_code: item.rtu_code,
+                            })
+                          }
+                          className="font-medium text-foreground hover:text-primary"
+                        >
+                          {item.rtu_code} {item.name}
+                        </button>
+                        <div className="flex items-center gap-2 font-mono tabular-nums">
+                          <span className="text-muted-foreground">
+                            前均 {item.prev_avg_kwh.toFixed(1)} → 昨日 <strong className="text-foreground">{item.latest_kwh.toFixed(1)} kWh</strong>
+                          </span>
+                          <span
+                            className={cn(
+                              "rounded px-1.5 py-0.5 text-[11px] font-semibold",
+                              isDrop
+                                ? "bg-destructive/15 text-destructive"
+                                : isSpike
+                                  ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
+                                  : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                            )}
+                          >
+                            {item.delta_pct > 0 ? `+${item.delta_pct.toFixed(1)}%` : `${item.delta_pct.toFixed(1)}%`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendPrompt(`帮我稽核配电箱 ${item.name}（RTU ${item.rtu_code}）日用电从 ${item.prev_avg_kwh.toFixed(1)} kWh 变为 ${item.latest_kwh.toFixed(1)} kWh（${item.delta_pct.toFixed(1)}%）的原因`)
+                            }
+                            className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
+                          >
+                            问小羲
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-1.5 space-y-1">
+                        <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                          <span className="w-8 shrink-0">前均</span>
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                            <div className="h-full rounded-full bg-muted-foreground/55" style={{ width: `${prevWidth}%` }} />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                          <span className="w-8 shrink-0">昨日</span>
+                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
+                            <div
+                              className={cn(
+                                "h-full rounded-full",
+                                isDrop ? "bg-destructive" : isSpike ? "bg-orange-500" : "bg-emerald-500",
+                              )}
+                              style={{ width: `${currWidth}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* :5100 AI Sub-Health Cards */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+          <span className="text-foreground">🩺 AI 数据与设备亚健康体检（点击任意卡片展开实时明细并导出整改台账）</span>
+          <span className="font-normal text-muted-foreground">诊断引擎：/api/v0/light/*</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {(data?.health_cards ?? []).map((card) => {
+            const selected = selectedHealthNode === card.node || data?.health_detail?.node === card.node;
+            return (
+              <button
+                key={card.node}
+                type="button"
+                data-testid={`health-card-${card.node}`}
+                onClick={() => handleHealthCardClick(card)}
+                className={cn(
+                  "flex items-start justify-between gap-2 rounded-xl border p-3 text-left text-xs transition-colors",
+                  selected
+                    ? "border-primary bg-secondary/60"
+                    : "border-border/70 bg-muted/30 hover:bg-accent/50",
+                )}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="font-semibold text-foreground">{card.title}</div>
+                  <p className="text-muted-foreground">{card.summary}</p>
+                </div>
+                <span className={cn("shrink-0 rounded px-2 py-0.5 font-mono font-semibold", severityBadgeClass(card.severity))}>
+                  {card.count} 项
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Inline Health Detail Table */}
+        {data?.health_detail ? (
+          <div
+            data-testid="health-detail-panel"
+            className="space-y-2.5 rounded-xl border border-primary/40 bg-card p-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-semibold text-foreground">{data.health_detail.title}</span>
+                <span className="ml-2 text-muted-foreground">
+                  （共展示 {data.health_detail.rows.length} 条检出记录）
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={exportingKey !== null}
+                  onClick={() => { void handleExport("subhealth_sheet", data.health_detail?.node); }}
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  <Download className="h-3 w-3" aria-hidden />
+                  <span>
+                    {exportingKey === `subhealth_sheet:${data.health_detail.node}`
+                      ? "导出中..."
+                      : "导出整改台账 Excel"}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    onSendPrompt(`请针对亚健康体检项“${data.health_detail?.title}”为我梳理优先整改清单与现场核查步骤`)
+                  }
+                  className="h-7 gap-1 px-2 text-xs"
+                >
+                  <MessageSquare className="h-3 w-3" aria-hidden />
+                  <span>让小羲生成整改建议</span>
+                </Button>
+              </div>
+            </div>
+
+            {data.health_detail.rows.length === 0 ? (
+              <div className="py-3 text-muted-foreground">当前体检节点暂无异常明细行。</div>
+            ) : (
+              <div className="max-h-60 overflow-auto rounded-lg border border-border/70">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="sticky top-0 bg-muted text-muted-foreground">
+                    <tr>
+                      {data.health_detail.columns.map((col) => (
+                        <th key={col} className="whitespace-nowrap border-b border-border/70 px-2.5 py-1.5 font-medium">
+                          {col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {data.health_detail.rows.slice(0, 50).map((row, rIdx) => (
+                      <tr key={rIdx} className="hover:bg-muted/40">
+                        {data.health_detail!.columns.map((col) => (
+                          <td key={col} className="whitespace-nowrap px-2.5 py-1.5 font-mono text-foreground">
+                            {formatCellValue(row[col])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function formatCellValue(val: unknown): string {
+  if (val === null || val === undefined || val === "") return "-";
+  if (typeof val === "number") {
+    return Number.isInteger(val) ? String(val) : val.toFixed(2);
+  }
+  if (typeof val === "boolean") return val ? "是" : "否";
+  if (typeof val === "string") return val;
+  return JSON.stringify(val);
+}

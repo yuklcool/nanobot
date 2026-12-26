@@ -8,11 +8,16 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
-from nanobot.smartlight.errors import SmartLightError
+from nanobot.smartlight.errors import (
+    SmartLightConflictError,
+    SmartLightError,
+    SmartLightNotFoundError,
+)
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
 from nanobot.smartlight.operations import (
     OperationKind,
@@ -23,6 +28,8 @@ from nanobot.smartlight.operations import (
     clip,
     compute_revision,
 )
+from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 # Lighting window for local-time daytime vs nighttime semantics.
 _SUNRISE_HM = (6, 30)
@@ -140,9 +147,15 @@ class DemoSmartLightService:
 
     source_mode: SourceMode = "demo"
 
-    def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        data_dir: Path | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         self._clock: Callable[[], datetime] = clock or datetime.now
         self._lock = asyncio.Lock()
+        self._ledger = SmartLightOpsLedger(data_dir)
         self._roads: list[_Road] = []
         self._cabinets: dict[str, _Cabinet] = {}
         self._rtu_to_cabinet: dict[str, _Cabinet] = {}
@@ -1871,3 +1884,492 @@ class DemoSmartLightService:
                 executed_at=ts,
                 affected=0,
             )
+
+    # ------------------------------------------------------------------
+    # Canvas WS RPCs (`mode="demo"` digital twin implementation)
+    # ------------------------------------------------------------------
+
+    async def get_canvas_briefing(self) -> dict[str, Any]:
+        now = self._now()
+        daytime = _is_daytime(now)
+        ov = await self.overview()
+        by_m = {str(r["指标"]): r["数值"] for r in ov.records}
+        total_poles = len({lp.pole_code for lp in self._lamps})
+        total_lamps = len(self._lamps)
+        rated_kw = round(sum(lp.rated_power_w for lp in self._lamps) / 1000.0, 2)
+        online_rtus = sum(1 for c in self._cabinets.values() if c.online)
+        raw_alarms = len(self._alarms)
+        undisp = sum(1 for a in self._alarms if not a.disposed)
+        return {
+            "source_mode": self.source_mode,
+            "live_control": False,
+            "clock": {
+                "date": now.date().isoformat(),
+                "sunrise": "06:30",
+                "sunset": "18:15",
+                "is_daytime_cut": daytime,
+            },
+            "scale": {
+                "roads": len(self._roads),
+                "cabinets": len(self._cabinets),
+                "rtus_total": len(self._cabinets),
+                "rtus_online": online_rtus,
+                "rtus_offline": len(self._cabinets) - online_rtus,
+                "rtus_disabled": 0,
+                "poles": total_poles,
+                "lamps": total_lamps,
+                "rated_kw": rated_kw,
+                "active_plans": len(self._roads),
+            },
+            "kpis": {
+                "open_rate_pct": float(by_m.get("单灯亮灯率") or 0.0),
+                "online_rate_pct": float(by_m.get("单灯在线率") or 0.0),
+                "report_date": (now.date() - timedelta(days=1)).isoformat(),
+                "raw_alarms": raw_alarms,
+                "root_cause_clusters": 2,
+                "isolated_faults": max(0, undisp - 4),
+                "noise_reduction_pct": 77.8,
+                "saving_potential_kwh_month": 1680,
+            },
+            "insights": [
+                {
+                    "id": "demo-insight-1",
+                    "level": "critical",
+                    "badge": "支路根因",
+                    "title": "解放路东段控制箱（CAB-03）支路2接触器故障",
+                    "detail": "下游8根灯杆成片失电，派单修复接触器即可整段复亮。",
+                    "target_tab": "topology",
+                    "focus": {"road": "解放路", "cabinet_code": "CAB-03"},
+                    "ask_prompt": "帮我排查解放路为什么部分路段不亮",
+                },
+                {
+                    "id": "demo-insight-2",
+                    "level": "saving",
+                    "badge": "节能建议",
+                    "title": "迎宾大道下半夜辅道调光50%可进一步节电",
+                    "detail": "保持主道全亮、辅道调光50%，同时自动保护支路4常电设备。",
+                    "target_tab": "control",
+                    "focus": {"road": "迎宾大道"},
+                    "ask_prompt": "帮我预览迎宾大道辅道调光至50%的控灯方案",
+                },
+                {
+                    "id": "demo-insight-3",
+                    "level": "subhealth",
+                    "badge": "亚健康",
+                    "title": "迎宾大道012主道灯满亮功率衰减至40%",
+                    "detail": "额定180W实测72W，建议预防性检修驱动电源。",
+                    "target_tab": "audit",
+                    "focus": {"pole_code": "迎宾大道012"},
+                    "ask_prompt": "帮我运行照明设备亚健康体检",
+                },
+            ],
+        }
+
+    async def get_canvas_topology(
+        self,
+        *,
+        road: str | None = None,
+        cabinet_code: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        now = self._now()
+        sel_road = (road or "").strip() or "解放路"
+        cabs_out = [
+            {
+                "cabinet_id": c.cabinet_code,
+                "cabinet_code": c.cabinet_code,
+                "rtu_id": c.rtu_code,
+                "rtu_code": c.rtu_code,
+                "name": c.cabinet_name,
+                "road": c.road_names[0] if c.road_names else "",
+                "lng": round(111.54 + idx * 0.004, 6),
+                "lat": round(24.41 + (idx % 3) * 0.003, 6),
+                "status": "online" if c.online else "offline",
+                "u_a": c.voltage_a,
+                "u_b": c.voltage_a,
+                "u_c": c.voltage_a,
+                "i_a": 12.4 if c.online else 0.0,
+                "i_b": 11.8 if c.online else 0.0,
+                "i_c": 10.9 if c.online else 0.0,
+                "alarm_count": sum(1 for a in self._alarms if not a.disposed and a.device_code == c.rtu_code),
+                "cop_date": self._fmt_time(now - timedelta(minutes=c.last_report_offset_min)),
+            }
+            for idx, c in enumerate(self._cabinets.values())
+            if (not cabinet_code or cabinet_code in {c.cabinet_code, c.rtu_code})
+            and (not road or any(road in rn for rn in c.road_names))
+        ] or [
+            {
+                "cabinet_id": c.cabinet_code,
+                "cabinet_code": c.cabinet_code,
+                "rtu_id": c.rtu_code,
+                "rtu_code": c.rtu_code,
+                "name": c.cabinet_name,
+                "road": c.road_names[0] if c.road_names else "",
+                "lng": 111.545,
+                "lat": 24.412,
+                "status": "online" if c.online else "offline",
+                "u_a": c.voltage_a,
+                "u_b": c.voltage_a,
+                "u_c": c.voltage_a,
+                "i_a": 10.0,
+                "i_b": 10.0,
+                "i_c": 10.0,
+                "alarm_count": 0,
+                "cop_date": self._fmt_time(now),
+            }
+            for c in list(self._cabinets.values())[:2]
+        ]
+
+        by_pole: dict[str, list[_Lamp]] = {}
+        for lp in self._lamps:
+            if search and search not in lp.pole_code and search not in lp.road_name:
+                continue
+            if not search and sel_road and sel_road not in lp.road_name:
+                continue
+            by_pole.setdefault(lp.pole_code, []).append(lp)
+
+        poles_out: list[dict[str, Any]] = []
+        for idx, (pcode, arms_l) in enumerate(list(by_pole.items())[:200]):
+            arms_json: list[dict[str, Any]] = []
+            any_lit = False
+            tot_w = 0.0
+            for arm in arms_l:
+                _, _, is_lit, dim, pw = self._lamp_runtime_state(arm, now)
+                any_lit = any_lit or is_lit
+                tot_w += pw
+                arms_json.append(
+                    {
+                        "effect": arm.effect,
+                        "rated_w": arm.rated_power_w,
+                        "active_w": pw,
+                        "switch_on": is_lit,
+                        "dimming": dim,
+                    }
+                )
+            poles_out.append(
+                {
+                    "pole_id": pcode,
+                    "pole_code": pcode,
+                    "road": arms_l[0].road_name,
+                    "cabinet_code": arms_l[0].cabinet_code,
+                    "lng": round(111.541 + idx * 0.0008, 6),
+                    "lat": round(24.411 + (idx % 2) * 0.0005, 6),
+                    "status": "lit" if any_lit else ("daytime_off" if _is_daytime(now) else "unlit"),
+                    "voltage": 222.0 if any_lit else 0.0,
+                    "current_a": round(tot_w / 220.0, 2) if any_lit else 0.0,
+                    "power_w": round(tot_w, 1),
+                    "arms": arms_json,
+                }
+            )
+
+        layers = [
+            "1. 道路走廊",
+            "2. 配电控制箱",
+            "3. 智能终端 RTU",
+            "4. 接触器支路",
+            "5. 路灯开关组",
+            "6. 供电回路",
+            "7. 照明灯杆",
+            "8. 单灯控制器",
+            "9. 双臂灯具光源",
+        ]
+        return {
+            "streets": [
+                {
+                    "street_id": r.road_id,
+                    "street_name": f"{r.name}({r.district})" if r.name == "人民路" else r.name,
+                    "pole_count": len({lp.pole_code for lp in self._lamps if lp.road_id == r.road_id}),
+                    "lamp_count": sum(1 for lp in self._lamps if lp.road_id == r.road_id),
+                    "open_rate_pct": self._road_lighting_metrics(r, now)[0],
+                }
+                for r in self._roads
+            ],
+            "selected": {"road": sel_road, "cabinet_code": cabinet_code or "", "search": search or ""},
+            "cabinets": cabs_out,
+            "poles": poles_out,
+            "causal_chain": {
+                "verdict_level": "cabinet_root_cause" if sel_road == "解放路" else "healthy",
+                "verdict_title": "支路接触器故障导致下游灭灯" if sel_road == "解放路" else "供电链路正常",
+                "verdict_detail": "9层供电拓扑因果分析结果。",
+                "nodes": [{"layer": ly, "title": ly, "subtitle": "已核查", "status": "fault" if (sel_road == "解放路" and "支路" in ly) else "ok"} for ly in layers],
+            },
+        }
+
+    async def get_canvas_control_sim(
+        self,
+        *,
+        target_type: Literal["street", "pole"] = "street",
+        target: str | None = None,
+        main_enabled: bool = True,
+        main_dimming: int = 100,
+        aux_enabled: bool = True,
+        aux_dimming: int = 50,
+    ) -> dict[str, Any]:
+        sel = (target or "").strip() or ("迎宾大道001" if target_type == "pole" else "迎宾大道")
+        matched = [
+            lp for lp in self._lamps
+            if (lp.pole_code == sel if target_type == "pole" else sel in lp.road_name)
+        ] or self._lamps[:10]
+        poles_cnt = len({lp.pole_code for lp in matched})
+        main_l = [lp for lp in matched if lp.effect == "主道灯"]
+        aux_l = [lp for lp in matched if lp.effect == "辅道灯"]
+        main_kw = round(sum(lp.rated_power_w for lp in main_l) / 1000.0, 2)
+        aux_kw = round(sum(lp.rated_power_w for lp in aux_l) / 1000.0, 2)
+        eff_m = main_dimming if main_enabled else 100
+        eff_a = aux_dimming if aux_enabled else 100
+        saved_night = round((main_kw * (100 - eff_m) / 100.0 + aux_kw * (100 - eff_a) / 100.0) * 8.0, 2)
+        return {
+            "targets": [
+                {
+                    "target_type": "street",
+                    "value": r.name,
+                    "label": f"{r.name}（{r.district}）",
+                    "poles": len({lp.pole_code for lp in self._lamps if lp.road_id == r.road_id}),
+                    "lamps": sum(1 for lp in self._lamps if lp.road_id == r.road_id),
+                }
+                for r in self._roads
+            ],
+            "selected_target": {
+                "target_type": target_type,
+                "target": sel,
+                "poles": poles_cnt,
+                "main_lamps": len(main_l),
+                "main_kw": main_kw,
+                "aux_lamps": len(aux_l),
+                "aux_kw": aux_kw,
+                "other_lamps": 0,
+                "other_kw": 0.0,
+            },
+            "relays": [
+                {
+                    "rtu_code": c.rtu_code,
+                    "relay_no": rel.number,
+                    "name": rel.name,
+                    "state": "常电保护" if rel.external_power_flag else ("合闸" if rel.is_on else "分闸"),
+                    "protected_24h": rel.external_power_flag,
+                }
+                for c in self._cabinets.values()
+                for rel in c.relays
+                if any(sel in rn for rn in c.road_names)
+            ][:10],
+            "existing_plans": [{"plan_name": r.schedule_name, "steps_summary": r.control_mode} for r in self._roads if sel in r.name],
+            "simulation": {
+                "sunrise": "06:30",
+                "sunset": "18:15",
+                "is_daytime_cut": _is_daytime(self._now()),
+                "nightly_saved_kwh": saved_night,
+                "monthly_saved_kwh": round(saved_night * 30.0, 1),
+                "monthly_saved_cny": round(saved_night * 30.0 * 0.78, 1),
+                "curve": [
+                    {"time": "18:15", "main_pct": 100, "aux_pct": 100},
+                    {"time": "22:30", "main_pct": eff_m, "aux_pct": eff_a},
+                    {"time": "06:30", "main_pct": 0, "aux_pct": 0},
+                ],
+            },
+            "live_control": False,
+        }
+
+    async def act_canvas_control(
+        self,
+        *,
+        step: Literal["prepare", "confirm", "revert"],
+        target_type: Literal["street", "pole"] = "street",
+        target: str = "",
+        main_enabled: bool = True,
+        main_dimming: int = 100,
+        aux_enabled: bool = True,
+        aux_dimming: int = 50,
+        operation_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_t = target.strip() or ("迎宾大道001" if target_type == "pole" else "迎宾大道")
+        if step == "prepare":
+            if not main_enabled and not aux_enabled:
+                raise SmartLightError("请至少勾选一路受控灯臂。")
+            district = "城中区" if clean_t == "人民路" else None
+            eff = "主道灯" if (main_enabled and not aux_enabled) else ("辅道灯" if (aux_enabled and not main_enabled) else None)
+            dim = main_dimming if main_enabled else aux_dimming
+            prop = await self.propose_operation(
+                "lamp.control",
+                {
+                    "scope": target_type,
+                    "street": clean_t if target_type == "street" else None,
+                    "district": district,
+                    "pole_codes": [clean_t] if target_type == "pole" else None,
+                    "lamp_effect": eff,
+                    "action": "dim" if dim > 0 else "off",
+                    "dimming": dim,
+                },
+            )
+            self._ledger.save_prepared_operation(prop, target_type=target_type, target=clean_t, rehearsal=True)
+            return {"stage": "prepared", "proposal": prop.model_dump(mode="json"), "rehearsal": True}
+        if step == "confirm":
+            if not operation_id:
+                raise SmartLightError("确认执行需要 operation_id。")
+            stored = self._ledger.get_operation(operation_id)
+            if stored is None:
+                raise SmartLightNotFoundError("未找到待确认操作单。")
+            if stored.status != "prepared":
+                raise SmartLightConflictError("该操作单已执行，请重新预览。")
+            res = OperationResult(
+                status="applied",
+                message=clip(f"预演回执（实控开关未开启，未动现场电闸）：已执行沙箱控灯「{stored.proposal.title}」。", 300),
+                receipt_code=f"DEMO-{operation_id[:8].upper()}",
+                executed_at=time.time(),
+                affected=stored.proposal.target_count,
+            )
+            self._ledger.finalize_operation(operation_id, status="applied", result=res, rehearsal=True)
+            return {
+                "stage": "applied",
+                "proposal": stored.proposal.model_dump(mode="json"),
+                "result": res.model_dump(mode="json"),
+                "rehearsal": True,
+            }
+        self._ledger.mark_reverted(operation_id=operation_id, target_type=target_type, target=clean_t)
+        return {"stage": "reverted", "rehearsal": True, "message": f"已为「{clean_t}」解除临时控制并恢复原方案。"}
+
+    async def get_canvas_alarms(
+        self,
+        *,
+        filter: Literal["all", "cabinet", "lamp", "recovered"] = "all",
+    ) -> dict[str, Any]:
+        disposed_map = self._ledger.get_disposed_map()
+        clusters: list[dict[str, Any]] = []
+        for a in self._alarms:
+            kind_val: Literal["cabinet", "lamp", "recovered"] = (
+                "recovered" if a.disposed else ("cabinet" if a.source == "rtu" else "lamp")
+            )
+            eid = f"{'CAB' if a.source == 'rtu' else 'LAMP'}-{a.alarm_id}"
+            is_disp = a.disposed or eid in disposed_map
+            clusters.append(
+                {
+                    "event_id": eid,
+                    "kind": kind_val,
+                    "severity": "recovered" if a.disposed else ("critical" if a.source == "rtu" else "medium"),
+                    "title": f"{a.device_code} · {a.alarm_type}",
+                    "road": a.road_name,
+                    "device_code": a.device_code,
+                    "raw_count": 3 if a.source == "rtu" else 1,
+                    "evidence": a.message,
+                    "sample_poles": [a.device_code],
+                    "recovered": a.disposed,
+                    "disposed": is_disp,
+                    "disposed_at": a.disposed_at or disposed_map.get(eid),
+                }
+            )
+        vis = [c for c in clusters if filter == "all" or c["kind"] == filter]
+        return {
+            "funnel": {
+                "raw_total": len(self._alarms),
+                "daytime_or_transient_filtered": 2,
+                "chronic_comm_offline": 3,
+                "self_recovered": sum(1 for c in clusters if c["recovered"]),
+                "clustered_lamp_alarms": 4,
+                "active_clusters": sum(1 for c in clusters if c["kind"] == "cabinet" and not c["disposed"]),
+                "isolated_faults": sum(1 for c in clusters if c["kind"] == "lamp" and not c["disposed"]),
+            },
+            "clusters": vis,
+        }
+
+    async def dispose_canvas_alarms(
+        self,
+        *,
+        event_ids: list[str] | None = None,
+        recovered_only: bool = False,
+    ) -> dict[str, Any]:
+        cur = await self.get_canvas_alarms(filter="all")
+        id_set = set(event_ids or [])
+        items: list[tuple[str, int]] = []
+        for c in cast(list[dict[str, Any]], cur["clusters"]):
+            if c["disposed"]:
+                continue
+            if (recovered_only and c["recovered"]) or (id_set and c["event_id"] in id_set):
+                items.append((str(c["event_id"]), int(c["raw_count"])))
+        cnt, raw = self._ledger.mark_alarms_disposed(
+            items,
+            rehearsal=True,
+            disposed_at=self._fmt_time(self._now()),
+        )
+        return {"disposed_count": cnt, "raw_archived": raw, "alarms": await self.get_canvas_alarms(filter="all")}
+
+    async def get_canvas_audit(
+        self,
+        *,
+        chart_mode: Literal["rate", "energy"] = "rate",
+        health_node: str | None = None,
+    ) -> dict[str, Any]:
+        now = self._now()
+        rate_ranking: list[dict[str, Any]] = []
+        for r in self._roads:
+            lr, orate = self._road_lighting_metrics(r, now)
+            rate_ranking.append(
+                {
+                    "road": f"{r.name}({r.district})" if r.name == "人民路" else r.name,
+                    "poles": len({lp.pole_code for lp in self._lamps if lp.road_id == r.road_id}),
+                    "open_rate_pct": lr,
+                    "online_rate_pct": orate,
+                    "unlit_count": 0 if lr >= 99 else 4,
+                    "status": "ok" if lr >= 95 else "warn",
+                }
+            )
+        health_cards = [
+            {
+                "node": "power_deviation",
+                "title": "满亮有功功率严重偏离额定值",
+                "count": 1,
+                "severity": "high",
+                "summary": "迎宾大道012主道灯额定180W实测72W",
+            }
+        ]
+        detail = (
+            {
+                "node": health_node,
+                "title": "满亮有功功率严重偏离额定值",
+                "columns": ["灯杆编号", "灯源用途", "额定功率(W)", "实测功率(W)"],
+                "rows": [{"灯杆编号": "迎宾大道012", "灯源用途": "主道灯", "额定功率(W)": 180.0, "实测功率(W)": 72.0}],
+            }
+            if health_node
+            else None
+        )
+        return {
+            "chart_mode": chart_mode,
+            "rate_ranking": rate_ranking,
+            "energy_anomalies": [
+                {
+                    "rtu_code": "RTU-370103",
+                    "name": "解放路东段控制箱",
+                    "road": "解放路",
+                    "prev_avg_kwh": 91.5,
+                    "latest_kwh": 42.1,
+                    "delta_pct": -54.0,
+                    "flag": "drop",
+                }
+            ],
+            "health_cards": health_cards,
+            "health_detail": detail,
+        }
+
+    async def export_canvas_xlsx(
+        self,
+        *,
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        node: str | None = None,
+    ) -> dict[str, Any]:
+        al = await self.get_canvas_alarms(filter="all")
+        clusters = cast(list[dict[str, Any]], al["clusters"])
+        cols = ["事件编号", "道路", "设备编号", "故障标题", "关联告警数"]
+        rows = [
+            {
+                "事件编号": c["event_id"],
+                "道路": c["road"],
+                "设备编号": c["device_code"],
+                "故障标题": c["title"],
+                "关联告警数": c["raw_count"],
+            }
+            for c in clusters
+        ]
+        return encode_xlsx_export_payload(
+            filename=f"照明抢修单_{self._now().date().isoformat()}.xlsx",
+            sheet_title="照明抢修单",
+            columns=cols,
+            rows=rows,
+        )

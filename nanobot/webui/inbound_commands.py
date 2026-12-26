@@ -51,6 +51,7 @@ from nanobot.session.webui_turns import (
     live_websocket_turns,
     register_queued_websocket_turn_if_idle,
 )
+from nanobot.smartlight.events import SmartLightCanvasFocus
 from nanobot.utils.cancellation import shield_and_drain
 from nanobot.utils.helpers import safe_filename
 from nanobot.utils.prompt_templates import render_template
@@ -90,6 +91,7 @@ from nanobot.webui.session_access import (
     session_mentions_runtime_context,
 )
 from nanobot.webui.session_identity import is_valid_webui_chat_id, webui_chat_id, webui_session_key
+from nanobot.webui.smartlight_routes import dispatch_smartlight_request
 from nanobot.webui.temporary_chats import TemporaryChatError
 from nanobot.webui.transcription_ws import webui_transcription_event
 
@@ -197,6 +199,10 @@ class WebUICommandRouter:
         self._accepted_messages: dict[tuple[str, str], float] = {}
         self._message_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._openui_connections: set[ServerConnection] = set()
+        self._smartlight_tasks: dict[ServerConnection, set[asyncio.Task[None]]] = {}
+        self._unsubscribe_smartlight_focus = gateway.http.bus.subscribe(
+            self._on_smartlight_canvas_focus, SmartLightCanvasFocus,
+        )
         self._unsubscribe_retirement = (
             gateway.session_manager.state.subscribe_retirement(self.notify_retired_session)
             if gateway.openui is not None and gateway.session_manager is not None else None
@@ -266,6 +272,8 @@ class WebUICommandRouter:
 
     async def cleanup_connection(self, connection: ServerConnection) -> None:
         """Release command-owned state associated with one transport connection."""
+        for task in tuple(self._smartlight_tasks.pop(connection, ())):
+            task.cancel()
         self._openui_connections.discard(connection)
         self._dialogues.discard(connection)
         chat_ids = self._transport.webui_connection_chats(connection)
@@ -396,6 +404,9 @@ class WebUICommandRouter:
         command_type = envelope.get("type")
         if command_type == "webui_request" and str(envelope.get("action", "")).startswith("openui."):
             await self.openui_request(connection, client_id, envelope)
+            return
+        if command_type == "webui_request" and str(envelope.get("action", "")).startswith("smartlight."):
+            await self.smartlight_request(connection, client_id, envelope)
             return
         if command_type in ("get_active_dialogues", "update_active_dialogue"):
             await self._dialogues.command(connection, envelope)
@@ -1233,6 +1244,71 @@ class WebUICommandRouter:
         else:
             await self.send_webui_response(connection, request_id, result=result)
 
+    async def smartlight_request(
+        self, connection: ServerConnection, client_id: str, envelope: dict[str, Any],
+    ) -> None:
+        request_id = envelope.get("request_id")
+        if not isinstance(request_id, str) or _WEBUI_REQUEST_ID_RE.fullmatch(request_id) is None:
+            await self._transport.webui_send_event(connection, "error", detail="invalid webui request_id")
+            return
+        if connection not in self._webui_connections or not self._transport.is_allowed(client_id):
+            await self.send_webui_response(connection, request_id, status=403, message="access_denied")
+            return
+        action = envelope.get("action")
+        payload = envelope.get("payload")
+        task = asyncio.create_task(
+            self._run_smartlight_request(connection, client_id, request_id, action, payload),
+        )
+        bucket = self._smartlight_tasks.setdefault(connection, set())
+        bucket.add(task)
+
+        def _discard(done: asyncio.Task[None]) -> None:
+            conn_tasks = self._smartlight_tasks.get(connection)
+            if conn_tasks is not None:
+                conn_tasks.discard(done)
+                if not conn_tasks:
+                    self._smartlight_tasks.pop(connection, None)
+
+        task.add_done_callback(_discard)
+
+    async def _run_smartlight_request(
+        self,
+        connection: ServerConnection,
+        client_id: str,
+        request_id: str,
+        action: Any,
+        payload: Any,
+    ) -> None:
+        if connection not in self._webui_connections or not self._transport.is_allowed(client_id):
+            await self.send_webui_response(connection, request_id, status=403, message="access_denied")
+            return
+        response = await dispatch_smartlight_request(
+            self.gateway,
+            action=action,
+            payload=payload,
+        )
+        if response.status is None:
+            await self.send_webui_response(connection, request_id, result=response.result)
+        else:
+            await self.send_webui_response(
+                connection,
+                request_id,
+                status=response.status,
+                message=response.message,
+            )
+
+    async def _on_smartlight_canvas_focus(self, event: SmartLightCanvasFocus) -> None:
+        for connection in self._transport.webui_subscribers(event.chat_id):
+            if connection in self._webui_connections:
+                await self._transport.webui_send_event(
+                    connection,
+                    "smartlight.canvas_focus",
+                    chat_id=event.chat_id,
+                    tab=event.tab,
+                    focus=event.focus,
+                    turn_id=event.turn_id,
+                )
+
     async def emit_openui(self, snapshot: UiSnapshot) -> None:
         for connection in self._transport.webui_subscribers(snapshot.chat_id):
             if connection in self._openui_connections and connection in self._webui_connections:
@@ -1620,15 +1696,22 @@ class WebUICommandRouter:
 
     async def close(self) -> None:
         """Cancel command work and release application-owned gateway state."""
+        self._unsubscribe_smartlight_focus()
         if self._unsubscribe_retirement is not None:
             self._unsubscribe_retirement()
         if self.gateway.openui is not None:
             await self.gateway.openui.close()
         self._openui_connections.clear()
+        smartlight_tasks = tuple(
+            task for tasks in self._smartlight_tasks.values() for task in tasks
+        )
+        self._smartlight_tasks.clear()
         delivery_tasks = tuple(self.request_tasks.values())
         operation_tasks = tuple(operation.task for operation in self.request_operations.values())
-        for task in (*delivery_tasks, *operation_tasks):
+        for task in (*smartlight_tasks, *delivery_tasks, *operation_tasks):
             task.cancel()
+        if smartlight_tasks:
+            await asyncio.gather(*smartlight_tasks, return_exceptions=True)
         if delivery_tasks:
             await asyncio.gather(*delivery_tasks, return_exceptions=True)
         if operation_tasks:

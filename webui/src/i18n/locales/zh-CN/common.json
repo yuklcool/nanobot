@@ -2698,6 +2698,16 @@
       "startersLabel": "智慧照明常用场景",
       "startersTitle": "照明运维快捷入口",
       "sendFailed": "发送快捷指令失败，请重试。",
+      "canvasToggle": "照明工作台",
+      "canvasToggleOpen": "展开照明工作台",
+      "canvasToggleClose": "收起照明工作台",
+      "tabsShort": {
+        "briefing": "值班总览",
+        "topology": "拓扑空间",
+        "control": "控灯沙盘",
+        "alarms": "告警处置",
+        "audit": "能耗体检"
+      },
       "starters": {
         "overview": {
           "title": "今晚运行总览",

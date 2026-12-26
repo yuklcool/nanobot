@@ -2698,6 +2698,16 @@
       "startersLabel": "SmartLight quick starters",
       "startersTitle": "Common lighting operations",
       "sendFailed": "Could not send the quick-start prompt. Please try again.",
+      "canvasToggle": "조명 워크스페이스",
+      "canvasToggleOpen": "조명 워크스페이스 열기",
+      "canvasToggleClose": "조명 워크스페이스 닫기",
+      "tabsShort": {
+        "briefing": "브리핑",
+        "topology": "토폴로지",
+        "control": "조명제어",
+        "alarms": "알람처리",
+        "audit": "에너지진단"
+      },
       "starters": {
         "overview": {
           "title": "Tonight operations overview",

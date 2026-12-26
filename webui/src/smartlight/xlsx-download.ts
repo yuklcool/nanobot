@@ -1,0 +1,37 @@
+import type { CanvasExportXlsxResponse } from "./types";
+
+export function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+  const clean = base64.replace(/\s+/g, "");
+  const binary = atob(clean);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function triggerBase64XlsxDownload(payload: CanvasExportXlsxResponse): void {
+  if (!payload.base64) {
+    throw new Error("Empty Excel export payload");
+  }
+  const bytes = decodeBase64Bytes(payload.base64);
+  const blob = new Blob([bytes], {
+    type: payload.mime_type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = payload.filename || "贺州照明现场导出单.xlsx";
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 0);
+  }
+}

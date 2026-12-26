@@ -12,41 +12,62 @@ from nanobot.config_base import Base
 class SmartLightToolsConfig(Base):
     """SmartLight AI console tools.
 
-    ``mode="auto"`` resolves to ``live`` when ``api_base`` is set, else ``demo``.
-    Live mode additionally requires ``organ_id`` or ``organrole_id`` because
-    SmartWeb silently skips tenant filtering when both are blank.
+    Default ``mode="hezhou"`` connects directly to live Hezhou PostgreSQL via
+    ``sql_query_url`` (with ``X-Login-Id`` for RLS) plus the ``:5100`` lighting
+    diagnosis engine. ``mode="auto"`` resolves to ``"hezhou"`` when
+    ``sql_query_url`` is set, else ``"live"`` when ``api_base`` is set, and
+    never silently falls back to fake demo data. ``DemoSmartLightService`` is
+    used ONLY when ``mode="demo"`` is explicitly configured.
     """
 
     enabled: bool = False
-    mode: Literal["auto", "live", "demo"] = "auto"
+    mode: Literal["hezhou", "auto", "live", "demo"] = "hezhou"
+    sql_query_url: str = "http://http-sql-server:8787/v1/query"
+    sql_login_id: str = "hezhou"
+    sql_api_token: str = Field(default="", repr=False)
+    diagnosis_base_url: str = "http://10.10.50.138:5100"
     api_base: str = ""
-    organ_id: str = ""
+    organ_id: str = "org934271147826487296"
     organrole_id: str = ""
     headers: dict[str, str] = Field(default_factory=dict, repr=False)
     timeout_seconds: float = Field(default=15.0, gt=0, le=120)
     allow_live_control: bool = False
 
-    @field_validator("api_base")
+    @field_validator("sql_query_url", "diagnosis_base_url", "api_base")
     @classmethod
-    def _normalize_api_base(cls, value: str) -> str:
+    def _normalize_http_urls(cls, value: str) -> str:
         value = value.strip().rstrip("/")
         if value and not value.lower().startswith(("http://", "https://")):
-            raise ValueError("tools.smartlight.apiBase must be an http(s) URL")
+            raise ValueError("tools.smartlight endpoint URL must be an http(s) URL")
         return value
 
-    @field_validator("organ_id", "organrole_id")
+    @field_validator("sql_login_id", "sql_api_token", "organ_id", "organrole_id")
     @classmethod
     def _strip_ids(cls, value: str) -> str:
         return value.strip()
 
-    def resolved_mode(self) -> Literal["live", "demo"]:
-        """Return the effective data source for this configuration."""
+    def resolved_mode(self) -> Literal["hezhou", "live", "demo"]:
+        """Return the effective data source for this configuration (no silent demo fallback)."""
         if self.mode == "auto":
-            return "live" if self.api_base else "demo"
+            if self.sql_query_url:
+                return "hezhou"
+            if self.api_base:
+                return "live"
+            raise ValueError(
+                "tools.smartlight.mode='auto' requires sqlQueryUrl or apiBase (no silent demo fallback)"
+            )
         return self.mode
 
+    def hezhou_config_error(self) -> str | None:
+        """Explain why Hezhou SQL mode cannot run, or ``None`` when it can."""
+        if not self.sql_query_url:
+            return "hezhou mode requires tools.smartlight.sqlQueryUrl"
+        if not self.sql_login_id:
+            return "hezhou mode requires tools.smartlight.sqlLoginId (X-Login-Id for PostgreSQL RLS)"
+        return None
+
     def live_config_error(self) -> str | None:
-        """Explain why live mode cannot run, or ``None`` when it can."""
+        """Explain why SmartWeb live mode cannot run, or ``None`` when it can."""
         if not self.api_base:
             return "live mode requires tools.smartlight.apiBase"
         if not (self.organ_id or self.organrole_id):

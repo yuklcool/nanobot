@@ -353,7 +353,11 @@ async def test_capability_advertises_default_mode_and_smartlight(tmp_path: Any) 
         gw.service_holder["current"] = FakeSmartLightService(source_mode="demo")
         sub2 = await _rpc(gw, "openui.subscribe", {"chat_id": "chat", "turn_ids": []})
         assert sub2["result"]["capability"]["smartlight"] == {
-            "enabled": True, "source_mode": "demo", "operations": True,
+            "enabled": True,
+            "source_mode": "demo",
+            "operations": True,
+            "canvas": True,
+            "live_control": False,
         }
     finally:
         await _close_gateway(gw)
