@@ -389,18 +389,42 @@ WITH rtu_al AS (
 ),
 lamp_al AS (
     SELECT rtu_id,
-           COUNT(*) FILTER (WHERE is_conduct = 0) AS lamp_report_alarms,
-           COUNT(*) FILTER (WHERE is_conduct = 0 AND hitch_dic_id NOT IN ('htch028', 'htch045')) AS lamp_fault_alarms
+           COUNT(*) FILTER (WHERE COALESCE(is_conduct, 0) = 0) AS lamp_report_alarms,
+           COUNT(*) FILTER (WHERE COALESCE(is_conduct, 0) = 0 AND hitch_dic_id NOT IN ('htch028', 'htch045')) AS lamp_fault_alarms
     FROM sl.l_hitch_alarm_report
     WHERE rtu_id IS NOT NULL
     GROUP BY rtu_id
 ),
+disabled_relay_poles AS (
+    SELECT DISTINCT al.lamp_post_id
+    FROM sl.r_rturelay rl
+    JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id
+    JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
+    JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
+    WHERE COALESCE(rl.is_enabled, 1) = 0
+),
+report_alarm_poles AS (
+    SELECT DISTINCT lr.lamp_post_code
+    FROM sl.l_hitch_alarm_report lr
+    WHERE COALESCE(lr.is_conduct, 0) = 0
+      AND lr.lamp_post_code IS NOT NULL
+),
+lamp_per_pole AS (
+    SELECT lamp_post_id, COUNT(*) AS lamp_cnt
+    FROM sl.l_alonelamp
+    GROUP BY lamp_post_id
+),
 cab_poles AS (
     SELECT lp.transformer_id AS control_cabinet_id,
-           COUNT(DISTINCT lp.lamp_post_id) AS pole_count,
-           COUNT(al.alone_lamp_id) AS lamp_count
+           COUNT(*) AS pole_count,
+           COUNT(*) FILTER (
+               WHERE rap.lamp_post_code IS NOT NULL OR drp.lamp_post_id IS NOT NULL
+           ) AS downstream_fault_poles,
+           COALESCE(SUM(lpp.lamp_cnt), 0)::bigint AS lamp_count
     FROM sl.l_lamppost lp
-    LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = lp.lamp_post_id
+    LEFT JOIN lamp_per_pole lpp ON lpp.lamp_post_id = lp.lamp_post_id
+    LEFT JOIN report_alarm_poles rap ON rap.lamp_post_code = lp.lamp_post_code
+    LEFT JOIN disabled_relay_poles drp ON drp.lamp_post_id = lp.lamp_post_id
     GROUP BY lp.transformer_id
 ),
 rel_agg AS (
@@ -443,6 +467,8 @@ SELECT c.control_cabinet_id,
        p.off_relay_ids,
        p.cop_date::text AS last_patrol_time,
        COALESCE(cp.pole_count, 0) AS pole_count,
+       COALESCE(cp.pole_count, 0) AS downstream_pole_count,
+       COALESCE(cp.downstream_fault_poles, 0) AS downstream_fault_poles,
        COALESCE(cp.lamp_count, 0) AS lamp_count,
        COALESCE(ra.active_rtu_alarms, 0) AS active_rtu_alarms,
        COALESCE(ra.rtu_alarm_names, '') AS rtu_alarm_names,
@@ -607,7 +633,7 @@ def build_q2_3_causal_topology_sql(
             f"SELECT 1 FROM sl.l_lamppost lp2 JOIN sl.b_street s2 ON s2.street_id = lp2.street_id "
             f"WHERE lp2.transformer_id = c.control_cabinet_id AND (s2.street_name = {q_rd} OR s2.street_name ILIKE {pat_rd})))"
         )
-    where_sql = f"WHERE {' OR '.join(conds)}" if conds else "LIMIT 10"
+    where_sql = f"WHERE {' AND '.join(conds)}" if conds else "LIMIT 10"
     limit_tail = "LIMIT 40" if conds else ""
     return f"""
 WITH target_cabs AS (

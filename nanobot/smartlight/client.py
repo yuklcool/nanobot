@@ -1360,8 +1360,13 @@ class LiveSmartLightService:
         cabinet_code: str | None = None,
         search: str | None = None,
     ) -> dict[str, Any]:
-        rtu_res = await self.rtu_status(rtu_code=cabinet_code, road=road)
-        pole_res = await self.query_poles(road=road, cabinet_code=cabinet_code, pole_code=search, limit=MAX_RECORDS)
+        rtu_res = await self.rtu_status(rtu_code=cabinet_code if not road else None, road=road)
+        pole_res = await self.query_poles(
+            road=road,
+            cabinet_code=cabinet_code if not road else None,
+            pole_code=search,
+            limit=MAX_RECORDS,
+        )
         cabs = [
             {
                 "cabinet_id": str(r["RTU编号"]),
@@ -1372,7 +1377,11 @@ class LiveSmartLightService:
                 "road": road or "",
                 "lng": 111.55 + idx * 0.002,
                 "lat": 24.41,
-                "status": "online" if r["在线状态"] == "在线" else "offline",
+                "status": (
+                    "offline"
+                    if r["在线状态"] != "在线"
+                    else ("alarm" if r["当前报警"] != "无" else "online")
+                ),
                 "u_a": _to_float(r["A相电压(V)"]),
                 "u_b": _to_float(r["A相电压(V)"]),
                 "u_c": _to_float(r["A相电压(V)"]),
@@ -1381,6 +1390,8 @@ class LiveSmartLightService:
                 "i_c": 0.0,
                 "alarm_count": 0 if r["当前报警"] == "无" else 1,
                 "cop_date": str(r["末次上报时间"]),
+                "downstream_poles": 0,
+                "downstream_faults": 0,
             }
             for idx, r in enumerate(rtu_res.records)
         ]
@@ -1392,7 +1403,7 @@ class LiveSmartLightService:
                 "cabinet_code": cabinet_code or "",
                 "lng": 111.551 + idx * 0.0005,
                 "lat": 24.411,
-                "status": "lit" if r["开关状态"] == "开" else "unlit",
+                "status": "lit" if "开" in str(r["开关状态"]) else "unlit",
                 "voltage": 220.0,
                 "current_a": 0.6,
                 "power_w": _to_float(r["功率(W)"]),
@@ -1401,13 +1412,18 @@ class LiveSmartLightService:
                         "effect": str(r["灯具"]),
                         "rated_w": 150.0,
                         "active_w": _to_float(r["功率(W)"]),
-                        "switch_on": r["开关状态"] == "开",
+                        "switch_on": "开" in str(r["开关状态"]),
                         "dimming": _to_int(r["调光值(%)"]),
                     }
                 ],
             }
             for idx, r in enumerate(pole_res.records)
         ]
+        focused = next(
+            (c for c in cabs if cabinet_code and cabinet_code in {c["rtu_code"], c["cabinet_code"]}),
+            None,
+        )
+        is_fault = focused["status"] in {"offline", "alarm"} if focused is not None else any(c["status"] in {"offline", "alarm"} for c in cabs)
         layers = ["1. 道路走廊", "2. 配电控制箱", "3. 智能终端 RTU", "4. 接触器支路", "5. 路灯开关组", "6. 供电回路", "7. 照明灯杆", "8. 单灯控制器", "9. 双臂灯具光源"]
         return {
             "streets": [{"street_id": "s1", "street_name": road or "默认道路", "pole_count": len(poles), "lamp_count": len(poles), "open_rate_pct": 95.0}],
@@ -1415,10 +1431,15 @@ class LiveSmartLightService:
             "cabinets": cabs,
             "poles": poles,
             "causal_chain": {
-                "verdict_level": "healthy",
-                "verdict_title": "实时巡测正常",
+                "verdict_level": "cabinet_root_cause" if is_fault else "healthy",
+                "verdict_title": "配电箱终端告警/离线" if is_fault else "实时巡测正常",
                 "verdict_detail": "SmartWeb 实时接口巡测数据。",
-                "nodes": [{"layer": ly, "title": ly, "subtitle": "正常", "status": "ok"} for ly in layers],
+                "scope": "cabinet" if focused is not None else "road",
+                "focus_cabinet_code": str(focused["rtu_code"] if focused else (cabs[0]["rtu_code"] if cabs else "")),
+                "nodes": [
+                    {"layer": ly, "title": ly, "subtitle": "异常" if (is_fault and "RTU" in ly) else "正常", "status": "fault" if (is_fault and "RTU" in ly) else "ok"}
+                    for ly in layers
+                ],
             },
         }
 

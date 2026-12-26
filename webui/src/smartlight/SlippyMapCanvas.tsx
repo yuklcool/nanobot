@@ -177,10 +177,23 @@ export function computeScaleBar(centerLat: number, zoom: number): { label: strin
   return { label, widthPx };
 }
 
-function cabinetFillColor(status: CanvasCabinetNode["status"]): string {
+export function cabinetFillColor(status: CanvasCabinetNode["status"]): string {
   if (status === "offline" || status === "alarm") return "#dc2626";
+  if (status === "downstream_warn") return "#d97706";
   if (status === "disabled") return "#64748b";
   return "#2563eb";
+}
+
+function cabinetStatusTooltip(cab: CanvasCabinetNode): string {
+  if (cab.status === "offline") return "通信离线";
+  if (cab.status === "disabled") return "停用归档";
+  if (cab.status === "alarm" || cab.alarm_count > 0) {
+    return `配电箱自身告警 ${cab.alarm_count} 项`;
+  }
+  if (cab.status === "downstream_warn") {
+    return `箱体正常 / 下游单灯异常 ${cab.downstream_faults ?? 0} 杆`;
+  }
+  return cab.downstream_poles === 0 ? "配电箱运行正常（未挂载单灯杆）" : "配电箱及下游正常";
 }
 
 function poleFillColor(status: CanvasPoleNode["status"]): string {
@@ -763,6 +776,7 @@ export function SlippyMapCanvas({
             <g
               key={`cab-${key}`}
               data-testid={`map-cabinet-${cab.rtu_code || cab.cabinet_code}`}
+              data-cabinet-status={cab.status}
               onClick={(ev) => handleCabinetMarkerClick(ev, cab)}
               className="cursor-pointer"
             >
@@ -799,7 +813,7 @@ export function SlippyMapCanvas({
               >
                 {shortLabel}
               </text>
-              <title>{`配电箱 ${cab.name} (RTU ${cab.rtu_code})`}</title>
+              <title>{`配电箱 ${cab.name} (RTU ${cab.rtu_code}) - ${cabinetStatusTooltip(cab)}`}</title>
             </g>
           );
         })}

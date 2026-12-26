@@ -74,7 +74,7 @@ export interface CanvasCabinetNode {
   road: string;
   lng: number;
   lat: number;
-  status: "online" | "offline" | "disabled" | "alarm";
+  status: "online" | "downstream_warn" | "offline" | "disabled" | "alarm";
   u_a: number;
   u_b: number;
   u_c: number;
@@ -83,6 +83,8 @@ export interface CanvasCabinetNode {
   i_c: number;
   alarm_count: number;
   cop_date: string;
+  downstream_poles?: number;
+  downstream_faults?: number;
 }
 
 export interface CanvasPoleArm {
@@ -118,6 +120,8 @@ export interface CanvasCausalChain {
   verdict_level: "cabinet_root_cause" | "isolated_lamp" | "healthy" | "daytime_cut" | string;
   verdict_title: string;
   verdict_detail: string;
+  scope?: "cabinet" | "road";
+  focus_cabinet_code?: string;
   nodes: CanvasCausalNode[];
 }
 
@@ -422,9 +426,20 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
   const cabinets = asArray(data.cabinets).map((item, idx): CanvasCabinetNode => {
     const rec = asRecord(item);
     const rawStatus = asStr(rec.status, "online");
-    const status = rawStatus === "offline" || rawStatus === "disabled" || rawStatus === "alarm"
-      ? rawStatus
-      : "online";
+    const alarmCount = asNum(rec.alarm_count, 0);
+    const hasDownstreamPoles = rec.downstream_poles !== undefined && rec.downstream_poles !== null;
+    const hasDownstreamFaults = rec.downstream_faults !== undefined && rec.downstream_faults !== null;
+    const downstreamPoles = hasDownstreamPoles ? asNum(rec.downstream_poles, 0) : undefined;
+    const downstreamFaults = hasDownstreamFaults ? asNum(rec.downstream_faults, 0) : undefined;
+    const status: CanvasCabinetNode["status"] =
+      rawStatus === "offline"
+      || rawStatus === "disabled"
+      || rawStatus === "alarm"
+      || rawStatus === "downstream_warn"
+        ? rawStatus
+        : alarmCount === 0 && (downstreamFaults ?? 0) > 0
+          ? "downstream_warn"
+          : "online";
     return {
       cabinet_id: asStr(rec.cabinet_id, `cab-${idx}`),
       cabinet_code: asStr(rec.cabinet_code, asStr(rec.rtu_code)),
@@ -441,8 +456,10 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       i_a: asNum(rec.i_a, 0),
       i_b: asNum(rec.i_b, 0),
       i_c: asNum(rec.i_c, 0),
-      alarm_count: asNum(rec.alarm_count, 0),
+      alarm_count: alarmCount,
       cop_date: asStr(rec.cop_date),
+      ...(downstreamPoles !== undefined ? { downstream_poles: downstreamPoles } : {}),
+      ...(downstreamFaults !== undefined ? { downstream_faults: downstreamFaults } : {}),
     };
   });
 
@@ -501,6 +518,10 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       verdict_level: asStr(chain.verdict_level, "healthy"),
       verdict_title: asStr(chain.verdict_title, "供电拓扑链路研判就绪"),
       verdict_detail: asStr(chain.verdict_detail),
+      ...(chain.scope === "cabinet" || chain.scope === "road" ? { scope: chain.scope } : {}),
+      ...(typeof chain.focus_cabinet_code === "string" && chain.focus_cabinet_code
+        ? { focus_cabinet_code: chain.focus_cabinet_code }
+        : {}),
       nodes,
     },
   };

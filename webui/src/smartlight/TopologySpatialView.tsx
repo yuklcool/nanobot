@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Maximize2,
   MessageSquare,
@@ -113,6 +113,7 @@ export function TopologySpatialView({
   const [expanded, setExpanded] = useState<boolean>(false);
   const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
   const [userAdjustedView, setUserAdjustedView] = useState<boolean>(false);
+  const preserveMapViewportRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!data) return;
@@ -123,6 +124,8 @@ export function TopologySpatialView({
 
   useEffect(() => {
     if (!focus) return;
+    preserveMapViewportRef.current = false;
+    setSelectedKey("");
     if (focus.road !== undefined) setRoadInput(focus.road);
     if (focus.pole_code) setSearchInput(focus.pole_code);
     else if ((focus.cabinet_code || focus.rtu_code) && !focus.road) {
@@ -173,8 +176,13 @@ export function TopologySpatialView({
   }, [data?.selected.road, data?.selected.search, visibleCabinets, visiblePoles]);
 
   // Auto-fit integer Web Mercator zoom (z=12..18) whenever road/data changes, or zoom to z=17 on specific pole/cabinet search.
+  // Never re-fit or jump the user's pan/zoom when clicking a cabinet pin or toggling single-cabinet vs road summary on the already-loaded road!
   useEffect(() => {
     if (!data) return;
+    if (preserveMapViewportRef.current) {
+      preserveMapViewportRef.current = false;
+      return;
+    }
     const searchQuery = data.selected.search || focus?.pole_code || "";
     const focusedTargetView = searchQuery
       ? resolveSpecificSearchView(searchQuery, data.cabinets, data.poles)
@@ -191,6 +199,24 @@ export function TopologySpatialView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasetSignature]);
 
+  const scopedCabinet = useMemo<CanvasCabinetNode | null>(() => {
+    if (!data?.selected.cabinet_code) return null;
+    const code = data.selected.cabinet_code.trim().toLowerCase();
+    if (!code) return null;
+    return (
+      data.cabinets.find(
+        (c) =>
+          c.rtu_code.toLowerCase() === code
+          || c.cabinet_code.toLowerCase() === code
+          || c.cabinet_id.toLowerCase() === code,
+      )
+      ?? data.cabinets.find(
+        (c) => c.rtu_code.toLowerCase().includes(code) || c.cabinet_code.toLowerCase().includes(code),
+      )
+      ?? null
+    );
+  }, [data]);
+
   const selectedEntity = useMemo<SelectedEntity | null>(() => {
     if (!data) return null;
     if (selectedKey.startsWith("cab:")) {
@@ -205,23 +231,43 @@ export function TopologySpatialView({
       const found = data.poles.find((p) => (p.pole_id || p.pole_code) === id || p.pole_code === id);
       if (found) return { kind: "pole", item: found };
     }
-    if (focus?.pole_code) {
+    if (focus?.pole_code && (!focus.road || !data.selected.road || focus.road === data.selected.road)) {
       const fp = data.poles.find((p) => p.pole_code.includes(focus.pole_code!));
       if (fp) return { kind: "pole", item: fp };
     }
-    if (focus?.cabinet_code || focus?.rtu_code) {
+    if (scopedCabinet) {
+      return { kind: "cabinet", item: scopedCabinet };
+    }
+    if (
+      data.causal_chain.scope !== "road"
+      && (focus?.cabinet_code || focus?.rtu_code)
+      && (!focus.road || !data.selected.road || focus.road === data.selected.road)
+    ) {
       const code = focus.cabinet_code ?? focus.rtu_code ?? "";
       const fc = data.cabinets.find((c) => c.cabinet_code.includes(code) || c.rtu_code.includes(code));
       if (fc) return { kind: "cabinet", item: fc };
+    }
+    // When initial road loads with NO cabinet_code explicitly clicked, default selectedEntity to the cabinet driving the road's causal chain.
+    if (data.causal_chain.focus_cabinet_code) {
+      const primaryCode = data.causal_chain.focus_cabinet_code.toLowerCase();
+      const drivingCab = filteredCabinets.find(
+        (c) =>
+          c.rtu_code.toLowerCase() === primaryCode
+          || c.cabinet_code.toLowerCase() === primaryCode
+          || c.cabinet_id.toLowerCase() === primaryCode,
+      );
+      if (drivingCab) return { kind: "cabinet", item: drivingCab };
     }
     const anomalousCab = filteredCabinets.find(
       (c) => c.status === "alarm" || c.status === "offline" || c.alarm_count > 0,
     );
     if (anomalousCab) return { kind: "cabinet", item: anomalousCab };
+    const downstreamWarnCab = filteredCabinets.find((c) => c.status === "downstream_warn");
+    if (downstreamWarnCab) return { kind: "cabinet", item: downstreamWarnCab };
     if (filteredCabinets[0]) return { kind: "cabinet", item: filteredCabinets[0] };
     if (filteredPoles[0]) return { kind: "pole", item: filteredPoles[0] };
     return null;
-  }, [data, filteredCabinets, filteredPoles, focus, selectedKey]);
+  }, [data, filteredCabinets, filteredPoles, focus, scopedCabinet, selectedKey]);
 
   const selectedKind = selectedEntity?.kind ?? null;
   const selectedId = selectedEntity
@@ -317,11 +363,23 @@ export function TopologySpatialView({
   }
 
   function handleRoadChange(nextRoad: string) {
+    preserveMapViewportRef.current = false;
     setRoadInput(nextRoad);
     setSelectedKey("");
     setUserAdjustedView(false);
     onQuery({
       road: nextRoad || undefined,
+      search: searchInput.trim() || undefined,
+    });
+  }
+
+  const activeRoadName = roadInput || data?.selected.road || "";
+
+  function handleShowFullRoadSummary() {
+    preserveMapViewportRef.current = true;
+    setSelectedKey("");
+    onQuery({
+      road: activeRoadName || undefined,
       search: searchInput.trim() || undefined,
     });
   }
@@ -493,9 +551,10 @@ export function TopologySpatialView({
             onSelectPole={(pole) => setSelectedKey(`pole:${pole.pole_id || pole.pole_code}`)}
             onSelectCabinet={(cab) => {
               const key = cab.cabinet_id || cab.rtu_code;
+              preserveMapViewportRef.current = true;
               setSelectedKey(`cab:${key}`);
               onQuery({
-                road: roadInput || cab.road || undefined,
+                road: roadInput || data?.selected.road || cab.road || undefined,
                 cabinet_code: cab.rtu_code || cab.cabinet_code,
               });
             }}
@@ -506,7 +565,15 @@ export function TopologySpatialView({
             <div className="flex flex-wrap items-center gap-3">
               <span className="flex items-center gap-1">
                 <span className="inline-block h-2.5 w-3 rounded-sm bg-blue-600" />
-                <span>配电箱正常</span>
+                <span>配电箱及下游正常</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-2.5 w-3 rounded-sm bg-amber-600" />
+                <span>箱体正常·下游单灯异常</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block h-2.5 w-3 rounded-sm bg-red-600" />
+                <span>配电箱自身告警/离线</span>
               </span>
               <span className="flex items-center gap-1">
                 <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
@@ -514,7 +581,7 @@ export function TopologySpatialView({
               </span>
               <span className="flex items-center gap-1">
                 <span className="inline-block h-2.5 w-2.5 rounded-full bg-destructive" />
-                <span>不亮/故障告警</span>
+                <span>灯杆不亮/告警</span>
               </span>
               <span className="flex items-center gap-1">
                 <span className="inline-block h-2.5 w-2.5 rounded-full bg-sky-500" />
@@ -579,9 +646,33 @@ export function TopologySpatialView({
       {/* 9-Layer Supply Causal Topology Chain */}
       <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/30 p-3" data-testid="topology-causal-chain">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
             <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
             <span>AI 9层供电拓扑根因推理链（道路 → 箱变 → RTU → 继电器 → 支路 → 回路 → 灯杆 → 控制器 → 灯头）</span>
+            {data ? (
+              <span
+                data-testid="topology-causal-scope-pill"
+                className="rounded-md border border-border/70 bg-background px-2 py-0.5 text-[11px] font-medium text-foreground"
+              >
+                {scopedCabinet
+                  ? `当前诊断范围：${
+                      scopedCabinet.name.startsWith(scopedCabinet.cabinet_code || scopedCabinet.rtu_code)
+                        ? scopedCabinet.name
+                        : `${scopedCabinet.cabinet_code || scopedCabinet.rtu_code} ${scopedCabinet.name}`
+                    }（单箱）`
+                  : `当前诊断范围：${activeRoadName || "当前路段"}（全段汇总 ${data.cabinets.length}箱）`}
+              </span>
+            ) : null}
+            {scopedCabinet && activeRoadName ? (
+              <button
+                type="button"
+                data-testid="topology-scope-reset-road"
+                onClick={handleShowFullRoadSummary}
+                className="rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                查看{activeRoadName}全段汇总
+              </button>
+            ) : null}
           </div>
           {data?.causal_chain.verdict_title ? (
             <span className={cn("rounded px-2 py-0.5 text-xs font-semibold", verdictBadgeClass(data.causal_chain.verdict_level))}>
@@ -652,9 +743,14 @@ function CabinetInspector({
       ? { text: "通信离线", cls: "bg-destructive text-destructive-foreground" }
       : cabinet.status === "alarm" || cabinet.alarm_count > 0
         ? { text: `告警 ${cabinet.alarm_count} 项`, cls: "bg-destructive text-destructive-foreground" }
-        : cabinet.status === "disabled"
-          ? { text: "停用归档", cls: "bg-muted text-muted-foreground" }
-          : { text: "在线正常", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+        : cabinet.status === "downstream_warn"
+          ? {
+              text: `箱体正常 / 下游异常 ${cabinet.downstream_faults ?? 0} 杆`,
+              cls: "bg-amber-500/20 text-amber-800 dark:text-amber-200",
+            }
+          : cabinet.status === "disabled"
+            ? { text: "停用归档", cls: "bg-muted text-muted-foreground" }
+            : { text: "在线正常", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
 
   return (
     <>
@@ -683,6 +779,16 @@ function CabinetInspector({
               A:{cabinet.i_a.toFixed(1)}A / B:{cabinet.i_b.toFixed(1)}A / C:{cabinet.i_c.toFixed(1)}A
             </span>
           </div>
+          {typeof cabinet.downstream_poles === "number" ? (
+            <div>
+              <span className="text-muted-foreground">下辖单灯杆：</span>
+              <span className="font-mono text-foreground">
+                {cabinet.downstream_poles === 0
+                  ? "0 杆（台账未挂载单灯控制器灯杆）"
+                  : `共 ${cabinet.downstream_poles} 杆（异常 ${cabinet.downstream_faults ?? 0} 杆）`}
+              </span>
+            </div>
+          ) : null}
           {hasValidCoord(cabinet.lng, cabinet.lat) ? (
             <div>
               <span className="text-muted-foreground">GCJ-02 坐标：</span>

@@ -29,6 +29,7 @@ from nanobot.smartlight import (
     sql_ilike_contains,
     sql_quote,
 )
+from nanobot.smartlight.hezhou_sql import Q2_1_ALL_CABINETS, build_q2_3_causal_topology_sql
 
 NOW_HEZHOU = datetime(2026, 12, 26, 13, 30, 0)
 
@@ -1281,3 +1282,434 @@ def test_events_canvas_focus_mapping_for_all_12_tools() -> None:
     # Non-smartlight tools & error results return None
     assert canvas_focus_from_tool_call("web_search", {"query": "x"}, "{}") is None
     assert canvas_focus_from_tool_call("smartlight_overview", {}, ToolResult.error("boom")) is None
+
+
+async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors() -> None:
+    """Regression test for 江北路: clicking healthy 0120 must never bleed sibling 0085 faults or drop map pins."""
+    assert "downstream_pole_count" in Q2_1_ALL_CABINETS
+    assert "downstream_fault_poles" in Q2_1_ALL_CABINETS
+
+    # build_q2_3_causal_topology_sql must use AND (never OR) when both cabinet_codes and road are supplied!
+    both_sql = build_q2_3_causal_topology_sql(cabinet_codes=["07740120"], road="江北路")
+    assert " AND " in both_sql
+    assert ") OR (s.street_name" not in both_sql
+
+    recorded_q23_sqls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sql = str(body["sql"])
+
+        if "yesterday_total_kwh" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "sun_date": "2026-12-26",
+                            "sunrise_time": "07:15",
+                            "sunset_time": "17:53",
+                            "is_daytime_cut": True,
+                        }
+                    ],
+                },
+            )
+
+        if "st_assets" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "street_id": "st-jb",
+                            "street_name": "江北路",
+                            "pole_count": 81,
+                            "lamp_count": 152,
+                            "open_rate_pct": 62.5,
+                            "abnormal_close_count": 60,
+                        }
+                    ],
+                },
+            )
+
+        if "coord_anomaly" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "control_cabinet_id": "cab-0021",
+                            "control_cabinet_code": "0021",
+                            "control_cabinet_name": "贺州大道3#土地局门口",
+                            "rtu_id": "rtu-0021",
+                            "rtu_code": "07740021",
+                            "rtu_name": "贺州大道3#土地局门口",
+                            "street_id": "st-hzdd",
+                            "street_name": "贺州大道",
+                            "gcj_lng": 111.5512,
+                            "gcj_lat": 24.4118,
+                            "coord_anomaly": False,
+                            "online_state": "online",
+                            "u_a": 229.4,
+                            "u_b": 228.9,
+                            "u_c": 229.1,
+                            "i_a": 8.4,
+                            "i_b": 7.9,
+                            "i_c": 8.1,
+                            "total_current_a": 24.4,
+                            "last_patrol_time": "2026-12-26 13:20:00",
+                            "pole_count": 67,
+                            "downstream_pole_count": 67,
+                            "downstream_fault_poles": 6,
+                            "lamp_count": 128,
+                            "active_rtu_alarms": 0,
+                            "rtu_alarm_names": "",
+                            "downstream_lamp_faults": 6,
+                            "relay_total": 3,
+                            "relay_enabled_cnt": 3,
+                            "ext_power_cnt": 0,
+                        },
+                        {
+                            "control_cabinet_id": "cab-0085",
+                            "control_cabinet_code": "0085",
+                            "control_cabinet_name": "江北路2#贺州税务局",
+                            "rtu_id": "rtu-0085",
+                            "rtu_code": "07740085",
+                            "rtu_name": "江北路2#贺州税务局",
+                            "street_id": "st-jb",
+                            "street_name": "江北路",
+                            "gcj_lng": 111.5535,
+                            "gcj_lat": 24.4132,
+                            "coord_anomaly": False,
+                            "online_state": "online",
+                            "u_a": 228.7,
+                            "u_b": 228.5,
+                            "u_c": 228.4,
+                            "i_a": 0.0,
+                            "i_b": 6.2,
+                            "i_c": 0.0,
+                            "total_current_a": 6.2,
+                            "last_patrol_time": "2026-12-26 13:21:00",
+                            "pole_count": 93,
+                            "downstream_pole_count": 93,
+                            "downstream_fault_poles": 60,
+                            "lamp_count": 155,
+                            "active_rtu_alarms": 1,
+                            "rtu_alarm_names": "回路断路",
+                            "downstream_lamp_faults": 52,
+                            "relay_total": 3,
+                            "relay_enabled_cnt": 3,
+                            "ext_power_cnt": 0,
+                        },
+                        {
+                            "control_cabinet_id": "cab-0120",
+                            "control_cabinet_code": "0120",
+                            "control_cabinet_name": "利群巷（人民路交口）",
+                            "rtu_id": "rtu-0120",
+                            "rtu_code": "07740120",
+                            "rtu_name": "利群巷（人民路交口）",
+                            "street_id": "st-jb",
+                            "street_name": "江北路",
+                            "gcj_lng": 111.5561,
+                            "gcj_lat": 24.4148,
+                            "coord_anomaly": False,
+                            "online_state": "online",
+                            "u_a": 238.0,
+                            "u_b": 237.0,
+                            "u_c": 237.4,
+                            "i_a": 0.0,
+                            "i_b": 0.0,
+                            "i_c": 0.0,
+                            "total_current_a": 0.0,
+                            "last_patrol_time": "2026-12-26 13:22:00",
+                            "pole_count": 0,
+                            "downstream_pole_count": 0,
+                            "downstream_fault_poles": 0,
+                            "lamp_count": 0,
+                            "active_rtu_alarms": 0,
+                            "rtu_alarm_names": "",
+                            "downstream_lamp_faults": 0,
+                            "relay_total": 3,
+                            "relay_enabled_cnt": 3,
+                            "ext_power_cnt": 0,
+                        },
+                    ],
+                },
+            )
+
+        if "JSON_AGG" in sql:
+            all_jb_poles = [
+                {
+                    "lamp_post_id": "lp-jb-021",
+                    "lamp_post_code": "江北路021",
+                    "lamp_post_number": 21,
+                    "street_id": "st-jb",
+                    "street_name": "江北路",
+                    "control_cabinet_id": "cab-0021",
+                    "control_cabinet_code": "0021",
+                    "control_cabinet_name": "贺州大道3#土地局门口",
+                    "rtu_id": "rtu-0021",
+                    "rtu_code": "07740021",
+                    "gcj_lng": 111.5515,
+                    "gcj_lat": 24.4120,
+                    "arm_count": 1,
+                    "live_online_arms": 0,
+                    "last_lit_arms": 0,
+                    "total_rated_w": 120.0,
+                    "last_energized_v": 225.0,
+                    "last_energized_i": 0.0,
+                    "last_energized_w": 0.0,
+                    "last_telemetry_time": "2026-12-25 23:40:00",
+                    "active_alarm_count": 1,
+                    "active_alarm_names": "灯源故障",
+                    "arms": [
+                        {
+                            "alone_lamp_id": "al-jb-021-1",
+                            "arm_no": 1,
+                            "lamp_effect_name": "主道灯",
+                            "rated_w": 120.0,
+                            "is_online": 0,
+                            "is_switch_on": 0,
+                            "dimming_value": 100,
+                            "active_power_w": 0.0,
+                        }
+                    ],
+                },
+                {
+                    "lamp_post_id": "lp-jb-085",
+                    "lamp_post_code": "江北路085",
+                    "lamp_post_number": 85,
+                    "street_id": "st-jb",
+                    "street_name": "江北路",
+                    "control_cabinet_id": "cab-0085",
+                    "control_cabinet_code": "0085",
+                    "control_cabinet_name": "江北路2#贺州税务局",
+                    "rtu_id": "rtu-0085",
+                    "rtu_code": "07740085",
+                    "gcj_lng": 111.5539,
+                    "gcj_lat": 24.4135,
+                    "arm_count": 1,
+                    "live_online_arms": 0,
+                    "last_lit_arms": 0,
+                    "total_rated_w": 120.0,
+                    "last_energized_v": 0.0,
+                    "last_energized_i": 0.0,
+                    "last_energized_w": 0.0,
+                    "last_telemetry_time": "2026-12-25 23:40:00",
+                    "active_alarm_count": 1,
+                    "active_alarm_names": "进缆无电故障",
+                    "arms": [
+                        {
+                            "alone_lamp_id": "al-jb-085-1",
+                            "arm_no": 1,
+                            "lamp_effect_name": "主道灯",
+                            "rated_w": 120.0,
+                            "is_online": 0,
+                            "is_switch_on": 0,
+                            "dimming_value": 0,
+                            "active_power_w": 0.0,
+                        }
+                    ],
+                },
+            ]
+            if "'07740120'" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": []})
+            return httpx.Response(200, json={"ok": True, "rows": all_jb_poles})
+
+        if "diagnosis_verdict" in sql:
+            recorded_q23_sqls.append(sql)
+            all_q23 = [
+                {
+                    "cabinet_street_name": "贺州大道",
+                    "control_cabinet_id": "cab-0021",
+                    "control_cabinet_code": "0021",
+                    "control_cabinet_name": "贺州大道3#土地局门口",
+                    "rtu_id": "rtu-0021",
+                    "rtu_code": "07740021",
+                    "rtu_name": "贺州大道3#土地局门口",
+                    "rtu_state": "online",
+                    "u_a": 229.4,
+                    "u_b": 228.9,
+                    "u_c": 229.1,
+                    "rtu_alarm_cnt": 0,
+                    "active_rtu_alarms": "",
+                    "rturelay_id": "rel-0021-1",
+                    "rturelay_number": 1,
+                    "relay_enabled": 1,
+                    "road_switch_id": "rs-0021-1",
+                    "rturoad_id": "rd-0021-1",
+                    "downstream_poles": 67,
+                    "downstream_lamps": 128,
+                    "unlit_lamps": 1,
+                    "alarm_lamps": 1,
+                    "diagnosis_verdict": "ISOLATED_LAMP_FAULTS",
+                },
+                {
+                    "cabinet_street_name": "江北路",
+                    "control_cabinet_id": "cab-0085",
+                    "control_cabinet_code": "0085",
+                    "control_cabinet_name": "江北路2#贺州税务局",
+                    "rtu_id": "rtu-0085",
+                    "rtu_code": "07740085",
+                    "rtu_name": "江北路2#贺州税务局",
+                    "rtu_state": "online",
+                    "u_a": 228.7,
+                    "u_b": 228.5,
+                    "u_c": 228.4,
+                    "rtu_alarm_cnt": 1,
+                    "active_rtu_alarms": "回路断路",
+                    "rturelay_id": "rel-0085-1",
+                    "rturelay_number": 1,
+                    "relay_enabled": 1,
+                    "road_switch_id": "rs-0085-1",
+                    "rturoad_id": "rd-0085-3",
+                    "downstream_poles": 23,
+                    "downstream_lamps": 23,
+                    "unlit_lamps": 10,
+                    "alarm_lamps": 10,
+                    "diagnosis_verdict": "BRANCH_OR_LOOP_OUTAGE",
+                },
+                {
+                    "cabinet_street_name": "江北路",
+                    "control_cabinet_id": "cab-0120",
+                    "control_cabinet_code": "0120",
+                    "control_cabinet_name": "利群巷（人民路交口）",
+                    "rtu_id": "rtu-0120",
+                    "rtu_code": "07740120",
+                    "rtu_name": "利群巷（人民路交口）",
+                    "rtu_state": "online",
+                    "u_a": 238.0,
+                    "u_b": 237.0,
+                    "u_c": 237.4,
+                    "rtu_alarm_cnt": 0,
+                    "active_rtu_alarms": "",
+                    "rturelay_id": "rel-0120-1",
+                    "rturelay_number": 1,
+                    "relay_enabled": 1,
+                    "road_switch_id": "rs-0120-1",
+                    "rturoad_id": "rd-0120-1",
+                    "downstream_poles": 0,
+                    "downstream_lamps": 0,
+                    "unlit_lamps": 0,
+                    "alarm_lamps": 0,
+                    "diagnosis_verdict": "NORMAL",
+                },
+            ]
+            # Filter rows according to the exact SQL WHERE clause just like PostgreSQL!
+            matched = [r for r in all_q23 if f"'{r['rtu_code']}'" in sql or "'江北路'" in sql]
+            return httpx.Response(200, json={"ok": True, "rows": matched})
+
+        raise AssertionError(f"Unexpected SQL:\n{sql}")
+
+    diag_transport, _ = _make_diag_mock()
+    svc = HezhouSmartLightService(
+        _hezhou_config(allow_live_control=False),
+        sql_transport=httpx.MockTransport(handler),
+        diagnosis_transport=diag_transport,
+        clock=lambda: NOW_HEZHOU,
+    )
+
+    # 1) Full-road summary (no cabinet_code): 3-tier cabinet statuses + primary root-cause cabinet 07740085
+    road_topo = await svc.get_canvas_topology(road="江北路")
+    assert road_topo["selected"] == {"road": "江北路", "cabinet_code": "", "search": ""}
+    cabs_by_rtu = {c["rtu_code"]: c for c in road_topo["cabinets"]}
+    assert set(cabs_by_rtu.keys()) == {"07740021", "07740085", "07740120"}
+    assert cabs_by_rtu["07740120"]["status"] == "online"
+    assert cabs_by_rtu["07740120"]["downstream_poles"] == 0
+    assert cabs_by_rtu["07740120"]["downstream_faults"] == 0
+    assert cabs_by_rtu["07740021"]["status"] == "downstream_warn"
+    assert cabs_by_rtu["07740021"]["downstream_poles"] == 67
+    assert cabs_by_rtu["07740021"]["downstream_faults"] == 6
+    assert cabs_by_rtu["07740085"]["status"] == "alarm"
+    assert cabs_by_rtu["07740085"]["downstream_poles"] == 93
+    assert cabs_by_rtu["07740085"]["downstream_faults"] == 60
+    assert road_topo["causal_chain"]["scope"] == "road"
+    assert road_topo["causal_chain"]["focus_cabinet_code"] == "07740085"
+    assert road_topo["causal_chain"]["verdict_level"] == "cabinet_root_cause"
+
+    # 2) Clicking healthy blue 0120 on 江北路: keeps ALL 3 road cabinets & ALL road poles on map,
+    #    but strictly scopes 9-layer causal_chain to 07740120 -> verdict_level == "healthy", 0 red/orange cards!
+    recorded_q23_sqls.clear()
+    cab_0120_topo = await svc.get_canvas_topology(road="江北路", cabinet_code="07740120")
+    assert len(recorded_q23_sqls) == 1
+    assert "'07740120'" in recorded_q23_sqls[0]
+    assert "'07740085'" not in recorded_q23_sqls[0]
+    assert "'江北路'" not in recorded_q23_sqls[0]
+
+    assert cab_0120_topo["selected"] == {"road": "江北路", "cabinet_code": "07740120", "search": ""}
+    assert {c["rtu_code"] for c in cab_0120_topo["cabinets"]} == {"07740021", "07740085", "07740120"}
+    assert len(cab_0120_topo["poles"]) == 2  # Sibling poles remain visible on the street map!
+
+    chain_0120 = cab_0120_topo["causal_chain"]
+    assert chain_0120["scope"] == "cabinet"
+    assert chain_0120["focus_cabinet_code"] == "07740120"
+    assert chain_0120["verdict_level"] == "healthy"
+    assert "0120" in chain_0120["verdict_title"]
+    assert "台账未挂载单灯控制器灯杆" in chain_0120["verdict_detail"]
+    assert "0085" not in chain_0120["verdict_title"]
+    assert "0085" not in chain_0120["verdict_detail"]
+    assert len(chain_0120["nodes"]) == 9
+    assert all(node["status"] == "ok" for node in chain_0120["nodes"])
+
+    # 3) Clicking orange 0021 on 江北路 -> isolated_lamp scoped to 07740021
+    cab_0021_topo = await svc.get_canvas_topology(road="江北路", cabinet_code="07740021")
+    assert {c["rtu_code"] for c in cab_0021_topo["cabinets"]} == {"07740021", "07740085", "07740120"}
+    assert cab_0021_topo["causal_chain"]["scope"] == "cabinet"
+    assert cab_0021_topo["causal_chain"]["focus_cabinet_code"] == "07740021"
+    assert cab_0021_topo["causal_chain"]["verdict_level"] == "isolated_lamp"
+
+    # 4) Clicking red 0085 on 江北路 -> cabinet_root_cause scoped to 07740085
+    cab_0085_topo = await svc.get_canvas_topology(road="江北路", cabinet_code="07740085")
+    assert {c["rtu_code"] for c in cab_0085_topo["cabinets"]} == {"07740021", "07740085", "07740120"}
+    assert cab_0085_topo["causal_chain"]["scope"] == "cabinet"
+    assert cab_0085_topo["causal_chain"]["focus_cabinet_code"] == "07740085"
+    assert cab_0085_topo["causal_chain"]["verdict_level"] == "cabinet_root_cause"
+    assert "0085" in cab_0085_topo["causal_chain"]["verdict_title"]
+
+    # 5) Single healthy cabinet WITH >0 healthy downstream poles also returns verdict_level == "healthy"
+    healthy_with_poles = svc._build_9_layer_causal_chain(
+        road_name="景观大道",
+        cabinets=[
+            {
+                "cabinet_id": "cab-0001",
+                "cabinet_code": "0001",
+                "rtu_code": "07740001",
+                "name": "景观大道1#49号杆",
+                "status": "online",
+                "alarm_count": 0,
+                "u_a": 223.0,
+                "u_b": 223.1,
+                "u_c": 222.8,
+            }
+        ],
+        poles=[
+            {
+                "pole_id": "p1",
+                "pole_code": "景观大道001",
+                "road": "景观大道",
+                "cabinet_code": "07740001",
+                "status": "daytime_off",
+                "arms": [{"effect": "主道灯", "rated_w": 150, "active_w": 0, "switch_on": False, "dimming": 100}],
+            }
+        ],
+        causal_rows=[
+            {
+                "rtu_code": "07740001",
+                "diagnosis_verdict": "NORMAL",
+                "active_rtu_alarms": "",
+                "rturelay_id": "rel-1",
+                "relay_enabled": 1,
+                "downstream_lamps": 2,
+                "road_switch_id": "rs-1",
+                "rturoad_id": "rd-1",
+            }
+        ],
+        is_daytime_cut=True,
+        scoped_to_cabinet=True,
+    )
+    assert healthy_with_poles["verdict_level"] == "healthy"
+    assert "该配电箱及下游 1 杆供电全部正常" in healthy_with_poles["verdict_title"]
+    assert all(node["status"] == "ok" for node in healthy_with_poles["nodes"])

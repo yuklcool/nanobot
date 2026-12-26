@@ -11,6 +11,7 @@ import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
 import {
   TILE_SIZE,
+  cabinetFillColor,
   computeAutoFitView,
   latToWorldPx,
   lngToWorldPx,
@@ -1012,6 +1013,218 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
       const renderedPoles = svg.querySelectorAll('[data-testid^="map-pole-"]');
       expect(renderedPoles.length).toBe(452);
       expect(screen.getByTestId("map-pole-潇贺大道西段452")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("renders 3-tier cabinet colors on 江北路, scopes 9-layer diagnosis to clicked healthy 0120 without map jump, and resets to road summary", () => {
+    expect(cabinetFillColor("online")).toBe("#2563eb");
+    expect(cabinetFillColor("downstream_warn")).toBe("#d97706");
+    expect(cabinetFillColor("alarm")).toBe("#dc2626");
+    expect(cabinetFillColor("offline")).toBe("#dc2626");
+    expect(cabinetFillColor("disabled")).toBe("#64748b");
+
+    const jiangbeiCabinets: CanvasTopologyResponse["cabinets"] = [
+      {
+        cabinet_id: "cab-0021",
+        cabinet_code: "0021",
+        rtu_id: "rtu-0021",
+        rtu_code: "07740021",
+        name: "贺州大道3#土地局门口",
+        road: "贺州大道",
+        lng: 111.5512,
+        lat: 24.4118,
+        status: "downstream_warn",
+        u_a: 229.4,
+        u_b: 228.9,
+        u_c: 229.1,
+        i_a: 8.4,
+        i_b: 7.9,
+        i_c: 8.1,
+        alarm_count: 0,
+        cop_date: "2026-12-26 13:20:00",
+        downstream_poles: 67,
+        downstream_faults: 6,
+      },
+      {
+        cabinet_id: "cab-0085",
+        cabinet_code: "0085",
+        rtu_id: "rtu-0085",
+        rtu_code: "07740085",
+        name: "江北路2#贺州税务局",
+        road: "江北路",
+        lng: 111.5535,
+        lat: 24.4132,
+        status: "alarm",
+        u_a: 228.7,
+        u_b: 228.5,
+        u_c: 228.4,
+        i_a: 0.0,
+        i_b: 6.2,
+        i_c: 0.0,
+        alarm_count: 1,
+        cop_date: "2026-12-26 13:21:00",
+        downstream_poles: 93,
+        downstream_faults: 60,
+      },
+      {
+        cabinet_id: "cab-0120",
+        cabinet_code: "0120",
+        rtu_id: "rtu-0120",
+        rtu_code: "07740120",
+        name: "利群巷（人民路交口）",
+        road: "江北路",
+        lng: 111.5561,
+        lat: 24.4148,
+        status: "online",
+        u_a: 238.0,
+        u_b: 237.0,
+        u_c: 237.4,
+        i_a: 0.0,
+        i_b: 0.0,
+        i_c: 0.0,
+        alarm_count: 0,
+        cop_date: "2026-12-26 13:22:00",
+        downstream_poles: 0,
+        downstream_faults: 0,
+      },
+    ];
+
+    const jiangbeiPoles: CanvasTopologyResponse["poles"] = [
+      {
+        pole_id: "p-jb-085",
+        pole_code: "江北路085",
+        road: "江北路",
+        cabinet_code: "07740085",
+        lng: 111.5539,
+        lat: 24.4135,
+        status: "alarm",
+        voltage: 0,
+        current_a: 0,
+        power_w: 0,
+        arms: [{ effect: "主道灯", rated_w: 120, active_w: 0, switch_on: false, dimming: 0 }],
+      },
+    ];
+
+    const roadWideData: CanvasTopologyResponse = {
+      streets: [{ street_id: "st-jb", street_name: "江北路", pole_count: 253, lamp_count: 480, open_rate_pct: 62.5 }],
+      selected: { road: "江北路", cabinet_code: "", search: "" },
+      cabinets: jiangbeiCabinets,
+      poles: jiangbeiPoles,
+      causal_chain: {
+        verdict_level: "cabinet_root_cause",
+        verdict_title: "配电箱/支路级连片根因：江北路 2条供电回路断路/欠流（回路断路）",
+        verdict_detail: "下游 60 杆未亮/告警收敛至上游配电箱（RTU 07740085）",
+        scope: "road",
+        focus_cabinet_code: "07740085",
+        nodes: [
+          { layer: "1. 道路走廊", title: "江北路", subtitle: "纳管 253 杆", status: "fault" },
+          { layer: "2. 配电控制箱", title: "江北路2#贺州税务局", subtitle: "主责箱号 0085", status: "warn" },
+          { layer: "3. 智能终端 RTU", title: "RTU 07740085", subtitle: "在线 / A相 228.7V", status: "warn" },
+          { layer: "4. 接触器支路", title: "共 3 路接触器支路", subtitle: "常规支路正常", status: "ok" },
+          { layer: "5. 路灯开关组", title: "开关组 3 组", subtitle: "映射完整", status: "warn" },
+          { layer: "6. 供电回路", title: "监测回路 9 条", subtitle: "回路断路", status: "fault" },
+          { layer: "7. 照明灯杆", title: "下游灯杆 75 杆", subtitle: "异常/未亮 60 杆", status: "fault" },
+          { layer: "8. 单灯控制器", title: "单灯控制器 75 台", subtitle: "白天断电静默期", status: "warn" },
+          { layer: "9. 双臂灯具光源", title: "主/辅道灯具 120 盏", subtitle: "活跃单灯硬件告警 58 处", status: "fault" },
+        ],
+      },
+    };
+
+    const scoped0120Data: CanvasTopologyResponse = {
+      ...roadWideData,
+      selected: { road: "江北路", cabinet_code: "07740120", search: "" },
+      causal_chain: {
+        verdict_level: "healthy",
+        verdict_title: "该配电箱运行正常：0120 利群巷（人民路交口） RTU 在线、三相电压正常、0 告警",
+        verdict_detail: "该配电箱运行正常：RTU 在线、三相电压正常、0 告警（台账未挂载单灯控制器灯杆）",
+        scope: "cabinet",
+        focus_cabinet_code: "07740120",
+        nodes: Array.from({ length: 9 }, (_, i) => ({
+          layer: `${i + 1}. 层级`,
+          title: i === 1 ? "利群巷（人民路交口）" : i === 2 ? "RTU 07740120" : "运行正常",
+          subtitle: "0 告警",
+          status: "ok" as const,
+        })),
+      },
+    };
+
+    const onQuery = vi.fn();
+    const view = render(
+      <TopologySpatialView
+        data={roadWideData}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={onQuery}
+        onNavigateTab={() => {}}
+        onSendPrompt={() => {}}
+      />,
+    );
+
+    try {
+      // 3-tier map legend + 3 distinct cabinet marker fill colors
+      const mapCard = screen.getByTestId("topology-map-card");
+      expect(mapCard).toHaveTextContent("配电箱及下游正常");
+      expect(mapCard).toHaveTextContent("箱体正常·下游单灯异常");
+      expect(mapCard).toHaveTextContent("配电箱自身告警/离线");
+
+      const pin0021 = screen.getByTestId("map-cabinet-07740021");
+      const pin0085 = screen.getByTestId("map-cabinet-07740085");
+      const pin0120 = screen.getByTestId("map-cabinet-07740120");
+      expect(Array.from(pin0021.querySelectorAll("rect")).at(-1)?.getAttribute("fill")).toBe("#d97706");
+      expect(pin0085.querySelectorAll("rect").length).toBe(2); // Selected halo ring + badge rect!
+      expect(Array.from(pin0085.querySelectorAll("rect")).at(-1)?.getAttribute("fill")).toBe("#dc2626");
+      expect(Array.from(pin0120.querySelectorAll("rect")).at(-1)?.getAttribute("fill")).toBe("#2563eb");
+
+      // Road load with no cabinet_code defaults inspector to causal_chain.focus_cabinet_code (0085, not 0021!)
+      expect(screen.getByTestId("topology-inspector-card")).toHaveTextContent("江北路2#贺州税务局");
+      expect(screen.getByTestId("topology-causal-scope-pill")).toHaveTextContent("当前诊断范围：江北路（全段汇总 3箱）");
+
+      // Zoom in manually, then click blue 0120 -> queries { road: "江北路", cabinet_code: "07740120" } WITHOUT resetting zoom!
+      const zoomIndicator = screen.getByTestId("map-zoom-indicator");
+      fireEvent.click(screen.getByTestId("map-zoom-in"));
+      const userZoomText = zoomIndicator.textContent;
+
+      fireEvent.click(pin0120);
+      expect(onQuery).toHaveBeenCalledWith({ road: "江北路", cabinet_code: "07740120" });
+
+      view.rerender(
+        <TopologySpatialView
+          data={scoped0120Data}
+          loading={false}
+          focus={null}
+          focusSeq={0}
+          onQuery={onQuery}
+          onNavigateTab={() => {}}
+          onSendPrompt={() => {}}
+        />,
+      );
+
+      // Zoom stays preserved; all 3 road cabinets remain on map; inspector & 9-layer chain strictly show healthy 0120!
+      expect(screen.getByTestId("map-zoom-indicator").textContent).toBe(userZoomText);
+      expect(screen.getByTestId("map-cabinet-07740085")).toBeInTheDocument();
+      expect(screen.getByTestId("map-cabinet-07740021")).toBeInTheDocument();
+      expect(screen.getByTestId("map-cabinet-07740120")).toBeInTheDocument();
+
+      const inspector = screen.getByTestId("topology-inspector-card");
+      expect(inspector).toHaveTextContent("利群巷（人民路交口）");
+      expect(inspector).toHaveTextContent("在线正常");
+      expect(inspector).toHaveTextContent("0 杆（台账未挂载单灯控制器灯杆）");
+
+      const causalChain = screen.getByTestId("topology-causal-chain");
+      expect(screen.getByTestId("topology-causal-scope-pill")).toHaveTextContent(
+        "当前诊断范围：0120 利群巷（人民路交口）（单箱）",
+      );
+      expect(causalChain).toHaveTextContent("该配电箱运行正常");
+      expect(causalChain).not.toHaveTextContent("0085");
+      expect(causalChain.querySelectorAll(".border-destructive").length).toBe(0);
+
+      // Clicking [查看江北路全段汇总] clears cabinet_code without jumping zoom
+      fireEvent.click(screen.getByTestId("topology-scope-reset-road"));
+      expect(onQuery).toHaveBeenLastCalledWith({ road: "江北路", search: undefined });
+      expect(screen.getByTestId("map-zoom-indicator").textContent).toBe(userZoomText);
     } finally {
       view.unmount();
     }

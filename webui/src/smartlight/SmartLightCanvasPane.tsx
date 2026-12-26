@@ -368,9 +368,11 @@ export function SmartLightCanvasPane({
     void fetchBriefing();
     if (activeTab === "topology") {
       void fetchTopology({
-        road: topology?.selected.road || focus?.road || undefined,
-        cabinet_code: topology?.selected.cabinet_code || focus?.cabinet_code || undefined,
-        search: topology?.selected.search || undefined,
+        road: topology ? topology.selected.road || undefined : focus?.road || undefined,
+        cabinet_code: topology
+          ? topology.selected.cabinet_code || undefined
+          : focus?.cabinet_code ?? focus?.rtu_code ?? undefined,
+        search: topology ? topology.selected.search || undefined : focus?.pole_code || undefined,
       });
     } else if (activeTab === "control") {
       void fetchControlSim({

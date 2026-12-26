@@ -125,6 +125,69 @@ def _parse_arms(raw_arms: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _match_focused_cabinet(cabinets: list[dict[str, Any]], sel_cab: str) -> dict[str, Any] | None:
+    """Resolve a single focused cabinet from ``cabinets`` by exact code/ID first, then name/substring."""
+    q = sel_cab.strip().lower()
+    if not q:
+        return None
+    for cab in cabinets:
+        exact_keys = {
+            str(cab.get("rtu_code") or "").strip().lower(),
+            str(cab.get("cabinet_code") or "").strip().lower(),
+            str(cab.get("cabinet_id") or "").strip().lower(),
+        }
+        exact_keys.discard("")
+        if q in exact_keys:
+            return cab
+    for cab in cabinets:
+        rcode = str(cab.get("rtu_code") or "").lower()
+        ccode = str(cab.get("cabinet_code") or "").lower()
+        cname = str(cab.get("name") or "").lower()
+        if (rcode and q in rcode) or (ccode and q in ccode) or (cname and q in cname):
+            return cab
+    return None
+
+
+def _convert_pole_row(p: dict[str, Any], *, idx: int, fallback_road: str, is_daytime: bool) -> dict[str, Any]:
+    lng, lat = _resolve_coord(p, idx + 20)
+    active_alarms = _to_int(p.get("active_alarm_count"))
+    last_lit = _to_int(p.get("last_lit_arms"))
+    last_v = round(_to_float(p.get("last_energized_v")), 1)
+    if active_alarms > 0:
+        p_status = "alarm"
+    elif last_lit > 0:
+        p_status = "lit"
+    elif is_daytime and last_v == 0.0:
+        p_status = "daytime_off"
+    else:
+        p_status = "unlit"
+
+    arms_out: list[dict[str, Any]] = []
+    for arm in _parse_arms(p.get("arms")):
+        arms_out.append(
+            {
+                "effect": str(arm.get("lamp_effect_name") or "主道灯"),
+                "rated_w": round(_to_float(arm.get("rated_w")), 1),
+                "active_w": round(_to_float(arm.get("active_power_w")), 1),
+                "switch_on": _to_int(arm.get("is_switch_on")) > 0,
+                "dimming": _to_int(arm.get("dimming_value")),
+            }
+        )
+    return {
+        "pole_id": str(p.get("lamp_post_id") or ""),
+        "pole_code": str(p.get("lamp_post_code") or ""),
+        "road": str(p.get("street_name") or fallback_road or ""),
+        "cabinet_code": str(p.get("rtu_code") or p.get("control_cabinet_code") or ""),
+        "lng": lng,
+        "lat": lat,
+        "status": p_status,
+        "voltage": last_v,
+        "current_a": round(_to_float(p.get("last_energized_i")), 2),
+        "power_w": round(_to_float(p.get("last_energized_w")), 1),
+        "arms": arms_out,
+    }
+
+
 def _normalize_effect_filter(value: str | None) -> str | None:
     if not value:
         return None
@@ -1493,10 +1556,12 @@ class HezhouSmartLightService:
             )
             sel_road = str(worst[0].get("street_name") or "桃源路") if worst else "桃源路"
 
+        # When a road is selected, keep ALL poles & cabinets of that road on the GIS map even when a
+        # specific cabinet_code is clicked, while strictly scoping the 9-layer causal_chain to sel_cab!
         pole_rows = await self._sql.query(
             build_q2_2_poles_sql(
                 road=sel_road or None,
-                cabinet_code=sel_cab or None,
+                cabinet_code=(sel_cab or None) if not sel_road else None,
                 search=sel_search or None,
                 limit=500,
             ),
@@ -1515,17 +1580,23 @@ class HezhouSmartLightService:
             rcode = str(cab.get("rtu_code") or "")
             cname = str(cab.get("control_cabinet_name") or cab.get("rtu_name") or "")
             sname = str(cab.get("street_name") or "")
-            if sel_cab and (sel_cab.lower() in {ccode.lower(), rcode.lower(), cid.lower()} or sel_cab.lower() in cname.lower()):
+            if sel_cab and (
+                sel_cab.lower() in {ccode.lower(), rcode.lower(), cid.lower()} or sel_cab.lower() in cname.lower()
+            ):
                 matched_cabs.append(cab)
             elif cid in pole_cab_ids or rcode in pole_rtu_codes:
                 matched_cabs.append(cab)
             elif sel_road and (sel_road in sname or sel_road in cname):
                 matched_cabs.append(cab)
-            elif sel_search and (
-                sel_search.lower() in rcode.lower()
-                or sel_search.lower() in ccode.lower()
-                or sel_search.lower() in cname.lower()
-                or sel_search.lower() in sname.lower()
+            elif (
+                not sel_road
+                and sel_search
+                and (
+                    sel_search.lower() in rcode.lower()
+                    or sel_search.lower() in ccode.lower()
+                    or sel_search.lower() in cname.lower()
+                    or sel_search.lower() in sname.lower()
+                )
             ):
                 matched_cabs.append(cab)
 
@@ -1533,34 +1604,38 @@ class HezhouSmartLightService:
             matched_cabs = all_cab_rows[:131]
 
         # If search matched a cabinet with poles on another street and pole_rows came back empty, load that cabinet's poles.
-        if not pole_rows and matched_cabs and len(matched_cabs) <= 5:
-            first_rtu = str(matched_cabs[0].get("rtu_code") or "")
-            if first_rtu:
+        if not pole_rows and not sel_road and matched_cabs and len(matched_cabs) <= 5:
+            first_cab = matched_cabs[0]
+            first_rtu = str(first_cab.get("rtu_code") or "")
+            first_poles = _to_int(
+                first_cab["downstream_pole_count"]
+                if "downstream_pole_count" in first_cab
+                else first_cab.get("pole_count")
+            )
+            if first_rtu and first_poles > 0:
                 pole_rows = await self._sql.query(
                     build_q2_2_poles_sql(cabinet_code=first_rtu, limit=500),
                     max_rows=500,
                     request_id="canvas-topo-poles-fallback",
                 )
 
-        target_cab_codes = [str(c.get("rtu_code") or "") for c in matched_cabs[:12] if c.get("rtu_code")]
-        causal_rows = await self._sql.query(
-            build_q2_3_causal_topology_sql(
-                cabinet_codes=target_cab_codes or None,
-                road=sel_road or None,
-            ),
-            max_rows=200,
-            request_id="canvas-topo-q23",
-        )
-
         cabinets_out: list[dict[str, Any]] = []
         for idx, c in enumerate(matched_cabs[:131]):
             lng, lat = _resolve_coord(c, idx)
             online_state = str(c.get("online_state") or "online")
             rtu_alarms = _to_int(c.get("active_rtu_alarms"))
+            downstream_poles = _to_int(
+                c["downstream_pole_count"] if "downstream_pole_count" in c else c.get("pole_count")
+            )
+            downstream_faults = _to_int(
+                c["downstream_fault_poles"] if "downstream_fault_poles" in c else c.get("downstream_lamp_faults")
+            )
             if online_state in {"offline", "disabled"}:
                 cab_status = online_state
             elif rtu_alarms > 0:
                 cab_status = "alarm"
+            elif downstream_faults > 0:
+                cab_status = "downstream_warn"
             else:
                 cab_status = "online"
             cabinets_out.append(
@@ -1582,50 +1657,88 @@ class HezhouSmartLightService:
                     "i_c": round(_to_float(c.get("i_c")), 2),
                     "alarm_count": rtu_alarms,
                     "cop_date": str(c.get("last_patrol_time") or "")[:19],
+                    "downstream_poles": downstream_poles,
+                    "downstream_faults": downstream_faults,
                 }
             )
 
-        poles_out: list[dict[str, Any]] = []
-        for idx, p in enumerate(pole_rows[:500]):
-            lng, lat = _resolve_coord(p, idx + 20)
-            active_alarms = _to_int(p.get("active_alarm_count"))
-            last_lit = _to_int(p.get("last_lit_arms"))
-            last_v = round(_to_float(p.get("last_energized_v")), 1)
-            if active_alarms > 0:
-                p_status = "alarm"
-            elif last_lit > 0:
-                p_status = "lit"
-            elif is_daytime and last_v == 0.0:
-                p_status = "daytime_off"
-            else:
-                p_status = "unlit"
+        capped_pole_rows = pole_rows[:500]
+        poles_out: list[dict[str, Any]] = [
+            _convert_pole_row(p, idx=idx, fallback_road=sel_road, is_daytime=is_daytime)
+            for idx, p in enumerate(capped_pole_rows)
+        ]
 
-            arms_out: list[dict[str, Any]] = []
-            for arm in _parse_arms(p.get("arms")):
-                arms_out.append(
-                    {
-                        "effect": str(arm.get("lamp_effect_name") or "主道灯"),
-                        "rated_w": round(_to_float(arm.get("rated_w")), 1),
-                        "active_w": round(_to_float(arm.get("active_power_w")), 1),
-                        "switch_on": _to_int(arm.get("is_switch_on")) > 0,
-                        "dimming": _to_int(arm.get("dimming_value")),
-                    }
+        # Strictly resolve single focused cabinet when sel_cab is requested so sibling cabinets never bleed in!
+        focused_cab = _match_focused_cabinet(cabinets_out, sel_cab) if sel_cab else None
+        if focused_cab is not None:
+            focus_keys = {
+                k.strip().lower()
+                for k in (
+                    focused_cab.get("rtu_code"),
+                    focused_cab.get("cabinet_code"),
+                    focused_cab.get("cabinet_id"),
                 )
-            poles_out.append(
-                {
-                    "pole_id": str(p.get("lamp_post_id") or ""),
-                    "pole_code": str(p.get("lamp_post_code") or ""),
-                    "road": str(p.get("street_name") or sel_road or ""),
-                    "cabinet_code": str(p.get("rtu_code") or p.get("control_cabinet_code") or ""),
-                    "lng": lng,
-                    "lat": lat,
-                    "status": p_status,
-                    "voltage": last_v,
-                    "current_a": round(_to_float(p.get("last_energized_i")), 2),
-                    "power_w": round(_to_float(p.get("last_energized_w")), 1),
-                    "arms": arms_out,
+                if isinstance(k, str) and k.strip()
+            }
+            scoped_poles: list[dict[str, Any]] = []
+            for po, raw_p in zip(poles_out, capped_pole_rows, strict=False):
+                pole_keys = {
+                    k.strip().lower()
+                    for k in (
+                        po.get("cabinet_code"),
+                        raw_p.get("rtu_code"),
+                        raw_p.get("control_cabinet_code"),
+                        raw_p.get("control_cabinet_id"),
+                    )
+                    if isinstance(k, str) and k.strip()
                 }
+                if pole_keys & focus_keys:
+                    scoped_poles.append(po)
+
+            # If focused_cab feeds poles exclusively on an adjacent street (0 on sel_road), load its poles for diagnosis.
+            if not scoped_poles and _to_int(focused_cab.get("downstream_poles")) > 0:
+                q_cab_key = str(focused_cab.get("rtu_code") or focused_cab.get("cabinet_code") or "")
+                if q_cab_key:
+                    focused_pole_rows = await self._sql.query(
+                        build_q2_2_poles_sql(cabinet_code=q_cab_key, limit=500),
+                        max_rows=500,
+                        request_id="canvas-topo-focused-poles",
+                    )
+                    scoped_poles = [
+                        _convert_pole_row(p, idx=idx, fallback_road=sel_road, is_daytime=is_daytime)
+                        for idx, p in enumerate(focused_pole_rows[:500])
+                    ]
+
+            q23_cab_key = str(
+                focused_cab.get("rtu_code")
+                or focused_cab.get("cabinet_code")
+                or focused_cab.get("cabinet_id")
+                or ""
             )
+            causal_rows = await self._sql.query(
+                build_q2_3_causal_topology_sql(
+                    cabinet_codes=[q23_cab_key] if q23_cab_key else None,
+                    road=None,
+                ),
+                max_rows=200,
+                request_id="canvas-topo-q23",
+            )
+            causal_cabs = [focused_cab]
+            causal_poles = scoped_poles
+            scoped_to_cabinet = True
+        else:
+            target_cab_codes = [str(c.get("rtu_code") or "") for c in cabinets_out[:15] if c.get("rtu_code")]
+            causal_rows = await self._sql.query(
+                build_q2_3_causal_topology_sql(
+                    cabinet_codes=target_cab_codes or None,
+                    road=None if target_cab_codes else (sel_road or None),
+                ),
+                max_rows=200,
+                request_id="canvas-topo-q23",
+            )
+            causal_cabs = cabinets_out
+            causal_poles = poles_out
+            scoped_to_cabinet = False
 
         streets_out = [
             {
@@ -1641,17 +1754,24 @@ class HezhouSmartLightService:
         effective_road = sel_road or (poles_out[0]["road"] if poles_out else (cabinets_out[0]["road"] if cabinets_out else ""))
         causal_chain = self._build_9_layer_causal_chain(
             road_name=effective_road,
-            cabinets=cabinets_out,
-            poles=poles_out,
+            cabinets=causal_cabs,
+            poles=causal_poles,
             causal_rows=causal_rows,
             is_daytime_cut=is_daytime,
+            scoped_to_cabinet=scoped_to_cabinet,
+        )
+
+        selected_cab_code = (
+            str(focused_cab.get("rtu_code") or focused_cab.get("cabinet_code") or "")
+            if focused_cab is not None
+            else (sel_cab or (cabinets_out[0]["rtu_code"] if (not sel_road and len(cabinets_out) == 1) else ""))
         )
 
         return {
             "streets": streets_out,
             "selected": {
                 "road": effective_road,
-                "cabinet_code": sel_cab or (cabinets_out[0]["rtu_code"] if len(cabinets_out) == 1 else ""),
+                "cabinet_code": selected_cab_code,
                 "search": sel_search,
             },
             "cabinets": cabinets_out,
@@ -1667,20 +1787,25 @@ class HezhouSmartLightService:
         poles: list[dict[str, Any]],
         causal_rows: list[dict[str, Any]],
         is_daytime_cut: bool,
+        scoped_to_cabinet: bool = False,
     ) -> dict[str, Any]:
         """Construct the deterministic 9-layer supply causal topology chain (`b_street` -> `l_alonelamp`)."""
         offline_cabs = [c for c in cabinets if c["status"] in {"offline", "disabled"}]
-        alarm_cabs = [c for c in cabinets if c["status"] == "alarm"]
+        alarm_cabs = [c for c in cabinets if c["status"] == "alarm" or _to_int(c.get("alarm_count")) > 0]
 
         relays_seen: dict[str, dict[str, Any]] = {}
         switches_seen: set[str] = set()
         loops_seen: dict[str, dict[str, Any]] = {}
         rtu_alarm_names: set[str] = set()
         verdicts: set[str] = set()
+        outage_rtu_codes: set[str] = set()
 
         for r in causal_rows:
             verdict = str(r.get("diagnosis_verdict") or "NORMAL")
             verdicts.add(verdict)
+            rcode = str(r.get("rtu_code") or "")
+            if verdict in {"RTU_OFFLINE", "RTU_DISABLED", "RELAY_DISABLED_UNLIT", "BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE"} and rcode:
+                outage_rtu_codes.add(rcode)
             al = str(r.get("active_rtu_alarms") or "").strip()
             if al:
                 rtu_alarm_names.add(al)
@@ -1698,6 +1823,11 @@ class HezhouSmartLightService:
             r for r in relays_seen.values()
             if _to_int(r.get("relay_enabled"), 1) == 0 and _to_int(r.get("downstream_lamps")) > 0
         ]
+        for r in disabled_relays:
+            rcode = str(r.get("rtu_code") or "")
+            if rcode:
+                outage_rtu_codes.add(rcode)
+
         outage_loops = [
             r for r in loops_seen.values()
             if str(r.get("diagnosis_verdict")) in {"BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE", "RELAY_DISABLED_UNLIT"}
@@ -1708,37 +1838,87 @@ class HezhouSmartLightService:
         lit_poles = sum(1 for p in poles if p["status"] == "lit")
         alarm_poles = sum(1 for p in poles if p["status"] == "alarm")
         unlit_poles = sum(1 for p in poles if p["status"] in {"unlit", "alarm"})
+        healthy_poles = max(0, total_poles - unlit_poles)
 
         has_cab_root = bool(
             offline_cabs
+            or alarm_cabs
+            or rtu_alarm_names
             or disabled_relays
             or outage_loops
             or ({"RTU_OFFLINE", "RTU_DISABLED", "RELAY_DISABLED_UNLIT", "BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE"} & verdicts)
         )
 
-        primary_cab = cabinets[0] if cabinets else {"cabinet_code": "-", "rtu_code": "-", "name": "配电箱", "u_a": 225.0}
-        cab_label = f"{primary_cab.get('name') or primary_cab.get('cabinet_code')}（共{len(cabinets)}箱）"
+        # Pick the primary cabinet driving the verdict (exact focused cabinet when len==1, or root-cause cabinet on multi-cab roads).
+        if not cabinets:
+            primary_cab: dict[str, Any] = {"cabinet_code": "-", "rtu_code": "-", "name": "配电箱", "u_a": 225.0, "u_b": 225.0, "u_c": 225.0}
+        elif len(cabinets) == 1:
+            primary_cab = cabinets[0]
+        else:
+            primary_cab = (
+                (offline_cabs[0] if offline_cabs else None)
+                or next((c for c in cabinets if str(c.get("rtu_code") or "") in outage_rtu_codes), None)
+                or (alarm_cabs[0] if alarm_cabs else None)
+                or next((c for c in cabinets if c.get("status") == "downstream_warn"), None)
+                or cabinets[0]
+            )
+
+        single_cab_mode = scoped_to_cabinet or len(cabinets) == 1
+        cab_code_str = str(primary_cab.get("cabinet_code") or primary_cab.get("rtu_code") or "-")
+        cab_name_str = str(primary_cab.get("name") or cab_code_str)
+        cab_short = cab_name_str if cab_name_str.startswith(cab_code_str) else f"{cab_code_str} {cab_name_str}".strip()
+        cab_label = cab_short if single_cab_mode else f"{cab_name_str}（共{len(cabinets)}箱）"
 
         if has_cab_root:
             verdict_level = "cabinet_root_cause"
-            reason = (
-                f"终端离线（{offline_cabs[0]['rtu_code']}）"
-                if offline_cabs
-                else (
-                    f"{len(disabled_relays)}条接触器支路未启用"
-                    if disabled_relays
-                    else f"{len(outage_loops)}条供电回路断路/欠流（{'、'.join(sorted(rtu_alarm_names)) or '支路失电'}）"
+            if offline_cabs:
+                reason = (
+                    f"终端停用（{offline_cabs[0]['rtu_code']}）"
+                    if offline_cabs[0].get("status") == "disabled"
+                    else f"终端离线（{offline_cabs[0]['rtu_code']}）"
                 )
-            )
-            verdict_title = f"配电箱/支路级连片根因：{road_name or cab_label} {reason}"
-            verdict_detail = (
-                f"AI 沿 9 层供电拓扑确认：下游 {unlit_poles} 杆未亮/告警收敛至上游配电箱（{primary_cab.get('rtu_code')}），"
-                "派单检修配电箱支路与接触器即可整段复亮，无需逐杆换灯。"
-            )
+            elif disabled_relays:
+                reason = f"{len(disabled_relays)}条接触器支路未启用"
+            elif outage_loops:
+                reason = f"{len(outage_loops)}条供电回路断路/欠流（{'、'.join(sorted(rtu_alarm_names)) or '支路失电'}）"
+            else:
+                reason = f"配电箱终端告警（{'、'.join(sorted(rtu_alarm_names)) or '回路异常'}）"
+
+            scope_prefix = cab_short if single_cab_mode else (road_name or cab_label)
+            verdict_title = f"配电箱/支路级连片根因：{scope_prefix} {reason}"
+            if unlit_poles > 0:
+                verdict_detail = (
+                    f"AI 沿 9 层供电拓扑确认：下游 {unlit_poles} 杆未亮/告警收敛至上游配电箱（RTU {primary_cab.get('rtu_code')}），"
+                    "派单检修配电箱支路与接触器即可整段复亮，无需逐杆换灯。"
+                )
+            else:
+                verdict_detail = (
+                    f"AI 沿 9 层供电拓扑确认：配电箱（RTU {primary_cab.get('rtu_code')}）存在现存终端告警"
+                    f"（{'、'.join(sorted(rtu_alarm_names)) or '请核查终端电参'}），建议优先检修配电箱进出线与支路回路。"
+                )
         elif alarm_poles > 0 or unlit_poles > 0:
             verdict_level = "isolated_lamp"
-            verdict_title = f"零散单灯硬件故障：上游配电箱供电正常，检出 {alarm_poles or unlit_poles} 杆孤立异常"
-            verdict_detail = "配电箱三相电压与接触器支路均正常，故障局限在个别灯杆单灯控制器、驱动电源或光源模组。"
+            if single_cab_mode:
+                verdict_title = f"箱体供电正常·下游零散单灯异常：{cab_short} 检出 {alarm_poles or unlit_poles} 杆孤立故障"
+                verdict_detail = (
+                    f"配电箱（RTU {primary_cab.get('rtu_code')}）在线、三相电压正常且 0 终端告警；"
+                    "异常局限在下游个别灯杆单灯控制器、驱动电源或光源模组。"
+                )
+            else:
+                verdict_title = f"零散单灯硬件故障：上游配电箱供电正常，检出 {alarm_poles or unlit_poles} 杆孤立异常"
+                verdict_detail = "配电箱三相电压与接触器支路均正常，故障局限在个别灯杆单灯控制器、驱动电源或光源模组。"
+        elif single_cab_mode:
+            verdict_level = "healthy"
+            if total_poles == 0:
+                verdict_title = f"该配电箱运行正常：{cab_short} RTU 在线、三相电压正常、0 告警"
+                verdict_detail = "该配电箱运行正常：RTU 在线、三相电压正常、0 告警（台账未挂载单灯控制器灯杆）"
+            else:
+                verdict_title = f"该配电箱及下游 {total_poles} 杆供电全部正常（{cab_short}）"
+                verdict_detail = (
+                    f"配电箱（RTU {primary_cab.get('rtu_code')}）三相进线、接触器支路与回路均 0 告警，下游 {total_poles} 杆运行正常（当前为白天常规分闸静默期）。"
+                    if is_daytime_cut
+                    else f"从配电箱（RTU {primary_cab.get('rtu_code')}）三相进线、接触器支路、回路到下游 {total_poles} 杆双臂灯具供电全部正常。"
+                )
         elif is_daytime_cut:
             verdict_level = "daytime_cut"
             verdict_title = f"白天断电静默期：{road_name or '当前路段'}昨晚 {lit_poles}/{total_poles} 杆正常点亮"
@@ -1751,25 +1931,41 @@ class HezhouSmartLightService:
         nodes: list[dict[str, str]] = [
             {
                 "layer": "1. 道路走廊",
-                "title": road_name or "贺州选定路段",
-                "subtitle": f"纳管 {total_poles} 杆 / {total_arms} 盏灯具",
+                "title": road_name or str(primary_cab.get("road") or "贺州选定路段"),
+                "subtitle": (
+                    "单箱聚焦诊断（未挂载单灯杆台账）"
+                    if (single_cab_mode and total_poles == 0)
+                    else (
+                        f"单箱下辖 {total_poles} 杆 / {total_arms} 盏灯具"
+                        if single_cab_mode
+                        else f"纳管 {total_poles} 杆 / {total_arms} 盏灯具"
+                    )
+                ),
                 "status": "fault" if has_cab_root else ("warn" if unlit_poles > 0 else "ok"),
             },
             {
                 "layer": "2. 配电控制箱",
-                "title": str(primary_cab.get("name") or primary_cab.get("cabinet_code") or "控制箱"),
-                "subtitle": f"关联 {len(cabinets)} 台控制箱（编码 {primary_cab.get('cabinet_code') or '-'}）",
+                "title": cab_name_str,
+                "subtitle": (
+                    f"单箱聚焦（编码 {cab_code_str}）"
+                    if single_cab_mode
+                    else f"关联 {len(cabinets)} 台控制箱（主责箱号 {cab_code_str}）"
+                ),
                 "status": "fault" if offline_cabs else ("warn" if alarm_cabs else "ok"),
             },
             {
                 "layer": "3. 智能终端 RTU",
                 "title": f"RTU {primary_cab.get('rtu_code') or '-'}",
                 "subtitle": (
-                    f"离线 {len(offline_cabs)} 台"
+                    f"离线/停用 {len(offline_cabs)} 台"
                     if offline_cabs
-                    else f"在线 · A相 {primary_cab.get('u_a', 0)}V"
+                    else (
+                        f"在线 · 三相 {primary_cab.get('u_a', 0)}/{primary_cab.get('u_b', 0)}/{primary_cab.get('u_c', 0)}V"
+                        if single_cab_mode
+                        else f"在线 · A相 {primary_cab.get('u_a', 0)}V"
+                    )
                 ),
-                "status": "fault" if offline_cabs else ("warn" if rtu_alarm_names else "ok"),
+                "status": "fault" if offline_cabs else ("warn" if (rtu_alarm_names or alarm_cabs) else "ok"),
             },
             {
                 "layer": "4. 接触器支路",
@@ -1800,19 +1996,31 @@ class HezhouSmartLightService:
             {
                 "layer": "7. 照明灯杆",
                 "title": f"下游灯杆 {total_poles} 杆",
-                "subtitle": f"正常 {lit_poles} 杆 · 异常/未亮 {unlit_poles} 杆",
+                "subtitle": (
+                    "台账未挂载单灯控制器灯杆"
+                    if total_poles == 0
+                    else f"正常 {healthy_poles} 杆 · 异常/未亮 {unlit_poles} 杆"
+                ),
                 "status": "fault" if (has_cab_root and unlit_poles > 0) else ("warn" if unlit_poles > 0 else "ok"),
             },
             {
                 "layer": "8. 单灯控制器",
                 "title": f"单灯控制器 {total_poles} 台",
-                "subtitle": "白天断电静默期保留末次电参" if is_daytime_cut else "实时巡测在线回传",
+                "subtitle": (
+                    "无挂载单灯终端（常规回路直供）"
+                    if total_poles == 0
+                    else ("白天断电静默期保留末次电参" if is_daytime_cut else "实时巡测在线回传")
+                ),
                 "status": "warn" if alarm_poles > 0 else "ok",
             },
             {
                 "layer": "9. 双臂灯具光源",
                 "title": f"主/辅道灯具 {total_arms} 盏",
-                "subtitle": f"活跃单灯硬件告警 {alarm_poles} 处",
+                "subtitle": (
+                    "0 告警（无单灯终端故障）"
+                    if total_poles == 0
+                    else f"活跃单灯硬件告警 {alarm_poles} 处"
+                ),
                 "status": "fault" if (has_cab_root and unlit_poles > 0) else ("warn" if alarm_poles > 0 else "ok"),
             },
         ]
@@ -1820,6 +2028,8 @@ class HezhouSmartLightService:
             "verdict_level": verdict_level,
             "verdict_title": verdict_title,
             "verdict_detail": verdict_detail,
+            "scope": "cabinet" if scoped_to_cabinet else "road",
+            "focus_cabinet_code": str(primary_cab.get("rtu_code") or primary_cab.get("cabinet_code") or ""),
             "nodes": nodes,
         }
 

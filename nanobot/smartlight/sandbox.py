@@ -1973,9 +1973,31 @@ class DemoSmartLightService:
         search: str | None = None,
     ) -> dict[str, Any]:
         now = self._now()
-        sel_road = (road or "").strip() or "解放路"
-        cabs_out = [
-            {
+        sel_cab = (cabinet_code or "").strip()
+        sel_road = (road or "").strip() or ("" if sel_cab else "解放路")
+
+        def _cab_node(idx: int, c: _Cabinet) -> dict[str, Any]:
+            rtu_alarms = sum(1 for a in self._alarms if not a.disposed and a.device_code == c.rtu_code)
+            cab_poles = {lp.pole_code for lp in self._lamps if lp.cabinet_code == c.cabinet_code}
+            fault_poles = {
+                lp.pole_code
+                for lp in self._lamps
+                if lp.cabinet_code == c.cabinet_code
+                and (
+                    lp.hardware_fault is not None
+                    or not lp.comm_online
+                    or any(r.number == lp.relay_number and bool(r.fault) for r in c.relays)
+                )
+            }
+            if not c.online:
+                st = "offline"
+            elif rtu_alarms > 0:
+                st = "alarm"
+            elif fault_poles:
+                st = "downstream_warn"
+            else:
+                st = "online"
+            return {
                 "cabinet_id": c.cabinet_code,
                 "cabinet_code": c.cabinet_code,
                 "rtu_id": c.rtu_code,
@@ -1984,40 +2006,28 @@ class DemoSmartLightService:
                 "road": c.road_names[0] if c.road_names else "",
                 "lng": round(111.54 + idx * 0.004, 6),
                 "lat": round(24.41 + (idx % 3) * 0.003, 6),
-                "status": "online" if c.online else "offline",
+                "status": st,
                 "u_a": c.voltage_a,
                 "u_b": c.voltage_a,
                 "u_c": c.voltage_a,
                 "i_a": 12.4 if c.online else 0.0,
                 "i_b": 11.8 if c.online else 0.0,
                 "i_c": 10.9 if c.online else 0.0,
-                "alarm_count": sum(1 for a in self._alarms if not a.disposed and a.device_code == c.rtu_code),
+                "alarm_count": rtu_alarms,
                 "cop_date": self._fmt_time(now - timedelta(minutes=c.last_report_offset_min)),
+                "downstream_poles": len(cab_poles),
+                "downstream_faults": len(fault_poles),
             }
+
+        cabs_out = [
+            _cab_node(idx, c)
             for idx, c in enumerate(self._cabinets.values())
-            if (not cabinet_code or cabinet_code in {c.cabinet_code, c.rtu_code})
-            and (not road or any(road in rn for rn in c.road_names))
+            if (sel_road and any(sel_road in rn for rn in c.road_names))
+            or (sel_cab and sel_cab in {c.cabinet_code, c.rtu_code})
+            or (not sel_road and not sel_cab)
         ] or [
-            {
-                "cabinet_id": c.cabinet_code,
-                "cabinet_code": c.cabinet_code,
-                "rtu_id": c.rtu_code,
-                "rtu_code": c.rtu_code,
-                "name": c.cabinet_name,
-                "road": c.road_names[0] if c.road_names else "",
-                "lng": 111.545,
-                "lat": 24.412,
-                "status": "online" if c.online else "offline",
-                "u_a": c.voltage_a,
-                "u_b": c.voltage_a,
-                "u_c": c.voltage_a,
-                "i_a": 10.0,
-                "i_b": 10.0,
-                "i_c": 10.0,
-                "alarm_count": 0,
-                "cop_date": self._fmt_time(now),
-            }
-            for c in list(self._cabinets.values())[:2]
+            _cab_node(idx, c)
+            for idx, c in enumerate(list(self._cabinets.values())[:2])
         ]
 
         by_pole: dict[str, list[_Lamp]] = {}
@@ -2025,6 +2035,8 @@ class DemoSmartLightService:
             if search and search not in lp.pole_code and search not in lp.road_name:
                 continue
             if not search and sel_road and sel_road not in lp.road_name:
+                continue
+            if not search and not sel_road and sel_cab and sel_cab not in {lp.cabinet_code, self._cabinets[lp.cabinet_code].rtu_code}:
                 continue
             by_pole.setdefault(lp.pole_code, []).append(lp)
 
@@ -2062,6 +2074,23 @@ class DemoSmartLightService:
                 }
             )
 
+        focused = next(
+            (c for c in cabs_out if sel_cab and sel_cab in {c["cabinet_code"], c["rtu_code"]}),
+            None,
+        )
+        has_fault = (
+            focused["status"] in {"offline", "alarm"}
+            if focused is not None
+            else (sel_road == "解放路" or any(c["status"] in {"offline", "alarm"} for c in cabs_out))
+        )
+        has_warn = focused["status"] == "downstream_warn" if focused is not None else False
+        verdict_level = "cabinet_root_cause" if has_fault else ("isolated_lamp" if has_warn else "healthy")
+        verdict_title = (
+            "支路接触器故障导致下游灭灯"
+            if has_fault
+            else ("箱体正常·下游存在孤立单灯故障" if has_warn else "供电链路正常")
+        )
+
         layers = [
             "1. 道路走廊",
             "2. 配电控制箱",
@@ -2073,6 +2102,7 @@ class DemoSmartLightService:
             "8. 单灯控制器",
             "9. 双臂灯具光源",
         ]
+        effective_road = sel_road or (focused["road"] if focused else "解放路")
         return {
             "streets": [
                 {
@@ -2084,14 +2114,24 @@ class DemoSmartLightService:
                 }
                 for r in self._roads
             ],
-            "selected": {"road": sel_road, "cabinet_code": cabinet_code or "", "search": search or ""},
+            "selected": {"road": effective_road, "cabinet_code": sel_cab, "search": search or ""},
             "cabinets": cabs_out,
             "poles": poles_out,
             "causal_chain": {
-                "verdict_level": "cabinet_root_cause" if sel_road == "解放路" else "healthy",
-                "verdict_title": "支路接触器故障导致下游灭灯" if sel_road == "解放路" else "供电链路正常",
+                "verdict_level": verdict_level,
+                "verdict_title": verdict_title,
                 "verdict_detail": "9层供电拓扑因果分析结果。",
-                "nodes": [{"layer": ly, "title": ly, "subtitle": "已核查", "status": "fault" if (sel_road == "解放路" and "支路" in ly) else "ok"} for ly in layers],
+                "scope": "cabinet" if focused is not None else "road",
+                "focus_cabinet_code": str(focused["rtu_code"] if focused else (cabs_out[0]["rtu_code"] if cabs_out else "")),
+                "nodes": [
+                    {
+                        "layer": ly,
+                        "title": ly,
+                        "subtitle": "已核查",
+                        "status": "fault" if (has_fault and "支路" in ly) else ("warn" if (has_warn and "灯" in ly) else "ok"),
+                    }
+                    for ly in layers
+                ],
             },
         }
 
