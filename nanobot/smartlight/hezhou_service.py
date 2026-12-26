@@ -2719,13 +2719,16 @@ class HezhouSmartLightService:
         """Construct the deterministic 9-layer supply causal topology chain (`b_street` -> `l_alonelamp`)."""
         single_cab_mode = scoped_to_cabinet or len(cabinets) == 1
 
-        # Count poles & faulted poles per cabinet ON THIS CURRENT POLE SLICE (fixing D-05 false attribution!).
+        # Count poles, faulted poles & unlit poles per cabinet ON THIS CURRENT POLE SLICE (fixing D-05 false attribution!).
         poles_by_cab: dict[str, int] = {}
         faults_by_cab: dict[str, int] = {}
+        unlit_by_cab: dict[str, int] = {}
         for p in poles:
             ck = str(p.get("cabinet_code") or "")
             if ck:
                 poles_by_cab[ck] = poles_by_cab.get(ck, 0) + 1
+                if p.get("status") == "unlit":
+                    unlit_by_cab[ck] = unlit_by_cab.get(ck, 0) + 1
                 if p.get("is_fault", p.get("status") in {"unlit", "lit_alarm", "alarm"}):
                     faults_by_cab[ck] = faults_by_cab.get(ck, 0) + 1
 
@@ -2747,8 +2750,8 @@ class HezhouSmartLightService:
         )
         healthy_poles = max(0, total_poles - fault_poles)
 
-        # In multi-cabinet road mode, ONLY allow a cabinet to claim road root-cause if it actually feeds >=1 faulted pole on this road
-        # (or when 0 poles are loaded / 0 faulted poles exist on a 1-cabinet road)!
+        # In multi-cabinet road mode, ONLY allow a cabinet to claim road power-outage root-cause if it actually feeds >=1 UNLIT pole on this road
+        # (a lit_alarm pole like 星光路三G001 on 0037 is energized & lit, so 0037's loop alarm on another street cannot explain 星光路's unlit poles!).
         def _cab_eligible_for_root(c: dict[str, Any]) -> bool:
             if single_cab_mode:
                 return True
@@ -2756,7 +2759,7 @@ class HezhouSmartLightService:
             if total_poles == 0:
                 return True
             if fault_poles > 0:
-                return faults_by_cab.get(ck, 0) > 0
+                return unlit_by_cab.get(ck, 0) > 0
             return poles_by_cab.get(ck, 0) > 0 and len(cabinets) == 1
 
         eligible_rtu_codes = {

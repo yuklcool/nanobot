@@ -1347,10 +1347,10 @@ SELECT MIN(tl.street_id) AS street_id,
        COUNT(DISTINCT tl.alone_lamp_control_id) AS controller_count,
        COUNT(tl.alone_lamp_id) AS lamp_count,
        COALESCE(SUM(tl.lamp_power), 0)::float8 AS total_rated_w,
-       ROUND(COALESCE(SUM(tl.lamp_power), 0) / 1000.0, 2)::float8 AS total_rated_kw,
-       ROUND(AVG(tl.lamp_power), 1)::float8 AS avg_lamp_w,
+       ROUND((COALESCE(SUM(tl.lamp_power), 0) / 1000.0)::numeric, 2)::float8 AS total_rated_kw,
+       ROUND(COALESCE(AVG(tl.lamp_power), 0)::numeric, 1)::float8 AS avg_lamp_w,
        COUNT(tl.alone_lamp_id) FILTER (WHERE tl.is_switch_on > 0) AS last_lit_lamps,
-       ROUND(COALESCE(SUM(tl.active_power), 0) / 1000.0, 2)::float8 AS last_measured_kw
+       ROUND((COALESCE(SUM(tl.active_power), 0) / 1000.0)::numeric, 2)::float8 AS last_measured_kw
 FROM target_lamps tl
 GROUP BY tl.lamp_effect_id, tl.lamp_effect_name
 ORDER BY lamp_count DESC;
@@ -1456,15 +1456,9 @@ target_street AS (
     JOIN sl.b_street s ON s.street_id = lp.street_id
 )
 """
-        join_filter = (
-            "FROM sl.control_unit_filter f "
-            "LEFT JOIN target_street ts ON ts.street_id = ANY(string_to_array(f.street_filter, ',')) "
-        )
-        extra_where = (
-            "AND (ts.street_id IS NOT NULL OR EXISTS ("
-            "SELECT 1 FROM target_cab tc WHERE tc.rtu_id = ANY(string_to_array(COALESCE(f.rtu_filter, ''), ','))))"
-        )
-        sel_street = "COALESCE(ts.street_name, '') AS street_name"
+        join_filter = "FROM target_street ts JOIN sl.control_unit_filter f ON ts.street_id = ANY(string_to_array(f.street_filter, ','))"
+        extra_where = ""
+        sel_street = "ts.street_name"
     elif street_name and street_name.strip():
         st_match = sql_street_match_expr("street_name", street_name)
         street_cte = f"""
@@ -1920,63 +1914,86 @@ dedup_daily AS (
     WHERE e.report_type = 'D'
       AND LENGTH(e.read_date_time) = 10
       AND e.read_date_time >= (SELECT TO_CHAR(target_dt - 7, 'YYYY-MM-DD') FROM latest_d)
-      AND e.read_date_time <= (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)
     GROUP BY e.rtu_id, e.read_date_time
 ),
 rtu_cmp AS (
     SELECT d.rtu_id,
-           COALESCE(BOOL_OR(d.dt_str = (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)), FALSE) AS has_target_reading,
+           COALESCE(BOOL_OR(d.dt_str = (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)), FALSE) AS has_target_row,
            MAX(d.daily_kwh) FILTER (WHERE d.dt_str = (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)) AS raw_target_kwh,
+           MAX(d.daily_kwh) FILTER (WHERE d.dt_str > (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)) AS post_target_kwh,
            ROUND(COALESCE(AVG(d.daily_kwh) FILTER (WHERE d.dt_str < (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)), 0), 2) AS prior_7d_avg_kwh,
            COUNT(*) FILTER (WHERE d.dt_str < (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d) AND d.daily_kwh > 0) AS nonzero_prior_days
     FROM dedup_daily d
     GROUP BY d.rtu_id
+),
+rtu_classified AS (
+    SELECT c.control_cabinet_code,
+           c.control_cabinet_name,
+           r.rtu_id,
+           r.rtu_code,
+           r.rtu_name,
+           (r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0) AS is_disabled,
+           COALESCE(s.street_name, '') AS street_name,
+           (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d) AS target_date,
+           (
+               COALESCE(rc.has_target_row, FALSE)
+               AND NOT (
+                   NOT (r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0)
+                   AND COALESCE(rc.prior_7d_avg_kwh, 0) >= 5
+                   AND COALESCE(rc.raw_target_kwh, 0) = 0
+                   AND (p.cop_date >= NOW() - INTERVAL '24 hours' OR COALESCE(rc.post_target_kwh, 0) > 0)
+               )
+           ) AS has_target_reading,
+           COALESCE(rc.raw_target_kwh, 0)::float8 AS raw_target_kwh,
+           COALESCE(rc.prior_7d_avg_kwh, 0)::float8 AS prior_7d_avg_kwh
+    FROM sl.r_rtu r
+    JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    LEFT JOIN sl.b_street s ON s.street_id = c.street_id
+    LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
+    LEFT JOIN rtu_cmp rc ON rc.rtu_id = r.rtu_id
 )
-SELECT c.control_cabinet_code,
-       c.control_cabinet_name,
-       r.rtu_id,
-       r.rtu_code,
-       r.rtu_name,
-       COALESCE(s.street_name, '') AS street_name,
-       (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d) AS target_date,
-       COALESCE(rc.has_target_reading, FALSE) AS has_target_reading,
-       COALESCE(rc.raw_target_kwh, 0)::float8 AS yesterday_kwh,
-       COALESCE(rc.prior_7d_avg_kwh, 0)::float8 AS prior_7d_avg_kwh,
+SELECT control_cabinet_code,
+       control_cabinet_name,
+       rtu_id,
+       rtu_code,
+       rtu_name,
+       street_name,
+       target_date,
+       has_target_reading,
+       CASE WHEN NOT has_target_reading THEN 0.0::float8 ELSE raw_target_kwh END AS yesterday_kwh,
+       prior_7d_avg_kwh,
        CASE
-           WHEN NOT COALESCE(rc.has_target_reading, FALSE) THEN 0.0::float8
-           ELSE ROUND((COALESCE(rc.raw_target_kwh, 0) - COALESCE(rc.prior_7d_avg_kwh, 0)), 2)::float8
+           WHEN NOT has_target_reading THEN 0.0::float8
+           ELSE ROUND((raw_target_kwh - prior_7d_avg_kwh)::numeric, 2)::float8
        END AS delta_kwh,
        CASE
-           WHEN NOT COALESCE(rc.has_target_reading, FALSE) THEN 0.0::float8
-           WHEN COALESCE(rc.prior_7d_avg_kwh, 0) > 0
-               THEN ROUND(((COALESCE(rc.raw_target_kwh, 0) - rc.prior_7d_avg_kwh) / rc.prior_7d_avg_kwh) * 100.0, 1)::float8
+           WHEN NOT has_target_reading THEN 0.0::float8
+           WHEN prior_7d_avg_kwh > 0
+               THEN ROUND(((raw_target_kwh - prior_7d_avg_kwh) / prior_7d_avg_kwh * 100.0)::numeric, 1)::float8
            ELSE 0.0::float8
        END AS delta_pct,
        CASE
-           WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 THEN 'ZERO_METER_READING'
-           WHEN NOT COALESCE(rc.has_target_reading, FALSE) THEN 'MISSING_METER_UPLOAD'
-           WHEN COALESCE(rc.prior_7d_avg_kwh, 0) >= 5 AND COALESCE(rc.raw_target_kwh, 0) <= rc.prior_7d_avg_kwh * 0.5 THEN 'DROP_GT_50PCT'
-           WHEN COALESCE(rc.prior_7d_avg_kwh, 0) >= 5 AND COALESCE(rc.raw_target_kwh, 0) >= rc.prior_7d_avg_kwh * 1.5 THEN 'SPIKE_GT_50PCT'
-           WHEN COALESCE(rc.prior_7d_avg_kwh, 0) < 1 AND COALESCE(rc.raw_target_kwh, 0) < 1 THEN 'ZERO_METER_READING'
+           WHEN is_disabled THEN 'ZERO_METER_READING'
+           WHEN NOT has_target_reading THEN 'MISSING_METER_UPLOAD'
+           WHEN prior_7d_avg_kwh >= 5 AND raw_target_kwh <= prior_7d_avg_kwh * 0.5 THEN 'DROP_GT_50PCT'
+           WHEN prior_7d_avg_kwh >= 5 AND raw_target_kwh >= prior_7d_avg_kwh * 1.5 THEN 'SPIKE_GT_50PCT'
+           WHEN prior_7d_avg_kwh < 1 AND raw_target_kwh < 1 THEN 'ZERO_METER_READING'
            ELSE 'NORMAL'
        END AS energy_anomaly_type
-FROM sl.r_rtu r
-JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
-LEFT JOIN sl.b_street s ON s.street_id = c.street_id
-LEFT JOIN rtu_cmp rc ON rc.rtu_id = r.rtu_id
+FROM rtu_classified
 ORDER BY
     CASE
-        WHEN NOT (r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0)
-             AND COALESCE(rc.has_target_reading, FALSE)
-             AND COALESCE(rc.prior_7d_avg_kwh, 0) >= 5
-             AND (COALESCE(rc.raw_target_kwh, 0) <= rc.prior_7d_avg_kwh * 0.5
-                  OR COALESCE(rc.raw_target_kwh, 0) >= rc.prior_7d_avg_kwh * 1.5) THEN 0
-        WHEN NOT (r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0)
-             AND NOT COALESCE(rc.has_target_reading, FALSE) THEN 1
+        WHEN NOT is_disabled
+             AND has_target_reading
+             AND prior_7d_avg_kwh >= 5
+             AND (raw_target_kwh <= prior_7d_avg_kwh * 0.5
+                  OR raw_target_kwh >= prior_7d_avg_kwh * 1.5) THEN 0
+        WHEN NOT is_disabled
+             AND NOT has_target_reading THEN 1
         ELSE 2
     END,
-    ABS(COALESCE(rc.raw_target_kwh, 0) - COALESCE(rc.prior_7d_avg_kwh, 0)) DESC,
-    r.rtu_code
+    ABS(raw_target_kwh - prior_7d_avg_kwh) DESC,
+    rtu_code
 LIMIT 200;
 """
 

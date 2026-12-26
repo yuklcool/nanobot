@@ -2151,7 +2151,7 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     assert cab_0117["causal_chain"]["fault_poles"] == 0
     assert "74.0A" in cab_0117["causal_chain"]["verdict_detail"]
 
-    # 4) Multi-cabinet road attribution (星光路): 0037 with 1 healthy pole on 星光路 is NEVER blamed for 7 faults on 0088!
+    # 4) Multi-cabinet road attribution (星光路): 0037 with 1 lit_alarm pole (partial_arm_dark, 0 unlit!) on 星光路 is NEVER blamed for unlit faults on 0088!
     xingguang_chain = svc._build_9_layer_causal_chain(
         road_name="星光路",
         cabinets=[
@@ -2159,10 +2159,10 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
             {"cabinet_id": "c-88", "cabinet_code": "0088", "rtu_code": "07740088", "name": "城东公园", "status": "downstream_warn", "alarm_count": 0, "u_a": 229.0},
         ],
         poles=[
-            {"pole_id": "xg-1", "pole_code": "星光路001", "road": "星光路", "cabinet_code": "07740037", "status": "lit", "is_fault": False, "arms": []},
+            {"pole_id": "xg-1", "pole_code": "星光路三G001", "road": "星光路", "cabinet_code": "07740037", "status": "lit_alarm", "sub_status": "partial_arm_dark", "is_fault": True, "arms": []},
             *[
                 {"pole_id": f"xg-f{k}", "pole_code": f"星光路0{10 + k}", "road": "星光路", "cabinet_code": "07740088", "status": "unlit", "is_fault": True, "arms": []}
-                for k in range(7)
+                for k in range(3)
             ],
         ],
         causal_rows=[
@@ -2174,7 +2174,8 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     )
     assert xingguang_chain["verdict_level"] == "isolated_lamp"
     assert xingguang_chain["focus_cabinet_code"] == "07740088"
-    assert "07740037" not in xingguang_chain["verdict_detail"]
+    assert "07740037" not in xingguang_chain["verdict_title"]
+    assert "收敛至上游配电箱（RTU 07740037）" not in xingguang_chain["verdict_detail"]
 
 
 async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_lossless_xlsx() -> None:
@@ -2190,8 +2191,11 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     ]
     assert _filter_rows_by_exact_or_fuzzy_road(sample_roads, "潇贺大道") == [{"street_name": "潇贺大道", "pole_count": 300}]
 
-    # 2) Non-expired plans filter & on_off_model=3 -> 关灯 (even when change_light=100)
+    # 2) Non-expired plans filter, cabinet plan query without invalid rtu_filter, & on_off_model=3 -> 关灯
     plans_sql = build_q3_3_street_plans_sql(street_name="贺州大道")
+    cab_plans_sql = build_q3_3_street_plans_sql(cabinet_code="07740079")
+    assert "rtu_filter" not in cab_plans_sql
+    assert "::numeric, 2)::float8 AS total_rated_kw" in effects_sql
     assert "end_date IS NULL OR p.end_date >= CURRENT_DATE" in plans_sql
     assert "end_date IS NULL OR end_date >= CURRENT_DATE" in Q1_1_COCKPIT_SUMMARY
     assert "WHEN u.on_off_model = 3 THEN '关灯'" in plans_sql
