@@ -1,3 +1,4 @@
+import "./leaflet-overrides.css";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Columns2, PanelRightClose, RefreshCw, Sparkles, X } from "@/icons";
@@ -30,8 +31,10 @@ import {
   type CanvasBriefingResponse,
   type CanvasControlActResponse,
   type CanvasControlSimResponse,
+  type CanvasControlTargetType,
   type CanvasExportXlsxResponse,
   type CanvasTopologyResponse,
+  type CanvasTopologyScopeMode,
   type SmartLightCanvasFocusTarget,
   type SmartLightCanvasTab,
 } from "./types";
@@ -152,6 +155,7 @@ export function SmartLightCanvasPane({
   const [alarmFilter, setAlarmFilter] = useState<CanvasAlarmFilter>("all");
   const [auditChartMode, setAuditChartMode] = useState<"rate" | "energy">("rate");
   const [auditHealthNode, setAuditHealthNode] = useState<string | null>(null);
+  const [visitedTopology, setVisitedTopology] = useState<boolean>(activeTab === "topology");
 
   const [loadingMap, setLoadingMap] = useState<Record<SmartLightCanvasTab, boolean>>({
     briefing: false,
@@ -162,6 +166,14 @@ export function SmartLightCanvasPane({
   });
 
   const loadedTabsRef = useRef<Set<SmartLightCanvasTab>>(new Set());
+  const consumedFocusSeqRef = useRef<number>(0);
+  const reqSeqRef = useRef<Record<SmartLightCanvasTab, number>>({
+    briefing: 0,
+    topology: 0,
+    control: 0,
+    alarms: 0,
+    audit: 0,
+  });
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -170,6 +182,12 @@ export function SmartLightCanvasPane({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (open && activeTab === "topology") {
+      setVisitedTopology(true);
+    }
+  }, [activeTab, open]);
 
   const setTabLoading = useCallback((tab: SmartLightCanvasTab, loading: boolean) => {
     if (!mountedRef.current) return;
@@ -192,36 +210,52 @@ export function SmartLightCanvasPane({
 
   const fetchBriefing = useCallback(async () => {
     if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+    const reqId = ++reqSeqRef.current.briefing;
     setTabLoading("briefing", true);
     try {
       const raw = await client.requestMutation("smartlight.canvas.briefing", {});
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
       setBriefing(normalizeBriefing(raw));
       loadedTabsRef.current.add("briefing");
     } catch (err) {
+      if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
       reportRpcError("briefing", err);
     } finally {
-      setTabLoading("briefing", false);
+      if (mountedRef.current && reqId === reqSeqRef.current.briefing) {
+        setTabLoading("briefing", false);
+      }
     }
   }, [client, reportRpcError, setTabLoading]);
 
   const fetchTopology = useCallback(
-    async (params: { road?: string; cabinet_code?: string; search?: string } = {}) => {
+    async (
+      params: {
+        road?: string;
+        cabinet_code?: string;
+        search?: string;
+        scope_mode?: CanvasTopologyScopeMode;
+      } = {},
+    ) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      const reqId = ++reqSeqRef.current.topology;
       setTabLoading("topology", true);
       try {
         const payload: Record<string, unknown> = {};
         if (params.road) payload.road = params.road;
         if (params.cabinet_code) payload.cabinet_code = params.cabinet_code;
         if (params.search) payload.search = params.search;
+        if (params.scope_mode) payload.scope_mode = params.scope_mode;
         const raw = await client.requestMutation("smartlight.canvas.topology", payload);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
         setTopology(normalizeTopology(raw));
         loadedTabsRef.current.add("topology");
       } catch (err) {
+        if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
         reportRpcError("topology", err);
       } finally {
-        setTabLoading("topology", false);
+        if (mountedRef.current && reqId === reqSeqRef.current.topology) {
+          setTabLoading("topology", false);
+        }
       }
     },
     [client, reportRpcError, setTabLoading],
@@ -230,8 +264,10 @@ export function SmartLightCanvasPane({
   const fetchControlSim = useCallback(
     async (
       params: {
-        target_type?: "street" | "pole";
+        target_type?: CanvasControlTargetType;
         target?: string;
+        road?: string;
+        cabinet_code?: string;
         main_enabled?: boolean;
         main_dimming?: number;
         aux_enabled?: boolean;
@@ -239,61 +275,76 @@ export function SmartLightCanvasPane({
       } = {},
     ) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      const reqId = ++reqSeqRef.current.control;
       setTabLoading("control", true);
       try {
         const payload: Record<string, unknown> = {};
         if (params.target_type) payload.target_type = params.target_type;
         if (params.target) payload.target = params.target;
+        if (params.road) payload.road = params.road;
+        if (params.cabinet_code) payload.cabinet_code = params.cabinet_code;
         if (typeof params.main_enabled === "boolean") payload.main_enabled = params.main_enabled;
         if (typeof params.main_dimming === "number") payload.main_dimming = params.main_dimming;
         if (typeof params.aux_enabled === "boolean") payload.aux_enabled = params.aux_enabled;
         if (typeof params.aux_dimming === "number") payload.aux_dimming = params.aux_dimming;
         const raw = await client.requestMutation("smartlight.canvas.control_sim", payload);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || reqId !== reqSeqRef.current.control) return;
         setControlSim(normalizeControlSim(raw));
         loadedTabsRef.current.add("control");
       } catch (err) {
+        if (!mountedRef.current || reqId !== reqSeqRef.current.control) return;
         reportRpcError("control", err);
       } finally {
-        setTabLoading("control", false);
+        if (mountedRef.current && reqId === reqSeqRef.current.control) {
+          setTabLoading("control", false);
+        }
       }
     },
     [client, reportRpcError, setTabLoading],
   );
 
   const fetchAlarms = useCallback(
-    async (filterVal: CanvasAlarmFilter = alarmFilter) => {
+    async () => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      const reqId = ++reqSeqRef.current.alarms;
       setTabLoading("alarms", true);
       try {
-        const raw = await client.requestMutation("smartlight.canvas.alarms", { filter: filterVal });
-        if (!mountedRef.current) return;
+        // Always load full unfiltered cluster set so client-side filter pills switch in 0ms without mutating global badge
+        const raw = await client.requestMutation("smartlight.canvas.alarms", { filter: "all" });
+        if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
         setAlarms(normalizeAlarms(raw));
         loadedTabsRef.current.add("alarms");
       } catch (err) {
+        if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
         reportRpcError("alarms", err);
       } finally {
-        setTabLoading("alarms", false);
+        if (mountedRef.current && reqId === reqSeqRef.current.alarms) {
+          setTabLoading("alarms", false);
+        }
       }
     },
-    [alarmFilter, client, reportRpcError, setTabLoading],
+    [client, reportRpcError, setTabLoading],
   );
 
   const fetchAudit = useCallback(
     async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      const reqId = ++reqSeqRef.current.audit;
       setTabLoading("audit", true);
       try {
         const payload: Record<string, unknown> = { chart_mode: modeVal };
         if (nodeVal) payload.health_node = nodeVal;
         const raw = await client.requestMutation("smartlight.canvas.audit", payload);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || reqId !== reqSeqRef.current.audit) return;
         setAudit(normalizeAudit(raw));
         loadedTabsRef.current.add("audit");
       } catch (err) {
+        if (!mountedRef.current || reqId !== reqSeqRef.current.audit) return;
         reportRpcError("audit", err);
       } finally {
-        setTabLoading("audit", false);
+        if (mountedRef.current && reqId === reqSeqRef.current.audit) {
+          setTabLoading("audit", false);
+        }
       }
     },
     [auditChartMode, auditHealthNode, client, reportRpcError, setTabLoading],
@@ -313,66 +364,114 @@ export function SmartLightCanvasPane({
     return unstatus;
   }, [client, fetchBriefing, open]);
 
-  // Load active tab data on open / tab switch / focus arrival.
+  // Consume each focusSeq ONCE so clicking top tab buttons never re-fires stale focus or wipes user selections!
   useEffect(() => {
     if (!open || client.status !== "open") return;
+    const hasUnconsumedFocus = focusSeq > consumedFocusSeqRef.current && focus !== null;
+    if (hasUnconsumedFocus) {
+      consumedFocusSeqRef.current = focusSeq;
+    }
+
     if (activeTab === "briefing") {
-      if (!loadedTabsRef.current.has("briefing") || focusSeq > 0) {
+      if (!loadedTabsRef.current.has("briefing") || hasUnconsumedFocus) {
         void fetchBriefing();
       }
       return;
     }
+
     if (activeTab === "topology") {
-      if (focus && (focus.road || focus.cabinet_code || focus.rtu_code || focus.pole_code)) {
+      if (
+        hasUnconsumedFocus
+        && focus
+        && (focus.road || focus.cabinet_code || focus.rtu_code || focus.pole_code || focus.scope_mode)
+      ) {
+        const cabCode = focus.cabinet_code ?? focus.rtu_code;
         void fetchTopology({
           road: focus.road,
-          cabinet_code: focus.cabinet_code ?? focus.rtu_code,
+          cabinet_code: cabCode,
           search: focus.pole_code,
+          scope_mode: focus.scope_mode ?? (cabCode && !focus.road ? "cabinet" : undefined),
         });
       } else if (!loadedTabsRef.current.has("topology")) {
         void fetchTopology();
       }
       return;
     }
+
     if (activeTab === "control") {
-      if (!loadedTabsRef.current.has("control")) {
+      if (hasUnconsumedFocus && focus) {
+        const inferredType: CanvasControlTargetType | undefined =
+          focus.target_type
+          ?? (focus.pole_code
+            ? "pole"
+            : focus.cabinet_code || focus.rtu_code || focus.kind === "cabinet"
+              ? "cabinet"
+              : focus.road
+                ? "street"
+                : undefined);
+        const inferredTarget =
+          focus.target ?? focus.pole_code ?? focus.cabinet_code ?? focus.rtu_code ?? focus.road;
         void fetchControlSim({
-          target_type: focus?.target_type ?? (focus?.pole_code ? "pole" : focus?.road ? "street" : undefined),
-          target: focus?.target ?? focus?.pole_code ?? focus?.road,
-          main_enabled: focus?.main_enabled,
-          main_dimming: focus?.main_dimming,
-          aux_enabled: focus?.aux_enabled,
-          aux_dimming: focus?.aux_dimming,
+          target_type: inferredType,
+          target: inferredTarget,
+          road: focus.road,
+          cabinet_code: focus.cabinet_code ?? focus.rtu_code,
+          main_enabled: focus.main_enabled,
+          main_dimming: focus.main_dimming,
+          aux_enabled: focus.aux_enabled,
+          aux_dimming: focus.aux_dimming,
         });
+      } else if (!loadedTabsRef.current.has("control")) {
+        void fetchControlSim();
       }
       return;
     }
+
     if (activeTab === "alarms") {
-      if (!loadedTabsRef.current.has("alarms") || focusSeq > 0) {
-        void fetchAlarms(alarmFilter);
+      if (!loadedTabsRef.current.has("alarms") || hasUnconsumedFocus) {
+        void fetchAlarms();
       }
       return;
     }
+
     if (activeTab === "audit") {
-      const targetNode = focus?.health_node ?? auditHealthNode;
-      if (focus?.health_node && focus.health_node !== auditHealthNode) {
-        setAuditHealthNode(focus.health_node);
-      }
-      if (!loadedTabsRef.current.has("audit") || Boolean(focus?.health_node)) {
-        void fetchAudit(auditChartMode, targetNode);
+      if (hasUnconsumedFocus && focus) {
+        const nextMode = focus.chart_mode ?? auditChartMode;
+        const nextNode = focus.health_node ?? auditHealthNode;
+        if (nextMode !== auditChartMode) {
+          setAuditChartMode(nextMode);
+        }
+        if (focus.health_node && focus.health_node !== auditHealthNode) {
+          setAuditHealthNode(focus.health_node);
+        }
+        void fetchAudit(nextMode, nextNode);
+      } else if (!loadedTabsRef.current.has("audit")) {
+        void fetchAudit(auditChartMode, auditHealthNode);
       }
     }
-  }, [activeTab, focusSeq, open]);
+  }, [
+    activeTab,
+    auditChartMode,
+    auditHealthNode,
+    client.status,
+    fetchAlarms,
+    fetchAudit,
+    fetchBriefing,
+    fetchControlSim,
+    fetchTopology,
+    focus,
+    focusSeq,
+    open,
+  ]);
 
   const handleRefresh = useCallback(() => {
     void fetchBriefing();
     if (activeTab === "topology") {
       void fetchTopology({
-        road: topology ? topology.selected.road || undefined : focus?.road || undefined,
-        cabinet_code: topology
-          ? topology.selected.cabinet_code || undefined
-          : focus?.cabinet_code ?? focus?.rtu_code ?? undefined,
-        search: topology ? topology.selected.search || undefined : focus?.pole_code || undefined,
+        road: topology ? topology.selected.origin_road || topology.selected.road || undefined : undefined,
+        cabinet_code: topology ? topology.selected.cabinet_code || undefined : undefined,
+        search: topology ? topology.selected.search || undefined : undefined,
+        scope_mode: topology?.scope_mode ?? topology?.selected.scope_mode,
       });
     } else if (activeTab === "control") {
       void fetchControlSim({
@@ -380,13 +479,12 @@ export function SmartLightCanvasPane({
         target: controlSim?.selected_target.target || undefined,
       });
     } else if (activeTab === "alarms") {
-      void fetchAlarms(alarmFilter);
+      void fetchAlarms();
     } else if (activeTab === "audit") {
       void fetchAudit(auditChartMode, auditHealthNode);
     }
   }, [
     activeTab,
-    alarmFilter,
     auditChartMode,
     auditHealthNode,
     controlSim,
@@ -395,7 +493,6 @@ export function SmartLightCanvasPane({
     fetchBriefing,
     fetchControlSim,
     fetchTopology,
-    focus,
     topology,
   ]);
 
@@ -403,8 +500,10 @@ export function SmartLightCanvasPane({
     async (params: {
       step: "prepare" | "confirm" | "revert";
       operation_id?: string;
-      target_type: "street" | "pole";
+      target_type: CanvasControlTargetType;
       target: string;
+      road?: string;
+      cabinet_code?: string;
       main_enabled: boolean;
       main_dimming: number;
       aux_enabled: boolean;
@@ -448,9 +547,14 @@ export function SmartLightCanvasPane({
     ? `${briefing.scale.roads}路 / ${briefing.scale.cabinets}箱 / ${briefing.scale.poles.toLocaleString()}杆`
     : "连接贺州实测台账...";
   const clock = briefing?.clock;
-  const activeAlarmCount = alarms
-    ? alarms.clusters.filter((c) => !c.disposed).length
-    : briefing?.kpis.root_cause_clusters ?? 0;
+
+  // Canonical invariant S-01: actionable_events strictly excludes kind==="recovered" and never mutates on Tab 4 filter clicks
+  const activeAlarmCount =
+    alarms?.funnel.actionable_events
+    ?? (alarms ? alarms.funnel.active_clusters + alarms.funnel.isolated_faults : undefined)
+    ?? briefing?.kpis.actionable_events
+    ?? ((briefing?.kpis.root_cause_clusters ?? 0) + (briefing?.kpis.isolated_faults ?? 0));
+
   const anyLoading = loadingMap[activeTab];
 
   const workspaceBody = (
@@ -566,6 +670,7 @@ export function SmartLightCanvasPane({
                 <span>{tab.label}</span>
                 {tab.id === "alarms" && activeAlarmCount > 0 ? (
                   <span
+                    data-testid="smartlight-alarms-badge"
                     className={cn(
                       "ml-0.5 rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold",
                       selected
@@ -592,8 +697,8 @@ export function SmartLightCanvasPane({
         ) : null}
       </div>
 
-      {/* Scrollable Active Tab Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}
+      <div className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeTab === "briefing" ? (
           <BriefingView
             data={briefing}
@@ -601,17 +706,24 @@ export function SmartLightCanvasPane({
             onNavigateTab={onSelectTab}
             onSendPrompt={onSendPrompt}
           />
-        ) : activeTab === "topology" ? (
-          <TopologySpatialView
-            data={topology}
-            loading={loadingMap.topology}
-            focus={focus}
-            focusSeq={focusSeq}
-            onQuery={(params) => { void fetchTopology(params); }}
-            onNavigateTab={onSelectTab}
-            onSendPrompt={onSendPrompt}
-          />
-        ) : activeTab === "control" ? (
+        ) : null}
+
+        {visitedTopology || activeTab === "topology" ? (
+          <div className={cn(activeTab !== "topology" && "hidden")}>
+            <TopologySpatialView
+              data={topology}
+              loading={loadingMap.topology}
+              isActive={activeTab === "topology"}
+              focus={focus}
+              focusSeq={focusSeq}
+              onQuery={(params) => { void fetchTopology(params); }}
+              onNavigateTab={onSelectTab}
+              onSendPrompt={onSendPrompt}
+            />
+          </div>
+        ) : null}
+
+        {activeTab === "control" ? (
           <ControlSimulatorView
             data={controlSim}
             loading={loadingMap.control}
@@ -621,21 +733,25 @@ export function SmartLightCanvasPane({
             onControlAct={handleControlAct}
             onSendPrompt={onSendPrompt}
           />
-        ) : activeTab === "alarms" ? (
+        ) : null}
+
+        {activeTab === "alarms" ? (
           <AlarmsFunnelView
             data={alarms}
             loading={loadingMap.alarms}
             filter={alarmFilter}
             onFilterChange={(next) => {
+              // 0ms client-side filter switch — never mutates global alarms state or top badge
               setAlarmFilter(next);
-              void fetchAlarms(next);
             }}
             onDispose={handleAlarmsDispose}
             onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
             onNavigateTab={onSelectTab}
             onSendPrompt={onSendPrompt}
           />
-        ) : (
+        ) : null}
+
+        {activeTab === "audit" ? (
           <EnergyAuditView
             data={audit}
             loading={loadingMap.audit}
@@ -653,7 +769,7 @@ export function SmartLightCanvasPane({
             onNavigateTab={onSelectTab}
             onSendPrompt={onSendPrompt}
           />
-        )}
+        ) : null}
       </div>
     </div>
   );

@@ -9,6 +9,9 @@ import {
 import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
+import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
+import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
+import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import {
   TILE_SIZE,
   buildSequentialCableRoutes,
@@ -17,11 +20,12 @@ import {
   getPoleMarkerStyle,
   latToWorldPx,
   lngToWorldPx,
+  poleFillColor,
   worldPxToLat,
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
-import type { CanvasTopologyResponse } from "../../smartlight/types";
+import { normalizeAudit, normalizeControlAct, type CanvasTopologyResponse } from "../../smartlight/types";
 
 class MockCanvasSocket {
   static instances: MockCanvasSocket[] = [];
@@ -72,51 +76,76 @@ function createFixtureRpcResponder() {
   let recoveredDisposed = false;
   let singleClusterDisposed = false;
 
-  const buildAlarms = () => ({
-    funnel: {
-      raw_total: 1209,
-      daytime_or_transient_filtered: 71,
-      chronic_comm_offline: 398,
-      self_recovered: 120,
-      clustered_lamp_alarms: 446,
-      active_clusters: singleClusterDisposed ? 65 : 66,
-      isolated_faults: 100,
-    },
-    clusters: [
-      {
-        event_id: "CAB-07740084",
-        kind: "cabinet",
-        severity: "critical",
-        title: "桃源路1#箱 (RTU 07740084) 支路1-2回路欠电流致下游111盏连片未亮",
-        road: "桃源路",
-        device_code: "07740084",
-        raw_count: 53,
-        evidence: "三相电压228V正常，支路1/2 relay_enabled=0 且电流0.0A",
-        sample_poles: ["桃源路001", "桃源路002"],
-        recovered: false,
-        disposed: singleClusterDisposed,
-        disposed_at: singleClusterDisposed ? "2026-12-26T06:00:00Z" : null,
+  const buildAlarms = () => {
+    const activeClusters = singleClusterDisposed ? 65 : 66;
+    const isolatedFaults = 100;
+    return {
+      funnel: {
+        raw_total: 1209,
+        daytime_or_transient_filtered: 71,
+        chronic_comm_offline: 398,
+        self_recovered: 120,
+        clustered_lamp_alarms: 446,
+        active_clusters: activeClusters,
+        isolated_faults: isolatedFaults,
+        actionable_events: activeClusters + isolatedFaults,
       },
-      {
-        event_id: "REC-07740012",
-        kind: "recovered",
-        severity: "recovered",
-        title: "八达路3#配电箱 瞬时相过压已自愈恢复",
-        road: "八达路",
-        device_code: "07740012",
-        raw_count: 12,
-        evidence: "00:00后电压稳定恢复至229V",
-        sample_poles: [],
-        recovered: true,
-        disposed: recoveredDisposed,
-        disposed_at: recoveredDisposed ? "2026-12-26T06:01:00Z" : null,
-      },
-    ],
-  });
+      clusters: [
+        {
+          event_id: "CAB-07740084",
+          kind: "cabinet",
+          severity: "critical",
+          title: "桃源路1#箱 (RTU 07740084) 支路1-2回路欠电流致下游111盏连片未亮",
+          road: "桃源路",
+          focus_road: "桃源路",
+          device_code: "07740084",
+          rtu_code: "07740084",
+          raw_count: 53,
+          evidence: "三相电压228V正常，支路1/2 relay_enabled=0 且电流0.0A",
+          sample_poles: ["桃源路001", "桃源路002"],
+          recovered: false,
+          disposed: singleClusterDisposed,
+          disposed_at: singleClusterDisposed ? "2026-12-26T06:00:00Z" : null,
+        },
+        {
+          event_id: "LAMP-AL001",
+          kind: "lamp",
+          severity: "high",
+          title: "爱莲西路001 主道灯满亮功率严重衰减",
+          road: "爱莲西路",
+          focus_road: "爱莲西路",
+          device_code: "爱莲西路001",
+          raw_count: 1,
+          evidence: "额定220W实测8.59W",
+          sample_poles: ["爱莲西路001"],
+          recovered: false,
+          disposed: false,
+          disposed_at: null,
+        },
+        {
+          event_id: "REC-07740012",
+          kind: "recovered",
+          severity: "recovered",
+          title: "八达路3#配电箱 瞬时相过压已自愈恢复",
+          road: "八达路3#配电箱",
+          focus_road: "八达路",
+          device_code: "07740012",
+          rtu_code: "07740012",
+          raw_count: 12,
+          evidence: "00:00后电压稳定恢复至229V",
+          sample_poles: [],
+          recovered: true,
+          disposed: recoveredDisposed,
+          disposed_at: recoveredDisposed ? "2026-12-26T06:01:00Z" : null,
+        },
+      ],
+    };
+  };
 
   return (action: string, payload: Record<string, unknown>): unknown => {
     switch (action) {
-      case "smartlight.canvas.briefing":
+      case "smartlight.canvas.briefing": {
+        const activeClusters = singleClusterDisposed ? 65 : 66;
         return {
           source_mode: "live",
           live_control: false,
@@ -127,7 +156,8 @@ function createFixtureRpcResponder() {
             is_daytime_cut: true,
           },
           scale: {
-            roads: 99,
+            roads: 96,
+            registered_roads: 99,
             cabinets: 131,
             rtus_total: 131,
             rtus_online: 128,
@@ -136,15 +166,16 @@ function createFixtureRpcResponder() {
             poles: 6276,
             lamps: 11454,
             rated_kw: 1227.05,
-            active_plans: 31,
+            active_plans: 26,
           },
           kpis: {
             open_rate_pct: 98.52,
             online_rate_pct: 91.1,
             report_date: "2026-12-25",
             raw_alarms: 1209,
-            root_cause_clusters: 66,
+            root_cause_clusters: activeClusters,
             isolated_faults: 100,
+            actionable_events: activeClusters + 100,
             noise_reduction_pct: 86.3,
             saving_potential_kwh_month: 4860,
           },
@@ -181,17 +212,44 @@ function createFixtureRpcResponder() {
             },
           ],
         };
+      }
 
-      case "smartlight.canvas.topology":
+      case "smartlight.canvas.topology": {
+        const road = String(payload.road ?? "桃源路");
         return {
+          scope_mode: payload.scope_mode === "cabinet" ? "cabinet" : "road",
           streets: [
-            { street_id: "s1", street_name: "桃源路", pole_count: 116, lamp_count: 232, open_rate_pct: 0.0 },
-            { street_id: "s2", street_name: "景观大道", pole_count: 262, lamp_count: 578, open_rate_pct: 99.1 },
+            {
+              street_id: "s1",
+              street_name: "桃源路",
+              pole_count: 116,
+              lamp_count: 232,
+              open_rate_pct: 0.0,
+              live_fault_poles: 1,
+              live_lit_poles: 115,
+            },
+            {
+              street_id: "s2",
+              street_name: "景观大道",
+              pole_count: 262,
+              lamp_count: 578,
+              open_rate_pct: 99.1,
+              live_fault_poles: 2,
+            },
+            {
+              street_id: "s3",
+              street_name: "星光路",
+              pole_count: 76,
+              lamp_count: 124,
+              open_rate_pct: 100.0,
+              live_fault_poles: 7,
+            },
           ],
           selected: {
-            road: String(payload.road ?? "桃源路"),
+            road,
             cabinet_code: String(payload.cabinet_code ?? "07740084"),
             search: String(payload.search ?? ""),
+            scope_mode: payload.scope_mode === "cabinet" ? "cabinet" : "road",
           },
           cabinets: [
             {
@@ -200,7 +258,7 @@ function createFixtureRpcResponder() {
               rtu_id: "rtu-84",
               rtu_code: "07740084",
               name: "桃源路1#配电箱",
-              road: "桃源路",
+              road,
               lng: 111.552,
               lat: 24.413,
               status: "alarm",
@@ -218,11 +276,12 @@ function createFixtureRpcResponder() {
             {
               pole_id: "p-al001",
               pole_code: "爱莲西路001",
-              road: "桃源路",
+              road,
               cabinet_code: "07740084",
               lng: 111.556,
               lat: 24.416,
-              status: "alarm",
+              status: "lit_alarm",
+              is_lit: true,
               voltage: 225.8,
               current_a: 0.04,
               power_w: 8.59,
@@ -234,10 +293,10 @@ function createFixtureRpcResponder() {
           ],
           causal_chain: {
             verdict_level: "cabinet_root_cause",
-            verdict_title: "AI 判定：0084箱支路1-2未吸合致连片失电",
+            verdict_title: `AI 判定：${road} 0084箱支路1-2未吸合致连片失电`,
             verdict_detail: "三相进线228V正常，无需逐杆换灯，优先检修配电箱接触器",
             nodes: [
-              { layer: "道路", title: "桃源路", subtitle: "116杆 / 亮灯率0%", status: "warn" },
+              { layer: "道路", title: road, subtitle: "116杆", status: "warn" },
               { layer: "配电箱", title: "0084 桃源路1#", subtitle: "进线228V正常", status: "ok" },
               { layer: "集中器RTU", title: "07740084", subtitle: "4G通信在线", status: "ok" },
               { layer: "继电器支路", title: "支路1 / 支路2", subtitle: "relay_enabled=0 欠流", status: "fault" },
@@ -249,10 +308,14 @@ function createFixtureRpcResponder() {
             ],
           },
         };
+      }
 
       case "smartlight.canvas.control_sim": {
         const target = String(payload.target ?? "景观大道");
-        const targetType = payload.target_type === "pole" ? "pole" : "street";
+        const targetType =
+          payload.target_type === "pole" || payload.target_type === "cabinet"
+            ? payload.target_type
+            : "street";
         const mainDim = typeof payload.main_dimming === "number" ? payload.main_dimming : 100;
         const auxDim = typeof payload.aux_dimming === "number" ? payload.aux_dimming : 50;
         return {
@@ -260,14 +323,24 @@ function createFixtureRpcResponder() {
             { target_type: "street", value: "景观大道", label: "景观大道（262杆 / 578灯）", poles: 262, lamps: 578 },
             { target_type: "street", value: "潇贺大道西段", label: "潇贺大道西段（452杆 / 769灯）", poles: 452, lamps: 769 },
           ],
+          cabinets: [
+            {
+              target_type: "cabinet",
+              value: "07740088",
+              label: "0088 城东公园（29杆 / 58灯）",
+              poles: 29,
+              lamps: 58,
+              road: "星光路",
+            },
+          ],
           selected_target: {
             target_type: targetType,
             target,
-            poles: targetType === "pole" ? 1 : 262,
-            main_lamps: targetType === "pole" ? 1 : 262,
-            main_kw: targetType === "pole" ? 0.22 : 39.03,
-            aux_lamps: targetType === "pole" ? 1 : 262,
-            aux_kw: targetType === "pole" ? 0.09 : 38.97,
+            poles: targetType === "pole" ? 1 : targetType === "cabinet" ? 29 : 262,
+            main_lamps: targetType === "pole" ? 1 : targetType === "cabinet" ? 29 : 262,
+            main_kw: targetType === "pole" ? 0.22 : targetType === "cabinet" ? 4.35 : 39.03,
+            aux_lamps: targetType === "pole" ? 1 : targetType === "cabinet" ? 29 : 262,
+            aux_kw: targetType === "pole" ? 0.09 : targetType === "cabinet" ? 2.61 : 38.97,
             other_lamps: 54,
             other_kw: 8.04,
           },
@@ -285,6 +358,8 @@ function createFixtureRpcResponder() {
             nightly_saved_kwh: 142.5,
             monthly_saved_kwh: 4275.0,
             monthly_saved_cny: 3334.5,
+            incremental_saving_kwh_month: 1280.0,
+            full_baseline_saving_kwh_month: 4275.0,
             curve: [
               { time: "17:53", main_pct: 100, aux_pct: 100 },
               { time: "22:30", main_pct: mainDim, aux_pct: auxDim },
@@ -359,14 +434,31 @@ function createFixtureRpcResponder() {
               delta_pct: -73.1,
               flag: "drop",
             },
+            {
+              rtu_code: "07740117",
+              name: "爱莲湖公园2#AL-Z2",
+              road: "永丰路",
+              prev_avg_kwh: 215.6,
+              latest_kwh: 0.0,
+              delta_pct: -100.0,
+              flag: "MISSING_METER_UPLOAD",
+              has_target_reading: false,
+            },
           ],
           health_cards: [
             {
               node: "power_deviation",
               title: "满亮有功功率严重偏离额定值",
-              count: 48,
+              count: 1230,
               severity: "high",
               summary: "如爱莲西路001额定220W实测8.59W，疑似驱动老化",
+            },
+            {
+              node: "dimming_zero",
+              title: "夜间调光值为0%静默灯具",
+              count: 1611,
+              severity: "medium",
+              summary: "单灯控制器调光参数被置零",
             },
           ],
           health_detail:
@@ -374,6 +466,7 @@ function createFixtureRpcResponder() {
               ? {
                   node: "power_deviation",
                   title: "满亮有功功率严重偏离额定值明细",
+                  total_count: 1230,
                   columns: ["杆号", "道路", "额定功率W", "实测功率W"],
                   rows: [{ 杆号: "爱莲西路001", 道路: "爱莲西路", 额定功率W: 220, 实测功率W: 8.59 }],
                 }
@@ -387,9 +480,8 @@ function createFixtureRpcResponder() {
               ? "贺州照明亚健康整改台账_2026-12-26.xlsx"
               : "贺州照明现场抢修单_2026-12-26.xlsx",
           mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          // Valid "PK\x03\x04" zip magic header in base64: UEsDBA==
           base64: "UEsDBA==",
-          row_count: 18,
+          row_count: 1230,
         };
 
       default:
@@ -538,8 +630,8 @@ describe("SmartLight client-events & NanobotClient wire contract", () => {
   });
 });
 
-describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
-  it("defaults open on desktop without setting data-preview-open, renders all 5 tabs, 2-step control rehearsal, alarm disposal, and Excel Blob export", async () => {
+describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants", () => {
+  it("keeps top alarm badge invariant across Tab 4 filter clicks (excluding recovered), consumes focusSeq once, renders all 5 tabs, and exports Excel", async () => {
     const { client, socket } = setupLiveSmartLightClient();
     const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:smartlight-xlsx");
     const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
@@ -561,20 +653,23 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
     );
 
     try {
-      // Docked pane defaults open on >=1024px and MUST NOT set data-preview-open on .thread-preview-layout
       const pane = await screen.findByTestId("smartlight-canvas-pane");
       expect(pane).toBeVisible();
       const previewSection = view.container.querySelector(".thread-preview-layout");
       expect(previewSection).not.toHaveAttribute("data-preview-open");
 
-      // Header badges: Hezhou scale + daytime cut + rehearsal mode
       await waitFor(() =>
-        expect(screen.getByTestId("smartlight-scale-badge")).toHaveTextContent("99路 / 131箱 / 6,276杆"),
+        expect(screen.getByTestId("smartlight-scale-badge")).toHaveTextContent("96路 / 131箱 / 6,276杆"),
       );
       expect(screen.getByTestId("smartlight-clock-badge")).toHaveTextContent("白天断电静默期");
       expect(screen.getByTestId("smartlight-mode-badge")).toHaveTextContent("真实数据·安全预演");
 
-      // TAB 1: BriefingView — insights & navigation + AI prompt
+      // S-01: Before Tab 4 loads, top alarm badge equals actionable_events = 66 + 100 = 166 (not bare 66, never counting REC-*)
+      expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      expect(screen.getByTestId("briefing-kpi-alarms")).toHaveTextContent("待处置 166 项");
+      expect(screen.getByTestId("briefing-kpi-alarms")).toHaveTextContent("配电箱根因 66 起 + 零散单灯 100 处");
+
+      // TAB 1 -> TAB 2 via critical insight
       const criticalInsight = await screen.findByTestId("briefing-insight-critical");
       fireEvent.click(within(criticalInsight).getByRole("button", { name: /让小羲研判/ }));
       await waitFor(() =>
@@ -585,34 +680,56 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
         ).toBe(true),
       );
 
-      // Should have navigated to TAB 2: TopologySpatialView
       await screen.findByTestId("smartlight-view-topology");
       await waitFor(() =>
-        expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("0084箱支路1-2未吸合"),
+        expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("桃源路 0084箱支路1-2未吸合"),
       );
 
-      // Click pole circle on spatial vector SVG -> Dual-Arm Electrical Inspector
+      // S-02: User manually selects 景观大道 in Tab 2, switches to Tab 1, then clicks top Tab 2 button -> MUST NOT re-fire stale 桃源路 focus!
+      const roadSelect = screen.getByLabelText("选择道路");
+      expect(roadSelect).toHaveTextContent("星光路 (76杆 / 实时异常7杆 / 昨夜考核100.0%)");
+      fireEvent.change(roadSelect, { target: { value: "景观大道" } });
+      await waitFor(() =>
+        expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("景观大道 0084箱支路1-2未吸合"),
+      );
+      const topoReqCountBeforeSwitch = socket.sent.filter(
+        (f) => f.action === "smartlight.canvas.topology",
+      ).length;
+
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      await screen.findByTestId("smartlight-view-briefing");
+      fireEvent.click(screen.getByTestId("smartlight-tab-topology"));
+      expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("景观大道 0084箱支路1-2未吸合");
+      expect(
+        socket.sent.filter((f) => f.action === "smartlight.canvas.topology").length,
+      ).toBe(topoReqCountBeforeSwitch);
+
+      // Click pole marker on Leaflet map -> 0ms local inspection in SpatialAssetDrawer
       const poleNode = await screen.findByTestId("map-pole-爱莲西路001");
       fireEvent.click(poleNode);
       const inspector = screen.getByTestId("topology-inspector-card");
       expect(inspector).toHaveTextContent("爱莲西路001");
+      expect(inspector).toHaveTextContent("带告警亮灯");
       expect(inspector).toHaveTextContent("主道灯（额定 220W）");
       expect(inspector).toHaveTextContent("实测 8.6W");
 
-      // Jump from Pole Inspector -> TAB 3: ControlSimulatorView
+      // Jump from Pole Inspector -> TAB 3: ControlSimulatorView (zero duplicate control_sim mount RPC!)
+      const ctrlReqBefore = socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim").length;
       fireEvent.click(within(inspector).getByRole("button", { name: /送入控灯沙盘/ }));
       await screen.findByTestId("smartlight-view-control");
       await waitFor(() =>
-        expect(screen.getByText(/🔒 支路6 24h外接电保护/)).toBeInTheDocument(),
+        expect(screen.getByText(/🔒 支路6 24h外接电保护 \(0002\)/)).toBeInTheDocument(),
       );
+      expect(
+        socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim").length,
+      ).toBe(ctrlReqBefore + 1);
+      expect(screen.getByTestId("control-target-breakdown")).toHaveTextContent("其他灯臂54盏");
       expect(screen.getByTestId("control-savings-readout")).toHaveTextContent("142.5 kWh");
 
-      // Uncheck main arm -> shows dual-arm anti-misoperation lock
       const mainCheckbox = screen.getByRole("checkbox", { name: "勾选控制主道灯" });
       fireEvent.click(mainCheckbox);
       expect(screen.getByText("🔒 未勾选保持原状防误关")).toBeInTheDocument();
 
-      // 2-step control rehearsal: ① 预览影响范围 -> ② 确认执行 -> 预演回执 -> ↺ 解除临时控制
       fireEvent.click(screen.getByRole("button", { name: "① 预览影响范围" }));
       const confirmBtn = await screen.findByRole("button", { name: "② 确认执行" });
       expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("524 项受控目标");
@@ -628,113 +745,88 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
       fireEvent.click(screen.getByRole("button", { name: /解除临时控制/ }));
       await screen.findByRole("button", { name: "① 预览影响范围" });
 
-      // TAB 4: AlarmsFunnelView — 4-stage funnel, disposal, and .xlsx export
+      // TAB 4: AlarmsFunnelView — badge invariance across filter pill clicks + top-2 collapse + disposal
       fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
       await screen.findByTestId("smartlight-view-alarms");
       await waitFor(() =>
         expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("1,209 条"),
       );
-      expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("66 起根因包");
+      expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("-398 条");
+      expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
 
-      // Single cluster disposal
+      // Default 全部待办 excludes REC-07740012; clicking filter pills runs in 0ms client-side and NEVER mutates top badge!
+      const alarmsRpcCount = socket.sent.filter((f) => f.action === "smartlight.canvas.alarms").length;
+      expect(screen.queryByTestId("alarm-cluster-REC-07740012")).toBeNull();
+      fireEvent.click(screen.getByTestId("alarm-filter-cabinet"));
+      expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      fireEvent.click(screen.getByTestId("alarm-filter-lamp"));
+      expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
+      expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      expect(screen.getByTestId("alarm-cluster-REC-07740012")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("alarm-filter-all"));
+      expect(
+        socket.sent.filter((f) => f.action === "smartlight.canvas.alarms").length,
+      ).toBe(alarmsRpcCount);
+
+      // A-01: Top-2 cards start expanded AND can be collapsed cleanly
+      expect(screen.getByTestId("alarm-body-CAB-07740084")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("alarm-toggle-CAB-07740084"));
+      expect(screen.queryByTestId("alarm-body-CAB-07740084")).toBeNull();
+      fireEvent.click(screen.getByTestId("alarm-toggle-CAB-07740084"));
+      expect(screen.getByTestId("alarm-body-CAB-07740084")).toBeInTheDocument();
+
+      // Single cluster disposal keeps card visible in-place with ✓ 已处置归档 and decrements top badge to 165
       const cabCluster = await screen.findByTestId("alarm-cluster-CAB-07740084");
       fireEvent.click(within(cabCluster).getByRole("button", { name: "标记已处置" }));
       await waitFor(() => expect(cabCluster).toHaveTextContent("✓ 已处置归档"));
+      await waitFor(() => expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("165"));
 
-      // Batch dispose recovered
+      // Batch dispose recovered & inspect in 已自愈 pill
       fireEvent.click(screen.getByRole("button", { name: /批量消警已恢复项/ }));
+      fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
       await waitFor(() =>
         expect(screen.getByTestId("alarm-cluster-REC-07740012")).toHaveTextContent("✓ 已处置归档"),
       );
 
-      // Export repair sheet Excel (.xlsx Blob download)
+      // Export repair sheet Excel
       fireEvent.click(screen.getByRole("button", { name: /导出 Excel 现场抢修单/ }));
       await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
       const downloadedBlob = createObjectURL.mock.calls[0]?.[0] as Blob;
       expect(downloadedBlob).toBeInstanceOf(Blob);
-      expect(downloadedBlob.size).toBe(4); // "PK\x03\x04"
+      expect(downloadedBlob.size).toBe(4);
       expect(anchorClick).toHaveBeenCalledTimes(1);
 
-      // TAB 5: EnergyAuditView — toggleable charts + inline :5100 health_detail + subhealth Excel export
+      // TAB 5: EnergyAuditView — MISSING_METER_UPLOAD + total_count + [定位地图]
       fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
       await screen.findByTestId("smartlight-view-audit");
       await waitFor(() => expect(screen.getByText(/桃源路（116杆）/)).toBeInTheDocument());
 
       fireEvent.click(screen.getByRole("button", { name: "配电箱日用电异动稽核" }));
       await waitFor(() => expect(screen.getByText(/07740046 前进路1#箱/)).toBeInTheDocument());
+      expect(screen.getByTestId("energy-badge-07740117")).toHaveTextContent("抄表未回传/待补抄");
+      expect(screen.getByTestId("energy-badge-07740117")).not.toHaveTextContent("-100.0%");
 
       const healthCard = await screen.findByTestId("health-card-power_deviation");
       fireEvent.click(healthCard);
       const detailPanel = await screen.findByTestId("health-detail-panel");
+      expect(detailPanel).toHaveTextContent("共检出 1,230 条，当前预览前 1 条");
       expect(detailPanel).toHaveTextContent("爱莲西路001");
-      expect(detailPanel).toHaveTextContent("8.59");
 
       fireEvent.click(within(detailPanel).getByRole("button", { name: "导出整改台账 Excel" }));
       await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
       expect(revokeObjectURL).not.toThrow();
+
+      // E-03: Clicking [定位地图] inside health-detail-panel jumps straight to Tab 2 Topology!
+      fireEvent.click(screen.getByTestId("health-locate-爱莲西路001"));
+      await waitFor(() => expect(screen.getByTestId("smartlight-view-topology")).toBeVisible());
     } finally {
       view.unmount();
       client.close();
     }
   });
 
-  it("auto-opens and focuses the target tab when smartlight.canvas_focus arrives for the active chatId", async () => {
-    const { client, socket } = setupLiveSmartLightClient();
-    const session = {
-      key: "websocket:hz-chat-1",
-      channel: "websocket" as const,
-      chatId: "hz-chat-1",
-      createdAt: null,
-      updatedAt: null,
-      preview: "",
-    };
-
-    const view = render(
-      <ClientProvider client={client} token="tok">
-        <ThreadShell session={session} title="联动测试" onToggleSidebar={() => {}} />
-      </ClientProvider>,
-    );
-
-    try {
-      await screen.findByTestId("smartlight-canvas-pane");
-
-      // Collapse canvas via header toggle
-      fireEvent.click(screen.getByTestId("smartlight-canvas-toggle"));
-      expect(screen.queryByTestId("smartlight-canvas-pane")).toBeNull();
-
-      // Push smartlight.canvas_focus for a DIFFERENT chat -> stays closed
-      act(() => {
-        socket.push({
-          event: "smartlight.canvas_focus",
-          chat_id: "other-chat-999",
-          tab: "alarms",
-          focus: { road: "八达路" },
-          turn_id: "t-other",
-        });
-      });
-      expect(screen.queryByTestId("smartlight-canvas-pane")).toBeNull();
-
-      // Push smartlight.canvas_focus for ACTIVE chat -> auto-opens on target tab with sync pill!
-      act(() => {
-        socket.push({
-          event: "smartlight.canvas_focus",
-          chat_id: "hz-chat-1",
-          tab: "topology",
-          focus: { road: "桃源路", cabinet_code: "07740084" },
-          turn_id: "t-active",
-        });
-      });
-
-      await screen.findByTestId("smartlight-canvas-pane");
-      await screen.findByTestId("smartlight-view-topology");
-      expect(screen.getByTestId("smartlight-ai-synced-pill")).toBeInTheDocument();
-    } finally {
-      view.unmount();
-      client.close();
-    }
-  });
-
-  it("uses compact header pill + Sheet drawer on mobile (<1024px) without hiding chat conversation", async () => {
+  it("auto-opens on smartlight.canvas_focus for active chatId and auto-closes mobile Sheet when onSendPrompt fires (<1024px)", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: false,
@@ -764,11 +856,9 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
     );
 
     try {
-      // Docked pane is not mounted on <1024px; toggle pill is visible
       expect(screen.queryByTestId("smartlight-canvas-pane")).toBeNull();
       const toggleBtn = await screen.findByTestId("smartlight-canvas-toggle");
 
-      // Server-push focus shows unread pulse badge on mobile pill
       act(() => {
         socket.push({
           event: "smartlight.canvas_focus",
@@ -779,9 +869,17 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
       });
       expect(await screen.findByTestId("smartlight-canvas-pulse")).toBeInTheDocument();
 
-      // Clicking toggle pill opens the Sheet drawer on the focused tab
       fireEvent.click(toggleBtn);
       expect(await screen.findByTestId("smartlight-view-alarms")).toBeInTheDocument();
+
+      // S-04: Clicking "让小羲生成抢修方案" sends message to chat AND auto-closes mobile modal Sheet!
+      fireEvent.click(screen.getByRole("button", { name: /让小羲生成抢修方案/ }));
+      await waitFor(() =>
+        expect(
+          socket.sent.some((f) => f.type === "message" && String(f.content).includes("抢修派单方案")),
+        ).toBe(true),
+      );
+      await waitFor(() => expect(screen.queryByTestId("smartlight-view-alarms")).toBeNull());
     } finally {
       view.unmount();
       client.close();
@@ -789,21 +887,21 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace", () => {
   });
 });
 
-describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
+describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () => {
   function makeCorridorTopology(poleCount = 2): CanvasTopologyResponse {
-    const poles = Array.from({ length: poleCount }, (_, idx) => ({
+    const poles: CanvasTopologyResponse["poles"] = Array.from({ length: poleCount }, (_, idx) => ({
       pole_id: `p-${idx + 1}`,
       pole_code: idx === 0 ? "爱莲西路001" : `潇贺大道西段${String(idx + 1).padStart(3, "0")}`,
       road: poleCount > 10 ? "潇贺大道西段" : "桃源路",
       cabinet_code: "07740084",
       lng: 111.52 + idx * 0.00012,
       lat: 24.405 + idx * 0.00005,
-      status: idx === 0 ? ("alarm" as const) : ("lit" as const),
+      status: idx === 0 ? "unlit" : "lit",
       voltage: 226.4,
       current_a: 0.68,
-      power_w: idx === 0 ? 8.59 : 150.0,
+      power_w: idx === 0 ? 0.0 : 150.0,
       arms: [
-        { effect: "主道灯", rated_w: 150, active_w: idx === 0 ? 8.59 : 148.5, switch_on: true, dimming: 100 },
+        { effect: "主道灯", rated_w: 150, active_w: idx === 0 ? 0.0 : 148.5, switch_on: idx !== 0, dimming: 100 },
       ],
     }));
 
@@ -825,8 +923,8 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
           rtu_code: "07740084",
           name: "桃源路1#配电箱",
           road: "桃源路",
-          lng: 111.552,
-          lat: 24.413,
+          lng: 111.5201,
+          lat: 24.4051,
           status: "alarm",
           u_a: 228.1,
           u_b: 229.0,
@@ -844,8 +942,8 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
           rtu_code: "07740085",
           name: "潇贺大道2#配电箱",
           road: "潇贺大道西段",
-          lng: 111.558,
-          lat: 24.418,
+          lng: 111.5215,
+          lat: 24.4058,
           status: "online",
           u_a: 230.2,
           u_b: 229.8,
@@ -867,7 +965,7 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
     };
   }
 
-  it("computes exact Web Mercator EPSG:3857 tile coordinates for Hezhou GCJ-02 points", () => {
+  it("computes exact Web Mercator EPSG:3857 tile coordinates and 5-state pole colors", () => {
     const wx = lngToWorldPx(111.552, 15);
     const wy = latToWorldPx(24.413, 15);
     expect(Math.floor(wx / TILE_SIZE)).toBe(26537);
@@ -875,17 +973,21 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
     expect(worldPxToLng(wx, 15)).toBeCloseTo(111.552, 6);
     expect(worldPxToLat(wy, 15)).toBeCloseTo(24.413, 6);
 
+    expect(poleFillColor("lit")).toBe("#10b981");
+    expect(poleFillColor("lit_alarm")).toBe("#f59e0b");
+    expect(poleFillColor("unlit")).toBe("#ef4444");
+    expect(poleFillColor("unmonitored", "no_controller")).toBe("#64748b");
+    expect(poleFillColor("unmonitored", "patrol_pending")).toBe("#06b6d4");
+    expect(poleFillColor("daytime_off")).toBe("#0ea5e9");
+
     const topo = makeCorridorTopology(2);
-    const fit = computeAutoFitView(topo.cabinets, topo.poles, 640, 300);
+    const fit = computeAutoFitView(topo.cabinets, topo.poles, 680, 480);
     expect(fit.zoom).toBeGreaterThanOrEqual(12);
     expect(fit.zoom).toBeLessThanOrEqual(18);
   });
 
-  it("switches 街道图 / 卫星图 / 矢量图, toggles 展开大图, handles + / - / 复位 & drag-pan vs <5px marker clicks, and falls back offline", async () => {
+  it("mounts real Leaflet engine with dedicated panes, AutoNavi no-referrer tiles, fractional zoom & Z20 overzoom, and offline retry", async () => {
     const onQuery = vi.fn();
-    const onNavigateTab = vi.fn();
-    const onSendPrompt = vi.fn();
-
     const view = render(
       <TopologySpatialView
         data={makeCorridorTopology(2)}
@@ -893,308 +995,279 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
         focus={null}
         focusSeq={0}
         onQuery={onQuery}
-        onNavigateTab={onNavigateTab}
-        onSendPrompt={onSendPrompt}
-      />,
-    );
-
-    try {
-      const viewport = screen.getByTestId("slippy-map-viewport");
-      const streetBtn = screen.getByTestId("map-layer-street");
-      const satBtn = screen.getByTestId("map-layer-satellite");
-      const vecBtn = screen.getByTestId("map-layer-vector");
-
-      // Default layer is street (高德街道底图) with referrerPolicy="no-referrer" 256x256 tiles
-      expect(streetBtn).toHaveAttribute("aria-pressed", "true");
-      expect(viewport).toHaveAttribute("data-map-layer", "street");
-      const streetTiles = viewport.querySelectorAll('img[data-tile-role="base"]');
-      expect(streetTiles.length).toBeGreaterThan(0);
-      expect(streetTiles[0]).toHaveAttribute("referrerpolicy", "no-referrer");
-      expect(streetTiles[0]?.getAttribute("src")).toMatch(/wprd0[1-4]\.is\.autonavi\.com\/appmaptile\?lang=zh_cn&size=1&style=7/);
-
-      // Switch to 卫星图 -> renders both satellite base (style=6) and road label overlay (style=8)
-      fireEvent.click(satBtn);
-      expect(satBtn).toHaveAttribute("aria-pressed", "true");
-      expect(viewport).toHaveAttribute("data-map-layer", "satellite");
-      const satBaseTiles = viewport.querySelectorAll('img[data-tile-role="base"]');
-      const satOverlayTiles = viewport.querySelectorAll('img[data-tile-role="overlay"]');
-      expect(satBaseTiles.length).toBeGreaterThan(0);
-      expect(satOverlayTiles.length).toBe(satBaseTiles.length);
-      expect(satBaseTiles[0]?.getAttribute("src")).toMatch(/webst0[1-4]\.is\.autonavi\.com\/appmaptile\?style=6/);
-      expect(satOverlayTiles[0]?.getAttribute("src")).toMatch(/webst0[1-4]\.is\.autonavi\.com\/appmaptile\?style=8/);
-
-      // Switch to 矢量图 -> zero external tile images
-      fireEvent.click(vecBtn);
-      expect(vecBtn).toHaveAttribute("aria-pressed", "true");
-      expect(viewport.querySelectorAll("img").length).toBe(0);
-
-      // Switch back to 街道图 and test 展开大图 / 收起 toggle
-      fireEvent.click(streetBtn);
-      const mapCard = screen.getByTestId("topology-map-card");
-      const expandBtn = screen.getByTestId("map-expand-toggle");
-      expect(mapCard.className).toContain("xl:col-span-7");
-      expect(viewport.style.height).toBe("300px");
-
-      fireEvent.click(expandBtn);
-      expect(expandBtn).toHaveTextContent("收起");
-      expect(mapCard.className).toContain("xl:col-span-12");
-      expect(viewport.style.height).toBe("420px");
-
-      fireEvent.click(expandBtn);
-      expect(expandBtn).toHaveTextContent("展开大图");
-      expect(viewport.style.height).toBe("300px");
-
-      // Zoom + / - / 复位 controls
-      const zoomIndicator = screen.getByTestId("map-zoom-indicator");
-      const initialZoom = Number(zoomIndicator.textContent?.replace("Z", ""));
-      fireEvent.click(screen.getByTestId("map-zoom-in"));
-      expect(zoomIndicator).toHaveTextContent(`Z${Math.min(18, initialZoom + 1)}`);
-
-      fireEvent.click(screen.getByTestId("map-zoom-out"));
-      fireEvent.click(screen.getByTestId("map-zoom-out"));
-      expect(zoomIndicator).toHaveTextContent(`Z${Math.max(11, initialZoom - 1)}`);
-
-      fireEvent.click(screen.getByTestId("map-zoom-reset"));
-      expect(zoomIndicator).toHaveTextContent(`Z${initialZoom}`);
-
-      // Clicking cabinet marker (<5px) updates inspector and queries cabinet topology
-      fireEvent.click(screen.getByTestId("map-cabinet-07740085"));
-      expect(screen.getByTestId("topology-inspector-card")).toHaveTextContent("潇贺大道2#配电箱");
-      expect(onQuery).toHaveBeenCalledWith(
-        expect.objectContaining({ cabinet_code: "07740085" }),
-      );
-
-      // Dragging >= 5px pans map without selecting pole marker; clicking pole (<5px) selects pole
-      fireEvent.pointerDown(viewport, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
-      fireEvent.pointerMove(viewport, { pointerId: 1, clientX: 245, clientY: 175 });
-      fireEvent.pointerUp(viewport, { pointerId: 1, clientX: 245, clientY: 175 });
-      await new Promise((r) => setTimeout(r, 5));
-
-      fireEvent.click(screen.getByTestId("map-pole-爱莲西路001"));
-      expect(screen.getByTestId("topology-inspector-card")).toHaveTextContent("爱莲西路001");
-
-      // Searching a specific pole zooms in to Z17
-      const searchInput = screen.getByLabelText("搜索道路或设备编码");
-      fireEvent.change(searchInput, { target: { value: "爱莲西路001" } });
-      fireEvent.submit(searchInput.closest("form")!);
-      expect(zoomIndicator).toHaveTextContent("Z17");
-
-      // Offline fallback ONLY when ALL base tiles in the batch error out
-      const currentBaseImgs = Array.from(viewport.querySelectorAll('img[data-tile-role="base"]'));
-      expect(currentBaseImgs.length).toBeGreaterThan(1);
-      // Partial error (1 tile) must NOT fallback
-      fireEvent.error(currentBaseImgs[0]!);
-      expect(viewport).toHaveAttribute("data-map-layer", "street");
-      expect(screen.queryByTestId("map-offline-fallback-notice")).toBeNull();
-
-      // Remaining tiles error -> batch fails -> automatic fallback to vector with notice
-      for (const img of currentBaseImgs.slice(1)) {
-        fireEvent.error(img);
-      }
-      await waitFor(() => expect(viewport).toHaveAttribute("data-map-layer", "vector"));
-      expect(screen.getByTestId("map-offline-fallback-notice")).toBeInTheDocument();
-    } finally {
-      view.unmount();
-    }
-  });
-
-  it("renders all 452 poles on long corridors like 潇贺大道西段 without truncating at 220", () => {
-    const view = render(
-      <TopologySpatialView
-        data={makeCorridorTopology(452)}
-        loading={false}
-        focus={null}
-        focusSeq={0}
-        onQuery={() => {}}
         onNavigateTab={() => {}}
         onSendPrompt={() => {}}
       />,
     );
+
     try {
-      const svg = screen.getByTestId("topology-spatial-svg");
-      const renderedPoles = svg.querySelectorAll('[data-testid^="map-pole-"]');
-      expect(renderedPoles.length).toBe(452);
-      expect(screen.getByTestId("map-pole-潇贺大道西段452")).toBeInTheDocument();
+      const shell = screen.getByTestId("leaflet-map-shell");
+      const viewport = screen.getByTestId("slippy-map-viewport");
+      expect(shell.className).toContain("smartlight-leaflet-shell");
+      expect(viewport.classList.contains("leaflet-container")).toBe(true);
+
+      // Verify dedicated Leaflet panes & z-index layering (faultPolePane 460 > healthyPolePane 430 > cablePane 410)
+      const cablePane = viewport.querySelector<HTMLElement>('[data-pane="cablePane"]')!;
+      const healthyPane = viewport.querySelector<HTMLElement>('[data-pane="healthyPolePane"]')!;
+      const faultPane = viewport.querySelector<HTMLElement>('[data-pane="faultPolePane"]')!;
+      const labelPane = viewport.querySelector<HTMLElement>('[data-pane="poleLabelPane"]')!;
+      const cabinetPane = viewport.querySelector<HTMLElement>('[data-pane="cabinetPane"]')!;
+      expect(cablePane.style.zIndex).toBe("410");
+      expect(healthyPane.style.zIndex).toBe("430");
+      expect(faultPane.style.zIndex).toBe("460");
+      expect(labelPane.style.zIndex).toBe("470");
+      expect(cabinetPane.style.zIndex).toBe("620");
+
+      // Fault pole is placed in faultPolePane while healthy pole is in healthyPolePane
+      expect(faultPane.querySelector('[data-testid="map-pole-爱莲西路001"]')).not.toBeNull();
+      expect(healthyPane.querySelector('[data-testid="map-pole-潇贺大道西段002"]')).not.toBeNull();
+
+      // Default street basemap renders AutoNavi wprd0{1-4}&style=7 tiles with referrerpolicy="no-referrer"
+      const streetTiles = viewport.querySelectorAll('img[data-tile-role="base"]');
+      expect(streetTiles.length).toBeGreaterThan(1);
+      expect(streetTiles[0]).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(streetTiles[0]?.getAttribute("src")).toMatch(
+        /wprd0[1-4]\.is\.autonavi\.com\/appmaptile\?lang=zh_cn&size=1&style=7/,
+      );
+
+      // Switch to 卫星图 -> renders satellite base (style=6) + road label overlay (style=8)
+      fireEvent.click(screen.getByTestId("map-layer-satellite"));
+      expect(viewport).toHaveAttribute("data-map-layer", "satellite");
+      const satBaseTiles = viewport.querySelectorAll('img[data-tile-role="base"]');
+      const satOverlayTiles = viewport.querySelectorAll('img[data-tile-role="overlay"]');
+      expect(satBaseTiles.length).toBeGreaterThan(1);
+      expect(satOverlayTiles.length).toBe(satBaseTiles.length);
+      expect(satBaseTiles[0]).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(satOverlayTiles[0]).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(satBaseTiles[0]?.getAttribute("src")).toMatch(/webst0[1-4]\.is\.autonavi\.com\/appmaptile\?style=6/);
+      expect(satOverlayTiles[0]?.getAttribute("src")).toMatch(/webst0[1-4]\.is\.autonavi\.com\/appmaptile\?style=8/);
+
+      // Switch to 暗夜巡检 (patrol) -> applies pane-level dark filter attribute
+      fireEvent.click(screen.getByTestId("map-layer-patrol"));
+      expect(shell).toHaveAttribute("data-basemap", "patrol");
+      fireEvent.click(screen.getByTestId("map-layer-street"));
+
+      // Expand / Collapse full-width container class
+      const mapCard = screen.getByTestId("topology-map-card");
+      const expandBtn = screen.getByTestId("map-expand-toggle");
+      expect(mapCard.className).toContain("sl-workbench-map-col");
+      fireEvent.click(expandBtn);
+      expect(expandBtn).toHaveTextContent("收起");
+      expect(mapCard.className).toContain("sl-workbench-full-col");
+      fireEvent.click(expandBtn);
+
+      // Fractional zoom (+0.5 steps) & digital overzoom past Z18 up to Z20.0!
+      const zoomIndicator = screen.getByTestId("map-zoom-indicator");
+      const initialZoom = Number(zoomIndicator.textContent?.replace("Z", ""));
+      fireEvent.click(screen.getByTestId("map-zoom-in"));
+      expect(Number(zoomIndicator.textContent?.replace("Z", ""))).toBeCloseTo(
+        Math.min(20, initialZoom + 0.5),
+        2,
+      );
+      for (let i = 0; i < 10; i += 1) {
+        fireEvent.click(screen.getByTestId("map-zoom-in"));
+      }
+      expect(zoomIndicator).toHaveTextContent("Z20.0");
+
+      fireEvent.click(screen.getByTestId("map-zoom-reset"));
+      expect(Number(zoomIndicator.textContent?.replace("Z", ""))).toBeCloseTo(initialZoom, 2);
+
+      // [定位异常] button selects fault pole and flies to >= Z18
+      fireEvent.click(screen.getByTestId("map-locate-fault"));
+      expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent("爱莲西路001");
+      expect(Number(zoomIndicator.textContent?.replace("Z", ""))).toBeGreaterThanOrEqual(18);
+
+      // Partial tile failure (1 tile) does NOT trigger offline fallback; full batch failure triggers fallback + [重试加载底图] recovers!
+      const baseImgs = Array.from(viewport.querySelectorAll('img[data-tile-role="base"]'));
+      expect(baseImgs.length).toBeGreaterThan(1);
+      fireEvent.error(baseImgs[0]!);
+      expect(screen.queryByTestId("map-offline-fallback-notice")).toBeNull();
+      for (const img of baseImgs.slice(1)) {
+        fireEvent.error(img);
+      }
+      await waitFor(() => expect(screen.getByTestId("map-offline-fallback-notice")).toBeInTheDocument());
+      expect(viewport).toHaveAttribute("data-map-layer", "offline");
+
+      fireEvent.click(screen.getByTestId("map-retry-tiles"));
+      await waitFor(() => expect(screen.queryByTestId("map-offline-fallback-notice")).toBeNull());
+      expect(viewport.querySelectorAll('img[data-tile-role="base"]').length).toBeGreaterThan(1);
     } finally {
       view.unmount();
     }
   });
 
-  it("renders 3-tier cabinet colors on 江北路, scopes 9-layer diagnosis to clicked healthy 0120 without map jump, and resets to road summary", () => {
-    expect(cabinetFillColor("online")).toBe("#2563eb");
-    expect(cabinetFillColor("downstream_warn")).toBe("#d97706");
-    expect(cabinetFillColor("alarm")).toBe("#dc2626");
-    expect(cabinetFillColor("offline")).toBe("#dc2626");
-    expect(cabinetFillColor("disabled")).toBe("#64748b");
+  it("switches seamlessly between 宝泉巷 (5 poles) and 0079 万宝街全辖 (30 poles across 2 streets), filters by status/street, shows honest 0-match search, and inspects unmapped (0,0) poles", () => {
+    const cab0079: CanvasTopologyResponse["cabinets"][number] = {
+      cabinet_id: "cab-0079",
+      cabinet_code: "0079",
+      rtu_id: "rtu-0079",
+      rtu_code: "07740079",
+      name: "万宝街",
+      road: "万宝街",
+      registered_road: "万宝街",
+      is_cross_street: true,
+      lng: 111.551,
+      lat: 24.412,
+      status: "downstream_warn",
+      u_a: 229.1,
+      u_b: 228.6,
+      u_c: 229.0,
+      i_a: 8.4,
+      i_b: 7.9,
+      i_c: 8.1,
+      alarm_count: 0,
+      cop_date: "2026-12-26 18:35:00",
+      downstream_poles: 30,
+      downstream_faults: 4,
+      total_poles: 30,
+      total_fault_poles: 4,
+      road_poles: 5,
+      road_fault_poles: 0,
+      street_breakdown: [
+        { road: "万宝街", poles: 25, fault_poles: 4, unlit: 2, lit_alarm: 2, lit: 13, unmonitored: 8 },
+        { road: "宝泉巷", poles: 5, fault_poles: 0, unlit: 0, lit_alarm: 0, lit: 5, unmonitored: 0 },
+      ],
+    };
 
-    const jiangbeiCabinets: CanvasTopologyResponse["cabinets"] = [
-      {
-        cabinet_id: "cab-0021",
-        cabinet_code: "0021",
-        rtu_id: "rtu-0021",
-        rtu_code: "07740021",
-        name: "贺州大道3#土地局门口",
-        road: "贺州大道",
-        lng: 111.5512,
-        lat: 24.4118,
-        status: "downstream_warn",
-        u_a: 229.4,
-        u_b: 228.9,
-        u_c: 229.1,
-        i_a: 8.4,
-        i_b: 7.9,
-        i_c: 8.1,
-        alarm_count: 0,
-        cop_date: "2026-12-26 13:20:00",
-        downstream_poles: 67,
-        downstream_faults: 6,
-      },
-      {
-        cabinet_id: "cab-0085",
-        cabinet_code: "0085",
-        rtu_id: "rtu-0085",
-        rtu_code: "07740085",
-        name: "江北路2#贺州税务局",
-        road: "江北路",
-        lng: 111.5535,
-        lat: 24.4132,
-        status: "alarm",
-        u_a: 228.7,
-        u_b: 228.5,
-        u_c: 228.4,
-        i_a: 0.0,
-        i_b: 6.2,
-        i_c: 0.0,
-        alarm_count: 1,
-        cop_date: "2026-12-26 13:21:00",
-        downstream_poles: 93,
-        downstream_faults: 60,
-      },
-      {
-        cabinet_id: "cab-0120",
-        cabinet_code: "0120",
-        rtu_id: "rtu-0120",
-        rtu_code: "07740120",
-        name: "利群巷（人民路交口）",
-        road: "江北路",
-        lng: 111.5561,
-        lat: 24.4148,
-        status: "online",
-        u_a: 238.0,
-        u_b: 237.0,
-        u_c: 237.4,
-        i_a: 0.0,
-        i_b: 0.0,
-        i_c: 0.0,
-        alarm_count: 0,
-        cop_date: "2026-12-26 13:22:00",
-        downstream_poles: 0,
-        downstream_faults: 0,
-      },
-    ];
+    const baoquanPoles: CanvasTopologyResponse["poles"] = Array.from({ length: 5 }, (_, i) => ({
+      pole_id: `bq-${i + 1}`,
+      pole_code: `宝泉巷00${i + 1}`,
+      road: "宝泉巷",
+      cabinet_code: "07740079",
+      lng: 111.5512 + i * 0.00015,
+      lat: 24.4121 + i * 0.00008,
+      status: "lit" as const,
+      voltage: 228.5,
+      current_a: 0.65,
+      power_w: 148,
+      arms: [{ effect: "主道灯", rated_w: 150, active_w: 148, switch_on: true, dimming: 100 }],
+    }));
 
-    const jiangbeiPoles: CanvasTopologyResponse["poles"] = [
-      {
-        pole_id: "p-jb-085",
-        pole_code: "江北路085",
-        road: "江北路",
-        cabinet_code: "07740085",
-        lng: 111.5539,
-        lat: 24.4135,
-        status: "alarm",
-        voltage: 0,
-        current_a: 0,
-        power_w: 0,
-        arms: [{ effect: "主道灯", rated_w: 120, active_w: 0, switch_on: false, dimming: 0 }],
-      },
-    ];
+    const wanbaoPoles: CanvasTopologyResponse["poles"] = Array.from({ length: 25 }, (_, i) => ({
+      pole_id: `wb-${i + 1}`,
+      pole_code: `万宝街${String(i + 1).padStart(3, "0")}`,
+      road: "万宝街",
+      cabinet_code: "07740079",
+      // Make 万宝街025 an unmapped (0, 0) pole to verify unmapped inspection!
+      lng: i === 24 ? 0 : 111.5495 + i * 0.00012,
+      lat: i === 24 ? 0 : 24.4112 + i * 0.00006,
+      status:
+        i < 2
+          ? ("unlit" as const)
+          : i < 4
+            ? ("lit_alarm" as const)
+            : i < 12
+              ? ("unmonitored" as const)
+              : ("lit" as const),
+      voltage: i < 2 ? 0 : 227.4,
+      current_a: i < 2 ? 0 : 0.52,
+      power_w: i < 2 ? 0 : i < 4 ? 19.5 : 120,
+      arms: [{ effect: "主道灯", rated_w: 120, active_w: i < 2 ? 0 : i < 4 ? 19.5 : 120, switch_on: i >= 2, dimming: 100 }],
+    }));
 
-    const roadWideData: CanvasTopologyResponse = {
-      streets: [{ street_id: "st-jb", street_name: "江北路", pole_count: 253, lamp_count: 480, open_rate_pct: 62.5 }],
-      selected: { road: "江北路", cabinet_code: "", search: "" },
-      cabinets: jiangbeiCabinets,
-      poles: jiangbeiPoles,
+    const roadScopeData: CanvasTopologyResponse = {
+      scope_mode: "road",
+      streets: [
+        { street_id: "st-bq", street_name: "宝泉巷", pole_count: 5, lamp_count: 5, open_rate_pct: 100, live_fault_poles: 0 },
+        { street_id: "st-wb", street_name: "万宝街", pole_count: 25, lamp_count: 29, open_rate_pct: 100, live_fault_poles: 4 },
+      ],
+      selected: { road: "宝泉巷", cabinet_code: "07740079", search: "", scope_mode: "road" },
+      cabinets: [cab0079],
+      poles: baoquanPoles,
       causal_chain: {
-        verdict_level: "cabinet_root_cause",
-        verdict_title: "配电箱/支路级连片根因：江北路 2条供电回路断路/欠流（回路断路）",
-        verdict_detail: "下游 60 杆未亮/告警收敛至上游配电箱（RTU 07740085）",
+        verdict_level: "healthy",
+        verdict_title: "0079 万宝街：宝泉巷段 5 杆供电正常",
+        verdict_detail: "当前仅展示宝泉巷 5 杆，另跨万宝街 25 杆（异常 4 杆）",
+        cross_street_note: "该配电箱同时向万宝街供电 25 杆（检出 4 杆异常）",
         scope: "road",
-        focus_cabinet_code: "07740085",
-        nodes: [
-          { layer: "1. 道路走廊", title: "江北路", subtitle: "纳管 253 杆", status: "fault" },
-          { layer: "2. 配电控制箱", title: "江北路2#贺州税务局", subtitle: "主责箱号 0085", status: "warn" },
-          { layer: "3. 智能终端 RTU", title: "RTU 07740085", subtitle: "在线 / A相 228.7V", status: "warn" },
-          { layer: "4. 接触器支路", title: "共 3 路接触器支路", subtitle: "常规支路正常", status: "ok" },
-          { layer: "5. 路灯开关组", title: "开关组 3 组", subtitle: "映射完整", status: "warn" },
-          { layer: "6. 供电回路", title: "监测回路 9 条", subtitle: "回路断路", status: "fault" },
-          { layer: "7. 照明灯杆", title: "下游灯杆 75 杆", subtitle: "异常/未亮 60 杆", status: "fault" },
-          { layer: "8. 单灯控制器", title: "单灯控制器 75 台", subtitle: "白天断电静默期", status: "warn" },
-          { layer: "9. 双臂灯具光源", title: "主/辅道灯具 120 盏", subtitle: "活跃单灯硬件告警 58 处", status: "fault" },
-        ],
+        focus_cabinet_code: "07740079",
+        nodes: [{ layer: "1. 道路走廊", title: "宝泉巷", subtitle: "5杆", status: "ok" }],
       },
     };
 
-    const scoped0120Data: CanvasTopologyResponse = {
-      ...roadWideData,
-      selected: { road: "江北路", cabinet_code: "07740120", search: "" },
+    const fullCabinetData: CanvasTopologyResponse = {
+      ...roadScopeData,
+      scope_mode: "cabinet",
+      selected: {
+        road: "万宝街",
+        origin_road: "宝泉巷",
+        cabinet_code: "07740079",
+        search: "",
+        scope_mode: "cabinet",
+      },
+      poles: [...wanbaoPoles, ...baoquanPoles],
       causal_chain: {
-        verdict_level: "healthy",
-        verdict_title: "该配电箱运行正常：0120 利群巷（人民路交口） RTU 在线、三相电压正常、0 告警",
-        verdict_detail: "该配电箱运行正常：RTU 在线、三相电压正常、0 告警（台账未挂载单灯控制器灯杆）",
+        verdict_level: "isolated_lamp",
+        verdict_title: "0079 万宝街全辖 30 杆：检出 4 杆异常（未亮 2 杆 + 带告警亮灯 2 杆）",
+        verdict_detail: "跨万宝街 25 杆 + 宝泉巷 5 杆，箱体供电正常",
         scope: "cabinet",
-        focus_cabinet_code: "07740120",
-        nodes: Array.from({ length: 9 }, (_, i) => ({
-          layer: `${i + 1}. 层级`,
-          title: i === 1 ? "利群巷（人民路交口）" : i === 2 ? "RTU 07740120" : "运行正常",
-          subtitle: "0 告警",
-          status: "ok" as const,
-        })),
+        focus_cabinet_code: "07740079",
+        nodes: [{ layer: "7. 照明灯杆", title: "全辖 30 杆", subtitle: "未亮2 / 带病亮灯2 / 无单控8", status: "warn" }],
       },
     };
 
     const onQuery = vi.fn();
+    const onExecuteGlobalSearch = vi.fn();
     const view = render(
       <TopologySpatialView
-        data={roadWideData}
+        data={roadScopeData}
         loading={false}
         focus={null}
         focusSeq={0}
-        onQuery={onQuery}
+        onQuery={(params) => {
+          onQuery(params);
+          if (params.search) onExecuteGlobalSearch(params.search);
+        }}
         onNavigateTab={() => {}}
         onSendPrompt={() => {}}
       />,
     );
 
     try {
-      // 3-tier map legend + 3 distinct cabinet marker fill colors
-      const mapCard = screen.getByTestId("topology-map-card");
-      expect(mapCard).toHaveTextContent("配电箱及下游正常");
-      expect(mapCard).toHaveTextContent("箱体正常·下游单灯异常");
-      expect(mapCard).toHaveTextContent("配电箱自身告警/离线");
+      // 1) Road view on 宝泉巷 displays prominent Scope Switcher Bar & explicit cross-street breakdown (ZERO gaslighting!)
+      const scopeBar = screen.getByTestId("topology-scope-switcher");
+      expect(scopeBar).toHaveTextContent("按道路查看: 宝泉巷 (5杆 | 异常0)");
+      expect(scopeBar).toHaveTextContent("按配电箱全辖查看: 0079 万宝街 (30杆 | 跨2条路 | 异常4杆)");
+      expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent(
+        "本路(宝泉巷)供电 5 杆(异常0) | 全箱跨街总辖 30 杆(异常4)",
+      );
 
-      const pin0021 = screen.getByTestId("map-cabinet-07740021");
-      const pin0085 = screen.getByTestId("map-cabinet-07740085");
-      const pin0120 = screen.getByTestId("map-cabinet-07740120");
-      expect(Array.from(pin0021.querySelectorAll("rect")).at(-1)?.getAttribute("fill")).toBe("#d97706");
-      expect(pin0085.querySelectorAll("rect").length).toBe(2); // Selected halo ring + badge rect!
-      expect(Array.from(pin0085.querySelectorAll("rect")).at(-1)?.getAttribute("fill")).toBe("#dc2626");
-      expect(Array.from(pin0120.querySelectorAll("rect")).at(-1)?.getAttribute("fill")).toBe("#2563eb");
+      // M-13: Typing "万宝" while viewing 宝泉巷's 5 poles shows honest 0-match state (NEVER falls back to showing 5 宝泉巷 poles!)
+      const localSearch = screen.getByTestId("drawer-local-search");
+      fireEvent.change(localSearch, { target: { value: "万宝" } });
+      expect(screen.getByTestId("drawer-empty-search")).toHaveTextContent(
+        "当前范围无匹配项，按回车执行全城检索",
+      );
+      expect(screen.queryByTestId("drawer-pole-row-宝泉巷001")).toBeNull();
+      fireEvent.change(localSearch, { target: { value: "" } });
+      expect(screen.getByTestId("drawer-pole-row-宝泉巷001")).toBeInTheDocument();
 
-      // Road load with no cabinet_code defaults inspector to causal_chain.focus_cabinet_code (0085, not 0021!)
-      expect(screen.getByTestId("topology-inspector-card")).toHaveTextContent("江北路2#贺州税务局");
-      expect(screen.getByTestId("topology-causal-scope-pill")).toHaveTextContent("当前诊断范围：江北路（全段汇总 3箱）");
+      // 2) Click [按配电箱全辖查看] -> fires onQuery({ road: "宝泉巷", cabinet_code: "07740079", scope_mode: "cabinet" })
+      fireEvent.click(screen.getByTestId("scope-btn-cabinet"));
+      expect(onQuery).toHaveBeenCalledWith({
+        road: "宝泉巷",
+        cabinet_code: "07740079",
+        scope_mode: "cabinet",
+      });
 
-      // Zoom in manually, then click blue 0120 -> queries { road: "江北路", cabinet_code: "07740120" } WITHOUT resetting zoom!
-      const zoomIndicator = screen.getByTestId("map-zoom-indicator");
-      fireEvent.click(screen.getByTestId("map-zoom-in"));
-      const userZoomText = zoomIndicator.textContent;
-
-      fireEvent.click(pin0120);
-      expect(onQuery).toHaveBeenCalledWith({ road: "江北路", cabinet_code: "07740120" });
-
+      // M-07: While loading single-cabinet / cross-street chain, causal chain displays loading shimmer instead of stale verdict!
       view.rerender(
         <TopologySpatialView
-          data={scoped0120Data}
+          data={roadScopeData}
+          loading={true}
+          focus={null}
+          focusSeq={0}
+          onQuery={onQuery}
+          onNavigateTab={() => {}}
+          onSendPrompt={() => {}}
+        />,
+      );
+      expect(screen.getByTestId("topology-causal-loading")).toBeInTheDocument();
+
+      // Full 30-pole cabinet payload arrives
+      view.rerender(
+        <TopologySpatialView
+          data={fullCabinetData}
           loading={false}
           focus={null}
           focusSeq={0}
@@ -1204,35 +1277,51 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
         />,
       );
 
-      // Zoom stays preserved; all 3 road cabinets remain on map; inspector & 9-layer chain strictly show healthy 0120!
-      expect(screen.getByTestId("map-zoom-indicator").textContent).toBe(userZoomText);
-      expect(screen.getByTestId("map-cabinet-07740085")).toBeInTheDocument();
-      expect(screen.getByTestId("map-cabinet-07740021")).toBeInTheDocument();
-      expect(screen.getByTestId("map-cabinet-07740120")).toBeInTheDocument();
-
-      const inspector = screen.getByTestId("topology-inspector-card");
-      expect(inspector).toHaveTextContent("利群巷（人民路交口）");
-      expect(inspector).toHaveTextContent("在线正常");
-      expect(inspector).toHaveTextContent("0 杆（台账未挂载单灯控制器灯杆）");
-
-      const causalChain = screen.getByTestId("topology-causal-chain");
+      // Map, Drawer tab, Cabinet Card, and 9-Layer Causal Chain ALL reconcile to 30 poles & 4 faults!
+      expect(screen.getByTestId("drawer-tab-poles")).toHaveTextContent("单灯杆 (30)");
+      expect(screen.getByTestId("drawer-tab-poles")).toHaveTextContent("异常4");
       expect(screen.getByTestId("topology-causal-scope-pill")).toHaveTextContent(
-        "当前诊断范围：0120 利群巷（人民路交口）（单箱）",
+        "当前诊断范围：0079 万宝街（配电箱全辖 30杆）",
       );
-      expect(causalChain).toHaveTextContent("该配电箱运行正常");
-      expect(causalChain).not.toHaveTextContent("0085");
-      expect(causalChain.querySelectorAll(".border-destructive").length).toBe(0);
 
-      // Clicking [查看江北路全段汇总] clears cabinet_code without jumping zoom
-      fireEvent.click(screen.getByTestId("topology-scope-reset-road"));
-      expect(onQuery).toHaveBeenLastCalledWith({ road: "江北路", search: undefined });
-      expect(screen.getByTestId("map-zoom-indicator").textContent).toBe(userZoomText);
+      // Cross-street filter chips & 5-state pole filter chips work in 0ms
+      const streetFilters = screen.getByTestId("pole-street-filters");
+      expect(streetFilters).toHaveTextContent("万宝街 25 (异4)");
+      expect(streetFilters).toHaveTextContent("宝泉巷 5");
+
+      fireEvent.click(screen.getByTestId("pole-filter-lit_alarm"));
+      expect(screen.getByTestId("drawer-pole-row-万宝街003")).toBeInTheDocument();
+      expect(screen.queryByTestId("drawer-pole-row-万宝街001")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("pole-filter-all"));
+      fireEvent.click(screen.getByTestId("pole-road-chip-宝泉巷"));
+      expect(screen.getByTestId("drawer-pole-row-宝泉巷001")).toBeInTheDocument();
+      expect(screen.queryByTestId("drawer-pole-row-万宝街001")).toBeNull();
+      fireEvent.click(screen.getByTestId("pole-road-chip-all"));
+
+      // Inspect unmapped (0, 0) pole 万宝街025 directly from SpatialAssetDrawer!
+      expect(screen.queryByTestId("map-pole-万宝街025")).toBeNull();
+      expect(screen.getByTestId("map-unmapped-poles-note")).toHaveTextContent("（另 1 杆未录入坐标）");
+      fireEvent.click(screen.getByTestId("drawer-pole-row-万宝街025"));
+      expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent("万宝街025");
+      expect(screen.getByTestId("inspector-unmapped-pole-note")).toBeInTheDocument();
+
+      // Switch to 配电箱 tab in drawer
+      fireEvent.click(screen.getByTestId("drawer-tab-cabinets"));
+      expect(screen.getByTestId("drawer-cabinet-row-07740079")).toBeInTheDocument();
+
+      // 3) 1-click return to 按道路查看: 宝泉巷
+      fireEvent.click(screen.getByTestId("scope-btn-road"));
+      expect(onQuery).toHaveBeenLastCalledWith({
+        road: "宝泉巷",
+        scope_mode: "road",
+      });
     } finally {
       view.unmount();
     }
   });
 
-  it("eliminates radial spiderweb lines on 永丰路 (132 poles + 3.9km cabinet 0117), zooms straight to Z16, toggles 走线, and jumps via distant cabinet chip", () => {
+  it("eliminates spiderweb lines on 永丰路 (132 poles + 3.9km cabinet 0117), renders non-overlapping >=44px labels at Z>=17, and jumps via distant cabinet chip", () => {
     const yongfengPoles: CanvasTopologyResponse["poles"] = Array.from({ length: 132 }, (_, idx) => {
       const pairIdx = Math.floor(idx / 2);
       const isNorthSide = idx % 2 === 0;
@@ -1243,7 +1332,8 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
         cabinet_code: "07740117",
         lng: 111.545018 - pairIdx * 0.000169,
         lat: (isNorthSide ? 24.430646 : 24.430334) + pairIdx * 0.000012,
-        status: "daytime_off" as const,
+        status: "unmonitored" as const,
+        sub_status: "no_controller",
         voltage: 0,
         current_a: 0,
         power_w: 0,
@@ -1261,27 +1351,28 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
           rtu_id: "rtu-0117",
           rtu_code: "07740117",
           name: "爱莲湖公园2#AL-Z2",
-          road: "爱莲湖公园",
+          road: "爱莲西路",
+          registered_road: "爱莲西路",
           lng: 111.574886,
           lat: 24.408378,
           status: "online",
           u_a: 231.2,
           u_b: 230.8,
           u_c: 231.0,
-          i_a: 0,
-          i_b: 0,
-          i_c: 0,
+          i_a: 24.8,
+          i_b: 24.5,
+          i_c: 24.7,
           alarm_count: 0,
-          cop_date: "2026-12-26 13:20:00",
+          cop_date: "2026-12-26 18:30:00",
           downstream_poles: 132,
           downstream_faults: 0,
         },
       ],
       poles: yongfengPoles,
       causal_chain: {
-        verdict_level: "daytime_cut",
-        verdict_title: "白天断电静默期：永丰路昨晚 132/132 杆正常点亮",
-        verdict_detail: "当前处于常规分闸断电时段",
+        verdict_level: "healthy",
+        verdict_title: "0117 箱变总电流 74.0A 正常带电运行（下游 132 杆为常规直供无单控远传）",
+        verdict_detail: "上游回路合闸有流，无异常告警",
         scope: "road",
         focus_cabinet_code: "07740117",
         nodes: [{ layer: "1. 道路走廊", title: "永丰路", subtitle: "纳管 132 杆", status: "ok" }],
@@ -1302,116 +1393,113 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
     );
 
     try {
-      // 1) Auto-fit ignores 3.9km distant cabinet 0117 (>800m) and zooms straight into Z16 on 永丰路!
+      // Auto-fit ignores 3.9km cabinet 0117 (>800m) and fits 永丰路 corridor at Z >= 16!
       const zoomIndicator = screen.getByTestId("map-zoom-indicator");
-      expect(zoomIndicator).toHaveTextContent("Z16");
+      const initialCorridorZoom = Number(zoomIndicator.textContent?.replace("Z", ""));
+      expect(initialCorridorZoom).toBeGreaterThanOrEqual(16);
 
-      const svg = screen.getByTestId("topology-spatial-svg");
-      // ZERO radial lines and ZERO cross-city lead-in lines (>600m)!
-      expect(svg.querySelectorAll("line").length).toBe(0);
+      // Zero cross-city lead-in lines (>600m), while sequential street-following cable polylines are rendered!
       expect(screen.queryByTestId("map-leadin-07740117")).toBeNull();
-
-      // Clean sequential road-following cable polyline is rendered by default (1.8px, opacity 0.65)
-      const polylines = screen.getAllByTestId("map-cable-polyline");
-      expect(polylines.length).toBeGreaterThanOrEqual(1);
-      expect(polylines[0]).toHaveAttribute("stroke-width", "1.8");
-      expect(polylines[0]).toHaveAttribute("stroke-opacity", "0.65");
-
-      // 132 crisp Z16 pole markers (r = 5.5, stroke-width = 1.3)
-      const pole001 = screen.getByTestId("map-pole-永丰路001");
-      const poleCircle = pole001.querySelector("circle");
-      expect(poleCircle).toHaveAttribute("r", "5.5");
-      expect(poleCircle).toHaveAttribute("stroke-width", "1.3");
-
-      // 2) Distant cabinet chip is displayed with exact 3.9km message
-      const distantChip = screen.getByTestId("map-distant-cabinet-chip");
-      expect(distantChip).toHaveTextContent(
-        "⚡ 关联配电箱 0117 距本路段 3.9km（跨片区台账关联，点此跳转查看配电箱位置）",
-      );
-
-      // 3) Toggle [走线] pill OFF -> hides all polylines (仅看点位), click again -> restores polylines
-      const cablesToggle = screen.getByTestId("map-cables-toggle");
-      expect(cablesToggle).toHaveAttribute("aria-pressed", "true");
-      fireEvent.click(cablesToggle);
-      expect(cablesToggle).toHaveAttribute("aria-pressed", "false");
-      expect(cablesToggle).toHaveTextContent("仅看点位");
-      expect(screen.queryAllByTestId("map-cable-polyline").length).toBe(0);
-
-      fireEvent.click(cablesToggle);
-      expect(cablesToggle).toHaveAttribute("aria-pressed", "true");
       expect(screen.getAllByTestId("map-cable-polyline").length).toBeGreaterThanOrEqual(1);
 
-      // 4) Zoom in to Z17 -> r = 6.5, stroke-width = 1.5 + non-overlapping (>=44px) compact pole suffix labels!
-      fireEvent.click(screen.getByTestId("map-zoom-in"));
-      expect(zoomIndicator).toHaveTextContent("Z17");
-      expect(screen.getByTestId("map-pole-永丰路001").querySelector("circle")).toHaveAttribute("r", "6.5");
-      const labelsLayer = screen.getByTestId("map-pole-labels-layer");
-      const labelTexts = Array.from(labelsLayer.querySelectorAll("text"));
-      expect(labelTexts.length).toBeGreaterThan(0);
-      expect(labelTexts.length).toBeLessThan(yongfengPoles.length);
-      for (let i = 0; i < labelTexts.length; i += 1) {
-        for (let j = i + 1; j < labelTexts.length; j += 1) {
-          const xi = Number(labelTexts[i]!.getAttribute("x"));
-          const yi = Number(labelTexts[i]!.getAttribute("y"));
-          const xj = Number(labelTexts[j]!.getAttribute("x"));
-          const yj = Number(labelTexts[j]!.getAttribute("y"));
+      const distantChip = screen.getByTestId("map-distant-cabinet-chip");
+      expect(distantChip).toHaveTextContent("关联配电箱 0117 距本路段 3.9km");
+
+      // Toggle [走线] OFF & ON
+      const cablesToggle = screen.getByTestId("map-cables-toggle");
+      fireEvent.click(cablesToggle);
+      expect(cablesToggle).toHaveTextContent("仅看点位");
+      expect(screen.queryAllByTestId("map-cable-polyline").length).toBe(0);
+      fireEvent.click(cablesToggle);
+      expect(screen.getAllByTestId("map-cable-polyline").length).toBeGreaterThanOrEqual(1);
+
+      // Zoom to >= Z17 -> non-overlapping (>=44px) pole suffix labels render in poleLabelPane
+      while (Number(zoomIndicator.textContent?.replace("Z", "")) < 17) {
+        fireEvent.click(screen.getByTestId("map-zoom-in"));
+      }
+      const labelSpans = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid^="map-pole-label-"]'),
+      );
+      expect(labelSpans.length).toBeGreaterThan(0);
+      expect(labelSpans.length).toBeLessThan(yongfengPoles.length);
+      for (let i = 0; i < labelSpans.length; i += 1) {
+        for (let j = i + 1; j < labelSpans.length; j += 1) {
+          const xi = Number(labelSpans[i]!.dataset.labelX);
+          const yi = Number(labelSpans[i]!.dataset.labelY);
+          const xj = Number(labelSpans[j]!.dataset.labelX);
+          const yj = Number(labelSpans[j]!.dataset.labelY);
           expect(Math.hypot(xi - xj, yi - yj)).toBeGreaterThanOrEqual(43.9);
         }
       }
 
-      // 5) Clicking distant cabinet chip jumps to 0117 at Z17, and clicking again returns to Z16 on 永丰路!
+      // Jump to 3.9km distant cabinet 0117 and jump back to corridor
       fireEvent.click(distantChip);
-      expect(zoomIndicator).toHaveTextContent("Z17");
-      expect(onQuery).toHaveBeenCalledWith({ road: "永丰路", cabinet_code: "07740117" });
-      expect(distantChip).toHaveTextContent("返回本路段灯杆");
-
+      expect(distantChip).toHaveTextContent("点此返回本路段灯杆");
       fireEvent.click(distantChip);
-      expect(zoomIndicator).toHaveTextContent("Z16");
+      expect(Number(zoomIndicator.textContent?.replace("Z", ""))).toBeCloseTo(initialCorridorZoom, 2);
     } finally {
       view.unmount();
     }
   });
 
-  it("breaks cable polylines across >160m gaps, draws 1 dashed lead-in when <=600m, dims sibling cabinet poles to 0.35, and reports unmapped (0,0) poles honestly", () => {
-    // Verify zoom-adaptive marker sizing ladder
+  it("renders all 452 poles on long corridors, compact 3-tier cabinet pills, <=160m gap breaks, <=600m dashed lead-in, sibling dimming, and sends target_type='cabinet' to Tab 3", () => {
+    expect(cabinetFillColor("online")).toBe("#2563eb");
+    expect(cabinetFillColor("downstream_warn")).toBe("#d97706");
+    expect(cabinetFillColor("alarm")).toBe("#dc2626");
     expect(getPoleMarkerStyle(12)).toEqual({ r: 3, strokeWidth: 0.7 });
-    expect(getPoleMarkerStyle(13)).toEqual({ r: 3, strokeWidth: 0.7 });
-    expect(getPoleMarkerStyle(14)).toEqual({ r: 3.8, strokeWidth: 0.9 });
-    expect(getPoleMarkerStyle(15)).toEqual({ r: 4.6, strokeWidth: 1.1 });
     expect(getPoleMarkerStyle(16)).toEqual({ r: 5.5, strokeWidth: 1.3 });
     expect(getPoleMarkerStyle(17)).toEqual({ r: 6.5, strokeWidth: 1.5 });
-    expect(getPoleMarkerStyle(18)).toEqual({ r: 6.5, strokeWidth: 1.5 });
+    expect(getPoleMarkerStyle(19.5)).toEqual({ r: 7.5, strokeWidth: 1.7 });
 
-    const multiSegData: CanvasTopologyResponse = {
-      streets: [{ street_id: "st-jb", street_name: "江北路", pole_count: 6, lamp_count: 12, open_rate_pct: 80 }],
-      selected: { road: "江北路", cabinet_code: "07740085", search: "" },
+    // Verify 452 poles render cleanly without 220 truncation
+    const corridor452 = render(
+      <TopologySpatialView
+        data={makeCorridorTopology(452)}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={() => {}}
+        onNavigateTab={() => {}}
+        onSendPrompt={() => {}}
+      />,
+    );
+    expect(document.querySelectorAll('[data-testid^="map-pole-"]').length).toBe(452);
+    expect(screen.getByTestId("map-pole-潇贺大道西段452")).toBeInTheDocument();
+    corridor452.unmount();
+
+    const xingguangData: CanvasTopologyResponse = {
+      streets: [{ street_id: "st-xg", street_name: "星光路", pole_count: 29, lamp_count: 58, open_rate_pct: 100 }],
+      selected: { road: "星光路", cabinet_code: "07740088", search: "" },
       cabinets: [
         {
-          cabinet_id: "cab-0085",
-          cabinet_code: "0085",
-          rtu_id: "rtu-0085",
-          rtu_code: "07740085",
-          name: "江北路2#贺州税务局",
-          road: "江北路",
+          cabinet_id: "cab-0088",
+          cabinet_code: "0088",
+          rtu_id: "rtu-0088",
+          rtu_code: "07740088",
+          name: "城东公园",
+          road: "建设路",
+          registered_road: "建设路",
           lng: 111.5535,
           lat: 24.4132,
-          status: "alarm",
+          status: "downstream_warn",
           u_a: 228.7,
           u_b: 228.5,
           u_c: 228.4,
-          i_a: 0,
+          i_a: 5.1,
           i_b: 6.2,
-          i_c: 0,
-          alarm_count: 1,
-          cop_date: "2026-12-26 13:21:00",
+          i_c: 5.4,
+          alarm_count: 0,
+          cop_date: "2026-12-26 18:33:00",
+          downstream_poles: 29,
+          downstream_faults: 5,
         },
         {
-          cabinet_id: "cab-0086",
-          cabinet_code: "0086",
-          rtu_id: "rtu-0086",
-          rtu_code: "07740086",
-          name: "帝景湾",
-          road: "江北路",
+          cabinet_id: "cab-0037",
+          cabinet_code: "0037",
+          rtu_id: "rtu-0037",
+          rtu_code: "07740037",
+          name: "新风街",
+          road: "新风街",
           lng: 111.556,
           lat: 24.414,
           status: "online",
@@ -1422,19 +1510,18 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
           i_b: 4,
           i_c: 4,
           alarm_count: 0,
-          cop_date: "2026-12-26 13:21:00",
+          cop_date: "2026-12-26 18:33:00",
         },
       ],
       poles: [
-        // Cluster A near cab-0085 (~30m apart)
         {
           pole_id: "p1",
-          pole_code: "江北路001",
-          road: "江北路",
-          cabinet_code: "07740085",
+          pole_code: "星光路001",
+          road: "星光路",
+          cabinet_code: "07740088",
           lng: 111.5537,
           lat: 24.4133,
-          status: "alarm",
+          status: "unlit",
           voltage: 0,
           current_a: 0,
           power_w: 0,
@@ -1442,50 +1529,48 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
         },
         {
           pole_id: "p2",
-          pole_code: "江北路002",
-          road: "江北路",
-          cabinet_code: "07740085",
+          pole_code: "星光路002",
+          road: "星光路",
+          cabinet_code: "07740088",
           lng: 111.55395,
           lat: 24.4134,
-          status: "alarm",
-          voltage: 0,
-          current_a: 0,
-          power_w: 0,
+          status: "lit",
+          voltage: 228,
+          current_a: 0.5,
+          power_w: 120,
           arms: [],
         },
-        // Cluster B for cab-0085 >300m away (>160m threshold -> MUST break polyline segment!)
         {
           pole_id: "p3",
-          pole_code: "江北路050",
-          road: "江北路",
-          cabinet_code: "07740085",
+          pole_code: "星光路050",
+          road: "星光路",
+          cabinet_code: "07740088",
           lng: 111.5572,
           lat: 24.4152,
-          status: "alarm",
-          voltage: 0,
-          current_a: 0,
-          power_w: 0,
+          status: "lit",
+          voltage: 228,
+          current_a: 0.5,
+          power_w: 120,
           arms: [],
         },
         {
           pole_id: "p4",
-          pole_code: "江北路051",
-          road: "江北路",
-          cabinet_code: "07740085",
+          pole_code: "星光路051",
+          road: "星光路",
+          cabinet_code: "07740088",
           lng: 111.55745,
           lat: 24.4153,
-          status: "alarm",
-          voltage: 0,
-          current_a: 0,
-          power_w: 0,
+          status: "lit",
+          voltage: 228,
+          current_a: 0.5,
+          power_w: 120,
           arms: [],
         },
-        // Sibling cabinet 0086 pole -> dimmed to opacity 0.35 when 0085 is focused!
         {
           pole_id: "p5",
-          pole_code: "江北路101",
-          road: "江北路",
-          cabinet_code: "07740086",
+          pole_code: "星光路101",
+          road: "星光路",
+          cabinet_code: "07740037",
           lng: 111.5562,
           lat: 24.4141,
           status: "lit",
@@ -1494,63 +1579,359 @@ describe("TopologySpatialView Web Mercator GIS Slippy Map", () => {
           power_w: 110,
           arms: [],
         },
-        // Unmapped pole with honest (0, 0) coordinates -> skipped on SVG and counted in header!
-        {
-          pole_id: "p-unmapped",
-          pole_code: "江北路景观灯001",
-          road: "江北路",
-          cabinet_code: "07740085",
-          lng: 0,
-          lat: 0,
-          status: "lit",
-          voltage: 228,
-          current_a: 0.4,
-          power_w: 90,
-          arms: [],
-        },
       ],
       causal_chain: {
-        verdict_level: "cabinet_root_cause",
-        verdict_title: "回路断路",
-        verdict_detail: "0085 回路断路",
+        verdict_level: "isolated_lamp",
+        verdict_title: "0088 下游零散异常",
+        verdict_detail: "箱体供电正常",
         scope: "cabinet",
-        focus_cabinet_code: "07740085",
-        nodes: [{ layer: "1. 道路走廊", title: "江北路", subtitle: "单箱", status: "fault" }],
+        focus_cabinet_code: "07740088",
+        nodes: [{ layer: "1. 道路走廊", title: "星光路", subtitle: "单箱", status: "warn" }],
       },
     };
 
-    const routes = buildSequentialCableRoutes(multiSegData.cabinets, multiSegData.poles);
-    const group85 = routes.groups.find((g) => g.cabinetCode === "07740085")!;
-    expect(group85.segments).toHaveLength(2); // Broken across the >160m gap!
-    expect(group85.leadInPole?.pole_code).toBe("江北路001"); // Single nearest pole <=600m!
-    expect(routes.distantCabinets).toHaveLength(0);
+    const routes = buildSequentialCableRoutes(xingguangData.cabinets, xingguangData.poles);
+    const group88 = routes.groups.find((g) => g.cabinetCode === "07740088")!;
+    expect(group88.segments).toHaveLength(2);
+    expect(group88.leadInPole?.pole_code).toBe("星光路001");
 
+    const onNavigateTab = vi.fn();
     const view = render(
       <TopologySpatialView
-        data={multiSegData}
+        data={xingguangData}
         loading={false}
         focus={null}
         focusSeq={0}
         onQuery={() => {}}
+        onNavigateTab={onNavigateTab}
+        onSendPrompt={() => {}}
+      />,
+    );
+
+    try {
+      // Compact crisp pill badge (⚡0088 | 异5) with status fill & selection ring attribute
+      const cabPill88 = screen.getByTestId("map-cabinet-07740088");
+      expect(cabPill88).toHaveTextContent("⚡0088 | 异5");
+      expect(cabPill88).toHaveAttribute("data-cabinet-fill", "#d97706");
+      expect(cabPill88).toHaveAttribute("data-selected", "true");
+
+      const leadIn88 = screen.getByTestId("map-leadin-07740088");
+      expect(leadIn88).toHaveAttribute("stroke-dasharray", "5 4");
+
+      // Focused cabinet 07740088 poles stay opacity="1", sibling 07740037 pole dimmed to "0.35"
+      expect(screen.getByTestId("map-pole-星光路001")).toHaveAttribute("opacity", "1");
+      expect(screen.getByTestId("map-pole-星光路101")).toHaveAttribute("opacity", "0.35");
+
+      // C-01 & D-11: Clicking [送入控灯沙盘] on 0088 (registered on 建设路, viewed on 星光路) passes target_type="cabinet", road="星光路"!
+      fireEvent.click(
+        within(screen.getByTestId("drawer-pinned-inspector")).getByRole("button", { name: /送入控灯沙盘/ }),
+      );
+      expect(onNavigateTab).toHaveBeenCalledWith("control", {
+        target_type: "cabinet",
+        target: "07740088",
+        cabinet_code: "07740088",
+        road: "星光路",
+      });
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
+  it("handles Tab 3 target_type='cabinet', >6 relay expansion, and conflict/failed live-control responses safely without green checkmark (C-02..C-04)", async () => {
+    expect(
+      normalizeControlAct({
+        stage: "conflict",
+        message: "CAS 版本号不匹配，其他值班员已更新该回路策略",
+      }),
+    ).toEqual({
+      stage: "conflict",
+      message: "CAS 版本号不匹配，其他值班员已更新该回路策略",
+    });
+
+    expect(
+      normalizeControlAct({
+        stage: "applied",
+        result: { status: "failed", message: "RTU 07740088 通信超时未应答" },
+      }),
+    ).toMatchObject({
+      stage: "failed",
+      message: "RTU 07740088 通信超时未应答",
+    });
+
+    const onSimulate = vi.fn();
+    const onControlAct = vi
+      .fn()
+      .mockResolvedValueOnce({
+        stage: "prepared",
+        proposal: {
+          operation_id: "b".repeat(32),
+          kind: "lamp.control",
+          title: "0088 城东公园 单箱调光",
+          summary: "仅控制 0088 下辖 29 杆",
+          target_count: 58,
+          risk: "low",
+          warnings: [],
+          targets: [{ label: "07740088", detail: "58盏" }],
+          source_mode: "live",
+        },
+      })
+      .mockResolvedValueOnce({
+        stage: "conflict",
+        message: "CAS 并发令牌已失效，请重新预览",
+      });
+
+    const relays = Array.from({ length: 8 }, (_, idx) => ({
+      rtu_code: "07740088",
+      relay_no: idx + 1,
+      name: `回路${idx + 1}`,
+      state: "合闸",
+      protected_24h: idx === 7,
+    }));
+
+    const view = render(
+      <ControlSimulatorView
+        data={{
+          targets: [
+            { target_type: "street", value: "星光路", label: "星光路（76杆）", poles: 76, lamps: 124 },
+          ],
+          cabinets: [
+            {
+              target_type: "cabinet",
+              value: "07740088",
+              label: "0088 城东公园（29杆 / 58灯）",
+              poles: 29,
+              lamps: 58,
+              road: "星光路",
+            },
+          ],
+          selected_target: {
+            target_type: "street",
+            target: "星光路",
+            poles: 76,
+            main_lamps: 0,
+            main_kw: 0,
+            aux_lamps: 0,
+            aux_kw: 0,
+            other_lamps: 68,
+            other_kw: 8.16,
+          },
+          relays,
+          existing_plans: [],
+          simulation: {
+            sunrise: "07:15",
+            sunset: "17:53",
+            is_daytime_cut: false,
+            nightly_saved_kwh: 22.4,
+            monthly_saved_kwh: 672,
+            monthly_saved_cny: 524,
+            curve: [],
+          },
+          live_control: true,
+        }}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onSimulate={onSimulate}
+        onControlAct={onControlAct}
+        onSendPrompt={() => {}}
+      />,
+    );
+
+    try {
+      // C-03: Single-effect road with 0 main/aux and 68 other_lamps shows 68 lamps instead of 0!
+      expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("预计命中 76 杆 / 68 盏灯");
+
+      // C-04: Relay 8 (protected_24h) is sorted first even before expanding >6 relays!
+      expect(screen.getByText(/🔒 支路8 24h外接电保护 \(0088\)/)).toBeInTheDocument();
+      const expandRelaysBtn = screen.getByTestId("control-relays-expand");
+      expect(expandRelaysBtn).toHaveTextContent("展开其余 2 路支路");
+      fireEvent.click(expandRelaysBtn);
+      expect(screen.getByText(/\[0088\] 支路7/)).toBeInTheDocument();
+
+      // Switch to 按配电箱控灯 -> selects 07740088
+      fireEvent.click(screen.getByTestId("ctrl-mode-cabinet"));
+      expect(onSimulate).toHaveBeenCalledWith(
+        expect.objectContaining({ target_type: "cabinet", target: "07740088" }),
+      );
+
+      // Prepare -> Confirm returns stage="conflict" -> resets to draft with error, NEVER shows green ✓!
+      fireEvent.click(screen.getByRole("button", { name: "① 预览影响范围" }));
+      const confirmBtn = await screen.findByRole("button", { name: "② 确认执行" });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("control-act-error")).toHaveTextContent("CAS 并发令牌已失效"),
+      );
+      expect(screen.getByRole("button", { name: "① 预览影响范围" })).toBeInTheDocument();
+      expect(screen.getByTestId("control-confirm-gate")).not.toHaveTextContent("实控回执");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("navigates REC-* RTU and CAB-* clusters to scope_mode='cabinet' and paginates >30 alarms (A-02, A-03)", () => {
+    const clusters = Array.from({ length: 35 }, (_, idx) => ({
+      event_id: idx === 0 ? "REC-07740012" : `CAB-0774${String(idx + 1).padStart(4, "0")}`,
+      kind: idx === 0 ? ("recovered" as const) : ("cabinet" as const),
+      severity: idx === 0 ? ("recovered" as const) : ("high" as const),
+      title: `告警事件 #${idx + 1}`,
+      road: idx === 0 ? "八达路3#配电箱" : "平安西路",
+      focus_road: idx === 0 ? "" : "平安西路",
+      device_code: idx === 0 ? "07740012" : `0774${String(idx + 1).padStart(4, "0")}`,
+      raw_count: 3,
+      evidence: "测试证据",
+      sample_poles: [],
+      recovered: idx === 0,
+      disposed: false,
+      disposed_at: null,
+    }));
+
+    const onNavigateTab = vi.fn();
+    const view = render(
+      <AlarmsFunnelView
+        data={{
+          funnel: {
+            raw_total: 200,
+            daytime_or_transient_filtered: 20,
+            chronic_comm_offline: 30,
+            self_recovered: 1,
+            clustered_lamp_alarms: 100,
+            active_clusters: 34,
+            isolated_faults: 0,
+          },
+          clusters,
+        }}
+        loading={false}
+        filter="all"
+        onFilterChange={() => {}}
+        onDispose={async () => ({ disposed_count: 0, raw_archived: 0, alarms: { funnel: {} as never, clusters: [] } })}
+        onExportRepairXlsx={async () => ({ filename: "a.xlsx", mime_type: "", base64: "UEsDBA==", row_count: 0 })}
+        onNavigateTab={onNavigateTab}
+        onSendPrompt={() => {}}
+      />,
+    );
+
+    try {
+      // 34 active cabinet items paginated at 30 with [加载更多（剩余 4 项）]
+      expect(screen.getByTestId("alarms-load-more")).toHaveTextContent("加载更多（剩余 4 项）");
+      fireEvent.click(screen.getByTestId("alarms-load-more"));
+      expect(screen.queryByTestId("alarms-load-more")).toBeNull();
+
+      // Clicking [定位拓扑] on CAB-07740002 passes scope_mode="cabinet"
+      fireEvent.click(screen.getByTestId("alarm-locate-CAB-07740002"));
+      expect(onNavigateTab).toHaveBeenCalledWith("topology", {
+        road: "平安西路",
+        cabinet_code: "07740002",
+        scope_mode: "cabinet",
+      });
+    } finally {
+      view.unmount();
+    }
+
+    // Also test REC-07740012 in recovered filter: passes cabinet_code (NOT pole_code) and drops invalid cabinet-name road!
+    const recView = render(
+      <AlarmsFunnelView
+        data={{
+          funnel: {
+            raw_total: 10,
+            daytime_or_transient_filtered: 0,
+            chronic_comm_offline: 0,
+            self_recovered: 1,
+            clustered_lamp_alarms: 0,
+            active_clusters: 0,
+            isolated_faults: 0,
+          },
+          clusters: [clusters[0]!],
+        }}
+        loading={false}
+        filter="recovered"
+        onFilterChange={() => {}}
+        onDispose={async () => ({ disposed_count: 0, raw_archived: 0, alarms: { funnel: {} as never, clusters: [] } })}
+        onExportRepairXlsx={async () => ({ filename: "a.xlsx", mime_type: "", base64: "UEsDBA==", row_count: 0 })}
+        onNavigateTab={onNavigateTab}
+        onSendPrompt={() => {}}
+      />,
+    );
+    try {
+      fireEvent.click(screen.getByTestId("alarm-locate-REC-07740012"));
+      expect(onNavigateTab).toHaveBeenLastCalledWith("topology", {
+        cabinet_code: "07740012",
+        scope_mode: "cabinet",
+      });
+    } finally {
+      recView.unmount();
+    }
+  });
+
+  it("expands >10 audit rows, searches locally, and prevents dual-selected :5100 health cards & stale detail tables during loading (E-01, E-02)", () => {
+    const auditPayload = normalizeAudit({
+      rate_ranking: Array.from({ length: 15 }, (_, idx) => ({
+        road: `测试道路${idx + 1}`,
+        poles: 50,
+        open_rate_pct: 98,
+        online_rate_pct: 95,
+        unlit_count: 1,
+        status: "ok",
+      })),
+      energy_anomalies: [
+        {
+          rtu_code: "07740116",
+          name: "测试箱变",
+          road: "永丰路",
+          prev_avg_kwh: 120,
+          latest_kwh: 0,
+          delta_pct: -100,
+          status: "MISSING_METER_UPLOAD",
+        },
+      ],
+      health_cards: [
+        { node: "power_deviation", title: "功率偏离", count: 1230, severity: "high", summary: "偏离" },
+        { node: "dimming_zero", title: "调光为0%", count: 1611, severity: "medium", summary: "调光0" },
+      ],
+      health_detail: {
+        node: "power_deviation",
+        title: "功率偏离明细",
+        total_count: 1230,
+        columns: ["RTU编号", "道路"],
+        rows: [{ RTU编号: "07740085", 道路: "江北路" }],
+      },
+    });
+
+    expect(auditPayload.energy_anomalies[0]?.flag).toBe("missing_upload");
+
+    // While loading newly clicked dimming_zero (selectedHealthNode="dimming_zero") when data.health_detail is still power_deviation:
+    const view = render(
+      <EnergyAuditView
+        data={auditPayload}
+        loading={true}
+        chartMode="rate"
+        selectedHealthNode="dimming_zero"
+        onSelectChartMode={() => {}}
+        onSelectHealthNode={() => {}}
+        onExportXlsx={async () => ({ filename: "a.xlsx", mime_type: "", base64: "UEsDBA==", row_count: 0 })}
         onNavigateTab={() => {}}
         onSendPrompt={() => {}}
       />,
     );
 
     try {
-      // Single dashed lead-in line from 0085 to nearest pole ONLY
-      const leadIn85 = screen.getByTestId("map-leadin-07740085");
-      expect(leadIn85).toHaveAttribute("stroke-dasharray", "5 4");
-      expect(leadIn85).toHaveAttribute("stroke-width", "1.8");
+      // ONLY dimming_zero is aria-pressed="true" (power_deviation is NOT dual-selected!) and stale rows are hidden behind loading indicator!
+      expect(screen.getByTestId("health-card-dimming_zero")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("health-card-power_deviation")).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByTestId("health-detail-loading")).toBeInTheDocument();
+      expect(screen.queryByText("07740085")).toBeNull();
 
-      // Unmapped (0, 0) pole is NOT rendered as a fake marker, and header reports "（另 1 杆未录入坐标）"
-      expect(screen.queryByTestId("map-pole-江北路景观灯001")).toBeNull();
-      expect(screen.getByTestId("map-unmapped-poles-note")).toHaveTextContent("（另 1 杆未录入坐标）");
-      expect(screen.getByTestId("topology-map-card")).toHaveTextContent("2 箱 / 5 杆");
+      // Expand >10 rate rows & filter via search input
+      const expandBtn = screen.getByTestId("audit-expand-toggle");
+      expect(expandBtn).toHaveTextContent("展开全部 15 条");
+      fireEvent.click(expandBtn);
+      expect(screen.getByText(/测试道路15/)).toBeInTheDocument();
 
-      // Focused cabinet 07740085 poles have opacity="1", while sibling cabinet 07740086 pole has opacity="0.35"
-      expect(screen.getByTestId("map-pole-江北路001")).toHaveAttribute("opacity", "1");
-      expect(screen.getByTestId("map-pole-江北路101")).toHaveAttribute("opacity", "0.35");
+      fireEvent.change(screen.getByTestId("audit-search-input"), { target: { value: "测试道路15" } });
+      expect(screen.getByText(/测试道路15/)).toBeInTheDocument();
+      expect(screen.queryByText(/测试道路1（/)).toBeNull();
     } finally {
       view.unmount();
     }

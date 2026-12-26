@@ -1,0 +1,812 @@
+import { useEffect, useMemo, useState } from "react";
+import { ListFilter, MessageSquare, Search, ShieldCheck, Zap } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import {
+  extractPoleOrder,
+  hasValidCoord,
+  isPoleFaultStatus,
+  poleBelongsToCabinet,
+  poleStatusLabel,
+} from "./map-geometry";
+import type {
+  CanvasCabinetNode,
+  CanvasPoleNode,
+  CanvasTopologyScopeMode,
+} from "./types";
+
+type DrawerTab = "cabinets" | "poles";
+type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored";
+
+export type SelectedSpatialEntity =
+  | { kind: "cabinet"; item: CanvasCabinetNode }
+  | { kind: "pole"; item: CanvasPoleNode };
+
+function poleSeverityRank(pole: CanvasPoleNode): number {
+  if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return 0;
+  if (pole.status === "lit_alarm" || pole.status === "alarm") return 1;
+  if (pole.status === "unmonitored") return 2;
+  if (!hasValidCoord(pole.lng, pole.lat)) return 3;
+  return 4;
+}
+
+function poleDotColorClass(pole: CanvasPoleNode): string {
+  if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
+  if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-amber-500";
+  if (pole.status === "unmonitored") {
+    return pole.sub_status === "patrol_pending" ? "bg-cyan-500" : "bg-slate-500";
+  }
+  if (pole.status === "daytime_off") return "bg-sky-500";
+  return "bg-emerald-500";
+}
+
+function poleBadgeClass(pole: CanvasPoleNode): string {
+  if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) {
+    return "bg-destructive text-destructive-foreground";
+  }
+  if (pole.status === "lit_alarm" || pole.status === "alarm") {
+    return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
+  }
+  if (pole.status === "unmonitored") {
+    return "bg-slate-500/20 text-slate-700 dark:text-slate-300";
+  }
+  if (pole.status === "daytime_off") {
+    return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
+  }
+  return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+}
+
+export function SpatialAssetDrawer({
+  cabinets,
+  poles,
+  activeRoadName,
+  scopeMode,
+  filterQuery,
+  onFilterQueryChange,
+  onExecuteGlobalSearch,
+  selectedEntity,
+  onSelectCabinet,
+  onSelectPole,
+  onSwitchToCabinetScope,
+  onSendCabinetToControl,
+  onSendPoleToControl,
+  onAskAi,
+}: {
+  cabinets: readonly CanvasCabinetNode[];
+  poles: readonly CanvasPoleNode[];
+  activeRoadName: string;
+  scopeMode: CanvasTopologyScopeMode;
+  filterQuery: string;
+  onFilterQueryChange: (query: string) => void;
+  onExecuteGlobalSearch: (query: string) => void;
+  selectedEntity: SelectedSpatialEntity | null;
+  onSelectCabinet: (cabinet: CanvasCabinetNode, options?: { flyTo?: boolean }) => void;
+  onSelectPole: (pole: CanvasPoleNode, options?: { flyTo?: boolean }) => void;
+  onSwitchToCabinetScope: (cabinet: CanvasCabinetNode) => void;
+  onSendCabinetToControl: (cabinet: CanvasCabinetNode) => void;
+  onSendPoleToControl: (pole: CanvasPoleNode) => void;
+  onAskAi: (prompt: string) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<DrawerTab>("poles");
+  const [statusFilter, setStatusFilter] = useState<PoleStatusFilter>("all");
+  const [roadFilter, setRoadFilter] = useState<string>("all");
+  const [faultFirstSort, setFaultFirstSort] = useState<boolean>(true);
+  const [poleRenderLimit, setPoleRenderLimit] = useState<number>(80);
+
+  // Reset cross-street chip when pole dataset no longer contains that road
+  const streetBuckets = useMemo(() => {
+    const map = new Map<string, { road: string; count: number; faults: number }>();
+    for (const pole of poles) {
+      const road = pole.road.trim() || "未标注路段";
+      const cur = map.get(road) ?? { road, count: 0, faults: 0 };
+      cur.count += 1;
+      if (isPoleFaultStatus(pole.status)) cur.faults += 1;
+      map.set(road, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.road.localeCompare(b.road, "zh-CN"));
+  }, [poles]);
+
+  useEffect(() => {
+    if (roadFilter !== "all" && !streetBuckets.some((b) => b.road === roadFilter)) {
+      setRoadFilter("all");
+    }
+  }, [roadFilter, streetBuckets]);
+
+  useEffect(() => {
+    setPoleRenderLimit(80);
+  }, [filterQuery, roadFilter, statusFilter, poles]);
+
+  const poleCounts = useMemo(() => {
+    let fault = 0;
+    let unlit = 0;
+    let litAlarm = 0;
+    let unmonitoredOrUnmapped = 0;
+    for (const p of poles) {
+      const isUnlit = p.status === "unlit" || (p.status === "alarm" && !p.is_lit);
+      const isLitAlarm = p.status === "lit_alarm" || (p.status === "alarm" && Boolean(p.is_lit));
+      if (isUnlit) {
+        unlit += 1;
+        fault += 1;
+      } else if (isLitAlarm) {
+        litAlarm += 1;
+        fault += 1;
+      }
+      if (p.status === "unmonitored" || !hasValidCoord(p.lng, p.lat)) {
+        unmonitoredOrUnmapped += 1;
+      }
+    }
+    return {
+      total: poles.length,
+      fault,
+      unlit,
+      litAlarm,
+      unmonitoredOrUnmapped,
+    };
+  }, [poles]);
+
+  const normalizedQuery = filterQuery.trim().toLowerCase();
+
+  // Honest local filtering — NEVER falls back to showing all poles when 0 items match!
+  const filteredCabinets = useMemo(() => {
+    if (!normalizedQuery) return cabinets;
+    return cabinets.filter(
+      (c) =>
+        c.name.toLowerCase().includes(normalizedQuery)
+        || c.cabinet_code.toLowerCase().includes(normalizedQuery)
+        || c.rtu_code.toLowerCase().includes(normalizedQuery)
+        || c.road.toLowerCase().includes(normalizedQuery),
+    );
+  }, [cabinets, normalizedQuery]);
+
+  const filteredPoles = useMemo(() => {
+    const matched = poles.filter((p) => {
+      if (roadFilter !== "all" && (p.road.trim() || "未标注路段") !== roadFilter) {
+        return false;
+      }
+      if (statusFilter === "fault" && !isPoleFaultStatus(p.status)) return false;
+      if (statusFilter === "unlit" && !(p.status === "unlit" || (p.status === "alarm" && !p.is_lit))) {
+        return false;
+      }
+      if (statusFilter === "lit_alarm" && !(p.status === "lit_alarm" || (p.status === "alarm" && Boolean(p.is_lit)))) {
+        return false;
+      }
+      if (statusFilter === "unmonitored" && !(p.status === "unmonitored" || !hasValidCoord(p.lng, p.lat))) {
+        return false;
+      }
+      if (normalizedQuery) {
+        return (
+          p.pole_code.toLowerCase().includes(normalizedQuery)
+          || p.road.toLowerCase().includes(normalizedQuery)
+          || p.cabinet_code.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      return true;
+    });
+
+    return [...matched].sort((a, b) => {
+      if (faultFirstSort) {
+        const sevDiff = poleSeverityRank(a) - poleSeverityRank(b);
+        if (sevDiff !== 0) return sevDiff;
+      }
+      const roadDiff = a.road.localeCompare(b.road, "zh-CN");
+      if (roadDiff !== 0 && streetBuckets.length > 1) return roadDiff;
+      const orderDiff = extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code);
+      return orderDiff !== 0 ? orderDiff : a.pole_code.localeCompare(b.pole_code, "zh-CN");
+    });
+  }, [faultFirstSort, normalizedQuery, poles, roadFilter, statusFilter, streetBuckets.length]);
+
+  const displayedPoles = useMemo(
+    () => filteredPoles.slice(0, poleRenderLimit),
+    [filteredPoles, poleRenderLimit],
+  );
+
+  return (
+    <div
+      data-testid="topology-inspector-card"
+      className="sl-drawer-pane-height flex min-h-0 flex-col justify-between overflow-hidden rounded-xl border border-border/70 bg-muted/30"
+    >
+      {/* Top Segmented Directory Header: 配电箱 (N) | 单灯杆 (M) */}
+      <div className="shrink-0 space-y-2 border-b border-border/60 bg-background/65 p-2.5">
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5 text-xs">
+          <button
+            type="button"
+            data-testid="drawer-tab-cabinets"
+            aria-pressed={activeTab === "cabinets"}
+            onClick={() => setActiveTab("cabinets")}
+            className={cn(
+              "flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors",
+              activeTab === "cabinets"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span>配电箱 ({cabinets.length})</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="drawer-tab-poles"
+            aria-pressed={activeTab === "poles"}
+            onClick={() => setActiveTab("poles")}
+            className={cn(
+              "flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors",
+              activeTab === "poles"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span>单灯杆 ({poles.length})</span>
+            {poleCounts.fault > 0 ? (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold",
+                  activeTab === "poles"
+                    ? "bg-primary-foreground/20 text-primary-foreground"
+                    : "bg-destructive/15 text-destructive",
+                )}
+              >
+                异常{poleCounts.fault}
+              </span>
+            ) : null}
+          </button>
+        </div>
+
+        {/* Fast Local Filter Input + Sort Toggle */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <input
+              type="text"
+              aria-label="筛选当前列表箱号或杆号"
+              data-testid="drawer-local-search"
+              value={filterQuery}
+              onChange={(ev) => onFilterQueryChange(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter" && filterQuery.trim()) {
+                  ev.preventDefault();
+                  onExecuteGlobalSearch(filterQuery.trim());
+                }
+              }}
+              placeholder="筛选当前范围杆号/RTU..."
+              className="h-7 w-full rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            />
+          </div>
+          {activeTab === "poles" ? (
+            <button
+              type="button"
+              data-testid="pole-sort-toggle"
+              aria-pressed={faultFirstSort}
+              onClick={() => setFaultFirstSort((v) => !v)}
+              title="切换异常优先排序或杆号顺序"
+              className={cn(
+                "inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors",
+                faultFirstSort
+                  ? "border-primary/50 bg-primary/10 text-primary"
+                  : "border-border/70 bg-background text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <ListFilter className="h-3 w-3" aria-hidden />
+              <span>{faultFirstSort ? "异常优先" : "按杆号"}</span>
+            </button>
+          ) : null}
+        </div>
+
+        {/* Pole Status Filter Chips + Cross-Street Filter Chips */}
+        {activeTab === "poles" ? (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="灯杆状态筛选">
+              {(
+                [
+                  { id: "all", label: `全部 ${poleCounts.total}` },
+                  { id: "fault", label: `仅异常 ${poleCounts.fault}` },
+                  { id: "unlit", label: `未亮 ${poleCounts.unlit}` },
+                  { id: "lit_alarm", label: `带病亮灯 ${poleCounts.litAlarm}` },
+                  { id: "unmonitored", label: `无单控/无坐标 ${poleCounts.unmonitoredOrUnmapped}` },
+                ] as const
+              ).map((chip) => {
+                const active = statusFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    data-testid={`pole-filter-${chip.id}`}
+                    aria-pressed={active}
+                    onClick={() => setStatusFilter(chip.id)}
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                      active
+                        ? "bg-primary text-primary-foreground"
+                        : "border border-border/70 bg-card text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {streetBuckets.length >= 2 ? (
+              <div
+                data-testid="pole-street-filters"
+                role="group"
+                aria-label="跨街路段筛选"
+                className="flex flex-wrap items-center gap-1 border-t border-border/50 pt-1.5"
+              >
+                <button
+                  type="button"
+                  data-testid="pole-road-chip-all"
+                  aria-pressed={roadFilter === "all"}
+                  onClick={() => setRoadFilter("all")}
+                  className={cn(
+                    "rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                    roadFilter === "all"
+                      ? "bg-secondary font-semibold text-foreground ring-1 ring-primary/50"
+                      : "border border-border/60 bg-background text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  全部路段 ({poles.length})
+                </button>
+                {streetBuckets.map((b) => {
+                  const active = roadFilter === b.road;
+                  return (
+                    <button
+                      key={b.road}
+                      type="button"
+                      data-testid={`pole-road-chip-${b.road}`}
+                      aria-pressed={active}
+                      onClick={() => setRoadFilter(b.road)}
+                      className={cn(
+                        "rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                        active
+                          ? "bg-secondary font-semibold text-foreground ring-1 ring-primary/50"
+                          : "border border-border/60 bg-background text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {b.road} {b.count}
+                      {b.faults > 0 ? ` (异${b.faults})` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Scrollable Asset Directory Body */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {activeTab === "cabinets" ? (
+          filteredCabinets.length === 0 ? (
+            <HonestZeroMatchState
+              query={filterQuery}
+              onGlobalSearch={() => onExecuteGlobalSearch(filterQuery.trim())}
+            />
+          ) : (
+            <div className="space-y-1.5">
+              {filteredCabinets.map((cab) => {
+                const key = cab.cabinet_id || cab.rtu_code;
+                const isSelected =
+                  selectedEntity?.kind === "cabinet"
+                  && (selectedEntity.item.cabinet_id || selectedEntity.item.rtu_code) === key;
+                const localPoles = poles.filter((p) => poleBelongsToCabinet(p, cab));
+                const roadPolesCount = cab.road_poles ?? localPoles.length;
+                const totalPolesCount = cab.total_poles ?? cab.downstream_poles ?? localPoles.length;
+                const totalFaultsCount =
+                  cab.total_fault_poles
+                  ?? cab.downstream_faults
+                  ?? localPoles.filter((p) => isPoleFaultStatus(p.status)).length;
+                const hasCrossStreetMore =
+                  scopeMode === "road" && totalPolesCount > roadPolesCount;
+
+                return (
+                  <div
+                    key={key}
+                    data-testid={`drawer-cabinet-row-${cab.rtu_code || cab.cabinet_code}`}
+                    onClick={() => onSelectCabinet(cab, { flyTo: true })}
+                    className={cn(
+                      "cursor-pointer rounded-lg border p-2 text-xs transition-colors",
+                      isSelected
+                        ? "border-primary bg-secondary/70"
+                        : "border-border/70 bg-card hover:border-primary/40",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate font-semibold text-foreground">
+                        ⚡ {cab.cabinet_code || cab.rtu_code} {cab.name}
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                          cab.status === "offline" || cab.status === "alarm" || cab.alarm_count > 0
+                            ? "bg-destructive text-destructive-foreground"
+                            : totalFaultsCount > 0 || cab.status === "downstream_warn"
+                              ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
+                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                        )}
+                      >
+                        {cab.status === "offline"
+                          ? "离线"
+                          : cab.alarm_count > 0
+                            ? `告警${cab.alarm_count}`
+                            : totalFaultsCount > 0
+                              ? `下游异常${totalFaultsCount}`
+                              : "正常"}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-muted-foreground">
+                      <span>
+                        {hasCrossStreetMore
+                          ? `本路${roadPolesCount}杆 / 全箱${totalPolesCount}杆`
+                          : `全箱${totalPolesCount}杆`}
+                      </span>
+                      <span>
+                        I: {cab.i_a.toFixed(1)}/{cab.i_b.toFixed(1)}/{cab.i_c.toFixed(1)}A
+                      </span>
+                    </div>
+                    {hasCrossStreetMore ? (
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onSwitchToCabinetScope(cab);
+                        }}
+                        className="mt-1.5 w-full rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-center text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        切换全箱跨街视图 ({totalPolesCount}杆 | 异常{totalFaultsCount}杆)
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : filteredPoles.length === 0 ? (
+          <HonestZeroMatchState
+            query={filterQuery}
+            onGlobalSearch={() => onExecuteGlobalSearch(filterQuery.trim())}
+          />
+        ) : (
+          <div className="space-y-1">
+            {displayedPoles.map((pole) => {
+              const key = pole.pole_id || pole.pole_code;
+              const isSelected =
+                selectedEntity?.kind === "pole"
+                && (selectedEntity.item.pole_id || selectedEntity.item.pole_code) === key;
+              const mapped = hasValidCoord(pole.lng, pole.lat);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`drawer-pole-row-${pole.pole_code}`}
+                  onClick={() => onSelectPole(pole, { flyTo: mapped })}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+                    isSelected
+                      ? "border-primary bg-secondary/75"
+                      : "border-border/60 bg-card hover:border-primary/40",
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", poleDotColorClass(pole))} />
+                    <span className="truncate font-medium text-foreground">{pole.pole_code}</span>
+                    {streetBuckets.length >= 2 && pole.road ? (
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.2 text-[10px] text-muted-foreground">
+                        {pole.road}
+                      </span>
+                    ) : null}
+                    {!mapped ? (
+                      <span className="shrink-0 rounded border border-border/80 bg-muted/60 px-1 py-0.2 text-[10px] text-muted-foreground">
+                        无坐标
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                    <span className="text-muted-foreground">
+                      {pole.voltage.toFixed(0)}V/{pole.power_w.toFixed(0)}W
+                    </span>
+                    <span className={cn("rounded px-1.5 py-0.2 text-[10px] font-sans font-medium", poleBadgeClass(pole))}>
+                      {poleStatusLabel(pole)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+
+            {filteredPoles.length > poleRenderLimit ? (
+              <button
+                type="button"
+                data-testid="drawer-poles-load-more"
+                onClick={() => setPoleRenderLimit((n) => n + 120)}
+                className="mt-1 w-full rounded-lg border border-border/70 bg-background py-1.5 text-center text-xs font-medium text-primary hover:bg-accent"
+              >
+                展开更多灯杆（已显示 {displayedPoles.length} / 共 {filteredPoles.length} 杆）
+              </button>
+            ) : null}
+          </div>
+        )}
+      </div>
+
+      {/* Pinned Bottom Electrical Inspector Card */}
+      <div
+        data-testid="drawer-pinned-inspector"
+        className="shrink-0 border-t border-border/70 bg-card/95 p-2.5 text-xs"
+      >
+        {selectedEntity?.kind === "cabinet" ? (
+          <PinnedCabinetInspector
+            cabinet={selectedEntity.item}
+            poles={poles}
+            activeRoadName={activeRoadName}
+            scopeMode={scopeMode}
+            onSwitchToCabinetScope={() => onSwitchToCabinetScope(selectedEntity.item)}
+            onSendToControl={() => onSendCabinetToControl(selectedEntity.item)}
+            onAskAi={() =>
+              onAskAi(
+                `帮我深度诊断配电箱 ${selectedEntity.item.name}（RTU ${selectedEntity.item.rtu_code}，当前查看${activeRoadName || selectedEntity.item.road || "辖区路段"}）的三相电压电流与下游异常灯杆根因，并给出检修建议`,
+              )
+            }
+          />
+        ) : selectedEntity?.kind === "pole" ? (
+          <PinnedPoleInspector
+            pole={selectedEntity.item}
+            onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
+            onAskAi={() =>
+              onAskAi(
+                `帮我诊断灯杆 ${selectedEntity.item.pole_code}（所属${selectedEntity.item.road || "当前路段"}，关联配电箱 ${selectedEntity.item.cabinet_code || "未知"}）的实时电压电流、双臂功率及异常原因`,
+              )
+            }
+          />
+        ) : (
+          <div className="py-3 text-center text-xs text-muted-foreground">
+            点击地图或上方列表中的配电箱/单灯杆，查看实时三相电参与双臂功率明细。
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HonestZeroMatchState({
+  query,
+  onGlobalSearch,
+}: {
+  query: string;
+  onGlobalSearch: () => void;
+}) {
+  const trimmed = query.trim();
+  return (
+    <div
+      data-testid="drawer-empty-search"
+      className="space-y-2 rounded-lg border border-dashed border-border/80 bg-card/60 p-3 text-center text-xs text-muted-foreground"
+    >
+      <p>
+        {trimmed
+          ? "当前范围无匹配项，按回车执行全城检索"
+          : "当前筛选条件下暂无匹配设备"}
+      </p>
+      {trimmed ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="drawer-global-search-btn"
+          onClick={onGlobalSearch}
+          className="h-7 gap-1 px-2.5 text-xs"
+        >
+          <Zap className="h-3 w-3 text-primary" aria-hidden />
+          <span>全城检索 &ldquo;{trimmed}&rdquo;</span>
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function PinnedCabinetInspector({
+  cabinet,
+  poles,
+  activeRoadName,
+  scopeMode,
+  onSwitchToCabinetScope,
+  onSendToControl,
+  onAskAi,
+}: {
+  cabinet: CanvasCabinetNode;
+  poles: readonly CanvasPoleNode[];
+  activeRoadName: string;
+  scopeMode: CanvasTopologyScopeMode;
+  onSwitchToCabinetScope: () => void;
+  onSendToControl: () => void;
+  onAskAi: () => void;
+}) {
+  const localCabPoles = useMemo(
+    () => poles.filter((p) => poleBelongsToCabinet(p, cabinet)),
+    [cabinet, poles],
+  );
+  const localFaults = useMemo(
+    () => localCabPoles.filter((p) => isPoleFaultStatus(p.status)).length,
+    [localCabPoles],
+  );
+
+  const totalPoles = cabinet.total_poles ?? cabinet.downstream_poles;
+  const totalFaults = cabinet.total_fault_poles ?? cabinet.downstream_faults ?? localFaults;
+  const roadPoles = cabinet.road_poles ?? localCabPoles.length;
+  const roadFaults = cabinet.road_fault_poles ?? localFaults;
+
+  const isCrossStreetMismatch =
+    scopeMode === "road"
+    && typeof totalPoles === "number"
+    && totalPoles > roadPoles;
+
+  const statusBadge =
+    cabinet.status === "offline"
+      ? { text: "通信离线", cls: "bg-destructive text-destructive-foreground" }
+      : cabinet.status === "alarm" || cabinet.alarm_count > 0
+        ? { text: `告警 ${cabinet.alarm_count} 项`, cls: "bg-destructive text-destructive-foreground" }
+        : cabinet.status === "downstream_warn" || totalFaults > 0
+          ? {
+              text: `箱体正常 / 下游异常 ${totalFaults} 杆`,
+              cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200",
+            }
+          : cabinet.status === "disabled"
+            ? { text: "停用归档", cls: "bg-muted text-muted-foreground" }
+            : { text: "在线正常", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="truncate font-bold text-foreground">{cabinet.name}</span>
+        <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
+          {statusBadge.text}
+        </span>
+      </div>
+
+      <div className="font-mono text-[11px] text-muted-foreground">
+        箱号 {cabinet.cabinet_code} | RTU {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1 rounded border border-border/60 bg-background/70 px-2 py-1 font-mono text-[11px]">
+        <div>
+          <span className="text-muted-foreground">U: </span>
+          <span className="text-foreground">
+            {cabinet.u_a.toFixed(0)}/{cabinet.u_b.toFixed(0)}/{cabinet.u_c.toFixed(0)}V
+          </span>
+        </div>
+        <div>
+          <span className="text-muted-foreground">I: </span>
+          <span className="text-foreground">
+            {cabinet.i_a.toFixed(1)}/{cabinet.i_b.toFixed(1)}/{cabinet.i_c.toFixed(1)}A
+          </span>
+        </div>
+      </div>
+
+      {typeof totalPoles === "number" ? (
+        <div className="space-y-1 text-[11px]">
+          {totalPoles === 0 ? (
+            <div className="font-mono text-muted-foreground">
+              0 杆（台账未挂载单灯控制器灯杆）
+            </div>
+          ) : isCrossStreetMismatch ? (
+            <div className="rounded border border-orange-500/40 bg-orange-500/10 px-2 py-1 text-foreground">
+              <div>
+                本路({activeRoadName || "当前路"})供电 <strong>{roadPoles}</strong> 杆(异常{roadFaults}) | 全箱跨街总辖{" "}
+                <strong>{totalPoles}</strong> 杆(异常{totalFaults})
+              </div>
+              {cabinet.street_breakdown && cabinet.street_breakdown.length > 0 ? (
+                <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                  跨街分布:{" "}
+                  {cabinet.street_breakdown
+                    .map((b) => `${b.road} ${b.poles}杆${b.fault_poles > 0 ? `(异${b.fault_poles})` : ""}`)
+                    .join(" / ")}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                data-testid="inspector-switch-cabinet-scope"
+                onClick={onSwitchToCabinetScope}
+                className="mt-1 inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+              >
+                <span>查看全箱 {totalPoles} 杆明细与9层根因 -&gt;</span>
+              </button>
+            </div>
+          ) : (
+            <div className="font-mono text-foreground">
+              下辖单灯杆: 共 {totalPoles} 杆（异常 {totalFaults} 杆）
+              {cabinet.street_breakdown && cabinet.street_breakdown.length > 1
+                ? ` | 跨 ${cabinet.street_breakdown.map((b) => `${b.road}${b.poles}杆`).join("/")}`
+                : ""}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-1.5 pt-1">
+        <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
+          <span>送入控灯沙盘</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={onAskAi} className="h-7 gap-1 px-2 text-xs">
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+          <span>让小羲深度诊断</span>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function PinnedPoleInspector({
+  pole,
+  onSendToControl,
+  onAskAi,
+}: {
+  pole: CanvasPoleNode;
+  onSendToControl: () => void;
+  onAskAi: () => void;
+}) {
+  const mapped = hasValidCoord(pole.lng, pole.lat);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="truncate font-bold text-foreground">{pole.pole_code}</span>
+        <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", poleBadgeClass(pole))}>
+          {poleStatusLabel(pole)}
+        </span>
+      </div>
+
+      <div className="font-mono text-[11px] text-muted-foreground">
+        道路:{pole.road || "未标注"} | 归属箱:{pole.cabinet_code || "未绑定"} |{" "}
+        {pole.voltage.toFixed(1)}V / {pole.current_a.toFixed(2)}A / {pole.power_w.toFixed(1)}W
+      </div>
+
+      {pole.alarm_names && pole.alarm_names.length > 0 ? (
+        <div className="flex flex-wrap gap-1">
+          {pole.alarm_names.map((name, idx) => (
+            <span
+              key={`${name}-${idx}`}
+              className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10.5px] font-medium text-destructive"
+            >
+              {name}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {pole.arms.length > 0 ? (
+        <div className="max-h-20 space-y-1 overflow-y-auto">
+          {pole.arms.map((arm, idx) => (
+            <div
+              key={`${arm.effect}-${idx}`}
+              className="flex items-center justify-between rounded border border-border/60 bg-background px-2 py-0.5 text-[11px]"
+            >
+              <span className="font-medium text-foreground">
+                {arm.effect}（额定 {arm.rated_w}W）
+              </span>
+              <span className="font-mono text-muted-foreground">
+                实测 {arm.active_w.toFixed(1)}W | {arm.switch_on ? `${arm.dimming}%` : "关"}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {!mapped ? (
+        <div
+          data-testid="inspector-unmapped-pole-note"
+          className="rounded border border-border/70 bg-muted/50 px-2 py-1 text-[10.5px] text-muted-foreground"
+        >
+          台账暂未录入 GCJ-02 坐标 (0, 0)，电参与双臂遥测仍可完整调阅与控灯。
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-1.5 pt-1">
+        <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
+          <span>送入控灯沙盘</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={onAskAi} className="h-7 gap-1 px-2 text-xs">
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+          <span>让小羲深度诊断</span>
+        </Button>
+      </div>
+    </div>
+  );
+}

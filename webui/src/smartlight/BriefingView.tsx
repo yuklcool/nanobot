@@ -22,6 +22,13 @@ const INSIGHT_ACTION_LABEL: Record<SmartLightCanvasTab, string> = {
   audit: "查看体检清单",
 };
 
+function resolveInsightFocus(insight: CanvasInsight): SmartLightCanvasFocusTarget {
+  if (insight.target_tab === "audit" && !insight.focus.health_node) {
+    return { ...insight.focus, health_node: "power_deviation" };
+  }
+  return insight.focus;
+}
+
 export function BriefingView({
   data,
   loading,
@@ -37,7 +44,7 @@ export function BriefingView({
     return (
       <div className="space-y-3 p-4 text-xs text-muted-foreground">
         <div className="h-20 animate-pulse rounded-xl border border-border/60 bg-muted/40" />
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        <div className="sl-kpi-grid">
           {Array.from({ length: 6 }).map((_, idx) => (
             <div key={idx} className="h-20 animate-pulse rounded-xl border border-border/60 bg-muted/40" />
           ))}
@@ -58,6 +65,7 @@ export function BriefingView({
   const rtuOnlineRate = scale.rtus_total > 0
     ? ((scale.rtus_online / Math.max(1, scale.rtus_total - scale.rtus_disabled)) * 100).toFixed(1)
     : "0.0";
+  const actionableEvents = kpis.actionable_events ?? kpis.root_cause_clusters + kpis.isolated_faults;
 
   return (
     <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-briefing">
@@ -74,10 +82,11 @@ export function BriefingView({
         </span>
       </div>
 
-      {/* 6 Live Hezhou KPI Cards */}
-      <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-3">
+      {/* 6 Live Hezhou KPI Cards (Container-Responsive) */}
+      <div className="sl-kpi-grid">
         <button
           type="button"
+          data-testid="briefing-kpi-rtu"
           onClick={() => onNavigateTab("topology")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
@@ -93,7 +102,8 @@ export function BriefingView({
 
         <button
           type="button"
-          onClick={() => onNavigateTab("audit")}
+          data-testid="briefing-kpi-rate"
+          onClick={() => onNavigateTab("audit", { chart_mode: "rate" })}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
           <div className="text-xs text-muted-foreground">昨晚夜间单灯亮灯率</div>
@@ -107,21 +117,26 @@ export function BriefingView({
 
         <button
           type="button"
+          data-testid="briefing-kpi-alarms"
           onClick={() => onNavigateTab("alarms")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
           <div className="text-xs text-muted-foreground">AI 告警因果降噪</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums">
-            <span className="text-destructive">{kpis.root_cause_clusters} 起根因</span>{" "}
-            <span className="text-xs font-normal text-muted-foreground">← {kpis.raw_alarms.toLocaleString()} 条</span>
+            <span className="text-destructive">待处置 {actionableEvents} 项</span>{" "}
+            <span className="text-xs font-normal text-muted-foreground">
+              &lt;- {kpis.raw_alarms.toLocaleString()} 条
+            </span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            降噪率 {kpis.noise_reduction_pct.toFixed(1)}%（零散单灯 {kpis.isolated_faults}）
+            配电箱根因 {kpis.root_cause_clusters} 起 + 零散单灯 {kpis.isolated_faults} 处（降噪{" "}
+            {kpis.noise_reduction_pct.toFixed(1)}%）
           </div>
         </button>
 
         <button
           type="button"
+          data-testid="briefing-kpi-plans"
           onClick={() => onNavigateTab("control")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
@@ -136,6 +151,7 @@ export function BriefingView({
 
         <button
           type="button"
+          data-testid="briefing-kpi-saving"
           onClick={() => onNavigateTab("control")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
@@ -145,13 +161,14 @@ export function BriefingView({
             <span className="text-xs font-normal">kWh/月</span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            主干道下半夜辅道分臂调光潜力
+            主干道下半夜辅道分臂增量调光潜力
           </div>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigateTab("audit")}
+          data-testid="briefing-kpi-scale"
+          onClick={() => onNavigateTab("audit", { health_node: "power_deviation" })}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
           <div className="text-xs text-muted-foreground">全城设施台账规模</div>
@@ -180,51 +197,54 @@ export function BriefingView({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {insights.map((insight) => (
-              <div
-                key={insight.id}
-                data-testid={`briefing-insight-${insight.level}`}
-                className="flex flex-col justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:flex-row sm:items-center"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={cn("rounded px-2 py-0.5 text-xs font-semibold", INSIGHT_BADGE_CLASS[insight.level])}>
-                      {insight.badge}
-                    </span>
-                    <span className="text-xs font-semibold text-foreground">{insight.title}</span>
+            {insights.map((insight) => {
+              const resolvedFocus = resolveInsightFocus(insight);
+              return (
+                <div
+                  key={insight.id}
+                  data-testid={`briefing-insight-${insight.level}`}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={cn("rounded px-2 py-0.5 text-xs font-semibold", INSIGHT_BADGE_CLASS[insight.level])}>
+                        {insight.badge}
+                      </span>
+                      <span className="text-xs font-semibold text-foreground">{insight.title}</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{insight.detail}</p>
                   </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">{insight.detail}</p>
-                </div>
 
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-col sm:items-stretch">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={insight.level === "critical" ? "default" : "outline"}
-                    onClick={() => onNavigateTab(insight.target_tab, insight.focus)}
-                    className="h-7 gap-1 px-2.5 text-xs"
-                  >
-                    <span>{INSIGHT_ACTION_LABEL[insight.target_tab]}</span>
-                    <ArrowRight className="h-3 w-3" aria-hidden />
-                  </Button>
-                  {insight.ask_prompt ? (
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-col sm:items-stretch">
                     <Button
                       type="button"
                       size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        onNavigateTab(insight.target_tab, insight.focus);
-                        onSendPrompt(insight.ask_prompt);
-                      }}
-                      className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      variant={insight.level === "critical" ? "default" : "outline"}
+                      onClick={() => onNavigateTab(insight.target_tab, resolvedFocus)}
+                      className="h-7 gap-1 px-2.5 text-xs"
                     >
-                      <MessageSquare className="h-3 w-3" aria-hidden />
-                      <span>让小羲研判</span>
+                      <span>{INSIGHT_ACTION_LABEL[insight.target_tab]}</span>
+                      <ArrowRight className="h-3 w-3" aria-hidden />
                     </Button>
-                  ) : null}
+                    {insight.ask_prompt ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          onNavigateTab(insight.target_tab, resolvedFocus);
+                          onSendPrompt(insight.ask_prompt);
+                        }}
+                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        <MessageSquare className="h-3 w-3" aria-hidden />
+                        <span>让小羲研判</span>
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

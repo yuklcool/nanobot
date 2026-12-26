@@ -1821,6 +1821,9 @@ function ThreadShellContent({
             }
           }}
           onSendPrompt={(prompt) => {
+            if (!canDockSmartLightCanvas) {
+              setMobileCanvasOpen(false);
+            }
             void (session ? handleThreadSend : handleWelcomeSend)(prompt);
           }}
         />

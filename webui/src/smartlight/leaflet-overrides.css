@@ -1,0 +1,241 @@
+/* SmartLight Container Queries & Scoped Leaflet GIS Overrides */
+
+.smartlight-canvas-scroll {
+  container-type: inline-size;
+  container-name: canvas;
+}
+
+/* Container-responsive grids inside SmartLightCanvasPane (never viewport xl:) */
+.sl-workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.sl-map-pane-height {
+  height: 440px;
+}
+
+.sl-drawer-pane-height {
+  height: 440px;
+}
+
+@container canvas (min-width: 860px) {
+  .sl-workbench-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .sl-workbench-map-col {
+    grid-column: span 8 / span 8;
+  }
+  .sl-workbench-drawer-col {
+    grid-column: span 4 / span 4;
+  }
+  .sl-workbench-full-col {
+    grid-column: span 12 / span 12;
+  }
+  .sl-map-pane-height {
+    height: 540px;
+  }
+  .sl-drawer-pane-height {
+    height: 540px;
+  }
+}
+
+.sl-map-pane-expanded {
+  height: 620px !important;
+}
+
+.sl-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem;
+}
+
+@container canvas (min-width: 700px) {
+  .sl-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.sl-causal-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+@container canvas (min-width: 520px) {
+  .sl-causal-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container canvas (min-width: 900px) {
+  .sl-causal-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.sl-control-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@container canvas (min-width: 820px) {
+  .sl-control-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .sl-control-col-6 {
+    grid-column: span 6 / span 6;
+  }
+}
+
+.sl-funnel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@container canvas (min-width: 760px) {
+  .sl-funnel-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.sl-health-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+}
+
+@container canvas (min-width: 620px) {
+  .sl-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Stacking context isolation so Leaflet z-index (200..1000) never bleeds over Radix Sheet/Popover/Toast */
+.smartlight-leaflet-shell {
+  isolation: isolate;
+  touch-action: none;
+}
+
+.smartlight-leaflet-shell .leaflet-container {
+  width: 100%;
+  height: 100%;
+  font-family: inherit;
+  background: transparent;
+  outline: none;
+  touch-action: none;
+}
+
+.smartlight-leaflet-shell .leaflet-container *,
+.smartlight-leaflet-shell .leaflet-container *::before,
+.smartlight-leaflet-shell .leaflet-container *::after {
+  corner-shape: round;
+}
+
+.smartlight-leaflet-shell .leaflet-tile {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Apply dark / patrol tile filter at the pane level so fractional zoom never creates subpixel tile seams */
+.dark .smartlight-leaflet-shell[data-basemap="street"] .leaflet-tile-pane {
+  filter: brightness(0.88) contrast(1.06);
+}
+
+.smartlight-leaflet-shell[data-basemap="patrol"] .leaflet-tile-pane {
+  filter: invert(0.92) hue-rotate(185deg) saturate(0.76) brightness(0.84) contrast(1.14);
+}
+
+/* Compact crisp Cabinet Pill Badge (replaces giant 42x34 pole-occluding dashed SVG box) */
+.smartlight-cabinet-icon {
+  background: transparent !important;
+  border: 0 !important;
+}
+
+.smartlight-cabinet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  border: 1.5px solid #ffffff;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  transform: translate(-50%, -50%);
+}
+
+.smartlight-cabinet-pill:hover {
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.smartlight-cabinet-pill[data-selected="true"] {
+  box-shadow:
+    0 0 0 2px #ffffff,
+    0 0 0 4.5px #2563eb,
+    0 4px 12px rgba(15, 23, 42, 0.48);
+  transform: translate(-50%, -50%) scale(1.08);
+}
+
+.smartlight-leaflet-shell[data-basemap="satellite"] .smartlight-cabinet-pill[data-selected="true"],
+.smartlight-leaflet-shell[data-basemap="patrol"] .smartlight-cabinet-pill[data-selected="true"] {
+  box-shadow:
+    0 0 0 2px #0f172a,
+    0 0 0 4.5px #fbbf24,
+    0 4px 14px rgba(0, 0, 0, 0.65);
+}
+
+/* Non-overlapping street-level pole suffix labels at zoom >= 17 */
+.smartlight-pole-label-icon {
+  background: transparent !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+
+.smartlight-pole-label {
+  display: inline-block;
+  transform: translate(-50%, 0);
+  padding: 0 3px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
+  pointer-events: none;
+}
+
+.smartlight-leaflet-shell[data-basemap="satellite"] .smartlight-pole-label,
+.smartlight-leaflet-shell[data-basemap="patrol"] .smartlight-pole-label {
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.84);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+/* Glassmorphic GIS Hover Tooltip */
+.smartlight-leaflet-shell .leaflet-tooltip.smartlight-gis-tooltip {
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 11px;
+  line-height: 1.4;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.45);
+  pointer-events: none;
+}
+
+.smartlight-leaflet-shell .leaflet-tooltip-top.smartlight-gis-tooltip::before {
+  border-top-color: rgba(15, 23, 42, 0.94);
+}

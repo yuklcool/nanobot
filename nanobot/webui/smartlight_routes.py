@@ -62,13 +62,15 @@ class CanvasTopologyRequest(BaseModel):
 
     road: Annotated[str, Field(max_length=160)] | None = None
     cabinet_code: Annotated[str, Field(max_length=160)] | None = None
+    pole_code: Annotated[str, Field(max_length=160)] | None = None
     search: Annotated[str, Field(max_length=160)] | None = None
+    scope_mode: Literal["road", "cabinet"] | None = None
 
 
 class CanvasControlSimRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    target_type: Literal["street", "pole"] | None = None
+    target_type: Literal["street", "cabinet", "pole"] | None = None
     target: Annotated[str, Field(max_length=160)] | None = None
     main_enabled: bool | None = None
     main_dimming: Annotated[int, Field(ge=0, le=100)] | None = None
@@ -81,7 +83,7 @@ class CanvasControlActRequest(BaseModel):
 
     step: Literal["prepare", "confirm", "revert"]
     operation_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
-    target_type: Literal["street", "pole"] | None = None
+    target_type: Literal["street", "cabinet", "pole"] | None = None
     target: Annotated[str, Field(max_length=160)] | None = None
     main_enabled: bool | None = None
     main_dimming: Annotated[int, Field(ge=0, le=100)] | None = None
@@ -258,8 +260,12 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             kwargs["road"] = road
         if (cabinet_code := _strip_or_none(req.cabinet_code)) is not None:
             kwargs["cabinet_code"] = cabinet_code
+        if (pole_code := _strip_or_none(req.pole_code)) is not None:
+            kwargs["pole_code"] = pole_code
         if (search := _strip_or_none(req.search)) is not None:
             kwargs["search"] = search
+        if req.scope_mode is not None:
+            kwargs["scope_mode"] = req.scope_mode
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
 
     if action == "smartlight.canvas.control_sim":

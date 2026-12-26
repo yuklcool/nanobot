@@ -1,0 +1,502 @@
+import type { CanvasCabinetNode, CanvasPoleNode, CanvasPoleStatus } from "./types";
+
+export type GisBasemapLayer = "street" | "satellite" | "patrol";
+/** Backward-compatible alias for legacy imports/tests. */
+export type SlippyMapLayer = GisBasemapLayer | "vector";
+
+export interface GeoCenter {
+  lng: number;
+  lat: number;
+}
+
+export interface SlippyMapViewState {
+  centerLng: number;
+  centerLat: number;
+  zoom: number;
+}
+
+export interface AutoFitOptions {
+  includeAllCabinets?: boolean;
+}
+
+export interface CablePolylineGroup {
+  groupKey: string;
+  cabinetCode: string;
+  cabinet: CanvasCabinetNode | null;
+  segments: CanvasPoleNode[][];
+  leadInPole: CanvasPoleNode | null;
+  nearestDistanceMeters: number | null;
+  poleCount: number;
+  faultPoleCount: number;
+}
+
+export interface DistantCabinetAssociation {
+  cabinet: CanvasCabinetNode;
+  shortCode: string;
+  distanceMeters: number;
+  distanceLabel: string;
+  poleCount: number;
+}
+
+export interface GeoBoundsBox {
+  minLng: number;
+  maxLng: number;
+  minLat: number;
+  maxLat: number;
+  validCount: number;
+}
+
+export const TILE_SIZE = 256;
+export const MIN_MAP_ZOOM = 11;
+export const MAX_NATIVE_TILE_ZOOM = 18;
+export const MAX_MAP_ZOOM = 20;
+export const MAX_POLE_SEGMENT_METERS = 160;
+export const MAX_CABINET_LEAD_IN_METERS = 600;
+export const MAX_CABINET_AUTOFIT_METERS = 800;
+export const MIN_POLE_LABEL_SPACING_PX = 44;
+export const DEFAULT_HEZHOU_CENTER: GeoCenter = {
+  lng: 111.5525,
+  lat: 24.4135,
+};
+
+const MAX_MERCATOR_LAT = 85.05112878;
+
+/**
+ * Vital probe for Vitest happy-dom@16.3.0 where typeof canvas.getContext === "function"
+ * (making L.Browser.canvas === true) while canvas.getContext("2d") returns null.
+ */
+export function supportsCanvas2D(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const probe = document.createElement("canvas");
+    if (typeof probe.getContext !== "function") return false;
+    return Boolean(probe.getContext("2d"));
+  } catch {
+    return false;
+  }
+}
+
+export function hasValidCoord(lng: number, lat: number): boolean {
+  return (
+    Number.isFinite(lng)
+    && Number.isFinite(lat)
+    && Math.abs(lng) > 1
+    && Math.abs(lng) <= 180
+    && Math.abs(lat) > 1
+    && Math.abs(lat) <= MAX_MERCATOR_LAT
+  );
+}
+
+export function geoDistanceMeters(lng1: number, lat1: number, lng2: number, lat2: number): number {
+  const toRad = Math.PI / 180;
+  const earthRadiusMeters = 6_371_000;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLng = (lng2 - lng1) * toRad;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2)
+    + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * earthRadiusMeters * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function formatDistanceLabel(meters: number): string {
+  if (meters >= 1000) {
+    return `${(meters / 1000).toFixed(1)}km`;
+  }
+  return `${Math.round(meters)}m`;
+}
+
+export function clampMapZoom(zoom: number): number {
+  const snapped = Math.round(zoom * 4) / 4;
+  return Math.max(MIN_MAP_ZOOM, Math.min(MAX_MAP_ZOOM, snapped));
+}
+
+export function getPoleMarkerStyle(zoom: number): { r: number; strokeWidth: number } {
+  const z = clampMapZoom(zoom);
+  if (z <= 13) return { r: 3, strokeWidth: 0.7 };
+  if (z < 15) return { r: 3.8, strokeWidth: 0.9 };
+  if (z < 16) return { r: 4.6, strokeWidth: 1.1 };
+  if (z < 17) return { r: 5.5, strokeWidth: 1.3 };
+  if (z <= 18.5) return { r: 6.5, strokeWidth: 1.5 };
+  return { r: 7.5, strokeWidth: 1.7 };
+}
+
+export function extractPoleSuffixLabel(poleCode: string): string {
+  const clean = poleCode.trim();
+  const tailMatch = /(\d+[A-Za-z]?)$/.exec(clean);
+  if (tailMatch?.[1]) return tailMatch[1];
+  return clean.slice(-4);
+}
+
+export function extractPoleOrder(poleCode: string): number {
+  const match = /(\d+)(?!.*\d)/.exec(poleCode);
+  if (!match?.[1]) return Number.POSITIVE_INFINITY;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+export function poleBelongsToCabinet(pole: CanvasPoleNode, cabinet: CanvasCabinetNode): boolean {
+  const pCode = pole.cabinet_code.trim().toLowerCase();
+  if (!pCode) return false;
+  const rtu = cabinet.rtu_code.trim().toLowerCase();
+  const cab = cabinet.cabinet_code.trim().toLowerCase();
+  const id = cabinet.cabinet_id.trim().toLowerCase();
+  return (rtu !== "" && pCode === rtu) || (cab !== "" && pCode === cab) || (id !== "" && pCode === id);
+}
+
+export function isPoleFaultStatus(status: CanvasPoleStatus): boolean {
+  return status === "unlit" || status === "lit_alarm" || status === "alarm";
+}
+
+export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): string {
+  if (status === "unlit" || status === "alarm") return "#ef4444";
+  if (status === "lit_alarm") return "#f59e0b";
+  if (status === "unmonitored") {
+    return subStatus === "patrol_pending" ? "#06b6d4" : "#64748b";
+  }
+  if (status === "daytime_off") return "#0ea5e9";
+  return "#10b981";
+}
+
+export function poleStatusLabel(pole: Pick<CanvasPoleNode, "status" | "sub_status" | "is_lit">): string {
+  if (pole.status === "lit_alarm") return "带告警亮灯";
+  if (pole.status === "unlit") return "实测灭灯";
+  if (pole.status === "alarm") {
+    return pole.is_lit ? "带告警亮灯" : "异常未亮/故障";
+  }
+  if (pole.status === "unmonitored") {
+    return pole.sub_status === "patrol_pending" ? "巡测回传中" : "常规直供无单控";
+  }
+  if (pole.status === "daytime_off") return "白天分闸静默";
+  return "正常点亮";
+}
+
+export function cabinetFillColor(status: CanvasCabinetNode["status"]): string {
+  if (status === "offline" || status === "alarm") return "#dc2626";
+  if (status === "downstream_warn") return "#d97706";
+  if (status === "disabled") return "#64748b";
+  return "#2563eb";
+}
+
+export function cabinetStatusTooltip(cab: CanvasCabinetNode): string {
+  if (cab.status === "offline") return "通信离线";
+  if (cab.status === "disabled") return "停用归档";
+  if (cab.status === "alarm" || cab.alarm_count > 0) {
+    return `配电箱自身告警 ${cab.alarm_count} 项`;
+  }
+  const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
+  if (cab.status === "downstream_warn" || totalFaults > 0) {
+    return `箱体正常 / 下游单灯异常 ${totalFaults} 杆`;
+  }
+  const totalPoles = cab.total_poles ?? cab.downstream_poles;
+  return totalPoles === 0 ? "配电箱运行正常（未挂载单灯杆）" : "配电箱及下游正常";
+}
+
+export function buildSequentialCableRoutes(
+  cabinets: readonly CanvasCabinetNode[],
+  poles: readonly CanvasPoleNode[],
+): {
+  groups: CablePolylineGroup[];
+  distantCabinets: DistantCabinetAssociation[];
+} {
+  const cabByCode = new Map<string, CanvasCabinetNode>();
+  for (const cab of cabinets) {
+    for (const rawKey of [cab.rtu_code, cab.cabinet_code, cab.cabinet_id]) {
+      const normalized = rawKey.trim().toLowerCase();
+      if (normalized && !cabByCode.has(normalized)) {
+        cabByCode.set(normalized, cab);
+      }
+    }
+  }
+
+  const buckets = new Map<
+    string,
+    { cabinet: CanvasCabinetNode | null; cabinetCode: string; poles: CanvasPoleNode[] }
+  >();
+
+  for (const pole of poles) {
+    if (!hasValidCoord(pole.lng, pole.lat)) continue;
+    const rawCab = pole.cabinet_code.trim();
+    const matchedCab = rawCab ? (cabByCode.get(rawCab.toLowerCase()) ?? null) : null;
+    const groupKey = matchedCab
+      ? `cab:${matchedCab.cabinet_id || matchedCab.rtu_code || matchedCab.cabinet_code}`
+      : rawCab
+        ? `code:${rawCab.toLowerCase()}`
+        : `road:${pole.road.trim() || "default"}`;
+    let bucket = buckets.get(groupKey);
+    if (!bucket) {
+      bucket = {
+        cabinet: matchedCab,
+        cabinetCode: matchedCab?.rtu_code || matchedCab?.cabinet_code || rawCab,
+        poles: [],
+      };
+      buckets.set(groupKey, bucket);
+    }
+    bucket.poles.push(pole);
+  }
+
+  const groups: CablePolylineGroup[] = [];
+  const distantCabinets: DistantCabinetAssociation[] = [];
+
+  for (const [groupKey, bucket] of buckets.entries()) {
+    const sorted = [...bucket.poles].sort((a, b) => {
+      const roadCmp = a.road.localeCompare(b.road, "zh-CN");
+      if (roadCmp !== 0) return roadCmp;
+      const diff = extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code);
+      return diff !== 0 ? diff : a.pole_code.localeCompare(b.pole_code, "zh-CN");
+    });
+    if (sorted.length === 0) continue;
+
+    const cab = bucket.cabinet;
+    const cabHasCoord = cab !== null && hasValidCoord(cab.lng, cab.lat);
+
+    let nearestIdx = 0;
+    let nearestDist: number | null = null;
+    if (cab && cabHasCoord) {
+      let bestDist = Infinity;
+      for (let i = 0; i < sorted.length; i += 1) {
+        const p = sorted[i]!;
+        const d = geoDistanceMeters(cab.lng, cab.lat, p.lng, p.lat);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestIdx = i;
+        }
+      }
+      nearestDist = bestDist;
+    }
+
+    const startIdx =
+      nearestDist !== null && nearestDist <= MAX_CABINET_LEAD_IN_METERS ? nearestIdx : 0;
+
+    const visited = new Set<number>([startIdx]);
+    const segments: CanvasPoleNode[][] = [];
+    let currentIdx = startIdx;
+    let currentSegment: CanvasPoleNode[] = [sorted[currentIdx]!];
+
+    while (visited.size < sorted.length) {
+      const cur = sorted[currentIdx]!;
+      let bestNextIdx = -1;
+      let bestNextDist = Infinity;
+      for (let i = 0; i < sorted.length; i += 1) {
+        if (visited.has(i)) continue;
+        const cand = sorted[i]!;
+        const dist = geoDistanceMeters(cur.lng, cur.lat, cand.lng, cand.lat);
+        if (dist < bestNextDist) {
+          bestNextDist = dist;
+          bestNextIdx = i;
+        }
+      }
+
+      if (bestNextIdx >= 0 && bestNextDist <= MAX_POLE_SEGMENT_METERS) {
+        visited.add(bestNextIdx);
+        currentIdx = bestNextIdx;
+        currentSegment.push(sorted[currentIdx]!);
+      } else {
+        if (currentSegment.length >= 2) {
+          segments.push(currentSegment);
+        }
+        let restartIdx = -1;
+        for (let i = 0; i < sorted.length; i += 1) {
+          if (!visited.has(i)) {
+            restartIdx = i;
+            break;
+          }
+        }
+        if (restartIdx < 0) break;
+        visited.add(restartIdx);
+        currentIdx = restartIdx;
+        currentSegment = [sorted[currentIdx]!];
+      }
+    }
+    if (currentSegment.length >= 2) {
+      segments.push(currentSegment);
+    }
+
+    const leadInPole =
+      cab && cabHasCoord && nearestDist !== null && nearestDist <= MAX_CABINET_LEAD_IN_METERS
+        ? sorted[nearestIdx]!
+        : null;
+
+    if (cab && cabHasCoord && nearestDist !== null && nearestDist > MAX_CABINET_LEAD_IN_METERS) {
+      const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
+      distantCabinets.push({
+        cabinet: cab,
+        shortCode,
+        distanceMeters: nearestDist,
+        distanceLabel: formatDistanceLabel(nearestDist),
+        poleCount: sorted.length,
+      });
+    }
+
+    const faultPoleCount = sorted.filter((p) => isPoleFaultStatus(p.status)).length;
+    groups.push({
+      groupKey,
+      cabinetCode: bucket.cabinetCode,
+      cabinet: cab,
+      segments,
+      leadInPole,
+      nearestDistanceMeters: nearestDist,
+      poleCount: sorted.length,
+      faultPoleCount,
+    });
+  }
+
+  distantCabinets.sort((a, b) => b.poleCount - a.poleCount || b.distanceMeters - a.distanceMeters);
+  return { groups, distantCabinets };
+}
+
+export function lngToWorldPx(lng: number, zoom: number): number {
+  const worldSize = TILE_SIZE * Math.pow(2, zoom);
+  return ((lng + 180) / 360) * worldSize;
+}
+
+export function latToWorldPx(lat: number, zoom: number): number {
+  const clamped = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lat));
+  const sinLat = Math.sin((clamped * Math.PI) / 180);
+  const worldSize = TILE_SIZE * Math.pow(2, zoom);
+  return (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * worldSize;
+}
+
+export function worldPxToLng(worldX: number, zoom: number): number {
+  const worldSize = TILE_SIZE * Math.pow(2, zoom);
+  const raw = (worldX / worldSize) * 360 - 180;
+  return Math.max(-180, Math.min(180, raw));
+}
+
+export function worldPxToLat(worldY: number, zoom: number): number {
+  const worldSize = TILE_SIZE * Math.pow(2, zoom);
+  const n = Math.PI - (2 * Math.PI * worldY) / worldSize;
+  const raw = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, raw));
+}
+
+export function tileShard(x: number, y: number): 1 | 2 | 3 | 4 {
+  return ((((x + y) % 4) + 4) % 4 + 1) as 1 | 2 | 3 | 4;
+}
+
+export function buildStreetTileUrl(x: number, y: number, z: number): string {
+  const s = tileShard(x, y);
+  return `https://wprd0${s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&style=7&x=${x}&y=${y}&z=${z}`;
+}
+
+export function buildSatelliteBaseTileUrl(x: number, y: number, z: number): string {
+  const s = tileShard(x, y);
+  return `https://webst0${s}.is.autonavi.com/appmaptile?style=6&x=${x}&y=${y}&z=${z}`;
+}
+
+export function buildSatelliteLabelTileUrl(x: number, y: number, z: number): string {
+  const s = tileShard(x, y);
+  return `https://webst0${s}.is.autonavi.com/appmaptile?style=8&x=${x}&y=${y}&z=${z}`;
+}
+
+export function computeCorridorBounds(
+  cabinets: readonly CanvasCabinetNode[],
+  poles: readonly CanvasPoleNode[],
+  options?: AutoFitOptions,
+): GeoBoundsBox | null {
+  let poleMinLng = Infinity;
+  let poleMaxLng = -Infinity;
+  let poleMinLat = Infinity;
+  let poleMaxLat = -Infinity;
+  let validPoleCount = 0;
+
+  for (const pole of poles) {
+    if (hasValidCoord(pole.lng, pole.lat)) {
+      poleMinLng = Math.min(poleMinLng, pole.lng);
+      poleMaxLng = Math.max(poleMaxLng, pole.lng);
+      poleMinLat = Math.min(poleMinLat, pole.lat);
+      poleMaxLat = Math.max(poleMaxLat, pole.lat);
+      validPoleCount += 1;
+    }
+  }
+
+  let minLng = validPoleCount > 0 ? poleMinLng : Infinity;
+  let maxLng = validPoleCount > 0 ? poleMaxLng : -Infinity;
+  let minLat = validPoleCount > 0 ? poleMinLat : Infinity;
+  let maxLat = validPoleCount > 0 ? poleMaxLat : -Infinity;
+  let validCount = validPoleCount;
+
+  const includeAllCabs = Boolean(options?.includeAllCabinets) || validPoleCount === 0;
+
+  for (const cab of cabinets) {
+    if (!hasValidCoord(cab.lng, cab.lat)) continue;
+    if (!includeAllCabs) {
+      const clampedLng = Math.max(poleMinLng, Math.min(poleMaxLng, cab.lng));
+      const clampedLat = Math.max(poleMinLat, Math.min(poleMaxLat, cab.lat));
+      const distToPolesBbox = geoDistanceMeters(cab.lng, cab.lat, clampedLng, clampedLat);
+      if (distToPolesBbox > MAX_CABINET_AUTOFIT_METERS) {
+        continue;
+      }
+    }
+    minLng = Math.min(minLng, cab.lng);
+    maxLng = Math.max(maxLng, cab.lng);
+    minLat = Math.min(minLat, cab.lat);
+    maxLat = Math.max(maxLat, cab.lat);
+    validCount += 1;
+  }
+
+  if (validCount === 0) return null;
+  return { minLng, maxLng, minLat, maxLat, validCount };
+}
+
+export function computeAutoFitView(
+  cabinets: readonly CanvasCabinetNode[],
+  poles: readonly CanvasPoleNode[],
+  viewportW: number,
+  viewportH: number,
+  options?: AutoFitOptions,
+): SlippyMapViewState {
+  const bbox = computeCorridorBounds(cabinets, poles, options);
+  if (!bbox) {
+    return {
+      centerLng: DEFAULT_HEZHOU_CENTER.lng,
+      centerLat: DEFAULT_HEZHOU_CENTER.lat,
+      zoom: 14,
+    };
+  }
+
+  const { minLng, maxLng, minLat, maxLat, validCount } = bbox;
+  if (validCount === 1 || (maxLng - minLng < 0.00025 && maxLat - minLat < 0.00025)) {
+    return {
+      centerLng: (minLng + maxLng) / 2,
+      centerLat: (minLat + maxLat) / 2,
+      zoom: 17,
+    };
+  }
+
+  const usableW = Math.max(180, viewportW - 72);
+  const usableH = Math.max(140, viewportH - 76);
+  let chosenZoom = 12;
+
+  for (let z = 17.5; z >= 12; z -= 0.25) {
+    const spanX = Math.abs(lngToWorldPx(maxLng, z) - lngToWorldPx(minLng, z));
+    const spanY = Math.abs(latToWorldPx(minLat, z) - latToWorldPx(maxLat, z));
+    if (spanX <= usableW && spanY <= usableH) {
+      chosenZoom = z;
+      break;
+    }
+  }
+
+  const midWorldX = (lngToWorldPx(minLng, chosenZoom) + lngToWorldPx(maxLng, chosenZoom)) / 2;
+  const midWorldY = (latToWorldPx(minLat, chosenZoom) + latToWorldPx(maxLat, chosenZoom)) / 2;
+
+  return {
+    centerLng: worldPxToLng(midWorldX, chosenZoom),
+    centerLat: worldPxToLat(midWorldY, chosenZoom),
+    zoom: chosenZoom,
+  };
+}
+
+export function computeScaleBar(centerLat: number, zoom: number): { label: string; widthPx: number } {
+  const cosLat = Math.cos((Math.max(-75, Math.min(75, centerLat)) * Math.PI) / 180);
+  const metersPerPx = (cosLat * 2 * Math.PI * 6378137) / (TILE_SIZE * Math.pow(2, zoom));
+  const candidates = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+  let bestMeters = 200;
+  for (const candidate of candidates) {
+    const px = candidate / metersPerPx;
+    bestMeters = candidate;
+    if (px >= 46) break;
+  }
+  const widthPx = Math.max(36, Math.min(120, Math.round(bestMeters / metersPerPx)));
+  const label = bestMeters >= 1000 ? `${bestMeters / 1000} km` : `${bestMeters} m`;
+  return { label, widthPx };
+}

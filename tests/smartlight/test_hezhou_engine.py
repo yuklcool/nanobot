@@ -29,8 +29,20 @@ from nanobot.smartlight import (
     sql_ilike_contains,
     sql_quote,
 )
-from nanobot.smartlight.hezhou_service import _resolve_coord
-from nanobot.smartlight.hezhou_sql import Q2_1_ALL_CABINETS, build_q2_3_causal_topology_sql
+from nanobot.smartlight.hezhou_service import (
+    _extract_midnight_schedule_baseline,
+    _filter_rows_by_exact_or_fuzzy_road,
+    _resolve_coord,
+)
+from nanobot.smartlight.hezhou_sql import (
+    Q1_1_COCKPIT_SUMMARY,
+    Q2_1_ALL_CABINETS,
+    Q5_2_DEDUP_ENERGY_ANOMALIES,
+    build_q2_2_poles_sql,
+    build_q2_3_causal_topology_sql,
+    build_q3_1_target_effects_sql,
+    build_q3_3_street_plans_sql,
+)
 
 NOW_HEZHOU = datetime(2026, 12, 26, 13, 30, 0)
 
@@ -1062,7 +1074,8 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert brief["source_mode"] == "live"
     assert brief["live_control"] is False
     assert brief["clock"] == {"date": "2026-12-26", "sunrise": "07:15", "sunset": "17:53", "is_daytime_cut": True}
-    assert brief["scale"]["roads"] == 99
+    assert brief["scale"]["roads"] == 96
+    assert brief["scale"]["registered_roads"] == 99
     assert brief["scale"]["cabinets"] == 131
     assert brief["scale"]["rtus_online"] == 128
     assert brief["scale"]["poles"] == 6276
@@ -1615,7 +1628,14 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
 
     # 1) Full-road summary (no cabinet_code): 3-tier cabinet statuses + primary root-cause cabinet 07740085
     road_topo = await svc.get_canvas_topology(road="江北路")
-    assert road_topo["selected"] == {"road": "江北路", "cabinet_code": "", "search": ""}
+    assert road_topo["selected"] == {
+        "road": "江北路",
+        "origin_road": "江北路",
+        "cabinet_code": "",
+        "pole_code": "",
+        "search": "",
+        "scope_mode": "road",
+    }
     cabs_by_rtu = {c["rtu_code"]: c for c in road_topo["cabinets"]}
     assert set(cabs_by_rtu.keys()) == {"07740021", "07740085", "07740120"}
     assert cabs_by_rtu["07740120"]["status"] == "online"
@@ -1640,7 +1660,14 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
     assert "'07740085'" not in recorded_q23_sqls[0]
     assert "'江北路'" not in recorded_q23_sqls[0]
 
-    assert cab_0120_topo["selected"] == {"road": "江北路", "cabinet_code": "07740120", "search": ""}
+    assert cab_0120_topo["selected"] == {
+        "road": "江北路",
+        "origin_road": "江北路",
+        "cabinet_code": "07740120",
+        "pole_code": "",
+        "search": "",
+        "scope_mode": "road",
+    }
     assert {c["rtu_code"] for c in cab_0120_topo["cabinets"]} == {"07740021", "07740085", "07740120"}
     assert len(cab_0120_topo["poles"]) == 2  # Sibling poles remain visible on the street map!
 
@@ -1819,3 +1846,609 @@ async def test_honest_missing_coord_returns_zero_without_fake_hezhou_center_offs
     assert poles_by_code["江北路001"]["lat"] == 24.409301
     assert poles_by_code["江北路景观灯001"]["lng"] == 0.0
     assert poles_by_code["江北路景观灯001"]["lat"] == 0.0
+
+
+async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_attribution() -> None:
+    """V3 Invariants I-2 & I-3: Cross-street 0079 (road vs cabinet scope), 0117 74A unmonitored, and 星光路 attribution."""
+    night_now = datetime(2026, 12, 26, 20, 15, 0)
+
+    street_breakdown_0079 = [
+        {"road": "万宝街", "poles": 25, "fault_poles": 4, "unlit": 2, "lit_alarm": 2, "lit": 13, "unmonitored": 8},
+        {"road": "宝泉巷", "poles": 5, "fault_poles": 0, "unlit": 0, "lit_alarm": 0, "lit": 5, "unmonitored": 0},
+    ]
+    street_breakdown_0117 = [
+        {"road": "永丰路", "poles": 132, "fault_poles": 0, "unlit": 0, "lit_alarm": 0, "lit": 0, "unmonitored": 132},
+    ]
+
+    baoquan_poles = [
+        {
+            "lamp_post_id": f"lp-bq-{i}",
+            "lamp_post_code": f"宝泉巷00{i}",
+            "lamp_post_number": i,
+            "street_name": "宝泉巷",
+            "control_cabinet_id": "cab-0079",
+            "control_cabinet_code": "0079",
+            "rtu_id": "rtu-0079",
+            "rtu_code": "07740079",
+            "gcj_lng": 111.551 + i * 0.0001,
+            "gcj_lat": 24.412 + i * 0.0001,
+            "arm_count": 1,
+            "has_coplog": True,
+            "live_online_arms": 1,
+            "last_lit_arms": 1,
+            "active_hw_alarms": 0,
+            "active_alarm_names": "",
+            "upstream_energized": True,
+            "last_energized_v": 228.5,
+            "last_energized_i": 0.65,
+            "last_energized_w": 148.0,
+            "last_telemetry_time": "2026-12-26 20:05:00",
+            "arms": [{"alone_lamp_id": f"al-bq-{i}", "lamp_effect_name": "主道灯", "rated_w": 150.0, "is_switch_on": 100, "dimming_value": 100, "active_power_w": 148.0}],
+        }
+        for i in range(1, 6)
+    ]
+
+    wanbao_poles: list[dict[str, Any]] = []
+    for i in range(1, 26):
+        is_unlit = i in (1, 2)
+        is_lit_alarm = i in (3, 4)
+        is_unmonitored = 5 <= i <= 12
+        has_cop = not is_unmonitored
+        lit_arms = 0 if (is_unlit or is_unmonitored) else 1
+        hw_alarms = 1 if (is_unlit or is_lit_alarm) else 0
+        al_names = "灯源异常灭灯" if is_unlit else ("灯杆漏电、单灯欠流" if is_lit_alarm else "")
+        wanbao_poles.append(
+            {
+                "lamp_post_id": f"lp-wb-{i}",
+                "lamp_post_code": f"万宝街{i:03d}",
+                "lamp_post_number": i,
+                "street_name": "万宝街",
+                "control_cabinet_id": "cab-0079",
+                "control_cabinet_code": "0079",
+                "rtu_id": "rtu-0079",
+                "rtu_code": "07740079",
+                "gcj_lng": 111.552 + i * 0.0001,
+                "gcj_lat": 24.413 + i * 0.0001,
+                "arm_count": 1,
+                "has_coplog": has_cop,
+                "live_online_arms": 1 if lit_arms > 0 else 0,
+                "last_lit_arms": lit_arms,
+                "active_hw_alarms": hw_alarms,
+                "active_alarm_names": al_names,
+                "has_dark_alarm": is_unlit,
+                "upstream_energized": True,
+                "last_energized_v": 227.0 if lit_arms > 0 else 0.0,
+                "last_energized_i": 0.62 if lit_arms > 0 else 0.0,
+                "last_energized_w": 141.0 if lit_arms > 0 else 0.0,
+                "last_telemetry_time": "2026-12-26 20:05:00" if has_cop else "",
+                "arms": [{"alone_lamp_id": f"al-wb-{i}", "lamp_effect_name": "主道灯", "rated_w": 150.0, "is_switch_on": 100 if lit_arms > 0 else 0, "dimming_value": 100 if lit_arms > 0 else 0, "active_power_w": 141.0 if lit_arms > 0 else 0.0}],
+            }
+        )
+
+    yongfeng_poles = [
+        {
+            "lamp_post_id": f"lp-yf-{i}",
+            "lamp_post_code": f"永丰路{i:03d}",
+            "lamp_post_number": i,
+            "street_name": "永丰路",
+            "control_cabinet_id": "cab-0117",
+            "control_cabinet_code": "0117",
+            "rtu_id": "rtu-0117",
+            "rtu_code": "07740117",
+            "gcj_lng": 111.560 + (i % 40) * 0.0001,
+            "gcj_lat": 24.420 + (i // 40) * 0.0001,
+            "arm_count": 1,
+            "has_coplog": False,
+            "live_online_arms": 0,
+            "last_lit_arms": 0,
+            "active_hw_alarms": 0,
+            "active_alarm_names": "",
+            "upstream_energized": True,
+            "arms": [],
+        }
+        for i in range(1, 133)
+    ]
+
+    ailian_poles = [
+        {
+            "lamp_post_id": "lp-al-1",
+            "lamp_post_code": "爱莲西路001",
+            "lamp_post_number": 1,
+            "street_name": "爱莲西路",
+            "control_cabinet_id": "cab-0116",
+            "control_cabinet_code": "0116",
+            "rtu_id": "rtu-0116",
+            "rtu_code": "07740116",
+            "gcj_lng": 111.558,
+            "gcj_lat": 24.418,
+            "arm_count": 1,
+            "has_coplog": True,
+            "live_online_arms": 1,
+            "last_lit_arms": 1,
+            "active_hw_alarms": 0,
+            "upstream_energized": True,
+            "arms": [],
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sql = str(body["sql"])
+        if "yesterday_total_kwh" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": [{"sun_date": "2026-12-26", "sunrise_time": "07:15", "sunset_time": "17:53", "is_daytime_cut": False}]})
+        if "st_assets" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {"street_id": "st-bq", "street_name": "宝泉巷", "pole_count": 5, "lamp_count": 5, "report_open_rate_pct": 100.0, "live_fault_poles": 0, "live_lit_poles": 5},
+                        {"street_id": "st-wb", "street_name": "万宝街", "pole_count": 25, "lamp_count": 29, "report_open_rate_pct": 100.0, "report_date": "2026-12-25", "non_calc_lamps": 16, "live_fault_poles": 4, "live_unlit_poles": 2, "live_lit_alarm_poles": 2, "live_lit_poles": 13, "unmonitored_poles": 8},
+                        {"street_id": "st-yf", "street_name": "永丰路", "pole_count": 132, "lamp_count": 132, "report_open_rate_pct": 100.0, "live_fault_poles": 0, "unmonitored_poles": 132},
+                        {"street_id": "st-al", "street_name": "爱莲西路", "pole_count": 1, "lamp_count": 1, "report_open_rate_pct": 100.0, "live_fault_poles": 0, "live_lit_poles": 1},
+                    ],
+                },
+            )
+        if "coord_anomaly" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "control_cabinet_id": "cab-0079",
+                            "control_cabinet_code": "0079",
+                            "control_cabinet_name": "万宝街",
+                            "rtu_id": "rtu-0079",
+                            "rtu_code": "07740079",
+                            "rtu_name": "万宝街",
+                            "street_name": "万宝街",
+                            "gcj_lng": 111.551,
+                            "gcj_lat": 24.412,
+                            "online_state": "online",
+                            "u_a": 229.1,
+                            "u_b": 228.6,
+                            "u_c": 229.0,
+                            "i_a": 8.4,
+                            "i_b": 7.9,
+                            "i_c": 8.1,
+                            "total_current_a": 24.4,
+                            "downstream_pole_count": 30,
+                            "downstream_fault_poles": 4,
+                            "lamp_count": 34,
+                            "active_rtu_alarms": 0,
+                            "street_breakdown": street_breakdown_0079,
+                        },
+                        {
+                            "control_cabinet_id": "cab-0117",
+                            "control_cabinet_code": "0117",
+                            "control_cabinet_name": "爱莲湖公园2#",
+                            "rtu_id": "rtu-0117",
+                            "rtu_code": "07740117",
+                            "rtu_name": "爱莲湖公园2#",
+                            "street_name": "爱莲西路",
+                            "gcj_lng": 111.559,
+                            "gcj_lat": 24.419,
+                            "online_state": "online",
+                            "u_a": 230.2,
+                            "u_b": 229.8,
+                            "u_c": 230.0,
+                            "i_a": 24.8,
+                            "i_b": 24.6,
+                            "i_c": 24.63,
+                            "total_current_a": 74.03,
+                            "downstream_pole_count": 132,
+                            "downstream_fault_poles": 0,
+                            "lamp_count": 132,
+                            "active_rtu_alarms": 0,
+                            "street_breakdown": street_breakdown_0117,
+                        },
+                        {
+                            "control_cabinet_id": "cab-0116",
+                            "control_cabinet_code": "0116",
+                            "control_cabinet_name": "爱莲湖公园1#",
+                            "rtu_id": "rtu-0116",
+                            "rtu_code": "07740116",
+                            "rtu_name": "爱莲湖公园1#",
+                            "street_name": "爱莲西路",
+                            "gcj_lng": 111.558,
+                            "gcj_lat": 24.418,
+                            "online_state": "online",
+                            "u_a": 229.0,
+                            "u_b": 229.0,
+                            "u_c": 229.0,
+                            "total_current_a": 12.0,
+                            "downstream_pole_count": 1,
+                            "downstream_fault_poles": 0,
+                            "lamp_count": 1,
+                            "active_rtu_alarms": 0,
+                            "street_breakdown": [{"road": "爱莲西路", "poles": 1, "fault_poles": 0, "unlit": 0, "lit_alarm": 0, "lit": 1, "unmonitored": 0}],
+                        },
+                    ],
+                },
+            )
+        if "JSON_AGG" in sql:
+            if "OFFSET 500" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": []})
+            if "'07740079'" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": [*baoquan_poles, *wanbao_poles]})
+            if "'07740117'" in sql or "'永丰路'" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": yongfeng_poles})
+            if "'宝泉巷'" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": baoquan_poles})
+            if "'爱莲西路'" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": ailian_poles})
+        if "diagnosis_verdict" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "rtu_code": "07740079",
+                            "diagnosis_verdict": "ISOLATED_LAMP_FAULTS",
+                            "active_rtu_alarms": "",
+                            "rturelay_id": "rel-0079-1",
+                            "relay_enabled": 1,
+                            "downstream_lamps": 34,
+                            "road_switch_id": "rs-0079-1",
+                            "rturoad_id": "rd-0079-1",
+                            "alarm_lamps": 4,
+                        }
+                    ]
+                    if "'07740079'" in sql
+                    else [],
+                },
+            )
+        raise AssertionError(f"Unexpected SQL:\n{sql}")
+
+    diag_transport, _ = _make_diag_mock()
+    svc = HezhouSmartLightService(
+        _hezhou_config(allow_live_control=False),
+        sql_transport=httpx.MockTransport(handler),
+        diagnosis_transport=diag_transport,
+        clock=lambda: night_now,
+    )
+
+    # 1) 宝泉巷 + 0079 in road scope: 5 healthy poles on road, cabinet card shows BOTH 5 road poles and 30 total poles
+    bq_road = await svc.get_canvas_topology(road="宝泉巷", cabinet_code="07740079", scope_mode="road")
+    assert bq_road["scope_mode"] == "road"
+    assert len(bq_road["poles"]) == 5
+    cab_79_road = bq_road["cabinets"][0]
+    assert cab_79_road["is_cross_street"] is True
+    assert cab_79_road["road_poles"] == 5
+    assert cab_79_road["road_fault_poles"] == 0
+    assert cab_79_road["downstream_poles"] == 30
+    assert cab_79_road["downstream_faults"] == 4
+    assert bq_road["causal_chain"]["verdict_level"] == "healthy"
+    assert bq_road["causal_chain"]["fault_poles"] == 0
+    assert "万宝街 25杆(异常4)" in bq_road["causal_chain"]["cross_street_note"]
+    assert "下游灯杆 5 杆" in bq_road["causal_chain"]["nodes"][6]["title"]
+
+    # 2) 0079 in cabinet scope: ALL 30 poles across 万宝街(25) + 宝泉巷(5) with 100% mathematical equality!
+    cab_full = await svc.get_canvas_topology(cabinet_code="07740079", scope_mode="cabinet")
+    assert cab_full["scope_mode"] == "cabinet"
+    assert cab_full["selected"]["road"] == "万宝街"  # Dominant street, NOT alphabetical "宝泉巷"!
+    assert len(cab_full["poles"]) == 30
+    pole_fault_cnt = sum(1 for p in cab_full["poles"] if p["status"] in {"unlit", "lit_alarm"})
+    unlit_cnt = sum(1 for p in cab_full["poles"] if p["status"] == "unlit")
+    lit_alarm_cnt = sum(1 for p in cab_full["poles"] if p["status"] == "lit_alarm")
+    unmon_cnt = sum(1 for p in cab_full["poles"] if p["status"] == "unmonitored")
+    assert (unlit_cnt, lit_alarm_cnt, unmon_cnt) == (2, 2, 8)
+    assert cab_full["cabinets"][0]["downstream_faults"] == pole_fault_cnt == cab_full["causal_chain"]["fault_poles"] == 4
+    # No Python `1 or 12` short-circuit bug: banner states 4 fault poles (未亮 2 杆 / 带告警亮灯 2 杆)!
+    assert "4 杆异常（未亮 2 杆 / 带告警亮灯 2 杆）" in cab_full["causal_chain"]["verdict_title"]
+    lit_alarm_pole = next(p for p in cab_full["poles"] if p["status"] == "lit_alarm")
+    assert lit_alarm_pole["alarm_names"] == ["灯杆漏电", "单灯欠流"]
+
+    # 3) 0117 (永丰路 132 unmonitored poles, 74.03A energized) clicked from 爱莲西路 auto-promotes & never accuses 132 faults!
+    cab_0117 = await svc.get_canvas_topology(road="爱莲西路", cabinet_code="07740117")
+    assert cab_0117["scope_mode"] == "cabinet"
+    assert len(cab_0117["poles"]) == 132
+    assert all(p["status"] == "unmonitored" and p["is_fault"] is False for p in cab_0117["poles"])
+    assert cab_0117["cabinets"][0]["downstream_faults"] == 0
+    assert cab_0117["causal_chain"]["verdict_level"] == "healthy"
+    assert cab_0117["causal_chain"]["fault_poles"] == 0
+    assert "74.0A" in cab_0117["causal_chain"]["verdict_detail"]
+
+    # 4) Multi-cabinet road attribution (星光路): 0037 with 1 healthy pole on 星光路 is NEVER blamed for 7 faults on 0088!
+    xingguang_chain = svc._build_9_layer_causal_chain(
+        road_name="星光路",
+        cabinets=[
+            {"cabinet_id": "c-37", "cabinet_code": "0037", "rtu_code": "07740037", "name": "新风街", "status": "alarm", "alarm_count": 1, "u_a": 228.0},
+            {"cabinet_id": "c-88", "cabinet_code": "0088", "rtu_code": "07740088", "name": "城东公园", "status": "downstream_warn", "alarm_count": 0, "u_a": 229.0},
+        ],
+        poles=[
+            {"pole_id": "xg-1", "pole_code": "星光路001", "road": "星光路", "cabinet_code": "07740037", "status": "lit", "is_fault": False, "arms": []},
+            *[
+                {"pole_id": f"xg-f{k}", "pole_code": f"星光路0{10 + k}", "road": "星光路", "cabinet_code": "07740088", "status": "unlit", "is_fault": True, "arms": []}
+                for k in range(7)
+            ],
+        ],
+        causal_rows=[
+            {"rtu_code": "07740037", "diagnosis_verdict": "BRANCH_OR_LOOP_OUTAGE", "active_rtu_alarms": "回路欠电流", "rturelay_id": "r37", "relay_enabled": 1, "downstream_lamps": 40, "rturoad_id": "rd37"},
+            {"rtu_code": "07740088", "diagnosis_verdict": "ISOLATED_LAMP_FAULTS", "active_rtu_alarms": "", "rturelay_id": "r88", "relay_enabled": 1, "downstream_lamps": 58, "rturoad_id": "rd88"},
+        ],
+        is_daytime_cut=False,
+        scoped_to_cabinet=False,
+    )
+    assert xingguang_chain["verdict_level"] == "isolated_lamp"
+    assert xingguang_chain["focus_cabinet_code"] == "07740088"
+    assert "07740037" not in xingguang_chain["verdict_detail"]
+
+
+async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_lossless_xlsx() -> None:
+    """V3 Invariants I-1, I-5, I-6, I-7: Exact street match, on_off_model=3, badge invariance, >500 lamps, MISSING_METER_UPLOAD & full XLSX."""
+    # 1) Exact street match precedence (潇贺大道 never unconditionally appends OR ILIKE '%潇贺大道%')
+    poles_sql = build_q2_2_poles_sql(road="潇贺大道")
+    assert "NOT EXISTS (SELECT 1 FROM sl.b_street bs_exact WHERE bs_exact.street_name = '潇贺大道')" in poles_sql
+    effects_sql = build_q3_1_target_effects_sql(target_type="street", target="潇贺大道")
+    assert "NOT EXISTS (SELECT 1 FROM sl.b_street bs_exact WHERE bs_exact.street_name = '潇贺大道')" in effects_sql
+    sample_roads = [
+        {"street_name": "潇贺大道", "pole_count": 300},
+        {"street_name": "潇贺大道西段", "pole_count": 452},
+    ]
+    assert _filter_rows_by_exact_or_fuzzy_road(sample_roads, "潇贺大道") == [{"street_name": "潇贺大道", "pole_count": 300}]
+
+    # 2) Non-expired plans filter & on_off_model=3 -> 关灯 (even when change_light=100)
+    plans_sql = build_q3_3_street_plans_sql(street_name="贺州大道")
+    assert "end_date IS NULL OR p.end_date >= CURRENT_DATE" in plans_sql
+    assert "end_date IS NULL OR end_date >= CURRENT_DATE" in Q1_1_COCKPIT_SUMMARY
+    assert "WHEN u.on_off_model = 3 THEN '关灯'" in plans_sql
+    assert _extract_midnight_schedule_baseline(
+        [{"start_time": "22:00", "on_off_model": 3, "dimming_pct": 100, "action_label": "全亮 100%", "target_effects": "辅道灯"}]
+    ) == (100, 0)
+
+    # 3) MISSING_METER_UPLOAD SQL clause & service formatting
+    assert "MISSING_METER_UPLOAD" in Q5_2_DEDUP_ENERGY_ANOMALIES
+    assert "has_target_reading" in Q5_2_DEDUP_ENERGY_ANOMALIES
+
+    # Build 524 lamps across 2 pages (500 + 24) for 景观大道, 30 poles for cabinet 07740079, and 131 energy cabinets
+    all_524_lamps = [
+        {
+            "lamp_id": f"al-jg-{idx}",
+            "post_id": f"lp-jg-{(idx - 1) // 2 + 1}",
+            "post_code": f"景观大道{(idx - 1) // 2 + 1:03d}",
+            "post_number": (idx - 1) // 2 + 1,
+            "street_id": "st-jg",
+            "street_name": "景观大道",
+            "effect_id": "le-main" if idx % 2 == 1 else "le-aux",
+            "effect_name": "主道灯" if idx % 2 == 1 else "辅道灯",
+            "rated_w": 150.0,
+            "is_online": 1,
+            "is_switch_on": 100,
+            "dimming_value": 100,
+            "power_curb": 0,
+        }
+        for idx in range(1, 525)
+    ]
+    all_131_energy = [
+        {
+            "control_cabinet_code": f"{i:04d}",
+            "control_cabinet_name": f"控制箱{i:04d}",
+            "rtu_id": f"rtu-{i:04d}",
+            "rtu_code": f"0774{i:04d}",
+            "rtu_name": f"控制箱{i:04d}",
+            "street_name": "永丰路" if i in (116, 117, 119) else "景观大道",
+            "target_date": "2026-12-25",
+            "has_target_reading": i not in (116, 117, 119),
+            "yesterday_kwh": 0.0 if i in (116, 117, 119) else 52.4,
+            "prior_7d_avg_kwh": 68.5,
+            "delta_kwh": 0.0 if i in (116, 117, 119) else -16.1,
+            "delta_pct": 0.0 if i in (116, 117, 119) else -23.5,
+            "energy_anomaly_type": "MISSING_METER_UPLOAD" if i in (116, 117, 119) else ("DROP_GT_50PCT" if i == 46 else "NORMAL"),
+        }
+        for i in range(1, 132)
+    ]
+
+    def sql_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sql = str(body["sql"])
+        if "yesterday_total_kwh" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "sun_date": "2026-12-26",
+                            "sunrise_time": "07:15",
+                            "sunset_time": "17:53",
+                            "is_daytime_cut": False,
+                            "active_street_total": 96,
+                            "street_total": 99,
+                            "cabinet_total": 131,
+                            "rtu_total": 131,
+                            "rtu_online": 128,
+                            "rtu_offline": 1,
+                            "rtu_disabled": 2,
+                            "pole_total": 6276,
+                            "lamp_total": 11454,
+                            "total_rated_kw": 1227.05,
+                            "aux_road_kw": 380.0,
+                            "active_plans": 26,
+                            "open_rate_pct": 98.52,
+                            "online_rate_pct": 91.1,
+                            "open_rate_date": "2026-12-25",
+                        }
+                    ],
+                },
+            )
+        if "stage1_combined_raw_total" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "stage1_combined_raw_total": 1209,
+                            "stage2_disabled_cabinet_noise": 22,
+                            "stage2_daytime_offline_filtered": 49,
+                            "stage2_chronic_offline_batch": 398,
+                            "rtu_self_recovered": 2,
+                            "lamp_live_self_recovered": 118,
+                            "stage3_lamps_absorbed_into_cabinet_clusters": 446,
+                        }
+                    ],
+                },
+            )
+        if "cluster_severity" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {"rtu_code": "07740085", "control_cabinet_code": "0085", "control_cabinet_name": "江北路2#", "street_name": "江北路", "cluster_severity": "HIGH_LOOP_OPEN_OUTAGE", "rtu_alarm_count": 1, "correlated_lamp_alarms": 52, "affected_poles": 27},
+                        {"rtu_code": "07740072", "control_cabinet_code": "0072", "control_cabinet_name": "潇贺大道5#", "street_name": "潇贺大道", "cluster_severity": "CRITICAL_LEAKAGE", "rtu_alarm_count": 2, "correlated_lamp_alarms": 8, "affected_poles": 5},
+                    ],
+                },
+            )
+        if "ACTIVE_ISOLATED_FAULT" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {"alarm_id": "L-1", "item_category": "ACTIVE_ISOLATED_FAULT", "hitch_name": "灯杆漏电", "street_name": "建设路", "lamp_post_code": "建设路018"},
+                        {"alarm_id": "L-2", "item_category": "ACTIVE_ISOLATED_FAULT", "hitch_name": "灯源故障", "street_name": "万宝街", "lamp_post_code": "万宝街002"},
+                        {"alarm_id": "L-3", "item_category": "ACTIVE_ISOLATED_FAULT", "hitch_name": "单灯欠流", "street_name": "星光路", "lamp_post_code": "星光路016"},
+                        *[{"alarm_id": f"R-{k}", "item_category": "SELF_RECOVERED", "hitch_name": "单灯欠压", "street_name": "八达路", "lamp_post_code": f"八达路{k:03d}"} for k in range(1, 21)],
+                    ],
+                },
+            )
+        if "st_assets" in sql or "effective_eval_lamps" in sql or "prev_7d_open_pct" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {"street_id": f"st-{k}", "street_name": "景观大道" if k == 1 else f"测试路{k}", "pole_count": 262 if k == 1 else 30, "lamp_count": 524 if k == 1 else 60, "open_rate_pct": 99.0, "latest_open_pct": 99.0, "latest_online_pct": 97.0, "abnormal_close_count": 0}
+                        for k in range(1, 97)
+                    ],
+                },
+            )
+        if "coord_anomaly" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {
+                            "control_cabinet_id": "cab-0079",
+                            "control_cabinet_code": "0079",
+                            "control_cabinet_name": "万宝街",
+                            "rtu_id": "rtu-0079",
+                            "rtu_code": "07740079",
+                            "street_name": "万宝街",
+                            "downstream_pole_count": 30,
+                            "lamp_count": 34,
+                            "coord_anomaly": False,
+                            "street_breakdown": [
+                                {"road": "万宝街", "poles": 25, "fault_poles": 4, "unlit": 2, "lit_alarm": 2, "lit": 13, "unmonitored": 8},
+                                {"road": "宝泉巷", "poles": 5, "fault_poles": 0, "unlit": 0, "lit_alarm": 0, "lit": 5, "unmonitored": 0},
+                            ],
+                        }
+                    ],
+                },
+            )
+        if "last_measured_kw" in sql:
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "rows": [
+                        {"street_name": "万宝街", "rtu_code": "07740079", "total_target_poles": 30, "lamp_effect_name": "主道灯", "pole_count": 30, "lamp_count": 30, "total_rated_w": 4500.0},
+                        {"street_name": "万宝街", "rtu_code": "07740079", "total_target_poles": 30, "lamp_effect_name": "辅道灯", "pole_count": 4, "lamp_count": 4, "total_rated_w": 400.0},
+                    ],
+                },
+            )
+        if "cross_street_poles" in sql or "strat_time_type" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
+        if "AS post_code" in sql:
+            if "OFFSET 500" in sql:
+                return httpx.Response(200, json={"ok": True, "rows": all_524_lamps[500:]})
+            return httpx.Response(200, json={"ok": True, "rows": all_524_lamps[:500]})
+        if "energy_anomaly_type" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": all_131_energy})
+        raise AssertionError(f"Unexpected SQL:\n{sql}")
+
+    def diag_1230_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v0/light/power/deviation":
+            pnum = int(request.url.params.get("pageNum", "1"))
+            psize = int(request.url.params.get("pageSize", "50"))
+            total = 1230
+            start = (pnum - 1) * psize
+            end = min(total, start + psize)
+            rows = [
+                {"灯杆编号": f"测试路{idx:04d}", "灯源用途": "主道灯", "额定功率(W)": 220.0, "实测功率(W)": 12.5}
+                for idx in range(start + 1, end + 1)
+            ]
+            return httpx.Response(200, json={"type": "df", "data": rows, "total": total, "pageNum": pnum, "pageSize": psize})
+        return httpx.Response(200, json={"type": "df", "data": [], "total": 0, "pageNum": 1, "pageSize": 1})
+
+    svc = HezhouSmartLightService(
+        _hezhou_config(allow_live_control=False),
+        sql_transport=httpx.MockTransport(sql_handler),
+        diagnosis_transport=httpx.MockTransport(diag_1230_handler),
+        clock=lambda: NOW_HEZHOU,
+    )
+
+    # 4) Alarm badge invariance across Briefing & all Tab 4 filters (excluding 20 SELF_RECOVERED items!)
+    briefing = await svc.get_canvas_briefing()
+    alm_all = await svc.get_canvas_alarms(filter="all")
+    alm_cab = await svc.get_canvas_alarms(filter="cabinet")
+    alm_lamp = await svc.get_canvas_alarms(filter="lamp")
+    alm_rec = await svc.get_canvas_alarms(filter="recovered")
+    assert briefing["kpis"]["actionable_events"] == 5  # 2 cabinet + 3 isolated lamp (20 recovered excluded!)
+    assert (
+        briefing["kpis"]["actionable_events"]
+        == alm_all["funnel"]["actionable_events"]
+        == alm_cab["funnel"]["actionable_events"]
+        == alm_lamp["funnel"]["actionable_events"]
+        == alm_rec["funnel"]["actionable_events"]
+    )
+    assert alm_all["funnel"]["category_counts"] == {
+        "all_active": 5,
+        "cabinet": 2,
+        "lamp": 3,
+        "recovered": 20,
+        "disposed": 0,
+    }
+
+    # 5) Control simulator: 96 streets + target_type="cabinet" (07740079 -> 30 poles) + >500 lamp pagination (524 lamps)
+    sim_cab = await svc.get_canvas_control_sim(target_type="cabinet", target="07740079")
+    assert len(sim_cab["streets"]) == 96
+    assert sim_cab["selected_target"]["target_type"] == "cabinet"
+    assert sim_cab["selected_target"]["poles"] == 30
+    assert sim_cab["selected_target"]["main_lamps"] + sim_cab["selected_target"]["aux_lamps"] == 34
+
+    prep_524 = await svc.act_canvas_control(
+        step="prepare",
+        target_type="street",
+        target="景观大道",
+        main_enabled=True,
+        main_dimming=100,
+        aux_enabled=True,
+        aux_dimming=50,
+    )
+    assert prep_524["proposal"]["target_count"] == 524  # Zero 500-row truncation!
+
+    # 6) Audit MISSING_METER_UPLOAD (0116/0117/0119 not -100% drop), :5100 paged_total == detail total_count, & lossless XLSX!
+    audit = await svc.get_canvas_audit(chart_mode="energy", health_node="power_deviation")
+    assert len(audit["energy_anomalies"]) == 131
+    by_rtu = {r["rtu_code"]: r for r in audit["energy_anomalies"]}
+    for code in ("07740116", "07740117", "07740119"):
+        assert by_rtu[code]["flag"] == "missing_upload"
+        assert by_rtu[code]["status_code"] == "MISSING_METER_UPLOAD"
+        assert by_rtu[code]["has_target_reading"] is False
+        assert by_rtu[code]["delta_pct"] == 0.0
+    pd_card = next(c for c in audit["health_cards"] if c["node"] == "power_deviation")
+    assert pd_card["count"] == 1230
+    assert audit["health_detail"] is not None
+    assert audit["health_detail"]["total_count"] == pd_card["count"] == 1230
+
+    xlsx_energy = await svc.export_canvas_xlsx(kind="energy_audit")
+    assert xlsx_energy["row_count"] == 131
+    xlsx_subhealth = await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
+    assert xlsx_subhealth["row_count"] == 1230
+

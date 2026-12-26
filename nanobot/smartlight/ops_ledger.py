@@ -65,6 +65,26 @@ class StoredControlOperation:
     updated_at: float
 
 
+def extract_disposed_raw_alarm_ids(disposed_map: dict[str, str]) -> set[str]:
+    """Return raw underlying RTU/lamp alarm IDs from ``disposed_map`` (excluding ``REC-*`` & ``CAB-*`` package keys)."""
+    raw_ids: set[str] = set()
+    for key in disposed_map:
+        k = key.strip()
+        if not k or k.startswith("REC-") or k.startswith("CAB-"):
+            continue
+        if k.startswith("LAMP-"):
+            stripped = k.removeprefix("LAMP-").strip()
+            if stripped:
+                raw_ids.add(stripped)
+        elif k.startswith("RTU-"):
+            stripped = k.removeprefix("RTU-").strip()
+            if stripped:
+                raw_ids.add(stripped)
+        else:
+            raw_ids.add(k)
+    return raw_ids
+
+
 class SmartLightOpsLedger:
     """Thread-safe local SQLite ledger for SmartLight operational state."""
 
@@ -84,7 +104,39 @@ class SmartLightOpsLedger:
                 self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
             self._conn.executescript(_SCHEMA_SQL)
+            if self._db_path is not None:
+                self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
+
+    def _merge_legacy_root_ledger_locked(self, active_db: Path) -> None:
+        """Import disposals from legacy ``<data_root>/smartlight_ops.sqlite3`` when running under ``sessions/<id>/``."""
+        try:
+            if active_db.parent.parent.name != "sessions":
+                return
+            legacy_db = active_db.parent.parent.parent / LEDGER_FILENAME
+            if not legacy_db.is_file() or legacy_db.resolve() == active_db.resolve():
+                return
+            with sqlite3.connect(f"file:{legacy_db}?mode=ro", uri=True) as legacy_conn:
+                legacy_conn.row_factory = sqlite3.Row
+                rows = legacy_conn.execute(
+                    "SELECT event_id, raw_count, remark, mode, disposed_at FROM disposed_alarms"
+                ).fetchall()
+            for r in rows:
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO disposed_alarms (event_id, raw_count, remark, mode, disposed_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(r["event_id"]),
+                        int(r["raw_count"]),
+                        str(r["remark"]),
+                        str(r["mode"]),
+                        str(r["disposed_at"]),
+                    ),
+                )
+        except sqlite3.Error:
+            return
 
     @property
     def db_path(self) -> Path | None:

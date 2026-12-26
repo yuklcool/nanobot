@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
@@ -17,6 +19,7 @@ from nanobot.agent.tools.schema import (
     tool_parameters_schema,
 )
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.config.paths import resolve_data_dir
 from nanobot.runtime_context import (
     RuntimeContextBlock,
     RuntimeContextProvider,
@@ -26,9 +29,29 @@ from nanobot.smartlight.errors import SmartLightError
 from nanobot.smartlight.operations import OPERATION_KINDS, OperationKind, build_preview_records
 from nanobot.smartlight.service import SmartLightService, get_smartlight_service
 
+_WS_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
 
 def _json_dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _resolve_smartlight_data_dir(ctx: ToolContext) -> Path | None:
+    """Resolve the unified ``SmartLightOpsLedger`` directory shared by WebUI routes and Agent tools."""
+    if ctx.sessions is not None:
+        return ctx.sessions.sessions_dir
+    if ctx.workspace:
+        try:
+            marker = Path(ctx.workspace).expanduser() / ".nanobot" / "workspace-id"
+            if marker.is_file() and not marker.is_symlink():
+                ws_id = marker.read_text(encoding="utf-8").strip()
+                if _WS_ID_RE.fullmatch(ws_id):
+                    candidate = resolve_data_dir() / "sessions" / ws_id
+                    if candidate.is_dir():
+                        return candidate
+        except OSError:
+            pass
+    return None
 
 
 class _SmartLightTool(Tool):
@@ -53,7 +76,7 @@ class _SmartLightTool(Tool):
     @classmethod
     def create(cls, ctx: ToolContext) -> Tool:
         cfg = ctx.config.smartlight
-        data_dir = ctx.sessions.sessions_dir if ctx.sessions is not None else None
+        data_dir = _resolve_smartlight_data_dir(ctx)
         service = get_smartlight_service(cfg, data_dir=data_dir)
         if service is None:
             raise RuntimeError("SmartLight tools are disabled")
@@ -484,7 +507,7 @@ class SmartLightScheduleTool(_SmartLightTool):
             "rtu.switch（控制箱RTU支路合分闸）、alarm.dispose（报警批量标记已处置）。",
             enum=list(OPERATION_KINDS),
         ),
-        scope=StringSchema("控灯范围（仅 lamp.*）：pole（按灯杆）或 street（按道路）。", enum=["pole", "street"], nullable=True),
+        scope=StringSchema("控灯范围（仅 lamp.*）：pole（按灯杆）、cabinet（按控制箱）或 street（按道路）。", enum=["pole", "cabinet", "street"], nullable=True),
         street=StringSchema("道路名称（按道路控灯时填写）。", nullable=True),
         district=StringSchema("所属区域（同名道路如人民路时必须指定以消除歧义）。", nullable=True),
         pole_codes=ArraySchema(StringSchema("灯杆编号"), description="按灯杆控灯时的灯杆编号列表。", nullable=True),

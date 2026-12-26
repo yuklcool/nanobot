@@ -1,10 +1,20 @@
 import {
   isSmartLightCanvasTab,
-  type SmartLightCanvasFocusTarget,
+  type SmartLightCanvasFocusTarget as WireSmartLightCanvasFocusTarget,
   type SmartLightCanvasTab,
 } from "../../../packages/client-events/openui";
 
-export type { SmartLightCanvasFocusTarget, SmartLightCanvasTab };
+export type { SmartLightCanvasTab };
+
+export type CanvasTopologyScopeMode = "road" | "cabinet";
+export type CanvasControlTargetType = "street" | "cabinet" | "pole";
+
+export interface SmartLightCanvasFocusTarget
+  extends Omit<WireSmartLightCanvasFocusTarget, "target_type"> {
+  target_type?: CanvasControlTargetType;
+  scope_mode?: CanvasTopologyScopeMode;
+  chart_mode?: "rate" | "energy";
+}
 
 export interface CanvasClock {
   date: string;
@@ -15,6 +25,7 @@ export interface CanvasClock {
 
 export interface CanvasScale {
   roads: number;
+  registered_roads?: number;
   cabinets: number;
   rtus_total: number;
   rtus_online: number;
@@ -22,6 +33,7 @@ export interface CanvasScale {
   rtus_disabled: number;
   poles: number;
   lamps: number;
+  relays?: number;
   rated_kw: number;
   active_plans: number;
 }
@@ -33,6 +45,7 @@ export interface CanvasKpis {
   raw_alarms: number;
   root_cause_clusters: number;
   isolated_faults: number;
+  actionable_events?: number;
   noise_reduction_pct: number;
   saving_potential_kwh_month: number;
 }
@@ -63,6 +76,24 @@ export interface CanvasStreetOption {
   pole_count: number;
   lamp_count: number;
   open_rate_pct: number;
+  report_open_rate_pct?: number;
+  report_date?: string;
+  non_calc_lamps?: number;
+  live_fault_poles?: number;
+  live_unlit_poles?: number;
+  live_lit_alarm_poles?: number;
+  live_lit_poles?: number;
+  unmonitored_poles?: number;
+}
+
+export interface CanvasCabinetStreetBreakdown {
+  road: string;
+  poles: number;
+  fault_poles: number;
+  unlit: number;
+  lit_alarm: number;
+  lit: number;
+  unmonitored: number;
 }
 
 export interface CanvasCabinetNode {
@@ -72,6 +103,8 @@ export interface CanvasCabinetNode {
   rtu_code: string;
   name: string;
   road: string;
+  registered_road?: string;
+  is_cross_street?: boolean;
   lng: number;
   lat: number;
   status: "online" | "downstream_warn" | "offline" | "disabled" | "alarm";
@@ -85,6 +118,14 @@ export interface CanvasCabinetNode {
   cop_date: string;
   downstream_poles?: number;
   downstream_faults?: number;
+  total_poles?: number;
+  total_fault_poles?: number;
+  unlit_poles?: number;
+  lit_alarm_poles?: number;
+  unmonitored_poles?: number;
+  road_poles?: number;
+  road_fault_poles?: number;
+  street_breakdown?: CanvasCabinetStreetBreakdown[];
 }
 
 export interface CanvasPoleArm {
@@ -95,6 +136,14 @@ export interface CanvasPoleArm {
   dimming: number;
 }
 
+export type CanvasPoleStatus =
+  | "lit"
+  | "lit_alarm"
+  | "unlit"
+  | "unmonitored"
+  | "daytime_off"
+  | "alarm";
+
 export interface CanvasPoleNode {
   pole_id: string;
   pole_code: string;
@@ -102,7 +151,12 @@ export interface CanvasPoleNode {
   cabinet_code: string;
   lng: number;
   lat: number;
-  status: "lit" | "unlit" | "alarm" | "daytime_off";
+  status: CanvasPoleStatus;
+  is_lit?: boolean;
+  sub_status?: string;
+  last_night_status?: string;
+  alarm_count?: number;
+  alarm_names?: string[];
   voltage: number;
   current_a: number;
   power_w: number;
@@ -120,17 +174,22 @@ export interface CanvasCausalChain {
   verdict_level: "cabinet_root_cause" | "isolated_lamp" | "healthy" | "daytime_cut" | string;
   verdict_title: string;
   verdict_detail: string;
+  cross_street_note?: string;
   scope?: "cabinet" | "road";
   focus_cabinet_code?: string;
   nodes: CanvasCausalNode[];
 }
 
 export interface CanvasTopologyResponse {
+  scope_mode?: CanvasTopologyScopeMode;
   streets: CanvasStreetOption[];
   selected: {
     road: string;
+    origin_road?: string;
     cabinet_code: string;
+    pole_code?: string;
     search: string;
+    scope_mode?: CanvasTopologyScopeMode;
   };
   cabinets: CanvasCabinetNode[];
   poles: CanvasPoleNode[];
@@ -138,16 +197,19 @@ export interface CanvasTopologyResponse {
 }
 
 export interface CanvasControlTargetOption {
-  target_type: "street" | "pole";
+  target_type: CanvasControlTargetType;
   value: string;
   label: string;
   poles: number;
   lamps: number;
+  road?: string;
 }
 
 export interface CanvasControlSelectedTarget {
-  target_type: "street" | "pole";
+  target_type: CanvasControlTargetType;
   target: string;
+  label?: string;
+  road?: string;
   poles: number;
   main_lamps: number;
   main_kw: number;
@@ -183,11 +245,14 @@ export interface CanvasControlSimulation {
   nightly_saved_kwh: number;
   monthly_saved_kwh: number;
   monthly_saved_cny: number;
+  incremental_saving_kwh_month?: number;
+  full_baseline_saving_kwh_month?: number;
   curve: CanvasCurvePoint[];
 }
 
 export interface CanvasControlSimResponse {
   targets: CanvasControlTargetOption[];
+  cabinets: CanvasControlTargetOption[];
   selected_target: CanvasControlSelectedTarget;
   relays: CanvasControlRelay[];
   existing_plans: CanvasExistingPlan[];
@@ -218,9 +283,18 @@ export interface CanvasControlResult {
 export type CanvasControlActResponse =
   | { stage: "prepared"; proposal: CanvasControlProposal }
   | { stage: "applied"; proposal?: CanvasControlProposal; result: CanvasControlResult; rehearsal: boolean }
-  | { stage: "reverted"; message: string; receipt_code?: string | null };
+  | { stage: "reverted"; message: string; receipt_code?: string | null }
+  | { stage: "conflict" | "failed"; message: string; result?: CanvasControlResult };
 
-export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered";
+export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed";
+
+export interface CanvasAlarmCategoryCounts {
+  all_active: number;
+  cabinet: number;
+  lamp: number;
+  recovered: number;
+  disposed: number;
+}
 
 export interface CanvasAlarmFunnel {
   raw_total: number;
@@ -230,6 +304,8 @@ export interface CanvasAlarmFunnel {
   clustered_lamp_alarms: number;
   active_clusters: number;
   isolated_faults: number;
+  actionable_events?: number;
+  category_counts?: CanvasAlarmCategoryCounts;
 }
 
 export interface CanvasAlarmCluster {
@@ -238,7 +314,9 @@ export interface CanvasAlarmCluster {
   severity: "critical" | "high" | "medium" | "recovered";
   title: string;
   road: string;
+  focus_road?: string;
   device_code: string;
+  rtu_code?: string;
   raw_count: number;
   evidence: string;
   sample_poles: string[];
@@ -264,6 +342,7 @@ export interface CanvasRateRankRow {
   open_rate_pct: number;
   online_rate_pct: number;
   unlit_count: number;
+  live_fault_poles?: number;
   status: "critical" | "warn" | "ok";
 }
 
@@ -274,7 +353,9 @@ export interface CanvasEnergyAnomalyRow {
   prev_avg_kwh: number;
   latest_kwh: number;
   delta_pct: number;
-  flag: "drop" | "spike" | "normal";
+  flag: "drop" | "spike" | "missing_upload" | "normal";
+  status_code?: string;
+  has_target_reading?: boolean;
 }
 
 export interface CanvasHealthCard {
@@ -288,6 +369,7 @@ export interface CanvasHealthCard {
 export interface CanvasHealthDetail {
   node: string;
   title: string;
+  total_count: number;
   columns: string[];
   rows: Array<Record<string, unknown>>;
 }
@@ -325,6 +407,16 @@ function asNum(val: unknown, fallback = 0): number {
   return fallback;
 }
 
+function asOptNum(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim().length > 0) {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
 function asBool(val: unknown, fallback = false): boolean {
   if (typeof val === "boolean") return val;
   if (val === 1 || val === "1" || val === "true") return true;
@@ -334,6 +426,11 @@ function asBool(val: unknown, fallback = false): boolean {
 
 function asArray(val: unknown): unknown[] {
   return Array.isArray(val) ? val : [];
+}
+
+function parseControlTargetType(val: unknown, fallback: CanvasControlTargetType = "street"): CanvasControlTargetType {
+  if (val === "pole" || val === "cabinet" || val === "street") return val;
+  return fallback;
 }
 
 export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
@@ -354,7 +451,15 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
     if (typeof focusRec.rtu_code === "string" && focusRec.rtu_code) focus.rtu_code = focusRec.rtu_code;
     if (typeof focusRec.pole_code === "string" && focusRec.pole_code) focus.pole_code = focusRec.pole_code;
     if (typeof focusRec.target === "string" && focusRec.target) focus.target = focusRec.target;
-    if (focusRec.target_type === "street" || focusRec.target_type === "pole") focus.target_type = focusRec.target_type;
+    if (focusRec.target_type === "street" || focusRec.target_type === "cabinet" || focusRec.target_type === "pole") {
+      focus.target_type = focusRec.target_type;
+    }
+    if (focusRec.scope_mode === "road" || focusRec.scope_mode === "cabinet") {
+      focus.scope_mode = focusRec.scope_mode;
+    }
+    if (focusRec.chart_mode === "rate" || focusRec.chart_mode === "energy") {
+      focus.chart_mode = focusRec.chart_mode;
+    }
     if (typeof focusRec.main_enabled === "boolean") focus.main_enabled = focusRec.main_enabled;
     if (typeof focusRec.aux_enabled === "boolean") focus.aux_enabled = focusRec.aux_enabled;
     if (typeof focusRec.main_dimming === "number") focus.main_dimming = focusRec.main_dimming;
@@ -372,6 +477,12 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
     };
   });
 
+  const rootCauseClusters = asNum(kpis.root_cause_clusters, 0);
+  const isolatedFaults = asNum(kpis.isolated_faults, 0);
+  const actionableEvents = asOptNum(kpis.actionable_events);
+  const registeredRoads = asOptNum(scale.registered_roads);
+  const relays = asOptNum(scale.relays);
+
   return {
     source_mode: data.source_mode === "demo" ? "demo" : "live",
     live_control: asBool(data.live_control, false),
@@ -383,6 +494,7 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
     },
     scale: {
       roads: asNum(scale.roads, 0),
+      ...(registeredRoads !== undefined ? { registered_roads: registeredRoads } : {}),
       cabinets: asNum(scale.cabinets, 0),
       rtus_total: asNum(scale.rtus_total, asNum(scale.cabinets, 0)),
       rtus_online: asNum(scale.rtus_online, 0),
@@ -390,6 +502,7 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       rtus_disabled: asNum(scale.rtus_disabled, 0),
       poles: asNum(scale.poles, 0),
       lamps: asNum(scale.lamps, 0),
+      ...(relays !== undefined ? { relays } : {}),
       rated_kw: asNum(scale.rated_kw, 0),
       active_plans: asNum(scale.active_plans, 0),
     },
@@ -398,10 +511,14 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       online_rate_pct: asNum(kpis.online_rate_pct, 0),
       report_date: asStr(kpis.report_date, ""),
       raw_alarms: asNum(kpis.raw_alarms, 0),
-      root_cause_clusters: asNum(kpis.root_cause_clusters, 0),
-      isolated_faults: asNum(kpis.isolated_faults, 0),
+      root_cause_clusters: rootCauseClusters,
+      isolated_faults: isolatedFaults,
+      ...(actionableEvents !== undefined ? { actionable_events: actionableEvents } : {}),
       noise_reduction_pct: asNum(kpis.noise_reduction_pct, 0),
-      saving_potential_kwh_month: asNum(kpis.saving_potential_kwh_month, 0),
+      saving_potential_kwh_month: asNum(
+        kpis.saving_potential_kwh_month,
+        asNum(kpis.monthly_saving_kwh, 0),
+      ),
     },
     insights,
   };
@@ -414,12 +531,29 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
 
   const streets = asArray(data.streets).map((item, idx): CanvasStreetOption => {
     const rec = asRecord(item);
+    const reportOpenRate = asOptNum(rec.report_open_rate_pct);
+    const openRate = asNum(rec.open_rate_pct, reportOpenRate ?? 0);
+    const liveFaultPoles = asOptNum(rec.live_fault_poles);
+    const liveUnlitPoles = asOptNum(rec.live_unlit_poles);
+    const liveLitAlarmPoles = asOptNum(rec.live_lit_alarm_poles);
+    const liveLitPoles = asOptNum(rec.live_lit_poles);
+    const unmonitoredPoles = asOptNum(rec.unmonitored_poles);
+    const nonCalcLamps = asOptNum(rec.non_calc_lamps);
+    const reportDate = asStr(rec.report_date);
     return {
       street_id: asStr(rec.street_id, `st-${idx}`),
       street_name: asStr(rec.street_name),
       pole_count: asNum(rec.pole_count, 0),
       lamp_count: asNum(rec.lamp_count, 0),
-      open_rate_pct: asNum(rec.open_rate_pct, 0),
+      open_rate_pct: openRate,
+      ...(reportOpenRate !== undefined ? { report_open_rate_pct: reportOpenRate } : {}),
+      ...(reportDate ? { report_date: reportDate } : {}),
+      ...(nonCalcLamps !== undefined ? { non_calc_lamps: nonCalcLamps } : {}),
+      ...(liveFaultPoles !== undefined ? { live_fault_poles: liveFaultPoles } : {}),
+      ...(liveUnlitPoles !== undefined ? { live_unlit_poles: liveUnlitPoles } : {}),
+      ...(liveLitAlarmPoles !== undefined ? { live_lit_alarm_poles: liveLitAlarmPoles } : {}),
+      ...(liveLitPoles !== undefined ? { live_lit_poles: liveLitPoles } : {}),
+      ...(unmonitoredPoles !== undefined ? { unmonitored_poles: unmonitoredPoles } : {}),
     };
   });
 
@@ -427,10 +561,43 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
     const rec = asRecord(item);
     const rawStatus = asStr(rec.status, "online");
     const alarmCount = asNum(rec.alarm_count, 0);
-    const hasDownstreamPoles = rec.downstream_poles !== undefined && rec.downstream_poles !== null;
-    const hasDownstreamFaults = rec.downstream_faults !== undefined && rec.downstream_faults !== null;
-    const downstreamPoles = hasDownstreamPoles ? asNum(rec.downstream_poles, 0) : undefined;
-    const downstreamFaults = hasDownstreamFaults ? asNum(rec.downstream_faults, 0) : undefined;
+    const downstreamPoles = asOptNum(rec.downstream_poles) ?? asOptNum(rec.total_poles);
+    const downstreamFaults = asOptNum(rec.downstream_faults) ?? asOptNum(rec.total_fault_poles);
+    const totalPoles = asOptNum(rec.total_poles) ?? downstreamPoles;
+    const totalFaultPoles = asOptNum(rec.total_fault_poles) ?? downstreamFaults;
+    const unlitPoles = asOptNum(rec.unlit_poles);
+    const litAlarmPoles = asOptNum(rec.lit_alarm_poles);
+    const unmonitoredPoles = asOptNum(rec.unmonitored_poles) ?? asOptNum(rec.total_unmonitored_poles);
+    const roadPoles = asOptNum(rec.road_poles);
+    const roadFaultPoles = asOptNum(rec.road_fault_poles);
+
+    const breakdownRaw = asArray(rec.street_breakdown);
+    const streetBreakdown: CanvasCabinetStreetBreakdown[] = breakdownRaw.map((b) => {
+      const br = asRecord(b);
+      const bUnlit = asNum(br.unlit, 0);
+      const bLitAlarm = asNum(br.lit_alarm, 0);
+      return {
+        road: asStr(br.road),
+        poles: asNum(br.poles, 0),
+        fault_poles: asNum(br.fault_poles, bUnlit + bLitAlarm),
+        unlit: bUnlit,
+        lit_alarm: bLitAlarm,
+        lit: asNum(br.lit, 0),
+        unmonitored: asNum(br.unmonitored, 0),
+      };
+    });
+
+    const road = asStr(rec.road);
+    const registeredRoad = asStr(rec.registered_road, road);
+    const isCrossStreet =
+      typeof rec.is_cross_street === "boolean"
+        ? rec.is_cross_street
+        : streetBreakdown.length > 1
+          || (streetBreakdown.length === 1
+            && Boolean(registeredRoad)
+            && Boolean(streetBreakdown[0]?.road)
+            && streetBreakdown[0]!.road !== registeredRoad);
+
     const status: CanvasCabinetNode["status"] =
       rawStatus === "offline"
       || rawStatus === "disabled"
@@ -440,13 +607,16 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         : alarmCount === 0 && (downstreamFaults ?? 0) > 0
           ? "downstream_warn"
           : "online";
+
     return {
       cabinet_id: asStr(rec.cabinet_id, `cab-${idx}`),
       cabinet_code: asStr(rec.cabinet_code, asStr(rec.rtu_code)),
       rtu_id: asStr(rec.rtu_id),
       rtu_code: asStr(rec.rtu_code, asStr(rec.cabinet_code)),
       name: asStr(rec.name, asStr(rec.cabinet_code)),
-      road: asStr(rec.road),
+      road,
+      ...(registeredRoad ? { registered_road: registeredRoad } : {}),
+      ...(isCrossStreet ? { is_cross_street: true } : {}),
       lng: asNum(rec.lng, 0),
       lat: asNum(rec.lat, 0),
       status,
@@ -460,15 +630,39 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       cop_date: asStr(rec.cop_date),
       ...(downstreamPoles !== undefined ? { downstream_poles: downstreamPoles } : {}),
       ...(downstreamFaults !== undefined ? { downstream_faults: downstreamFaults } : {}),
+      ...(totalPoles !== undefined ? { total_poles: totalPoles } : {}),
+      ...(totalFaultPoles !== undefined ? { total_fault_poles: totalFaultPoles } : {}),
+      ...(unlitPoles !== undefined ? { unlit_poles: unlitPoles } : {}),
+      ...(litAlarmPoles !== undefined ? { lit_alarm_poles: litAlarmPoles } : {}),
+      ...(unmonitoredPoles !== undefined ? { unmonitored_poles: unmonitoredPoles } : {}),
+      ...(roadPoles !== undefined ? { road_poles: roadPoles } : {}),
+      ...(roadFaultPoles !== undefined ? { road_fault_poles: roadFaultPoles } : {}),
+      ...(streetBreakdown.length > 0 ? { street_breakdown: streetBreakdown } : {}),
     };
   });
 
   const poles = asArray(data.poles).map((item, idx): CanvasPoleNode => {
     const rec = asRecord(item);
     const rawStatus = asStr(rec.status, "lit");
-    const status = rawStatus === "unlit" || rawStatus === "alarm" || rawStatus === "daytime_off"
-      ? rawStatus
-      : "lit";
+    const isLitOpt = typeof rec.is_lit === "boolean" ? rec.is_lit : undefined;
+    let status: CanvasPoleStatus = "lit";
+    let subStatus = asStr(rec.sub_status);
+
+    if (rawStatus === "lit_alarm") {
+      status = "lit_alarm";
+    } else if (rawStatus === "unmonitored" || rawStatus === "patrol_pending") {
+      status = "unmonitored";
+      if (rawStatus === "patrol_pending" && !subStatus) {
+        subStatus = "patrol_pending";
+      }
+    } else if (rawStatus === "unlit") {
+      status = "unlit";
+    } else if (rawStatus === "daytime_off") {
+      status = "daytime_off";
+    } else if (rawStatus === "alarm") {
+      status = isLitOpt === true ? "lit_alarm" : "alarm";
+    }
+
     const arms = asArray(rec.arms).map((arm): CanvasPoleArm => {
       const a = asRecord(arm);
       return {
@@ -479,6 +673,17 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         dimming: asNum(a.dimming, 100),
       };
     });
+
+    const alarmNames =
+      typeof rec.alarm_names === "string"
+        ? rec.alarm_names
+            .split(/[、,;，；]+/)
+            .map((n) => n.trim())
+            .filter(Boolean)
+        : asArray(rec.alarm_names).map((n) => asStr(n).trim()).filter(Boolean);
+    const alarmCount = asOptNum(rec.alarm_count);
+    const lastNightStatus = asStr(rec.last_night_status);
+
     return {
       pole_id: asStr(rec.pole_id, `pole-${idx}`),
       pole_code: asStr(rec.pole_code, `杆-${idx + 1}`),
@@ -487,6 +692,11 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       lng: asNum(rec.lng, 0),
       lat: asNum(rec.lat, 0),
       status,
+      ...(isLitOpt !== undefined ? { is_lit: isLitOpt } : {}),
+      ...(subStatus ? { sub_status: subStatus } : {}),
+      ...(lastNightStatus ? { last_night_status: lastNightStatus } : {}),
+      ...(alarmCount !== undefined ? { alarm_count: alarmCount } : {}),
+      ...(alarmNames.length > 0 ? { alarm_names: alarmNames } : {}),
       voltage: asNum(rec.voltage, 0),
       current_a: asNum(rec.current_a, 0),
       power_w: asNum(rec.power_w, 0),
@@ -505,12 +715,23 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
     };
   });
 
+  const rawScopeMode = data.scope_mode ?? selected.scope_mode;
+  const scopeMode: CanvasTopologyScopeMode | undefined =
+    rawScopeMode === "cabinet" || rawScopeMode === "road" ? rawScopeMode : undefined;
+  const originRoad = asStr(selected.origin_road);
+  const poleCode = asStr(selected.pole_code);
+  const crossStreetNote = asStr(chain.cross_street_note);
+
   return {
+    ...(scopeMode ? { scope_mode: scopeMode } : {}),
     streets,
     selected: {
       road: asStr(selected.road),
+      ...(originRoad ? { origin_road: originRoad } : {}),
       cabinet_code: asStr(selected.cabinet_code),
+      ...(poleCode ? { pole_code: poleCode } : {}),
       search: asStr(selected.search),
+      ...(scopeMode ? { scope_mode: scopeMode } : {}),
     },
     cabinets,
     poles,
@@ -518,6 +739,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       verdict_level: asStr(chain.verdict_level, "healthy"),
       verdict_title: asStr(chain.verdict_title, "供电拓扑链路研判就绪"),
       verdict_detail: asStr(chain.verdict_detail),
+      ...(crossStreetNote ? { cross_street_note: crossStreetNote } : {}),
       ...(chain.scope === "cabinet" || chain.scope === "road" ? { scope: chain.scope } : {}),
       ...(typeof chain.focus_cabinet_code === "string" && chain.focus_cabinet_code
         ? { focus_cabinet_code: chain.focus_cabinet_code }
@@ -534,16 +756,40 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
 
   const targets = asArray(data.targets).map((item): CanvasControlTargetOption => {
     const rec = asRecord(item);
-    const targetType = rec.target_type === "pole" ? "pole" : "street";
+    const targetType = parseControlTargetType(rec.target_type, "street");
     const value = asStr(rec.value);
+    const road = asStr(rec.road);
     return {
       target_type: targetType,
       value,
       label: asStr(rec.label, value),
       poles: asNum(rec.poles, 0),
       lamps: asNum(rec.lamps, 0),
+      ...(road ? { road } : {}),
     };
   });
+
+  const explicitCabinets = asArray(data.cabinets).map((item): CanvasControlTargetOption => {
+    const rec = asRecord(item);
+    const rtu = asStr(rec.rtu_code, asStr(rec.value, asStr(rec.cabinet_code)));
+    const shortCode = asStr(rec.cabinet_code, rtu.slice(-4));
+    const name = asStr(rec.name);
+    const poles = asNum(rec.poles, asNum(rec.downstream_poles, 0));
+    const lamps = asNum(rec.lamps, 0);
+    const road = asStr(rec.road);
+    const defaultLabel = `${shortCode} ${name || rtu}（${poles}杆${lamps > 0 ? ` / ${lamps}灯` : ""}）`;
+    return {
+      target_type: "cabinet",
+      value: asStr(rec.value, rtu),
+      label: asStr(rec.label, defaultLabel),
+      poles,
+      lamps,
+      ...(road ? { road } : {}),
+    };
+  });
+
+  const cabinetsFromTargets = targets.filter((t) => t.target_type === "cabinet");
+  const cabinets = explicitCabinets.length > 0 ? explicitCabinets : cabinetsFromTargets;
 
   const relays = asArray(data.relays).map((item, idx): CanvasControlRelay => {
     const rec = asRecord(item);
@@ -573,11 +819,22 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
     };
   });
 
+  const incrementalSaving =
+    asOptNum(sim.incremental_saving_kwh_month) ?? asOptNum(sim.monthly_incremental_saved_kwh);
+  const fullBaselineSaving =
+    asOptNum(sim.full_baseline_saving_kwh_month) ?? asOptNum(sim.monthly_full_baseline_saved_kwh);
+  const selType = parseControlTargetType(sel.target_type, "street");
+  const selLabel = asStr(sel.label);
+  const selRoad = asStr(sel.road);
+
   return {
     targets,
+    cabinets,
     selected_target: {
-      target_type: sel.target_type === "pole" ? "pole" : "street",
+      target_type: selType,
       target: asStr(sel.target, targets[0]?.value ?? ""),
+      ...(selLabel ? { label: selLabel } : {}),
+      ...(selRoad ? { road: selRoad } : {}),
       poles: asNum(sel.poles, 0),
       main_lamps: asNum(sel.main_lamps, 0),
       main_kw: asNum(sel.main_kw, 0),
@@ -595,6 +852,8 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
       nightly_saved_kwh: asNum(sim.nightly_saved_kwh, 0),
       monthly_saved_kwh: asNum(sim.monthly_saved_kwh, 0),
       monthly_saved_cny: asNum(sim.monthly_saved_cny, 0),
+      ...(incrementalSaving !== undefined ? { incremental_saving_kwh_month: incrementalSaving } : {}),
+      ...(fullBaselineSaving !== undefined ? { full_baseline_saving_kwh_month: fullBaselineSaving } : {}),
       curve,
     },
     live_control: asBool(data.live_control, false),
@@ -620,6 +879,28 @@ function normalizeProposal(raw: unknown): CanvasControlProposal {
   };
 }
 
+function normalizeControlResult(raw: unknown, fallbackStatus: CanvasControlResult["status"]): CanvasControlResult {
+  const res = asRecord(raw);
+  const status: CanvasControlResult["status"] =
+    res.status === "failed" || res.status === "conflict" || res.status === "applied"
+      ? res.status
+      : fallbackStatus;
+  return {
+    status,
+    message: asStr(
+      res.message,
+      status === "conflict"
+        ? "操作状态发生并发冲突，请重新生成预览"
+        : status === "failed"
+          ? "现场网关执行失败，请核查终端通信后重试"
+          : "指令已记录",
+    ),
+    receipt_code: typeof res.receipt_code === "string" && res.receipt_code ? res.receipt_code : null,
+    executed_at: asNum(res.executed_at, Math.floor(Date.now() / 1000)),
+    affected: asNum(res.affected, 0),
+  };
+}
+
 export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
   const data = asRecord(raw);
   const stage = asStr(data.stage);
@@ -630,19 +911,34 @@ export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
       receipt_code: typeof data.receipt_code === "string" ? data.receipt_code : null,
     };
   }
+  if (stage === "conflict" || stage === "failed") {
+    const hasResult = Boolean(data.result && typeof data.result === "object");
+    const parsedResult = hasResult ? normalizeControlResult(data.result, stage) : undefined;
+    const message = asStr(
+      parsedResult?.message || data.message,
+      stage === "conflict"
+        ? "控灯状态冲突或预览已过期，请重新生成影响预览"
+        : "现场网关控灯指令执行失败",
+    );
+    return {
+      stage,
+      message,
+      ...(parsedResult ? { result: parsedResult } : {}),
+    };
+  }
   if (stage === "applied") {
-    const res = asRecord(data.result);
-    const status = res.status === "failed" || res.status === "conflict" ? res.status : "applied";
+    const parsedResult = normalizeControlResult(data.result, "applied");
+    if (parsedResult.status !== "applied") {
+      return {
+        stage: parsedResult.status,
+        message: parsedResult.message,
+        result: parsedResult,
+      };
+    }
     return {
       stage: "applied",
       ...(data.proposal ? { proposal: normalizeProposal(data.proposal) } : {}),
-      result: {
-        status,
-        message: asStr(res.message, "指令已记录"),
-        receipt_code: typeof res.receipt_code === "string" && res.receipt_code ? res.receipt_code : null,
-        executed_at: asNum(res.executed_at, Math.floor(Date.now() / 1000)),
-        affected: asNum(res.affected, 0),
-      },
+      result: parsedResult,
       rehearsal: asBool(data.rehearsal, true),
     };
   }
@@ -661,13 +957,17 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     const kind = rawKind === "lamp" || rawKind === "recovered" ? rawKind : "cabinet";
     const rawSev = asStr(rec.severity, "medium");
     const severity = rawSev === "critical" || rawSev === "high" || rawSev === "recovered" ? rawSev : "medium";
+    const focusRoad = typeof rec.focus_road === "string" ? rec.focus_road : undefined;
+    const rtuCode = asStr(rec.rtu_code);
     return {
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       kind,
       severity,
       title: asStr(rec.title),
       road: asStr(rec.road),
+      ...(focusRoad !== undefined ? { focus_road: focusRoad } : {}),
       device_code: asStr(rec.device_code),
+      ...(rtuCode ? { rtu_code: rtuCode } : {}),
       raw_count: asNum(rec.raw_count, 1),
       evidence: asStr(rec.evidence),
       sample_poles: asArray(rec.sample_poles).map((p) => asStr(p)).filter(Boolean),
@@ -677,6 +977,15 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     };
   });
 
+  const activeClusters = asNum(funnel.active_clusters, 0);
+  const isolatedFaults = asNum(funnel.isolated_faults, 0);
+  const actionableEvents = asOptNum(funnel.actionable_events);
+  const catRaw = asRecord(funnel.category_counts);
+  const hasCategoryCounts =
+    funnel.category_counts !== undefined
+    && funnel.category_counts !== null
+    && typeof funnel.category_counts === "object";
+
   return {
     funnel: {
       raw_total: asNum(funnel.raw_total, 0),
@@ -684,8 +993,20 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       chronic_comm_offline: asNum(funnel.chronic_comm_offline, 0),
       self_recovered: asNum(funnel.self_recovered, 0),
       clustered_lamp_alarms: asNum(funnel.clustered_lamp_alarms, 0),
-      active_clusters: asNum(funnel.active_clusters, 0),
-      isolated_faults: asNum(funnel.isolated_faults, 0),
+      active_clusters: activeClusters,
+      isolated_faults: isolatedFaults,
+      ...(actionableEvents !== undefined ? { actionable_events: actionableEvents } : {}),
+      ...(hasCategoryCounts
+        ? {
+            category_counts: {
+              all_active: asNum(catRaw.all_active, activeClusters + isolatedFaults),
+              cabinet: asNum(catRaw.cabinet, activeClusters),
+              lamp: asNum(catRaw.lamp, isolatedFaults),
+              recovered: asNum(catRaw.recovered, 0),
+              disposed: asNum(catRaw.disposed, 0),
+            },
+          }
+        : {}),
     },
     clusters,
   };
@@ -705,19 +1026,42 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
   const rateRanking = asArray(data.rate_ranking).map((item): CanvasRateRankRow => {
     const rec = asRecord(item);
     const rawStatus = asStr(rec.status, "ok");
+    const liveFaultPoles = asOptNum(rec.live_fault_poles);
     return {
       road: asStr(rec.road),
       poles: asNum(rec.poles, 0),
       open_rate_pct: asNum(rec.open_rate_pct, 0),
       online_rate_pct: asNum(rec.online_rate_pct, 0),
       unlit_count: asNum(rec.unlit_count, 0),
+      ...(liveFaultPoles !== undefined ? { live_fault_poles: liveFaultPoles } : {}),
       status: rawStatus === "critical" || rawStatus === "warn" ? rawStatus : "ok",
     };
   });
 
   const energyAnomalies = asArray(data.energy_anomalies).map((item): CanvasEnergyAnomalyRow => {
     const rec = asRecord(item);
-    const rawFlag = asStr(rec.flag, "normal");
+    const rawFlag = asStr(rec.flag, asStr(rec.status, "normal"));
+    const statusCode = asStr(rec.status_code, asStr(rec.status));
+    const upperFlag = rawFlag.toUpperCase();
+    const upperStatus = statusCode.toUpperCase();
+    const hasTargetReading =
+      rec.has_target_reading === undefined ? undefined : asBool(rec.has_target_reading, true);
+
+    const isMissing =
+      hasTargetReading === false
+      || upperFlag === "MISSING_METER_UPLOAD"
+      || upperFlag === "MISSING_UPLOAD"
+      || upperFlag === "MISSING"
+      || upperStatus === "MISSING_METER_UPLOAD";
+
+    const flag: CanvasEnergyAnomalyRow["flag"] = isMissing
+      ? "missing_upload"
+      : rawFlag === "drop" || upperFlag === "DROP_GT_50PCT"
+        ? "drop"
+        : rawFlag === "spike" || upperFlag === "SPIKE_GT_50PCT"
+          ? "spike"
+          : "normal";
+
     return {
       rtu_code: asStr(rec.rtu_code),
       name: asStr(rec.name, asStr(rec.rtu_code)),
@@ -725,7 +1069,9 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
       prev_avg_kwh: asNum(rec.prev_avg_kwh, 0),
       latest_kwh: asNum(rec.latest_kwh, 0),
       delta_pct: asNum(rec.delta_pct, 0),
-      flag: rawFlag === "drop" || rawFlag === "spike" ? rawFlag : "normal",
+      flag,
+      ...(statusCode ? { status_code: statusCode } : {}),
+      ...(hasTargetReading !== undefined ? { has_target_reading: hasTargetReading } : {}),
     };
   });
 
@@ -751,9 +1097,11 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
       : rows.length > 0
         ? Object.keys(rows[0]!)
         : [];
+    const totalCount = asNum(dRec.total_count, asNum(dRec.total, rows.length));
     healthDetail = {
       node: asStr(dRec.node),
       title: asStr(dRec.title),
+      total_count: Math.max(rows.length, totalCount),
       columns,
       rows,
     };

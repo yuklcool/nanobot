@@ -13,6 +13,7 @@ Rules enforced per ``hezhou_verified_queries.md`` §5:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -135,17 +136,14 @@ class HezhouDiagnosisClient:
                     clean[str(k)] = iv
         return clean
 
-    async def get_paged(
+    async def _fetch_page_with_client(
         self,
+        client: httpx.AsyncClient,
         path: str,
         *,
-        page_num: int = 1,
-        page_size: int = 20,
+        page_num: int,
+        page_size: int,
     ) -> tuple[list[dict[str, Any]], int] | None:
-        """Fetch a paged `:5100` diagnosis endpoint using camelCase ``pageNum`` & ``pageSize``."""
-        if not self._base_url:
-            return None
-        # Hard guard: never invoke the 17.8s /ops/abnormal-device endpoint via fast paged helper.
         if "abnormal-device" in path:
             return None
         params = {
@@ -154,13 +152,7 @@ class HezhouDiagnosisClient:
         }
         endpoint = path if path.startswith("/") else f"/{path}"
         try:
-            async with httpx.AsyncClient(
-                base_url=self._base_url,
-                timeout=httpx.Timeout(self._timeout),
-                trust_env=False,
-                transport=self._transport,
-            ) as client:
-                resp = await client.get(endpoint, params=params)
+            resp = await client.get(endpoint, params=params)
             if resp.status_code != 200:
                 return None
             payload = resp.json()
@@ -177,3 +169,104 @@ class HezhouDiagnosisClient:
         raw_total = payload_dict.get("total")
         total = int(raw_total) if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool) else len(rows)
         return rows, max(total, len(rows))
+
+    async def get_paged(
+        self,
+        path: str,
+        *,
+        page_num: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """Fetch a paged `:5100` diagnosis endpoint using camelCase ``pageNum`` & ``pageSize``."""
+        if not self._base_url or "abnormal-device" in path:
+            return None
+        async with httpx.AsyncClient(
+            base_url=self._base_url,
+            timeout=httpx.Timeout(self._timeout),
+            trust_env=False,
+            transport=self._transport,
+        ) as client:
+            return await self._fetch_page_with_client(
+                client,
+                path,
+                page_num=page_num,
+                page_size=page_size,
+            )
+
+    async def get_live_node_pages(self) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
+        """Fetch live ``total`` counts for all non-SQL `:5100` nodes concurrently (bypassing stale `/summary` cache)."""
+        target_specs = [spec for spec in FAST_DIAGNOSIS_NODES if spec.node != "rtu_energy"]
+        if not self._base_url:
+            return {spec.node: None for spec in target_specs}
+
+        async with httpx.AsyncClient(
+            base_url=self._base_url,
+            timeout=httpx.Timeout(self._timeout),
+            trust_env=False,
+            transport=self._transport,
+        ) as client:
+            results = await asyncio.gather(
+                *(
+                    self._fetch_page_with_client(
+                        client,
+                        spec.path,
+                        page_num=1,
+                        page_size=3 if spec.node == "power_deviation" else 1,
+                    )
+                    for spec in target_specs
+                )
+            )
+        return {spec.node: res for spec, res in zip(target_specs, results, strict=False)}
+
+    async def get_all_paged(
+        self,
+        path: str,
+        *,
+        page_size: int = 100,
+        max_pages: int = 50,
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """Fetch 100% of rows across all pages for lossless `.xlsx` export."""
+        if not self._base_url or "abnormal-device" in path:
+            return None
+        bounded_size = max(1, min(int(page_size), 100))
+        async with httpx.AsyncClient(
+            base_url=self._base_url,
+            timeout=httpx.Timeout(max(self._timeout, 8.0)),
+            trust_env=False,
+            transport=self._transport,
+        ) as client:
+            first = await self._fetch_page_with_client(
+                client,
+                path,
+                page_num=1,
+                page_size=bounded_size,
+            )
+            if first is None:
+                return None
+            first_rows, total = first
+            if not first_rows or len(first_rows) >= total:
+                return first_rows, total
+
+            needed_pages = min(max_pages, (total + bounded_size - 1) // bounded_size)
+            if needed_pages <= 1:
+                return first_rows, total
+
+            sem = asyncio.Semaphore(6)
+
+            async def _load_page(pnum: int) -> list[dict[str, Any]]:
+                async with sem:
+                    page_res = await self._fetch_page_with_client(
+                        client,
+                        path,
+                        page_num=pnum,
+                        page_size=bounded_size,
+                    )
+                    return page_res[0] if page_res is not None else []
+
+            rest_pages = await asyncio.gather(*(_load_page(p) for p in range(2, needed_pages + 1)))
+            all_rows = list(first_rows)
+            for chunk in rest_pages:
+                if not chunk:
+                    break
+                all_rows.extend(chunk)
+            return all_rows, max(total, len(all_rows))

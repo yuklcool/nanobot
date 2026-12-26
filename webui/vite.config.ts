@@ -172,6 +172,9 @@ export function webuiManualChunk(id: string): string | undefined {
   ) {
     return "markdown-vendor";
   }
+  if (id.includes("node_modules/leaflet/")) {
+    return "leaflet-vendor";
+  }
   if (id.includes("node_modules/katex")) {
     return "katex";
   }
