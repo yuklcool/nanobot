@@ -599,7 +599,7 @@ async def test_all_eight_canvas_actions_strict_schemas_and_error_redaction(tmp_p
         r_rev = await _rpc(
             gw,
             "smartlight.canvas.control_act",
-            {"step": "revert", "target_type": "street", "target": "景观大道"},
+            {"step": "revert", "operation_id": op_id, "target_type": "street", "target": "景观大道"},
         )
         assert r_rev["ok"] is True and r_rev["result"]["stage"] == "reverted"
 
@@ -619,6 +619,7 @@ async def test_all_eight_canvas_actions_strict_schemas_and_error_redaction(tmp_p
             ("smartlight.canvas.control_sim", {"main_dimming": "80"}),
             ("smartlight.canvas.control_sim", {"main_dimming": True}),
             ("smartlight.canvas.control_act", {"step": "confirm"}),
+            ("smartlight.canvas.control_act", {"step": "revert", "target": "某路"}),
             ("smartlight.canvas.control_act", {"step": "prepare", "target_type": "street", "target": "   "}),
             ("smartlight.canvas.alarms", {"filter": "unknown"}),
             ("smartlight.canvas.alarms_dispose", {}),
@@ -947,6 +948,7 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
             "smartlight.canvas.control_act",
             {
                 "step": "revert",
+                "operation_id": op_id,
                 "target_type": "street",
                 "target": target_road,
                 "main_enabled": True,

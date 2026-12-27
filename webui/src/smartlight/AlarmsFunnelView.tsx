@@ -192,16 +192,16 @@ export function AlarmsFunnelView({
     setBusyKey(cluster.event_id);
     const attempt = beginAttempt();
     try {
-      setJustDisposedIds((prev) => {
-        const next = new Set(prev);
-        next.add(cluster.event_id);
-        return next;
-      });
       const res = await onDispose({ event_ids: [cluster.event_id] });
       if (!attempt.current()) return;
+      setJustDisposedIds((prev) => new Set(prev).add(cluster.event_id));
       attempt.show?.({
         tone: "success",
-        message: `已标记处置事件 ${cluster.event_id}（同步归档 ${res.raw_archived || cluster.raw_count} 条关联告警）`,
+        message: res.rehearsal
+          ? "已记录处置预演，未向现场系统消警"
+          : cluster.recovered
+            ? "已在本地归档自愈事件"
+            : "已确认处置 " + res.raw_archived + " 条关联告警",
       });
     } catch (err) {
       if (!attempt.current()) return;
@@ -223,10 +223,9 @@ export function AlarmsFunnelView({
       if (!attempt.current()) return;
       attempt.show?.({
         tone: "success",
-        message:
-          res.disposed_count > 0
-            ? `已批量消警 ${res.disposed_count} 起自愈事件（共归档 ${res.raw_archived} 条原始告警）`
-            : "当前已自愈恢复的告警均已处置归档完毕",
+        message: res.disposed_count > 0
+          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 起自愈事件，未向现场系统消警"
+          : "当前没有待归档的自愈事件",
       });
     } catch (err) {
       if (!attempt.current()) return;
@@ -293,7 +292,7 @@ export function AlarmsFunnelView({
             className="h-8 gap-1 px-2.5 text-xs"
           >
             <Check className="h-3.5 w-3.5" aria-hidden />
-            <span>{busyKey === "batch-recovered" ? "消警中..." : "批量消警已恢复项"}</span>
+            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档已恢复项"}</span>
           </Button>
           <Button
             type="button"

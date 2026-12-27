@@ -24,9 +24,9 @@ export interface CanvasClock {
 }
 
 export interface CanvasScale {
-  roads: number;
+  roads: number | null;
   registered_roads?: number;
-  cabinets: number;
+  cabinets: number | null;
   rtus_total: number;
   rtus_online: number;
   rtus_offline: number;
@@ -34,20 +34,20 @@ export interface CanvasScale {
   poles: number;
   lamps: number;
   relays?: number;
-  rated_kw: number;
-  active_plans: number;
+  rated_kw: number | null;
+  active_plans: number | null;
 }
 
 export interface CanvasKpis {
-  open_rate_pct: number;
-  online_rate_pct: number;
+  open_rate_pct: number | null;
+  online_rate_pct: number | null;
   report_date: string;
   raw_alarms: number;
   root_cause_clusters: number;
   isolated_faults: number;
   actionable_events?: number;
-  noise_reduction_pct: number;
-  saving_potential_kwh_month: number;
+  noise_reduction_pct: number | null;
+  saving_potential_kwh_month: number | null;
 }
 
 export interface CanvasInsight {
@@ -212,9 +212,9 @@ export interface CanvasControlSelectedTarget {
   road?: string;
   poles: number;
   main_lamps: number;
-  main_kw: number;
+  main_kw: number | null;
   aux_lamps: number;
-  aux_kw: number;
+  aux_kw: number | null;
   other_lamps: number;
   other_kw: number;
 }
@@ -242,9 +242,9 @@ export interface CanvasControlSimulation {
   sunrise: string;
   sunset: string;
   is_daytime_cut: boolean;
-  nightly_saved_kwh: number;
-  monthly_saved_kwh: number;
-  monthly_saved_cny: number;
+  nightly_saved_kwh: number | null;
+  monthly_saved_kwh: number | null;
+  monthly_saved_cny: number | null;
   incremental_saving_kwh_month?: number;
   full_baseline_saving_kwh_month?: number;
   curve: CanvasCurvePoint[];
@@ -331,6 +331,7 @@ export interface CanvasAlarmsResponse {
 }
 
 export interface CanvasAlarmsDisposeResponse {
+  rehearsal: boolean;
   disposed_count: number;
   raw_archived: number;
   alarms: CanvasAlarmsResponse;
@@ -493,9 +494,9 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       is_daytime_cut: asBool(clock.is_daytime_cut, false),
     },
     scale: {
-      roads: asNum(scale.roads, 0),
+      roads: asOptNum(scale.roads) ?? null,
       ...(registeredRoads !== undefined ? { registered_roads: registeredRoads } : {}),
-      cabinets: asNum(scale.cabinets, 0),
+      cabinets: asOptNum(scale.cabinets) ?? null,
       rtus_total: asNum(scale.rtus_total, asNum(scale.cabinets, 0)),
       rtus_online: asNum(scale.rtus_online, 0),
       rtus_offline: asNum(scale.rtus_offline, 0),
@@ -503,22 +504,19 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       poles: asNum(scale.poles, 0),
       lamps: asNum(scale.lamps, 0),
       ...(relays !== undefined ? { relays } : {}),
-      rated_kw: asNum(scale.rated_kw, 0),
-      active_plans: asNum(scale.active_plans, 0),
+      rated_kw: asOptNum(scale.rated_kw) ?? null,
+      active_plans: asOptNum(scale.active_plans) ?? null,
     },
     kpis: {
-      open_rate_pct: asNum(kpis.open_rate_pct, 0),
-      online_rate_pct: asNum(kpis.online_rate_pct, 0),
+      open_rate_pct: asOptNum(kpis.open_rate_pct) ?? null,
+      online_rate_pct: asOptNum(kpis.online_rate_pct) ?? null,
       report_date: asStr(kpis.report_date, ""),
       raw_alarms: asNum(kpis.raw_alarms, 0),
       root_cause_clusters: rootCauseClusters,
       isolated_faults: isolatedFaults,
       ...(actionableEvents !== undefined ? { actionable_events: actionableEvents } : {}),
-      noise_reduction_pct: asNum(kpis.noise_reduction_pct, 0),
-      saving_potential_kwh_month: asNum(
-        kpis.saving_potential_kwh_month,
-        asNum(kpis.monthly_saving_kwh, 0),
-      ),
+      noise_reduction_pct: asOptNum(kpis.noise_reduction_pct) ?? null,
+      saving_potential_kwh_month: asOptNum(kpis.saving_potential_kwh_month) ?? null,
     },
     insights,
   };
@@ -837,9 +835,9 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
       ...(selRoad ? { road: selRoad } : {}),
       poles: asNum(sel.poles, 0),
       main_lamps: asNum(sel.main_lamps, 0),
-      main_kw: asNum(sel.main_kw, 0),
+      main_kw: asOptNum(sel.main_kw) ?? null,
       aux_lamps: asNum(sel.aux_lamps, 0),
-      aux_kw: asNum(sel.aux_kw, 0),
+      aux_kw: asOptNum(sel.aux_kw) ?? null,
       other_lamps: asNum(sel.other_lamps, 0),
       other_kw: asNum(sel.other_kw, 0),
     },
@@ -849,9 +847,9 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
       sunrise: asStr(sim.sunrise, "07:15"),
       sunset: asStr(sim.sunset, "17:53"),
       is_daytime_cut: asBool(sim.is_daytime_cut, false),
-      nightly_saved_kwh: asNum(sim.nightly_saved_kwh, 0),
-      monthly_saved_kwh: asNum(sim.monthly_saved_kwh, 0),
-      monthly_saved_cny: asNum(sim.monthly_saved_cny, 0),
+      nightly_saved_kwh: asOptNum(sim.nightly_saved_kwh) ?? null,
+      monthly_saved_kwh: asOptNum(sim.monthly_saved_kwh) ?? null,
+      monthly_saved_cny: asOptNum(sim.monthly_saved_cny) ?? null,
       ...(incrementalSaving !== undefined ? { incremental_saving_kwh_month: incrementalSaving } : {}),
       ...(fullBaselineSaving !== undefined ? { full_baseline_saving_kwh_month: fullBaselineSaving } : {}),
       curve,
@@ -1015,6 +1013,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
 export function normalizeAlarmsDispose(raw: unknown): CanvasAlarmsDisposeResponse {
   const data = asRecord(raw);
   return {
+    rehearsal: asBool(data.rehearsal, true),
     disposed_count: asNum(data.disposed_count, 0),
     raw_archived: asNum(data.raw_archived, 0),
     alarms: normalizeAlarms(data.alarms),

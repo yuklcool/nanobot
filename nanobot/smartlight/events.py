@@ -144,7 +144,7 @@ def canvas_focus_from_tool_call(
                 pole_code = rec_device
 
         # When smartlight_diagnose_dark_area runs with no road param, extract road from summary if present.
-        if road is None and tool_name == "smartlight_diagnose_dark_area" and summary:
+        if road is None and cabinet_code is None and tool_name == "smartlight_diagnose_dark_area" and summary:
             m = re.search(r"已完成「([^」]+)」", summary) or re.search(
                 r"已完成([^\s「」，,。:：]+?)黑灯", summary
             )
@@ -157,6 +157,33 @@ def canvas_focus_from_tool_call(
         "category": category,
         "summary": summary,
     }
+    if tool_name in {"smartlight_energy", "smartlight_daily_energy", "smartlight_lighting_rate"}:
+        focus["chart_mode"] = "rate" if tool_name == "smartlight_lighting_rate" else "energy"
+    if tool_name == "smartlight_propose_operation":
+        proposal = (parsed or {}).get("operation_proposal")
+        if not isinstance(proposal, dict):
+            return None
+        control = proposal.get("params")
+        if proposal.get("kind") != "lamp.control" or not isinstance(control, dict):
+            return None
+        scope = control.get("scope")
+        codes = control.get("pole_codes") or []
+        if scope == "pole" and isinstance(codes, list) and len(codes) == 1:
+            target = codes[0]
+        elif scope in {"cabinet", "street"}:
+            target = control.get("cabinet_code" if scope == "cabinet" else "street")
+        else:
+            return None
+        effect = control.get("lamp_effect")
+        dimming = control.get("dimming")
+        if (not isinstance(target, str) or not target or effect not in {"主道灯", "辅道灯"}
+                or type(dimming) is not int or not 0 <= dimming <= 100
+                or control.get("switch_on_mode", "all") != "all"):
+            # The simulator cannot represent arbitrary sets of lamp heads.
+            return None
+        main = effect == "主道灯"
+        focus.update(target_type=scope, target=target, main_enabled=main, aux_enabled=not main)
+        focus["main_dimming" if main else "aux_dimming"] = dimming
     if road is not None:
         focus["road"] = road
     if cabinet_code is not None:

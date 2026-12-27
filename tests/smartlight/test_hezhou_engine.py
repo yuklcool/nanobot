@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -29,6 +30,7 @@ from nanobot.smartlight import (
     sql_ilike_contains,
     sql_quote,
 )
+from nanobot.smartlight.errors import SmartLightError, SmartLightOutcomeUnknownError
 from nanobot.smartlight.hezhou_service import (
     _extract_midnight_schedule_baseline,
     _filter_rows_by_exact_or_fuzzy_road,
@@ -103,6 +105,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "rtu_online": 128,
                             "rtu_offline": 1,
                             "street_total": 99,
+                            "active_street_total": 96,
                             "pole_total": 6276,
                             "controller_total": 6276,
                             "lamp_total": 11454,
@@ -643,12 +646,15 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "rtu_name": "江北路2#贺州税务局",
                             "street_name": "江北路",
                             "cluster_severity": "HIGH_LOOP_OPEN_OUTAGE",
+                            "gcj_lng": 111.551239, "gcj_lat": 24.410528,
                             "rtu_alarm_count": 1,
+                            "rtu_alarm_ids_csv": "r1",
+                            "lamp_report_ids_csv": ",".join(f"lamp{i}" for i in range(52)),
                             "rtu_alarm_types": "回路断路",
                             "correlated_lamp_alarms": 52,
                             "affected_poles": 27,
                             "correlated_lamp_fault_types": "进缆无电故障、灯源异常灭灯",
-                            "sample_poles": "江北路001, 江北路002, 江北路003",
+                            "sample_poles": "江北路001, 江北路002, 江北路003, 江北路004, 江北路005, 江北路006",
                             "first_occur_time": "2026-12-25 20:15:00",
                             "latest_seen_time": "2026-12-25 23:50:00",
                         },
@@ -973,7 +979,7 @@ def _make_diag_mock(*, fail_timeout: bool = False) -> tuple[httpx.MockTransport,
                             "偏差比(%)": -96.1,
                         }
                     ],
-                    "total": 1241,
+                    "total": 1,
                     "pageNum": 1,
                     "pageSize": 5,
                 },
@@ -1148,12 +1154,13 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
 
     disp_rec = await svc.dispose_canvas_alarms(recovered_only=True)
     assert disp_rec["disposed_count"] == 1
-    disp_cab = await svc.dispose_canvas_alarms(event_ids=["CAB-07740085"])
+    event_id = next(c["event_id"] for c in alarms_before["clusters"] if c.get("rtu_code") == "07740085")
+    disp_cab = await svc.dispose_canvas_alarms(event_ids=[event_id])
     assert disp_cab["disposed_count"] == 1
     assert disp_cab["raw_archived"] == 53
     svc.ledger.close()
 
-    # Reopen a fresh HezhouSmartLightService on the same tmp_path -> disposals survived!
+    # Reopening the same ledger in live mode must not hide rehearsal-only disposals.
     svc_reopened = HezhouSmartLightService(
         _hezhou_config(allow_live_control=True),
         data_dir=tmp_path,
@@ -1163,9 +1170,9 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
         clock=lambda: NOW_HEZHOU,
     )
     alarms_after = await svc_reopened.get_canvas_alarms(filter="cabinet")
-    cab_0085 = next(c for c in alarms_after["clusters"] if c["event_id"] == "CAB-07740085")
-    assert cab_0085["disposed"] is True
-    assert cab_0085["disposed_at"] is not None
+    cab_0085 = next(c for c in alarms_after["clusters"] if c["event_id"] == event_id)
+    assert cab_0085["disposed"] is False
+    assert cab_0085["disposed_at"] is None
 
     # Live hardware dispatch when allow_live_control=True: only checked aux arm sent in paramList!
     live_prep = await svc_reopened.act_canvas_control(
@@ -1186,6 +1193,8 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert live_conf["rehearsal"] is False
     assert live_conf["result"]["receipt_code"].startswith("LIVE-")
     assert smartweb_writes[-1][0] == "/singlelamp/switch"
+    assert smartweb_writes[-1][1]["controlMode"] == "LAMPPOST"
+    assert json.loads(smartweb_writes[-1][1]["idList"]) == ["lp-jg-001"]
     sent_params = json.loads(smartweb_writes[-1][1]["paramList"])
     assert sent_params == [
         {
@@ -1194,6 +1203,12 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
             "lampPostEnergyMode": "DIMMING",
             "lampPostDimmingValue": "50",
         }
+    ]
+
+    await svc_reopened.act_canvas_control(step="revert", operation_id=live_prep["proposal"]["operation_id"])
+    assert smartweb_writes[-1][0] == "/singlelamp/cancelSwitch"
+    assert [a["lampPostLampEffectId"] for a in json.loads(smartweb_writes[-1][1]["paramList"])] == [
+        "le934271148199780354"
     ]
 
     # 7. Audit RPC & `:5100` graceful fallback on timeout
@@ -1214,6 +1229,10 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
         diagnosis_transport=timeout_diag,
         clock=lambda: NOW_HEZHOU,
     )
+    degraded = await svc_fallback.get_canvas_briefing()
+    insight = degraded["insights"][-1]
+    assert "爱莲西路001" not in str(insight) and "8.59" not in str(insight)
+    assert "暂不可用" in insight["detail"]
     audit_fb = await svc_fallback.get_canvas_audit(chart_mode="energy", health_node="rtu_energy")
     assert len(audit_fb["energy_anomalies"]) == 2
     assert audit_fb["health_detail"] is not None
@@ -1231,6 +1250,14 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
         ws = wb.active
         assert ws is not None
         assert ws.max_row == exported["row_count"] + 1
+        if export_kind == "repair_sheet":
+            header, *rows = ws.values
+            orders = [dict(zip(header, row, strict=True)) for row in rows]
+            order = next(r for r in orders if r["设备/RTU编号"] == "07740085")
+            assert order["GCJ-02经度"] == "111.551239"
+            assert "江北路006" in order["关联灯杆"]
+            assert order["备件建议"]
+            assert next(r for r in orders if r["设备/RTU编号"] == "建设路018")["GCJ-02经度"] is None
 
     svc_reopened.ledger.close()
 
@@ -1264,7 +1291,10 @@ def test_events_canvas_focus_mapping_for_all_12_tools() -> None:
         ("smartlight_query_poles", {"pole_code": "平安西路002"}, {"summary": "单灯", "records": [{"道路": "平安西路", "灯杆编号": "平安西路002"}]}, "topology"),
         ("smartlight_rtu_status", {"rtu_code": "07740084"}, {"summary": "RTU", "records": []}, "topology"),
         ("smartlight_diagnose_dark_area", {}, {"summary": "已完成「桃源路」9层供电拓扑黑灯根因诊断", "records": []}, "topology"),
-        ("smartlight_propose_operation", {"kind": "lamp.control", "street": "景观大道"}, {"summary": "控灯预览", "records": []}, "control"),
+        ("smartlight_propose_operation", {"kind": "lamp.control", "street": "景观大道"}, {"summary": "控灯预览", "records": [],
+         "operation_proposal": {"kind": "lamp.control", "params": {
+             "scope": "street", "street": "景观大道", "lamp_effect": "辅道灯", "dimming": 30,
+         }}}, "control"),
         ("smartlight_alarm_summary", {"road": "江北路"}, {"summary": "告警汇总", "records": []}, "alarms"),
         ("smartlight_alarm_list", {"device": "07740085"}, {"summary": "告警明细", "records": [{"道路": "江北路", "设备编号": "07740085"}]}, "alarms"),
         ("smartlight_lighting_rate", {"road": "桃源路"}, {"summary": "亮灯率", "records": []}, "audit"),
@@ -1749,10 +1779,7 @@ async def test_honest_missing_coord_returns_zero_without_fake_hezhou_center_offs
     assert _resolve_coord({"gcj_lng": 0.0, "gcj_lat": 0.0}) == (0.0, 0.0)
     assert _resolve_coord({"gcj_lng": None, "gcj_lat": None, "wgs84_lng": "", "wgs84_lat": ""}) == (0.0, 0.0)
     assert _resolve_coord({"gcj_lng": 121.47, "gcj_lat": 31.23}) == (0.0, 0.0)
-    assert _resolve_coord({"gcj_lng": 0.0, "gcj_lat": 0.0, "wgs84_lng": 111.545018, "wgs84_lat": 24.430646}) == (
-        111.545018,
-        24.430646,
-    )
+    assert _resolve_coord({"gcj_lng": 0.0, "gcj_lat": 0.0, "wgs84_lng": 111.545018, "wgs84_lat": 24.430646}) == (0.0, 0.0)
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
@@ -2125,6 +2152,17 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     assert "万宝街 25杆(异常4)" in bq_road["causal_chain"]["cross_street_note"]
     assert "下游灯杆 5 杆" in bq_road["causal_chain"]["nodes"][6]["title"]
 
+    assert bq_road["causal_chain"]["nodes"][7]["status"] == "ok"
+    assert bq_road["causal_chain"]["nodes"][8]["subtitle"].startswith("0 告警")
+    cross = svc._build_9_layer_causal_chain(
+        road_name="宝泉巷", cabinets=[cab_79_road], poles=bq_road["poles"],
+        causal_rows=[{"rtu_code": "07740079", "rturoad_id": "other", "diagnosis_verdict": "BRANCH_OR_LOOP_OUTAGE"}],
+        is_daytime_cut=False, scoped_to_cabinet=True,
+    )
+    assert cross["verdict_level"] == "healthy"
+    diag = await svc.diagnose_dark_area(road="宝泉巷", cabinet_code="07740079")
+    assert "故障" not in diag.summary and "正常" in diag.summary
+
     # 2) 0079 in cabinet scope: ALL 30 poles across 万宝街(25) + 宝泉巷(5) with 100% mathematical equality!
     cab_full = await svc.get_canvas_topology(cabinet_code="07740079", scope_mode="cabinet")
     assert cab_full["scope_mode"] == "cabinet"
@@ -2184,7 +2222,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     poles_sql = build_q2_2_poles_sql(road="潇贺大道")
     assert "NOT EXISTS (SELECT 1 FROM sl.b_street bs_exact WHERE bs_exact.street_name = '潇贺大道')" in poles_sql
     effects_sql = build_q3_1_target_effects_sql(target_type="street", target="潇贺大道")
-    assert "NOT EXISTS (SELECT 1 FROM sl.b_street bs_exact WHERE bs_exact.street_name = '潇贺大道')" in effects_sql
+    assert "WHERE s.street_name = '潇贺大道'" in effects_sql and "ILIKE" not in effects_sql
     sample_roads = [
         {"street_name": "潇贺大道", "pole_count": 300},
         {"street_name": "潇贺大道西段", "pole_count": 452},
@@ -2456,3 +2494,215 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     xlsx_subhealth = await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
     assert xlsx_subhealth["row_count"] == 1230
 
+
+
+def test_focus_uses_control_parameters_and_energy_view() -> None:
+    event = canvas_focus_from_tool_call("smartlight_propose_operation", {}, json.dumps({
+        "operation_proposal": {"kind": "lamp.control", "params": {
+            "scope": "street", "street": "景观大道", "lamp_effect": "辅道灯", "dimming": 30,
+        }},
+    }))
+    assert event is not None
+    assert event[1]["main_enabled"] is False and event[1]["aux_dimming"] == 30
+    assert canvas_focus_from_tool_call("smartlight_propose_operation", {}, "{}") is None
+    assert canvas_focus_from_tool_call("smartlight_propose_operation", {}, json.dumps({
+        "operation_proposal": {"kind": "lamp.control", "params": {
+            "scope": "street", "street": "景观大道", "lamp_effect": "辅道灯", "dimming": 0, "switch_on_mode": "half_odd",
+        }},
+    })) is None
+    energy = canvas_focus_from_tool_call("smartlight_daily_energy", {}, "{}")
+    assert energy is not None and energy[1]["chart_mode"] == "energy"
+
+
+async def test_canvas_rejects_missing_arm_and_duplicate_or_changed_mode(tmp_path: Path) -> None:
+    writes = []
+
+    def query(request: httpx.Request) -> httpx.Response:
+        sql = json.loads(request.content)["sql"]
+        lamps = [{"lamp_id": "a", "post_id": "p", "post_code": "路001", "effect_name": "主道灯",
+                  "effect_id": "main", "is_switch_on": 1, "dimming_value": 90}] if "AS post_code" in sql else []
+        return httpx.Response(200, json={"ok": True, "rows": lamps})
+
+    async def write(request: httpx.Request) -> httpx.Response:
+        writes.append(request)
+        await asyncio.sleep(0)
+        return httpx.Response(200, json=True)
+
+    def service(live: bool) -> HezhouSmartLightService:
+        return HezhouSmartLightService(
+            _hezhou_config(allow_live_control=live), data_dir=tmp_path,
+            sql_transport=httpx.MockTransport(query), smartweb_transport=httpx.MockTransport(write),
+        )
+
+    preview, live = service(False), service(True)
+    with pytest.raises(SmartLightError):
+        await preview.act_canvas_control(step="prepare", target_type="pole", target="路001",
+                                         main_enabled=False, aux_enabled=True, aux_dimming=0)
+    params = {"target": "路001", "target_type": "pole", "aux_enabled": False}
+    old = await preview.act_canvas_control(step="prepare", **params)
+    with pytest.raises(SmartLightConflictError):
+        await live.act_canvas_control(step="confirm", operation_id=old["proposal"]["operation_id"])
+    with pytest.raises(SmartLightError):
+        await live.act_canvas_control(step="revert", target_type="pole", target="路001")
+    assert not writes
+    prep = await live.act_canvas_control(step="prepare", **params)
+    oid = prep["proposal"]["operation_id"]
+    results = await asyncio.gather(
+        *(live.act_canvas_control(step="confirm", operation_id=oid) for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(x, SmartLightConflictError) for x in results) == 1
+    assert len(writes) == 1
+    assert (await live.act_canvas_control(step="revert", operation_id=oid))["stage"] == "reverted"
+    assert writes[-1].url.path.endswith("/singlelamp/cancelSwitch")
+    params_sent = json.loads(parse_qs(writes[-1].content.decode())["paramList"][0])
+    assert [p["lampPostLampEffectId"] for p in params_sent] == ["main"]
+
+    def reject_cancel(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=not request.url.path.endswith("/cancelSwitch"))
+
+    failed = HezhouSmartLightService(
+        _hezhou_config(allow_live_control=True), sql_transport=httpx.MockTransport(query),
+        smartweb_transport=httpx.MockTransport(reject_cancel),
+    )
+    oid = (await failed.act_canvas_control(step="prepare", **params))["proposal"]["operation_id"]
+    await failed.act_canvas_control(step="confirm", operation_id=oid)
+    assert (await failed.act_canvas_control(step="revert", operation_id=oid))["stage"] == "failed"
+    assert failed.ledger.get_operation(oid).status == "failed"
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        writes.append(request)
+        raise httpx.ReadTimeout("timeout after dispatch")
+
+    uncertain = HezhouSmartLightService(
+        _hezhou_config(allow_live_control=True), sql_transport=httpx.MockTransport(query),
+        smartweb_transport=httpx.MockTransport(timeout),
+    )
+    oid = (await uncertain.act_canvas_control(step="prepare", **params))["proposal"]["operation_id"]
+    before = len(writes)
+    with pytest.raises(SmartLightOutcomeUnknownError):
+        await uncertain.act_canvas_control(step="confirm", operation_id=oid)
+    assert uncertain.ledger.get_operation(oid).status == "unknown"
+    with pytest.raises(SmartLightConflictError):
+        await uncertain.act_canvas_control(step="confirm", operation_id=oid)
+    assert len(writes) == before + 1
+
+
+async def test_abnormal_pole_after_initial_window() -> None:
+    def query(request: httpx.Request) -> httpx.Response:
+        sql = json.loads(request.content)["sql"]
+        rows = [{"lamp_post_code": f"杆{i}", "has_coplog": True,
+                 "arms": [{"is_switch_on": int(i != 161)}]} for i in range(1, 162)]
+        if "JSON_AGG" not in sql:
+            rows = []
+        elif "LIMIT 160" in sql:
+            rows = rows[:160]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(query))
+    result = await svc.query_poles(road="测试路", only_abnormal=True)
+    assert [r["灯杆编号"] for r in result.records] == ["杆161"]
+
+
+async def test_export_refuses_partial_pages() -> None:
+    def diagnosis(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["pageNum"])
+        if page == 2:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, json={"data": [{"杆": i} for i in range(100)], "total": 300})
+
+    svc = HezhouSmartLightService(_hezhou_config(), diagnosis_transport=httpx.MockTransport(diagnosis))
+    with pytest.raises(SmartLightError, match="完整"):
+        await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
+
+
+async def test_disposal_batches_are_confirmed_before_archiving_and_new_events_remain_visible() -> None:
+    batch_sizes = []
+    current_ids = [f"r{i}" for i in range(101)]
+
+    def sql(request: httpx.Request) -> httpx.Response:
+        query = json.loads(request.content)["sql"]
+        clusters = [{"rtu_code": "07740001", "rtu_alarm_ids_csv": ",".join(current_ids),
+                     "rtu_alarm_count": len(current_ids)}] if "rtu_alarm_ids_csv" in query else []
+        return httpx.Response(200, json={"ok": True, "rows": clusters})
+
+    def write(request: httpx.Request) -> httpx.Response:
+        ids = parse_qs(request.content.decode())["json"][0].split(",")
+        batch_sizes.append(len(ids))
+        return httpx.Response(200, json=0 if len(batch_sizes) == 2 else len(ids))
+
+    svc = HezhouSmartLightService(_hezhou_config(allow_live_control=True),
+                                  sql_transport=httpx.MockTransport(sql), smartweb_transport=httpx.MockTransport(write))
+    first = (await svc.get_canvas_alarms())["clusters"][0]
+    with pytest.raises(SmartLightError):
+        await svc.dispose_canvas_alarms(event_ids=[first["event_id"]])
+    assert batch_sizes == [100, 1]
+    assert len(svc.ledger.get_disposed_map(rehearsal=False)) == 100
+    assert not (await svc.get_canvas_alarms())["clusters"][0]["disposed"]
+    await svc.dispose_canvas_alarms(event_ids=[first["event_id"]])
+    assert batch_sizes == [100, 1, 1]
+    assert (await svc.get_canvas_alarms())["clusters"][0]["disposed"]
+    current_ids[:] = ["next-incident"]
+    fresh = (await svc.get_canvas_alarms())["clusters"][0]
+    assert not fresh["disposed"] and fresh["event_id"] != first["event_id"]
+    with pytest.raises(SmartLightConflictError):
+        await svc.dispose_canvas_alarms(event_ids=[first["event_id"]])
+
+
+async def test_relay_protection_cannot_be_disabled_and_is_rechecked() -> None:
+    changed = False
+
+    def sql(request: httpx.Request) -> httpx.Response:
+        rows = [{"rtu_code": "RT1", "rtu_id": "one", "rturelay_number": i, "rturelay_id": str(i),
+                 "external_power_flag": int(i == 2 or changed)} for i in (1, 2)]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    def no_writes(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("Protected relay must not receive writes")
+
+    svc = HezhouSmartLightService(_hezhou_config(allow_live_control=True), sql_transport=httpx.MockTransport(sql),
+                                  smartweb_transport=httpx.MockTransport(no_writes))
+    prop = await svc.propose_operation("rtu.switch", {"rtu_code": "RT1", "action": "off", "exclude_ext_power": False})
+    assert prop.params["relays"] == [1]
+    changed = True
+    assert (await svc.execute_operation(prop)).status == "conflict"
+
+@pytest.mark.parametrize("mode, expected", [("half_odd", ["P1", "P3"]), ("half_even", ["P2"])])
+async def test_control_only_dispatches_selected_post_numbers(mode: str, expected: list[str]) -> None:
+    def query(request: httpx.Request) -> httpx.Response:
+        lamps = [{"lamp_id": str(i), "post_id": f"P{i}", "post_code": f"路00{i}", "post_number": i,
+                  "street_id": "S", "effect_id": "M", "effect_name": "主道灯"} for i in range(1, 4)]
+        return httpx.Response(200, json={"ok": True, "rows": lamps})
+
+    def write(request: httpx.Request) -> httpx.Response:
+        assert json.loads(parse_qs(request.content.decode())["idList"][0]) == expected
+        return httpx.Response(200, json=True)
+
+    svc = HezhouSmartLightService(_hezhou_config(allow_live_control=True),
+                                  sql_transport=httpx.MockTransport(query), smartweb_transport=httpx.MockTransport(write))
+    preview = await svc.propose_operation("lamp.control", {"action": "off", "street": "路", "switch_on_mode": mode})
+    assert preview.target_count == len(expected)
+    assert (await svc.execute_operation(preview)).status == "applied"
+
+
+async def test_missing_simulation_and_unknown_cabinet_never_choose_another_target() -> None:
+    def query(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "rows": []})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(query))
+    sim = await svc.get_canvas_control_sim(target_type="pole", target="不存在001")
+    assert sim["selected_target"]["poles"] == sim["targets"][0]["lamps"] == 0
+    assert sim["simulation"]["monthly_saved_kwh"] is None
+    assert sim["simulation"]["incremental_saving_kwh_month"] is None
+    with pytest.raises(SmartLightError):
+        await svc.get_canvas_control_sim(target_type="pole")
+
+
+@pytest.mark.parametrize("bad_total", [None, "unknown", -1, 1.5])
+async def test_export_rejects_missing_or_malformed_total(bad_total: object) -> None:
+    def diagnosis(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [{"杆": "A"}], "total": bad_total})
+
+    svc = HezhouSmartLightService(_hezhou_config(), diagnosis_transport=httpx.MockTransport(diagnosis))
+    with pytest.raises(SmartLightError, match="完整"):
+        await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")

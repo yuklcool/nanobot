@@ -29,10 +29,9 @@ from nanobot.openui.snapshots import (
     UiSnapshot,
     UiSnapshotStore,
 )
-from nanobot.smartlight.operations import OperationProposal, OperationResult
+from nanobot.smartlight.operations import PROPOSAL_TTL_SECONDS, OperationProposal, OperationResult
 
 OperationAction = Literal["confirm", "cancel", "status"]
-PROPOSAL_TTL_SECONDS = 30 * 60
 RESULT_KEYS = ("status", "message", "receipt_code", "executed_at", "affected")
 _DECIDABLE = frozenset({"complete", "failed", "cancelled"})
 

@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from nanobot.smartlight.operations import OperationProposal, OperationResult
+from nanobot.smartlight.errors import SmartLightConflictError
+from nanobot.smartlight.operations import PROPOSAL_TTL_SECONDS, OperationProposal, OperationResult
 
 LEDGER_FILENAME = "smartlight_ops.sqlite3"
 
@@ -150,11 +151,13 @@ class SmartLightOpsLedger:
     # Alarm disposal persistence
     # ------------------------------------------------------------------
 
-    def get_disposed_map(self) -> dict[str, str]:
-        """Return ``{event_id: disposed_at}`` for all disposed alarms/clusters."""
+    def get_disposed_map(self, *, rehearsal: bool = True) -> dict[str, str]:
+        mode = "rehearsal" if rehearsal else "live"
         with self._lock:
-            cur = self._conn.execute("SELECT event_id, disposed_at FROM disposed_alarms")
-            return {str(row["event_id"]): str(row["disposed_at"]) for row in cur.fetchall()}
+            rows = self._conn.execute(
+                "SELECT event_id, disposed_at FROM disposed_alarms WHERE mode = ?", (mode,)
+            )
+            return {str(row["event_id"]).removeprefix(f"{mode}:"): str(row["disposed_at"]) for row in rows}
 
     def mark_alarms_disposed(
         self,
@@ -170,8 +173,8 @@ class SmartLightOpsLedger:
         raw_archived = 0
         with self._lock:
             existing = {
-                str(row["event_id"])
-                for row in self._conn.execute("SELECT event_id FROM disposed_alarms").fetchall()
+                str(row["event_id"]).removeprefix(f"{mode}:")
+                for row in self._conn.execute("SELECT event_id FROM disposed_alarms WHERE mode = ?", (mode,))
             }
             for event_id, raw_count in items:
                 eid = event_id.strip()
@@ -183,7 +186,7 @@ class SmartLightOpsLedger:
                     INSERT OR REPLACE INTO disposed_alarms (event_id, raw_count, remark, mode, disposed_at)
                     VALUES (?, ?, ?, ?, ?)
                     """,
-                    (eid, cnt, remark, mode, disposed_at),
+                    (f"{mode}:{eid}", cnt, remark, mode, disposed_at),
                 )
                 existing.add(eid)
                 disposed_count += 1
@@ -209,7 +212,7 @@ class SmartLightOpsLedger:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO control_operations (
+                INSERT INTO control_operations (
                     operation_id, target_type, target, proposal_json, params_json,
                     status, rehearsal, receipt_code, result_json, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, 'prepared', ?, NULL, NULL, ?, ?)
@@ -255,25 +258,27 @@ class SmartLightOpsLedger:
             ).fetchone()
         return self._row_to_stored(row) if row is not None else None
 
-    def get_latest_operation_for_target(
-        self,
-        target_type: str,
-        target: str,
-        *,
-        statuses: tuple[str, ...] = ("applied", "prepared"),
-    ) -> StoredControlOperation | None:
-        placeholders = ",".join("?" for _ in statuses)
-        with self._lock:
-            row = self._conn.execute(
-                f"""
-                SELECT * FROM control_operations
-                WHERE target_type = ? AND target = ? AND status IN ({placeholders})
-                ORDER BY updated_at DESC
-                LIMIT 1
+    def claim_operation(
+        self, operation_id: str, *, rehearsal: bool, revert: bool = False,
+    ) -> StoredControlOperation:
+        """Reserve the only dispatch before awaiting I/O. A timeout must not re-enable confirmation."""
+        now = time.time()
+        expected = "applied" if revert else "prepared"
+        with self._lock, self._conn:
+            claimed = self._conn.execute(
+                """
+                UPDATE control_operations SET status = 'unknown', updated_at = ?
+                WHERE operation_id = ? AND status = ? AND rehearsal = ?
+                  AND (? OR created_at >= ?)
                 """,
-                (target_type, target, *statuses),
+                (now, operation_id, expected, int(rehearsal), int(revert), now - PROPOSAL_TTL_SECONDS),
+            )
+            if claimed.rowcount != 1:
+                raise SmartLightConflictError("操作已提交、已过期或运行模式已变化，请核对回执并重新预览。")
+            row = self._conn.execute(
+                "SELECT * FROM control_operations WHERE operation_id = ?", (operation_id,)
             ).fetchone()
-        return self._row_to_stored(row) if row is not None else None
+            return self._row_to_stored(row)
 
     def finalize_operation(
         self,

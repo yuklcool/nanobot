@@ -167,8 +167,12 @@ class HezhouDiagnosisClient:
             return None
         rows = [cast(dict[str, Any], item) for item in cast(list[Any], raw_rows) if isinstance(item, dict)]
         raw_total = payload_dict.get("total")
-        total = int(raw_total) if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool) else len(rows)
-        return rows, max(total, len(rows))
+        if not str(raw_total).isascii() or not str(raw_total).isdigit():
+            return None
+        total = int(raw_total)
+        if total < len(rows) or len(rows) != len(raw_rows) or str(payload_dict.get("pageNum", page_num)) != str(page_num):
+            return None
+        return rows, total
 
     async def get_paged(
         self,
@@ -247,7 +251,9 @@ class HezhouDiagnosisClient:
             if not first_rows or len(first_rows) >= total:
                 return first_rows, total
 
-            needed_pages = min(max_pages, (total + bounded_size - 1) // bounded_size)
+            needed_pages = (total + bounded_size - 1) // bounded_size
+            if needed_pages > max_pages:
+                return None
             if needed_pages <= 1:
                 return first_rows, total
 
@@ -261,12 +267,12 @@ class HezhouDiagnosisClient:
                         page_num=pnum,
                         page_size=bounded_size,
                     )
-                    return page_res[0] if page_res is not None else []
+                    return page_res[0] if page_res is not None and page_res[1] == total else []
 
             rest_pages = await asyncio.gather(*(_load_page(p) for p in range(2, needed_pages + 1)))
             all_rows = list(first_rows)
             for chunk in rest_pages:
                 if not chunk:
-                    break
+                    return None
                 all_rows.extend(chunk)
-            return all_rows, max(total, len(all_rows))
+            return all_rows, total

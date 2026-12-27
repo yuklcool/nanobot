@@ -227,15 +227,16 @@ export function SmartLightCanvasPane({
     }
   }, [client, reportRpcError, setTabLoading]);
 
+  const lastTopologyQuery = useRef<{
+    road?: string;
+    cabinet_code?: string;
+    search?: string;
+    scope_mode?: CanvasTopologyScopeMode;
+  } | null>(null);
+
   const fetchTopology = useCallback(
-    async (
-      params: {
-        road?: string;
-        cabinet_code?: string;
-        search?: string;
-        scope_mode?: CanvasTopologyScopeMode;
-      } = {},
-    ) => {
+    async (params: NonNullable<typeof lastTopologyQuery.current> = {}) => {
+      lastTopologyQuery.current = params;
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
       const reqId = ++reqSeqRef.current.topology;
       setTabLoading("topology", true);
@@ -266,8 +267,6 @@ export function SmartLightCanvasPane({
       params: {
         target_type?: CanvasControlTargetType;
         target?: string;
-        road?: string;
-        cabinet_code?: string;
         main_enabled?: boolean;
         main_dimming?: number;
         aux_enabled?: boolean;
@@ -281,8 +280,6 @@ export function SmartLightCanvasPane({
         const payload: Record<string, unknown> = {};
         if (params.target_type) payload.target_type = params.target_type;
         if (params.target) payload.target = params.target;
-        if (params.road) payload.road = params.road;
-        if (params.cabinet_code) payload.cabinet_code = params.cabinet_code;
         if (typeof params.main_enabled === "boolean") payload.main_enabled = params.main_enabled;
         if (typeof params.main_dimming === "number") payload.main_dimming = params.main_dimming;
         if (typeof params.aux_enabled === "boolean") payload.aux_enabled = params.aux_enabled;
@@ -414,8 +411,6 @@ export function SmartLightCanvasPane({
         void fetchControlSim({
           target_type: inferredType,
           target: inferredTarget,
-          road: focus.road,
-          cabinet_code: focus.cabinet_code ?? focus.rtu_code,
           main_enabled: focus.main_enabled,
           main_dimming: focus.main_dimming,
           aux_enabled: focus.aux_enabled,
@@ -502,8 +497,6 @@ export function SmartLightCanvasPane({
       operation_id?: string;
       target_type: CanvasControlTargetType;
       target: string;
-      road?: string;
-      cabinet_code?: string;
       main_enabled: boolean;
       main_dimming: number;
       aux_enabled: boolean;
@@ -520,12 +513,17 @@ export function SmartLightCanvasPane({
       const raw = await client.requestMutation("smartlight.canvas.alarms_dispose", payload);
       const parsed = normalizeAlarmsDispose(raw);
       if (mountedRef.current) {
+        reqSeqRef.current.alarms++;
+        setTabLoading("alarms", false);
         setAlarms(parsed.alarms);
+        if (lastTopologyQuery.current) {
+          void fetchTopology(lastTopologyQuery.current);
+        }
         void fetchBriefing();
       }
       return parsed;
     },
-    [client, fetchBriefing],
+    [client, fetchBriefing, fetchTopology, setTabLoading],
   );
 
   const handleExportXlsx = useCallback(
@@ -544,7 +542,7 @@ export function SmartLightCanvasPane({
   const liveControl = briefing?.live_control ?? capability.live_control === true;
   const sourceMode = briefing?.source_mode ?? capability.source_mode;
   const scaleText = briefing
-    ? `${briefing.scale.roads}路 / ${briefing.scale.cabinets}箱 / ${briefing.scale.poles.toLocaleString()}杆`
+    ? `${briefing.scale.roads ?? "—"}路 / ${briefing.scale.cabinets ?? "—"}箱 / ${briefing.scale.poles.toLocaleString()}杆`
     : "连接贺州实测台账...";
   const clock = briefing?.clock;
 

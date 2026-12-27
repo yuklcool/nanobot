@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.errors import SmartLightConflictError, SmartLightError
 from nanobot.smartlight import (
     TOOL_COLUMNS,
     LiveSmartLightService,
@@ -189,6 +190,10 @@ async def test_live_reads_request_shaping_and_record_normalization() -> None:
         ("smartlight_data_health", await svc.data_health()),
         ("smartlight_schedule", await svc.schedule()),
     ]
+    briefing = await svc.get_canvas_briefing()
+    assert briefing["scale"]["rtus_total"] == 10
+    assert briefing["scale"]["rtus_online"] == 9
+    assert briefing["kpis"]["saving_potential_kwh_month"] is None
     for tool_name, res in checks:
         assert res.source_mode == "live"
         assert len(res.records) > 0
@@ -265,6 +270,17 @@ async def test_live_writes_refused_without_allow_live_control_and_shaped_properl
     # 2. allow_live_control=True dispatches exact form-urlencoded requests!
     live_svc = LiveSmartLightService(_live_config(allow_live_control=True), transport=httpx.MockTransport(handler), clock=lambda: NIGHT_NOW)
 
+    assert (await live_svc.execute_operation(prop)).status == "conflict"
+    with pytest.raises(SmartLightError):
+        await live_svc.propose_operation("lamp.control", {"street": "人民", "action": "off"})
+    with pytest.raises(SmartLightError):
+        await live_svc.propose_operation("lamp.control", {"street": "人民路", "action": "off", "switch_on_mode": "odd"})
+    assert writes == []
+
+    sim = await live_svc.get_canvas_control_sim(target="人民路")
+    assert sim["selected_target"]["poles"] == sim["selected_target"]["aux_lamps"] == 1
+    assert sim["simulation"]["monthly_saved_kwh"] is None
+
     # 2a. Multi-arm pole dimming: ONLY EFF-MAIN in paramList (never EFF-AUX at 0%!).
     prop_dim = await live_svc.propose_operation(
         "lamp.control",
@@ -299,7 +315,7 @@ async def test_live_writes_refused_without_allow_live_control_and_shaped_properl
     # 2d. RTU switch with excludeExtPower=1
     prop_rtu = await live_svc.propose_operation(
         "rtu.switch",
-        {"rtu_code": "RTU-01", "action": "off", "exclude_ext_power": True},
+        {"rtu_code": "RTU-01", "action": "off", "exclude_ext_power": False},
     )
     res_rtu = await live_svc.execute_operation(prop_rtu)
     assert res_rtu.status == "applied"
@@ -307,6 +323,23 @@ async def test_live_writes_refused_without_allow_live_control_and_shaped_properl
     assert writes[-1][1]["excludeExtPower"] == "1"
     op_param = json.loads(writes[-1][1]["operateParam"])
     assert op_param == [{"rtuCode": "RTU-01", "rturelayNumberList": ["1"]}]
+
+    # A canvas receipt can only release the exact arms that were confirmed.
+    preview = await live_svc.act_canvas_control(
+        step="prepare", target="人民路", main_enabled=False, aux_dimming=30,
+    )
+    op = preview["proposal"]["operation_id"]
+    assert (await live_svc.act_canvas_control(step="confirm", operation_id=op))["stage"] == "applied"
+    assert writes[-1][1]["controlMode"] == "LAMPPOST"
+    assert json.loads(writes[-1][1]["idList"]) == ["P1"]
+    assert json.loads(writes[-1][1]["paramList"])[0]["lampPostDimmingValue"] == "30"
+    with pytest.raises(SmartLightConflictError):
+        await live_svc.act_canvas_control(step="confirm", operation_id=op)
+    with pytest.raises(SmartLightConflictError):
+        await live_svc.act_canvas_control(step="revert", operation_id=op, target="其他路")
+    assert (await live_svc.act_canvas_control(step="revert", operation_id=op))["stage"] == "reverted"
+    assert writes[-1][0] == "/singlelamp/cancelSwitch"
+    assert [p["lampPostLampEffectId"] for p in json.loads(writes[-1][1]["paramList"])] == ["EFF-AUX"]
 
     # 2e. Alarm dispose: passes json body for setRtuConductStatusDisposed + ids/json for handlingAlarm!
     prop_alarm = await live_svc.propose_operation(
@@ -321,6 +354,12 @@ async def test_live_writes_refused_without_allow_live_control_and_shaped_properl
     lamp_disp = next(form for p, form in writes if p == "/lHitchAlarmReport/handlingAlarm")
     assert lamp_disp["ids"] == "L-200"
     assert json.loads(lamp_disp["json"])["remark"] == "核实恢复"
+    canvas = LiveSmartLightService(_live_config(allow_live_control=True), transport=httpx.MockTransport(handler))
+    alarm_res = await canvas.dispose_canvas_alarms(event_ids=["LAMP-L-200"])
+    assert writes[-1][0] == "/lHitchAlarmReport/handlingAlarm" and writes[-1][1]["ids"] == "L-200"
+    assert not alarm_res["rehearsal"] and alarm_res["raw_archived"] == 1
+    with pytest.raises(SmartLightConflictError):
+        await canvas.dispose_canvas_alarms(event_ids=["LAMP-L-200"])
 
 
 async def test_live_write_never_auto_retries_on_timeout() -> None:

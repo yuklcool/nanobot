@@ -106,12 +106,12 @@ export function BriefingView({
           onClick={() => onNavigateTab("audit", { chart_mode: "rate" })}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">昨晚夜间单灯亮灯率</div>
+          <div className="text-xs text-muted-foreground">{kpis.report_date ? "昨晚夜间单灯亮灯率" : "单灯亮灯率"}</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {kpis.open_rate_pct.toFixed(2)}%
+            {kpis.open_rate_pct === null ? "暂无数据" : kpis.open_rate_pct.toFixed(2) + "%"}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            控制器上线 {kpis.online_rate_pct.toFixed(1)}%（共 {scale.lamps.toLocaleString()} 盏灯）
+            控制器上线 {kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(1) + "%"}（共 {scale.lamps.toLocaleString()} 盏灯）
           </div>
         </button>
 
@@ -129,8 +129,10 @@ export function BriefingView({
             </span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            配电箱根因 {kpis.root_cause_clusters} 起 + 零散单灯 {kpis.isolated_faults} 处（降噪{" "}
-            {kpis.noise_reduction_pct.toFixed(1)}%）
+            {kpis.noise_reduction_pct === null ? "未提供告警归并统计" : (
+              <>配电箱根因 {kpis.root_cause_clusters} 起 + 零散单灯 {kpis.isolated_faults} 处（降噪{" "}
+                {kpis.noise_reduction_pct.toFixed(1)}%）</>
+            )}
           </div>
         </button>
 
@@ -142,10 +144,10 @@ export function BriefingView({
         >
           <div className="text-xs text-muted-foreground">在运行单灯节能方案</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {scale.active_plans} 套
+            {scale.active_plans ?? "—"} 套
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            全城额定总功率 {scale.rated_kw.toLocaleString()} kW
+            全城额定总功率 {scale.rated_kw?.toLocaleString() ?? "—"} kW
           </div>
         </button>
 
@@ -157,11 +159,12 @@ export function BriefingView({
         >
           <div className="text-xs text-muted-foreground">AI 识别节能可挖潜</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-primary">
-            ~{Math.round(kpis.saving_potential_kwh_month).toLocaleString()}{" "}
-            <span className="text-xs font-normal">kWh/月</span>
+            {kpis.saving_potential_kwh_month === null ? "暂无数据" : (
+              <>~{Math.round(kpis.saving_potential_kwh_month).toLocaleString()} <span className="text-xs font-normal">kWh/月</span></>
+            )}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            主干道下半夜辅道分臂增量调光潜力
+            辅道灯下半夜调至 50%，与满亮比较
           </div>
         </button>
 
@@ -173,7 +176,7 @@ export function BriefingView({
         >
           <div className="text-xs text-muted-foreground">全城设施台账规模</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {scale.roads} 路 / {scale.cabinets} 箱
+            {scale.roads ?? "—"} 路 / {scale.cabinets ?? "—"} 箱
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
             纳管 {scale.poles.toLocaleString()} 根灯杆（点击体检台账）

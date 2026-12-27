@@ -103,14 +103,8 @@ class CanvasControlActRequest(BaseModel):
                 or self.aux_dimming is None
             ):
                 raise ValueError("prepare requires target_type, target, main_enabled, main_dimming, aux_enabled, and aux_dimming")
-        elif self.step == "confirm":
-            if self.operation_id is None or not self.operation_id.strip():
-                raise ValueError("confirm requires operation_id")
-        elif self.step == "revert":
-            has_target = self.target is not None and bool(self.target.strip())
-            has_op = self.operation_id is not None and bool(self.operation_id.strip())
-            if not has_target and not has_op:
-                raise ValueError("revert requires target or operation_id")
+        elif not (self.operation_id and self.operation_id.strip()):
+            raise ValueError("confirm and revert require operation_id")
         return self
 
 

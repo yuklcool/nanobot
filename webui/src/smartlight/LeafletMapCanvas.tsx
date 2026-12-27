@@ -1005,7 +1005,7 @@ export function LeafletMapCanvas({
           type="button"
           data-testid="map-cables-toggle"
           aria-pressed={showCables}
-          title={showCables ? "当前显示沿街供电走线，点击切换为仅看点位" : "当前仅看点位，点击显示沿街供电走线"}
+          title={showCables ? "按相邻灯杆推算的关联示意，非实际电缆路径。点击仅看点位" : "当前仅看点位，点击显示供电关联示意"}
           onClick={onToggleCables}
           className={cn(
             "inline-flex h-6 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -1014,7 +1014,7 @@ export function LeafletMapCanvas({
               : "border-slate-700/60 bg-slate-900/80 text-slate-300 hover:text-white",
           )}
         >
-          <span>{showCables ? "走线" : "仅看点位"}</span>
+          <span>{showCables ? "关联示意" : "仅看点位"}</span>
         </button>
 
         <button

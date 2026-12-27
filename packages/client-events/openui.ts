@@ -23,7 +23,8 @@ export interface SmartLightCanvasFocusTarget {
   alarm_type?: string;
   device?: string;
   severity?: string;
-  target_type?: "street" | "pole";
+  target_type?: "street" | "cabinet" | "pole";
+  chart_mode?: "rate" | "energy";
   target?: string;
   main_enabled?: boolean;
   main_dimming?: number;
@@ -87,7 +88,10 @@ function sanitizeFocusTarget(raw: unknown): SmartLightCanvasFocusTarget {
       target[key] = val.trim();
     }
   }
-  if (source.target_type === "street" || source.target_type === "pole") {
+  if (source.chart_mode === "rate" || source.chart_mode === "energy") {
+    target.chart_mode = source.chart_mode;
+  }
+  if (source.target_type === "street" || source.target_type === "pole" || source.target_type === "cabinet") {
     target.target_type = source.target_type;
   }
   if (typeof source.main_enabled === "boolean") target.main_enabled = source.main_enabled;

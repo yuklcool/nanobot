@@ -87,8 +87,7 @@ def _clean_disposed_sql_list(disposed_alarm_ids: Iterable[str]) -> str:
     cleaned = sorted({s.strip() for s in disposed_alarm_ids if s and s.strip()})
     if not cleaned:
         return ""
-    # Bound literal list size defensively while preserving active disposals.
-    return ", ".join(sql_quote(item) for item in cleaned[:1000])
+    return ", ".join(sql_quote(item) for item in cleaned)
 
 
 class HezhouSqlClient:
@@ -983,7 +982,7 @@ WITH target_poles AS (
     LEFT JOIN sl.r_control_cabinet cc ON cc.control_cabinet_id = lp.transformer_id
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = cc.control_cabinet_id
     {where_sql}
-    ORDER BY lp.lamp_post_number NULLS LAST, lp.lamp_post_code
+    ORDER BY lp.lamp_post_number NULLS LAST, lp.lamp_post_code, lp.lamp_post_id
     LIMIT {cap} {offset_sql}
 ),
 {pole_cte}
@@ -1054,6 +1053,7 @@ ORDER BY tp.lamp_post_number NULLS LAST, tp.lamp_post_code;
 def build_q2_3_causal_topology_sql(
     *,
     cabinet_codes: list[str] | None = None,
+    pole_ids: list[str] | None = None,
     road: str | None = None,
     disposed_alarm_ids: Iterable[str] = (),
 ) -> str:
@@ -1077,6 +1077,10 @@ def build_q2_3_causal_topology_sql(
         )
     where_sql = f"WHERE {' AND '.join(conds)}" if conds else "LIMIT 10"
     limit_tail = "LIMIT 40" if conds else ""
+    pole_filter = ""
+    if pole_ids is not None:
+        ids = ", ".join(sql_quote(i) for i in pole_ids if i)
+        pole_filter = f"AND al.lamp_post_id IN ({ids})" if ids else "AND FALSE"
 
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     ra_disp = f"AND a.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
@@ -1155,7 +1159,7 @@ mapped_loop_lamps AS (
     FROM sl.l_alonelamp al
     JOIN sl.r_rturoad rd ON rd.rturoad_id = al.rtu_road_id
     JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id
-    JOIN target_cabs tc ON tc.control_cabinet_id = rs.control_cabinet_id
+    JOIN target_cabs tc ON tc.control_cabinet_id = rs.control_cabinet_id {pole_filter}
     LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
     LEFT JOIN lamp_hw_by_head lhh ON lhh.alone_lamp_id = al.alone_lamp_id
     GROUP BY al.rtu_road_id
@@ -1178,7 +1182,7 @@ orphan_cab_lamps AS (
     LEFT JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id AND rs.control_cabinet_id = tc.control_cabinet_id
     LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
     LEFT JOIN lamp_hw_by_head lhh ON lhh.alone_lamp_id = al.alone_lamp_id
-    WHERE rd.rturoad_id IS NULL OR rs.road_switch_id IS NULL
+    WHERE (rd.rturoad_id IS NULL OR rs.road_switch_id IS NULL) {pole_filter}
     GROUP BY tc.control_cabinet_id
 ),
 combined_rows AS (
@@ -1225,6 +1229,7 @@ combined_rows AS (
     LEFT JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
     LEFT JOIN sl.r_coplog rc ON rc.rtu_id = tc.rtu_id AND rc.rtu_road_id = rd.rturoad_id
     LEFT JOIN mapped_loop_lamps ll ON ll.rtu_road_id = rd.rturoad_id
+    {"WHERE ll.downstream_lamps > 0" if pole_ids is not None else ""}
 
     UNION ALL
 
@@ -1295,19 +1300,13 @@ LIMIT 300;
 
 
 def build_q3_1_target_effects_sql(*, target_type: str, target: str) -> str:
-    t = target.strip()
+    code = sql_quote(target.strip())
     if target_type == "pole":
-        q_t = sql_quote(t)
-        pat_t = sql_ilike_contains(t)
-        where_clause = (
-            f"WHERE (lp.lamp_post_code = {q_t} OR ("
-            f"NOT EXISTS (SELECT 1 FROM sl.l_lamppost lp_ex WHERE lp_ex.lamp_post_code = {q_t}) "
-            f"AND lp.lamp_post_code ILIKE {pat_t}))"
-        )
+        where_clause = f"WHERE lp.lamp_post_code = {code}"
     elif target_type == "cabinet":
-        where_clause = f"WHERE {sql_cabinet_match_expr('cc', 'r', t)}"
+        where_clause = f"WHERE r.rtu_code = {code} OR cc.control_cabinet_code = {code}"
     else:
-        where_clause = f"WHERE {sql_street_match_expr('s.street_name', t)}"
+        where_clause = f"WHERE s.street_name = {code}"
 
     return f"""
 WITH target_lamps AS (
@@ -1346,6 +1345,7 @@ SELECT MIN(tl.street_id) AS street_id,
        COUNT(DISTINCT tl.lamp_post_id) AS pole_count,
        COUNT(DISTINCT tl.alone_lamp_control_id) AS controller_count,
        COUNT(tl.alone_lamp_id) AS lamp_count,
+       COUNT(*) FILTER (WHERE tl.lamp_power <= 0) AS missing_rated_power,
        COALESCE(SUM(tl.lamp_power), 0)::float8 AS total_rated_w,
        ROUND((COALESCE(SUM(tl.lamp_power), 0) / 1000.0)::numeric, 2)::float8 AS total_rated_kw,
        ROUND(COALESCE(AVG(tl.lamp_power), 0)::numeric, 1)::float8 AS avg_lamp_w,
@@ -1654,7 +1654,7 @@ lamp_by_rtu AS (
            STRING_AGG(DISTINCT hitch_name, '、') AS lamp_fault_types,
            MIN(occur_date) AS first_lamp_occur,
            MAX(last_date) AS last_lamp_seen,
-           (ARRAY_AGG(DISTINCT lamp_post_code ORDER BY lamp_post_code) FILTER (WHERE lamp_post_code <> ''))[1:5] AS sample_poles,
+           ARRAY_AGG(DISTINCT lamp_post_code ORDER BY lamp_post_code) FILTER (WHERE lamp_post_code <> '') AS sample_poles,
            STRING_AGG(alarm_id, ',') FILTER (WHERE origin_tbl = 'report') AS lamp_report_ids_csv,
            STRING_AGG(alarm_id, ',') FILTER (WHERE origin_tbl = 'live') AS lamp_live_ids_csv
     FROM lamp_faults
@@ -1677,6 +1677,8 @@ SELECT c.control_cabinet_id,
        r.rtu_id,
        r.rtu_code,
        r.rtu_name,
+       COALESCE(c.gcjx_tude, r.gcjx_tude)::float8 AS gcj_lng,
+       COALESCE(c.gcjy_tude, r.gcjy_tude)::float8 AS gcj_lat,
        COALESCE(cps.primary_fed_street, s.street_name, '') AS valid_street_name,
        COALESCE(s.street_name, '') AS street_name,
        CASE
@@ -1731,6 +1733,7 @@ rtu_active_cab AS (
 lamp_rep AS (
     SELECT m.alarm_id,
            m.origin_tbl,
+           m.resolved_lamp_post_id,
            'ACTIVE_ISOLATED_FAULT'::text AS item_category,
            m.hitch_dic_id,
            m.hitch_name,
@@ -1767,8 +1770,11 @@ isolated AS (
            lr.resolved_rtu_code AS rtu_code,
            lr.rtu_name,
            lr.occur_date::text AS occur_time,
-           lr.last_date::text AS last_seen_time
+           lr.last_date::text AS last_seen_time,
+           lp.gcjx_tude::float8 AS gcj_lng,
+           lp.gcjy_tude::float8 AS gcj_lat
     FROM lamp_rep lr
+    LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = lr.resolved_lamp_post_id
     LEFT JOIN cab_power_cnt cpc ON cpc.resolved_rtu_id = lr.resolved_rtu_id
     WHERE COALESCE(lr.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM rtu_active_cab)
       AND COALESCE(cpc.power_dark_cnt, 0) < 5
@@ -1786,7 +1792,8 @@ self_recovered_lamp AS (
            COALESCE(r.rtu_code, '') AS rtu_code,
            COALESCE(r.rtu_name, '') AS rtu_name,
            la.alarm_add_date::text AS occur_time,
-           COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time
+           COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time,
+           NULL::float8 AS gcj_lng, NULL::float8 AS gcj_lat
     FROM sl.l_hitch_alarm la
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id
@@ -1808,7 +1815,8 @@ self_recovered_rtu AS (
            COALESCE(r.rtu_code, '') AS rtu_code,
            COALESCE(r.rtu_name, '') AS rtu_name,
            ra.occur_date::text AS occur_time,
-           COALESCE(ra.conduct_date, ra.last_date)::text AS last_seen_time
+           COALESCE(ra.conduct_date, ra.last_date)::text AS last_seen_time,
+           NULL::float8 AS gcj_lng, NULL::float8 AS gcj_lat
     FROM sl.r_hitch_alarm ra
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = ra.hitch_dic_id
     LEFT JOIN sl.r_rtu r ON r.rtu_id = ra.rtu_id
@@ -2396,28 +2404,21 @@ def build_resolve_lamps_sql(
     if scope == "pole" and pole_codes:
         clean_p = [c.strip() for c in pole_codes if c.strip()]
         exact = ", ".join(sql_quote(c) for c in clean_p)
-        if len(clean_p) == 1:
-            q_one = sql_quote(clean_p[0])
-            pat = sql_ilike_contains(clean_p[0])
-            conds.append(
-                f"(lp.lamp_post_code = {q_one} OR ("
-                f"NOT EXISTS (SELECT 1 FROM sl.l_lamppost lp_ex WHERE lp_ex.lamp_post_code = {q_one}) "
-                f"AND lp.lamp_post_code ILIKE {pat}))"
-            )
-        elif exact:
+        if exact:
             conds.append(f"lp.lamp_post_code IN ({exact})")
     elif scope == "cabinet" and cabinet_code and cabinet_code.strip():
-        conds.append(sql_cabinet_match_expr("cc", "r", cabinet_code))
-    elif street and street.strip():
-        conds.append(sql_street_match_expr("s.street_name", street))
+        code = sql_quote(cabinet_code.strip())
+        conds.append(f"(r.rtu_code = {code} OR cc.control_cabinet_code = {code})")
+    elif scope == "street" and street and street.strip():
+        conds.append(f"s.street_name = {sql_quote(street.strip())}")
 
+    if not conds:
+        raise ValueError("A control target is required")
     if lamp_effect and lamp_effect.strip():
-        q_eff = sql_quote(lamp_effect.strip())
-        pat_eff = sql_ilike_contains(lamp_effect.strip())
-        conds.append(f"(eff.lamp_effect_name = {q_eff} OR eff.lamp_effect_name ILIKE {pat_eff})")
+        conds.append(f"eff.lamp_effect_name = {sql_quote(lamp_effect.strip())}")
     elif main_enabled is not None and aux_enabled is not None and not (main_enabled and aux_enabled):
         if main_enabled and not aux_enabled:
-            conds.append("COALESCE(eff.lamp_effect_name, '主道灯') LIKE '%主道%'")
+            conds.append("COALESCE(eff.lamp_effect_name, '') LIKE '%主道%'")
         elif aux_enabled and not main_enabled:
             conds.append("COALESCE(eff.lamp_effect_name, '') LIKE '%辅道%'")
 
@@ -2436,7 +2437,7 @@ SELECT al.alone_lamp_id AS lamp_id,
        COALESCE(r.rtu_code, '') AS rtu_code,
        COALESCE(cc.control_cabinet_code, '') AS cabinet_code,
        COALESCE(al.lamp_effect_id, '') AS effect_id,
-       COALESCE(eff.lamp_effect_name, '主道灯') AS effect_name,
+       COALESCE(eff.lamp_effect_name, '') AS effect_name,
        COALESCE(al.lamp_power, 0)::float8 AS rated_w,
        COALESCE(lc.is_online, 0) AS is_online,
        COALESCE(lc.is_switch_on, 0) AS is_switch_on,
@@ -2457,7 +2458,8 @@ LIMIT {cap} {offset_sql};
 
 
 def build_resolve_rtu_relays_sql(*, query: str) -> str:
-    cab_where = sql_cabinet_match_expr("c", "r", query)
+    code = sql_quote(query.strip())
+    cab_where = f"r.rtu_code = {code} OR c.control_cabinet_code = {code}"
     return f"""
 SELECT r.rtu_id,
        r.rtu_code,
@@ -2475,7 +2477,7 @@ SELECT r.rtu_id,
        rl.rturelay_number,
        COALESCE(rl.rturelay_name, '支路' || COALESCE(rl.rturelay_number::text, '')) AS rturelay_name,
        COALESCE(rl.is_enabled, 1) AS is_enabled,
-       COALESCE(rl.external_power_flag, 0) AS external_power_flag
+       rl.external_power_flag AS external_power_flag
 FROM sl.r_rtu r
 JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
 LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id

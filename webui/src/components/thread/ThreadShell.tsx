@@ -1459,8 +1459,8 @@ function ThreadShellContent({
   const handleSelectCanvasTab = useCallback(
     (tab: SmartLightCanvasTab, nextFocus?: SmartLightCanvasFocusTarget) => {
       setCanvasActiveTab(tab);
+      setCanvasFocus(nextFocus ?? null);
       if (nextFocus) {
-        setCanvasFocus(nextFocus);
         setCanvasFocusSeq((seq) => seq + 1);
       }
       setCanvasAiSynced(false);

@@ -6,6 +6,7 @@ import {
   openUICapability,
   parseSmartLightCanvasFocus,
 } from "../../../../packages/client-events/openui";
+import { ToastProvider } from "../../components/ui/toast";
 import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
@@ -745,6 +746,15 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       fireEvent.click(screen.getByRole("button", { name: /解除临时控制/ }));
       await screen.findByRole("button", { name: "① 预览影响范围" });
 
+      const controls = socket.sent.filter((frame) =>
+        frame.action === "smartlight.canvas.control_sim" || frame.action === "smartlight.canvas.control_act",
+      );
+      for (const { payload } of controls) {
+        expect(payload).not.toHaveProperty("road");
+        expect(payload).not.toHaveProperty("cabinet_code");
+      }
+      expect(controls.at(-1)?.payload).toMatchObject({ step: "revert", operation_id: "a".repeat(32) });
+
       // TAB 4: AlarmsFunnelView — badge invariance across filter pill clicks + top-2 collapse + disposal
       fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
       await screen.findByTestId("smartlight-view-alarms");
@@ -783,7 +793,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       await waitFor(() => expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("165"));
 
       // Batch dispose recovered & inspect in 已自愈 pill
-      fireEvent.click(screen.getByRole("button", { name: /批量消警已恢复项/ }));
+      fireEvent.click(screen.getByRole("button", { name: /批量归档已恢复项/ }));
       fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
       await waitFor(() =>
         expect(screen.getByTestId("alarm-cluster-REC-07740012")).toHaveTextContent("✓ 已处置归档"),
@@ -1691,7 +1701,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }));
 
     const view = render(
-      <ControlSimulatorView
+      <ToastProvider><ControlSimulatorView
         data={{
           targets: [
             { target_type: "street", value: "星光路", label: "星光路（76杆）", poles: 76, lamps: 124 },
@@ -1736,12 +1746,12 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
         onSimulate={onSimulate}
         onControlAct={onControlAct}
         onSendPrompt={() => {}}
-      />,
+      /></ToastProvider>,
     );
 
     try {
-      // C-03: Single-effect road with 0 main/aux and 68 other_lamps shows 68 lamps instead of 0!
-      expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("预计命中 76 杆 / 68 盏灯");
+      // C-03: Unselected landscape lights must not be counted as main/aux targets.
+      expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("目标范围 76 杆 / 预计命中 0 盏灯");
 
       // C-04: Relay 8 (protected_24h) is sorted first even before expanding >6 relays!
       expect(screen.getByText(/🔒 支路8 24h外接电保护 \(0088\)/)).toBeInTheDocument();
@@ -1762,7 +1772,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       fireEvent.click(confirmBtn);
 
       await waitFor(() =>
-        expect(screen.getByTestId("control-act-error")).toHaveTextContent("CAS 并发令牌已失效"),
+        expect(screen.getByText(/CAS 并发令牌已失效/)).toBeInTheDocument(),
       );
       expect(screen.getByRole("button", { name: "① 预览影响范围" })).toBeInTheDocument();
       expect(screen.getByTestId("control-confirm-gate")).not.toHaveTextContent("实控回执");
@@ -1806,7 +1816,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
         loading={false}
         filter="all"
         onFilterChange={() => {}}
-        onDispose={async () => ({ disposed_count: 0, raw_archived: 0, alarms: { funnel: {} as never, clusters: [] } })}
+        onDispose={async () => ({ rehearsal: true, disposed_count: 0, raw_archived: 0, alarms: { funnel: {} as never, clusters: [] } })}
         onExportRepairXlsx={async () => ({ filename: "a.xlsx", mime_type: "", base64: "UEsDBA==", row_count: 0 })}
         onNavigateTab={onNavigateTab}
         onSendPrompt={() => {}}
@@ -1848,7 +1858,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
         loading={false}
         filter="recovered"
         onFilterChange={() => {}}
-        onDispose={async () => ({ disposed_count: 0, raw_archived: 0, alarms: { funnel: {} as never, clusters: [] } })}
+        onDispose={async () => ({ rehearsal: true, disposed_count: 0, raw_archived: 0, alarms: { funnel: {} as never, clusters: [] } })}
         onExportRepairXlsx={async () => ({ filename: "a.xlsx", mime_type: "", base64: "UEsDBA==", row_count: 0 })}
         onNavigateTab={onNavigateTab}
         onSendPrompt={() => {}}

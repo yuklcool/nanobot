@@ -518,7 +518,7 @@ class SmartLightScheduleTool(_SmartLightTool):
         rtu_code=StringSchema("RTU编号（rtu.switch 时填写）。", nullable=True),
         cabinet_code=StringSchema("控制箱编号（rtu.switch 时可替代 rtu_code）。", nullable=True),
         relays=ArraySchema(IntegerSchema(description="支路编号", minimum=1, maximum=16), description="指定切换的支路编号列表（留空则操作除24h外接电外的全部支路）。", nullable=True),
-        exclude_ext_power=BooleanSchema(description="是否保护并自动排除24小时外接电支路，默认 true。", default=True, nullable=True),
+        exclude_ext_power=BooleanSchema(description="24小时外接电支路受强制保护，此参数不能解除保护。", default=True, nullable=True),
         alarm_ids=ArraySchema(StringSchema("报警编号"), description="待批量处置的报警编号列表（alarm.dispose 时填写）。", nullable=True),
         remark=StringSchema("报警处置备注说明（alarm.dispose 时可选）。", nullable=True),
     )

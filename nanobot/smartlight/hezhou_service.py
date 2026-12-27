@@ -63,6 +63,9 @@ from nanobot.smartlight.operations import (
     SourceMode,
     clip,
     compute_revision,
+    lamp_command,
+    lamp_revision,
+    selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
@@ -122,11 +125,10 @@ def _valid_hezhou_coord(lng: float, lat: float) -> bool:
 
 def _resolve_coord(row: dict[str, Any]) -> tuple[float, float]:
     """Pick clean GCJ-02 coordinates in Hezhou bounds; return (0.0, 0.0) when unmapped in DB."""
-    for lk, ak in (("gcj_lng", "gcj_lat"), ("wgs84_lng", "wgs84_lat"), ("bd09_lng", "bd09_lat")):
-        lng = _to_float(row.get(lk), 0.0)
-        lat = _to_float(row.get(ak), 0.0)
-        if _valid_hezhou_coord(lng, lat):
-            return round(lng, 6), round(lat, 6)
+    # Other coordinate systems cannot be plotted on the GCJ-02 layer as-is.
+    lng, lat = _to_float(row.get("gcj_lng")), _to_float(row.get("gcj_lat"))
+    if _valid_hezhou_coord(lng, lat):
+        return round(lng, 6), round(lat, 6)
     return 0.0, 0.0
 
 
@@ -423,6 +425,13 @@ def _format_fault_breakdown(unlit_cnt: int, lit_alarm_cnt: int) -> str:
     return " / ".join(parts) if parts else "0 杆异常"
 
 
+def _relay_revision(rows: list[dict[str, Any]]) -> str:
+    return compute_revision([
+        [r.get("rtu_id"), r.get("rturelay_id"), r.get("rturelay_number"), r.get("is_enabled"),
+         r.get("external_power_flag"), r.get("on_relay_ids")] for r in rows
+    ])
+
+
 class HezhouSmartLightService:
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
@@ -466,7 +475,7 @@ class HezhouSmartLightService:
         return self._clock()
 
     def _disposed_raw_ids(self) -> set[str]:
-        return extract_disposed_raw_alarm_ids(self._ledger.get_disposed_map())
+        return extract_disposed_raw_alarm_ids(self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control))
 
     def _smartweb_client(self) -> SmartWebClient:
         err = self._config.live_config_error()
@@ -489,8 +498,8 @@ class HezhouSmartLightService:
         """Paginate Q2.2 past the 500-row HTTP ceiling via ``OFFSET`` so large roads are never truncated."""
         disp = disposed_alarm_ids if disposed_alarm_ids is not None else self._disposed_raw_ids()
         all_rows: list[dict[str, Any]] = []
-        for page_idx in range(5):
-            offset = page_idx * SQL_MAX_ROWS_CEILING
+        while True:
+            offset = len(all_rows)
             chunk = await self._sql.query(
                 build_q2_2_poles_sql(
                     road=road,
@@ -502,8 +511,10 @@ class HezhouSmartLightService:
                     offset=offset,
                 ),
                 max_rows=SQL_MAX_ROWS_CEILING,
-                request_id=f"{request_prefix}-p{page_idx + 1}",
+                request_id=f"{request_prefix}-p{offset // SQL_MAX_ROWS_CEILING + 1}",
             )
+            if all_rows and chunk and chunk[0].get("lamp_post_id") == all_rows[-SQL_MAX_ROWS_CEILING].get("lamp_post_id"):
+                raise SmartLightError("灯杆分页结果重复，请重新查询。")
             all_rows.extend(chunk)
             if len(chunk) < SQL_MAX_ROWS_CEILING:
                 break
@@ -519,12 +530,13 @@ class HezhouSmartLightService:
         lamp_effect: str | None = None,
         main_enabled: bool | None = None,
         aux_enabled: bool | None = None,
+        switch_on_mode: str = "all",
         request_prefix: str = "resolve-lamps",
     ) -> list[dict[str, Any]]:
         """Paginate ``build_resolve_lamps_sql`` across 500-row pages so >500-lamp roads resolve 100% of lamps."""
         all_lamps: list[dict[str, Any]] = []
-        for page_idx in range(6):
-            offset = page_idx * SQL_MAX_ROWS_CEILING
+        while True:
+            offset = len(all_lamps)
             chunk = await self._sql.query(
                 build_resolve_lamps_sql(
                     scope=scope,
@@ -538,11 +550,32 @@ class HezhouSmartLightService:
                     offset=offset,
                 ),
                 max_rows=SQL_MAX_ROWS_CEILING,
-                request_id=f"{request_prefix}-p{page_idx + 1}",
+                request_id=f"{request_prefix}-p{offset // SQL_MAX_ROWS_CEILING + 1}",
             )
+            if all_lamps and chunk and chunk[0].get("lamp_id") == all_lamps[-SQL_MAX_ROWS_CEILING].get("lamp_id"):
+                raise SmartLightError("灯具分页结果重复，无法确认影响范围。")
             all_lamps.extend(chunk)
             if len(chunk) < SQL_MAX_ROWS_CEILING:
                 break
+        if scope == "street" and len({r.get("street_id") for r in all_lamps}) > 1:
+            raise SmartLightConflictError("存在同名道路，请改用明确的配电箱或灯杆编号。")
+        if scope == "cabinet" and len({r.get("rtu_code") for r in all_lamps}) > 1:
+            raise SmartLightConflictError("编号对应多个控制箱，请确认唯一 RTU 编号。")
+        if lamp_effect:
+            all_lamps = [r for r in all_lamps if r.get("effect_name") == lamp_effect]
+        if scope == "pole" and all_lamps:
+            if ({r.get("post_code") for r in all_lamps} != set(pole_codes or [])
+                    or len({r.get("post_id") for r in all_lamps}) != len(set(pole_codes or []))):
+                raise SmartLightConflictError("灯杆编号缺失或不唯一，请核对。")
+        if switch_on_mode != "all":
+            if switch_on_mode not in {"half_odd", "half_even"} or any(
+                _to_int(r.get("post_number")) <= 0 for r in all_lamps
+            ):
+                raise SmartLightError("无法确定灯杆单双号，请核对杆序号。")
+            parity = 1 if switch_on_mode == "half_odd" else 0
+            all_lamps = [r for r in all_lamps if _to_int(r["post_number"]) % 2 == parity]
+        if any(not r.get("lamp_id") or not r.get("post_id") or not r.get("effect_id") for r in all_lamps):
+            raise SmartLightError("灯杆、灯头或灯臂标识缺失，无法安全预览。")
         return all_lamps
 
     # ==================================================================
@@ -550,7 +583,7 @@ class HezhouSmartLightService:
     # ==================================================================
 
     async def overview(self) -> SmartLightReadResult:
-        disposed_map = self._ledger.get_disposed_map()
+        disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
         row = await self._sql.query_one(
             build_q1_1_cockpit_summary_sql(disposed_raw),
@@ -903,16 +936,9 @@ class HezhouSmartLightService:
         disposed_raw = self._disposed_raw_ids()
         sun_row, pole_rows = await asyncio.gather(
             self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="tool-poles-sun"),
-            self._sql.query(
-                build_q2_2_poles_sql(
-                    road=road,
-                    cabinet_code=cabinet_code,
-                    pole_code=pole_code,
-                    disposed_alarm_ids=disposed_raw,
-                    limit=min(500, cap * 8),
-                ),
-                max_rows=min(500, cap * 8),
-                request_id="tool-poles",
+            self._query_all_poles_q2_2(
+                road=road, cabinet_code=cabinet_code, pole_code=pole_code,
+                disposed_alarm_ids=disposed_raw, request_prefix="tool-poles",
             ),
         )
         is_daytime = bool(sun_row.get("is_daytime_cut"))
@@ -1076,120 +1102,19 @@ class HezhouSmartLightService:
         district: str | None = None,
         cabinet_code: str | None = None,
     ) -> SmartLightReadResult:
-        disposed_raw = self._disposed_raw_ids()
-        sun_row, rate_rows = await asyncio.gather(
-            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="tool-diag-sun"),
-            self._sql.query(Q1_2_STREET_RATES, max_rows=30, request_id="tool-diag-rates"),
+        topology = await self.get_canvas_topology(road=road, cabinet_code=cabinet_code)
+        chain = topology["causal_chain"]
+        area = road or cabinet_code or topology["selected"]["road"] or "当前范围"
+        evidence = "；".join(
+            f"{node['layer']}：{node['subtitle']}" for node in chain["nodes"] if node["status"] != "ok"
         )
-        target_road = (road or "").strip() or None
-        target_cab = (cabinet_code or "").strip() or None
-        if not target_road and not target_cab and rate_rows:
-            target_road = str(rate_rows[0].get("street_name") or "桃源路")
-
-        topo_rows = await self._sql.query(
-            build_q2_3_causal_topology_sql(
-                cabinet_codes=[target_cab] if target_cab else None,
-                road=target_road,
-                disposed_alarm_ids=disposed_raw,
-            ),
-            max_rows=150,
-            request_id="tool-diag-topo",
-        )
-        sunrise = _fmt_hhmm(sun_row.get("sunrise_time"), "07:15")
-        sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
-        is_daytime = bool(sun_row.get("is_daytime_cut"))
-
-        cabs_seen: dict[str, dict[str, Any]] = {}
-        disabled_relays = 0
-        outage_loops = 0
-        unlit_lamps = 0
-        alarm_lamps = 0
-        rtu_alarm_texts: set[str] = set()
-        seen_loops: set[str] = set()
-        seen_relays: set[str] = set()
-
-        for r in topo_rows:
-            rcode = str(r.get("rtu_code") or "")
-            if rcode and rcode not in cabs_seen:
-                cabs_seen[rcode] = r
-            rel_id = str(r.get("rturelay_id") or "")
-            if rel_id and rel_id not in seen_relays:
-                seen_relays.add(rel_id)
-                if _to_int(r.get("relay_enabled"), 1) == 0 and _to_int(r.get("downstream_lamps")) > 0:
-                    disabled_relays += 1
-            loop_id = str(r.get("rturoad_id") or "")
-            if loop_id and loop_id not in seen_loops:
-                seen_loops.add(loop_id)
-                l_unlit = _to_int(r.get("unlit_lamps"))
-                l_alarm = _to_int(r.get("alarm_lamps"))
-                unlit_lamps += l_unlit
-                alarm_lamps += l_alarm
-                verdict = str(r.get("diagnosis_verdict") or "")
-                if verdict in {"BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE", "RELAY_DISABLED_UNLIT"}:
-                    outage_loops += 1
-                    al_txt = str(r.get("active_rtu_alarms") or "").strip()
-                    if al_txt and rcode:
-                        rtu_alarm_texts.add(f"{rcode}:{al_txt}")
-
-        offline_cabs = [code for code, info in cabs_seen.items() if info.get("rtu_state") != "online"]
-        matched_streets = _filter_rows_by_exact_or_fuzzy_road(rate_rows, target_road, key="street_name")
-        if matched_streets and unlit_lamps == 0 and is_daytime:
-            unlit_lamps = max(unlit_lamps, _to_int(matched_streets[0].get("abnormal_close_count")))
-
-        scope_label = target_road or target_cab or "目标路段"
-        diag_rows = [
-            {
-                "诊断项": "昼夜供电时段核查",
-                "结论": (
-                    f"当前处于白天正常断电期（{sunrise}–{sunset}），结合昨晚带电巡测回溯"
-                    if is_daytime
-                    else f"当前处于夜间亮灯期（{sunset}–{sunrise}），实时带电诊断"
-                ),
-                "涉及数量": len(cabs_seen),
-                "建议": "以夜间带电窗口实测开关/电压与控制箱支路状态作为根因依据，排除白天假离线",
-            },
-            {
-                "诊断项": "上游配电箱与RTU通信",
-                "结论": (
-                    f"检出离线/停用终端：{', '.join(offline_cabs)}"
-                    if offline_cabs
-                    else f"关联{len(cabs_seen)}台配电箱RTU通信均在线（{', '.join(list(cabs_seen)[:3])}）"
-                ),
-                "涉及数量": len(offline_cabs),
-                "建议": "优先恢复离线控制箱总进线电源与终端通信" if offline_cabs else "RTU主供电正常，继续向下排查接触器支路与回路",
-            },
-            {
-                "诊断项": "接触器支路与供电回路",
-                "结论": (
-                    f"发现{disabled_relays}条支路未启用、{outage_loops}条回路成片失电（告警：{'; '.join(sorted(rtu_alarm_texts)) or '回路欠流/断路'}）"
-                    if (disabled_relays or outage_loops)
-                    else "所辖接触器支路与回路未见整路断路失电"
-                ),
-                "涉及数量": disabled_relays + outage_loops,
-                "建议": (
-                    "根因锁定在上游配电箱支路/交流接触器或出线空开，派单检修配电箱即可整段复亮"
-                    if (disabled_relays or outage_loops)
-                    else "上游支路供电正常，按零散单灯故障逐杆消缺"
-                ),
-            },
-            {
-                "诊断项": "下游单灯灭灯与硬件告警",
-                "结论": f"涉及异常灭灯{unlit_lamps}盏、活跃单灯硬件告警{alarm_lamps}盏",
-                "涉及数量": max(unlit_lamps, alarm_lamps),
-                "建议": (
-                    "先恢复上游支路合闸后再复测单灯，切勿盲目逐杆换灯"
-                    if (disabled_relays or outage_loops)
-                    else "针对孤立灭灯或漏电/欠流告警灯杆核查单灯控制器、驱动电源及接线绝缘"
-                ),
-            },
-        ]
-        records = [make_record("smartlight_diagnose_dark_area", r) for r in diag_rows]
-        root_verdict = (
-            "上游配电箱支路/回路级连片故障"
-            if (offline_cabs or disabled_relays or outage_loops)
-            else "零散单灯级硬件故障"
-        )
-        summary = f"已完成「{scope_label}」9层供电拓扑黑灯根因诊断：判定为{root_verdict}（涉及未亮灯具{unlit_lamps}盏）。"
+        records = [make_record("smartlight_diagnose_dark_area", {
+            "诊断项": f"{area} · 异常灯杆",
+            "结论": "；".join(filter(None, [chain["verdict_title"], evidence])),
+            "涉及数量": chain["fault_poles"] if topology["poles"] else None,
+            "建议": " ".join(filter(None, [chain["verdict_detail"], chain.get("cross_street_note")])),
+        })]
+        summary = f"已完成「{area}」供电诊断：{chain['verdict_title']}"
         return SmartLightReadResult(records=records, summary=summary, source_mode=self.source_mode, truncated=False)
 
     async def data_health(self, *, severity: str | None = None) -> SmartLightReadResult:
@@ -1371,8 +1296,9 @@ class HezhouSmartLightService:
             if scope == "street" and not street:
                 raise SmartLightError("按道路控灯时必须提供道路名称（street）。")
 
+            switch_mode = str(params.get("switch_on_mode") or "all").strip().lower()
             lamps = await self._resolve_all_target_lamps(
-                scope=scope,
+                scope=scope, switch_on_mode=switch_mode,
                 street=street or None,
                 cabinet_code=cab_code or None,
                 pole_codes=pole_codes or None,
@@ -1390,7 +1316,7 @@ class HezhouSmartLightService:
                 "district": str(params.get("district") or "").strip() or None,
                 "pole_codes": cast(JsonValue, sorted(set(pole_codes))),
                 "lamp_effect": effect,
-                "switch_on_mode": str(params.get("switch_on_mode") or "all").strip().lower(),
+                "switch_on_mode": switch_mode,
             }
 
             if kind == "lamp.control":
@@ -1401,6 +1327,8 @@ class HezhouSmartLightService:
                         action = "off" if int(raw_dim) == 0 else "dim"
                     else:
                         raise SmartLightError("单灯控制 action 必须为 on、off 或 dim。")
+                if action == "dim" and raw_dim is None:
+                    raise SmartLightError("调光必须指定亮度百分比。")
                 dimming = 0 if action == "off" else (100 if action == "on" and raw_dim is None else int(raw_dim))  # type: ignore[arg-type]
                 if dimming < 0 or dimming > 100:
                     raise SmartLightError("调光值 dimming 必须在 0 到 100 之间。")
@@ -1426,15 +1354,14 @@ class HezhouSmartLightService:
                 )
                 for r in lamps[:20]
             ]
-            rev = compute_revision(
-                [[r.get("lamp_id"), _to_int(r.get("is_switch_on")) > 0, _to_int(r.get("dimming_value"))] for r in lamps]
-            )
+            rev = lamp_revision(lamps)
             if scope == "cabinet":
                 scope_label = f"配电箱{cab_code}"
             elif scope == "street":
                 scope_label = street
             else:
                 scope_label = "、".join(sorted({str(r.get("post_code")) for r in lamps})[:3])
+            scope_label += {"half_odd": "（单号杆）", "half_even": "（双号杆）"}.get(switch_mode, "")
             eff_part = f" {effect}" if effect else ""
             risk: Literal["low", "medium", "high"] = (
                 "high"
@@ -1460,6 +1387,7 @@ class HezhouSmartLightService:
                 target_type=scope,
                 target=cab_code if scope == "cabinet" else scope_label,
                 rehearsal=not self._config.allow_live_control,
+                extra_params={"origin": "hezhou.tool"},
             )
             return proposal
 
@@ -1480,16 +1408,17 @@ class HezhouSmartLightService:
                 raise SmartLightNotFoundError(f"未找到控制箱/RTU：{query}。")
 
             first_rtu_id = str(rel_rows[0].get("rtu_id") or "")
+            if not first_rtu_id or any(r.get("rtu_id") != first_rtu_id for r in rel_rows):
+                raise SmartLightConflictError("控制箱编号不唯一，请指定准确的 RTU 编号。")
             rtu_relays = [r for r in rel_rows if str(r.get("rtu_id") or "") == first_rtu_id and r.get("rturelay_number") is not None]
             req_nums = [int(x) for x in cast(list[Any], params["relays"])] if isinstance(params.get("relays"), list) else None
-            exclude_ext = bool(params.get("exclude_ext_power", True))
             switchable: list[dict[str, Any]] = []
             excluded: list[dict[str, Any]] = []
             for rel in rtu_relays:
                 num = _to_int(rel.get("rturelay_number"))
                 if req_nums is not None and num not in req_nums:
                     continue
-                if _to_int(rel.get("external_power_flag")) == 1 and exclude_ext:
+                if str(rel.get("external_power_flag")) != "0":
                     excluded.append(rel)
                 else:
                     switchable.append(rel)
@@ -1498,7 +1427,9 @@ class HezhouSmartLightService:
             if excluded:
                 warnings.append("已自动锁定并排除24小时外接电保护支路，防止误断常电设备")
 
-            rcode = str(rel_rows[0].get("rtu_code") or query)
+            rcode = str(rel_rows[0].get("rtu_code") or "")
+            if not rcode or len(rel_rows) >= 50 or any(not r.get("rturelay_id") for r in switchable):
+                raise SmartLightConflictError("支路清单或标识不完整，请核对台账。")
             cname = str(rel_rows[0].get("control_cabinet_name") or rel_rows[0].get("control_cabinet_code") or rcode)
             action_cn = "合闸开灯" if action == "on" else "分闸关灯"
             norm_rtu: dict[str, JsonValue] = {
@@ -1506,7 +1437,7 @@ class HezhouSmartLightService:
                 "cabinet_code": cname,
                 "action": action,
                 "relays": cast(JsonValue, sorted(_to_int(r.get("rturelay_number")) for r in switchable)),
-                "exclude_ext_power": exclude_ext,
+                "exclude_ext_power": True,
             }
             targets = [
                 OperationTarget(
@@ -1518,7 +1449,7 @@ class HezhouSmartLightService:
                 )
                 for r in switchable[:20]
             ]
-            rev = compute_revision([rcode, [[_to_int(r.get("rturelay_number")), _to_int(r.get("is_enabled"), 1)] for r in switchable]])
+            rev = _relay_revision(switchable)
             proposal = OperationProposal(
                 operation_id=uuid.uuid4().hex,
                 kind=kind,
@@ -1538,6 +1469,7 @@ class HezhouSmartLightService:
                 target_type="rtu",
                 target=rcode,
                 rehearsal=not self._config.allow_live_control,
+                extra_params={"origin": "hezhou.tool"},
             )
             return proposal
 
@@ -1566,8 +1498,8 @@ class HezhouSmartLightService:
                 and str(r.get("alarm_id")) not in disposed_raw
             }
             resolved = [by_id[i] for i in ids if i in by_id]
-            if not resolved:
-                raise SmartLightNotFoundError("未找到对应的未处置报警，可能已处置或编号无效。")
+            if len(resolved) != len(ids) or len(ids) != len(set(ids)):
+                raise SmartLightNotFoundError("部分报警已处置、重复或编号无效，请刷新后重新选择。")
             resolved.sort(key=lambda r: str(r.get("alarm_id")))
             norm_a: dict[str, JsonValue] = {
                 "alarm_ids": [str(r["alarm_id"]) for r in resolved],
@@ -1602,6 +1534,7 @@ class HezhouSmartLightService:
                 target_type="alarm",
                 target="alarms",
                 rehearsal=not self._config.allow_live_control,
+                extra_params={"origin": "hezhou.tool"},
             )
             return proposal
 
@@ -1613,9 +1546,13 @@ class HezhouSmartLightService:
         if proposal.source_mode != self.source_mode:
             return OperationResult(status="conflict", message="数据源模式已变化，请重新预览。", receipt_code=None, executed_at=ts, affected=0)
 
-        existing = self._ledger.get_operation(proposal.operation_id)
-        if existing is not None and existing.status == "applied":
-            return OperationResult(status="conflict", message="该操作单已确认执行，无需重复提交。", receipt_code=None, executed_at=ts, affected=0)
+        stored = self._ledger.get_operation(proposal.operation_id)
+        if stored is None or stored.proposal != proposal or stored.params.get("origin") != "hezhou.tool":
+            return OperationResult(status="conflict", message="预览单不匹配，请重新生成。", executed_at=ts)
+        try:
+            self._ledger.claim_operation(proposal.operation_id, rehearsal=not self._config.allow_live_control)
+        except SmartLightConflictError as exc:
+            return OperationResult(status="conflict", message=exc.message, executed_at=ts)
 
         if not self._config.allow_live_control:
             receipt = f"REHEARSAL-{proposal.operation_id[:8].upper()}"
@@ -1638,12 +1575,15 @@ class HezhouSmartLightService:
                 executed_at=ts,
                 affected=affected,
             )
-            if existing is None:
-                self._ledger.save_prepared_operation(proposal, target_type="chat", target=proposal.title, rehearsal=True)
             self._ledger.finalize_operation(proposal.operation_id, status="applied", result=result, rehearsal=True)
             return result
 
-        # Live hardware control enabled (allow_live_control=True): dispatch via SmartWebClient!
+        result = await self._dispatch_operation(proposal)
+        self._ledger.finalize_operation(proposal.operation_id, status=result.status, result=result, rehearsal=False)
+        return result
+
+    async def _dispatch_operation(self, proposal: OperationProposal) -> OperationResult:
+        ts = time.time()
         client = self._smartweb_client()
         receipt = f"LIVE-{proposal.operation_id[:8].upper()}"
 
@@ -1659,47 +1599,17 @@ class HezhouSmartLightService:
                 cabinet_code=cab_code,
                 pole_codes=pole_codes or None,
                 lamp_effect=effect,
+                switch_on_mode=str(proposal.params.get("switch_on_mode") or "all"),
                 request_prefix="exec-lamps",
             )
-            cur_rev = compute_revision(
-                [[r.get("lamp_id"), _to_int(r.get("is_switch_on")) > 0, _to_int(r.get("dimming_value"))] for r in lamps]
-            )
+            cur_rev = lamp_revision(lamps)
             if cur_rev != proposal.expected_revision:
                 return OperationResult(status="conflict", message="目标灯具状态已变更，请重新预览。", receipt_code=None, executed_at=ts, affected=0)
 
-            control_mode = "STREET" if scope == "street" else "LAMPPOST"
-            id_key = "street_id" if control_mode == "STREET" else "post_id"
-            id_list = sorted({str(r.get(id_key)) for r in lamps if r.get(id_key)})
-            effect_ids = sorted({str(r.get("effect_id")) for r in lamps if r.get("effect_id")})
-            dimming = _to_int(proposal.params.get("dimming"), 100)
-            param_list: list[dict[str, str]] = []
-            for eff_id in effect_ids or ["default"]:
-                if proposal.kind == "lamp.control":
-                    op_mode = "OFF" if dimming == 0 else "ON"
-                    energy_mode = "NONE" if dimming in (0, 100) else "DIMMING"
-                    param_list.append(
-                        {
-                            "lampPostLampEffectId": eff_id,
-                            "lampPostOperationMode": op_mode,
-                            "lampPostEnergyMode": energy_mode,
-                            "lampPostDimmingValue": str(dimming),
-                        }
-                    )
-                else:
-                    param_list.append(
-                        {
-                            "lampPostLampEffectId": eff_id,
-                            "lampPostOperationMode": "ON",
-                            "lampPostEnergyMode": "NONE",
-                            "lampPostDimmingValue": "100",
-                        }
-                    )
-            endpoint = "/singlelamp/switch" if proposal.kind == "lamp.control" else "/singlelamp/cancelSwitch"
-            resp = await client.post_form(
-                endpoint,
-                {"controlMode": control_mode, "idList": id_list, "paramList": param_list, "onSpecialLamp": "0"},
-                is_write=True,
-            )
+            cancel = proposal.kind == "lamp.cancel_override"
+            command = lamp_command(lamps, dimming=_to_int(proposal.params.get("dimming"), 100), cancel=cancel)
+            endpoint = "/singlelamp/cancelSwitch" if cancel else "/singlelamp/switch"
+            resp = await client.post_form(endpoint, command, is_write=True)
             if not (resp is True or str(resp).strip().lower() == "true"):
                 return OperationResult(status="failed", message="照明实控接口返回执行未成功，请核查设备通信。", receipt_code=None, executed_at=time.time(), affected=0)
             result = OperationResult(
@@ -1709,24 +1619,30 @@ class HezhouSmartLightService:
                 executed_at=time.time(),
                 affected=len(lamps),
             )
-            if existing is None:
-                self._ledger.save_prepared_operation(proposal, target_type=scope, target=proposal.title, rehearsal=False)
-            self._ledger.finalize_operation(proposal.operation_id, status="applied", result=result, rehearsal=False)
             return result
 
         if proposal.kind == "rtu.switch":
             rcode = str(proposal.params.get("rtu_code") or "")
             relay_nums = [str(n) for n in cast(list[Any], proposal.params.get("relays") or [])]
+            latest = await self._sql.query(
+                build_resolve_rtu_relays_sql(query=rcode), max_rows=50, request_id="exec-rtu",
+            )
+            current = [r for r in latest if r.get("rtu_code") == rcode
+                       and str(r.get("rturelay_number")) in relay_nums and str(r.get("external_power_flag")) == "0"]
+            if not current or _relay_revision(current) != proposal.expected_revision:
+                return OperationResult(status="conflict", message="支路状态或常电保护已变化，请重新预览。", executed_at=ts)
             resp = await client.post_form(
                 "/rtuCommand/rtuSwitch",
                 {
                     "operateType": str(proposal.params.get("action") or "on"),
                     "operateParam": [{"rtuCode": rcode, "rturelayNumberList": relay_nums}],
-                    "excludeExtPower": "1" if proposal.params.get("exclude_ext_power", True) else "0",
+                    "excludeExtPower": "1",
                 },
                 is_write=True,
             )
             resp_dict = cast(dict[str, Any], resp) if isinstance(resp, dict) else {}
+            if not isinstance(resp_dict.get("list"), list) or resp_dict.get("externalPowerFlag"):
+                return OperationResult(status="failed", message="未确认所有支路成功，请复核。", executed_at=ts)
             raw_failed = resp_dict.get("list")
             failed_items = cast(list[Any], raw_failed) if isinstance(raw_failed, list) else []
             if failed_items:
@@ -1738,9 +1654,6 @@ class HezhouSmartLightService:
                 executed_at=time.time(),
                 affected=len(relay_nums),
             )
-            if existing is None:
-                self._ledger.save_prepared_operation(proposal, target_type="rtu", target=rcode, rehearsal=False)
-            self._ledger.finalize_operation(proposal.operation_id, status="applied", result=result, rehearsal=False)
             return result
 
         if proposal.kind == "alarm.dispose":
@@ -1748,22 +1661,8 @@ class HezhouSmartLightService:
             lamp_ids = [str(x) for x in cast(list[Any], proposal.params.get("lamp_alarm_ids") or [])]
             remark = str(proposal.params.get("remark") or "运维确认已处置")
             now_str = self._now().strftime("%Y-%m-%d %H:%M:%S")
-            affected = 0
-            if rtu_ids:
-                res_r = await client.post_form("/rHisHitchAlarm/setRtuConductStatusDisposed", {"json": ",".join(rtu_ids)}, is_write=True)
-                affected += _to_int(res_r, len(rtu_ids))
-            if lamp_ids:
-                res_l = await client.post_form(
-                    "/lHitchAlarmReport/handlingAlarm",
-                    {"ids": ",".join(lamp_ids), "json": {"remark": remark, "conductDate": now_str}},
-                    is_write=True,
-                )
-                affected += _to_int(res_l, len(lamp_ids))
-            self._ledger.mark_alarms_disposed(
-                [(aid, 1) for aid in (*rtu_ids, *lamp_ids)],
-                remark=remark,
-                rehearsal=False,
-                disposed_at=now_str,
+            affected = await client.dispose_alarms(
+                rtu_ids, lamp_ids, remark=remark, now=now_str, ledger=self._ledger,
             )
             result = OperationResult(
                 status="applied",
@@ -1772,9 +1671,6 @@ class HezhouSmartLightService:
                 executed_at=time.time(),
                 affected=affected,
             )
-            if existing is None:
-                self._ledger.save_prepared_operation(proposal, target_type="alarm", target="alarms", rehearsal=False)
-            self._ledger.finalize_operation(proposal.operation_id, status="applied", result=result, rehearsal=False)
             return result
 
         return OperationResult(status="failed", message=f"不支持的操作类型：{proposal.kind}", receipt_code=None, executed_at=ts, affected=0)
@@ -1795,29 +1691,27 @@ class HezhouSmartLightService:
             ),
         )
         item_rows = list(first_items)
-        if len(first_items) == SQL_MAX_ROWS_CEILING:
-            for page_idx in range(1, 5):
-                more = await self._sql.query(
-                    build_q4_3_isolated_and_recovered_sql(
-                        limit=SQL_MAX_ROWS_CEILING,
-                        offset=page_idx * SQL_MAX_ROWS_CEILING,
-                    ),
-                    max_rows=SQL_MAX_ROWS_CEILING,
-                    request_id=f"canvas-alm-q43-p{page_idx + 1}",
-                )
-                item_rows.extend(more)
-                if len(more) < SQL_MAX_ROWS_CEILING:
-                    break
+        page = first_items
+        while len(page) == SQL_MAX_ROWS_CEILING:
+            offset = len(item_rows)
+            page = await self._sql.query(
+                build_q4_3_isolated_and_recovered_sql(limit=SQL_MAX_ROWS_CEILING, offset=offset),
+                max_rows=SQL_MAX_ROWS_CEILING,
+                request_id=f"canvas-alm-q43-p{offset // SQL_MAX_ROWS_CEILING + 1}",
+            )
+            if page and page[0].get("alarm_id") == item_rows[-SQL_MAX_ROWS_CEILING].get("alarm_id"):
+                raise SmartLightError("告警分页结果重复，无法确认完整清单。")
+            item_rows.extend(page)
 
-        disposed_map = self._ledger.get_disposed_map()
+        disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
 
         all_clusters: list[dict[str, Any]] = []
         underlying_by_event: dict[str, dict[str, list[str]]] = {}
+        repair_details: dict[str, dict[str, Any]] = {}
 
         for r in cab_rows:
             rcode = str(r.get("rtu_code") or r.get("control_cabinet_code") or "")
-            event_id = f"CAB-{rcode}"
             sev_raw = str(r.get("cluster_severity") or "")
             if sev_raw.startswith("CRITICAL"):
                 sev = "critical"
@@ -1833,11 +1727,15 @@ class HezhouSmartLightService:
             rtu_types = str(r.get("rtu_alarm_types") or "支路供电异常")
             lamp_types = str(r.get("correlated_lamp_fault_types") or "")
             sample_raw = str(r.get("sample_poles") or "")
-            samples = [s.strip() for s in sample_raw.split(",") if s.strip()][:5]
+            samples = [s.strip() for s in sample_raw.split(",") if s.strip()]
 
             rtu_ids = [x.strip() for x in str(r.get("rtu_alarm_ids_csv") or "").split(",") if x.strip()]
             lamp_rep_ids = [x.strip() for x in str(r.get("lamp_report_ids_csv") or "").split(",") if x.strip()]
             lamp_live_ids = [x.strip() for x in str(r.get("lamp_live_ids_csv") or "").split(",") if x.strip()]
+            # A cabinet may have many independent incidents over its lifetime.
+            identity = [sorted(rtu_ids), sorted(lamp_rep_ids), sorted(lamp_live_ids)]
+            event_id = f"CAB-{rcode}-{compute_revision(identity)[:16]}"
+            repair_details[event_id] = {"coord": _resolve_coord(r), "poles": samples}
             underlying_by_event[event_id] = {
                 "rtu_ids": rtu_ids,
                 "lamp_report_ids": lamp_rep_ids,
@@ -1846,7 +1744,7 @@ class HezhouSmartLightService:
 
             all_sub_ids = [*rtu_ids, *lamp_rep_ids, *lamp_live_ids]
             all_subs_disposed = bool(all_sub_ids) and all(sid in disposed_raw for sid in all_sub_ids)
-            is_disp = event_id in disposed_map or all_subs_disposed
+            is_disp = all_subs_disposed
 
             valid_road = str(
                 r["valid_street_name"]
@@ -1869,10 +1767,10 @@ class HezhouSmartLightService:
                     "device_code": rcode,
                     "raw_count": raw_cnt,
                     "evidence": evidence,
-                    "sample_poles": samples,
+                    "sample_poles": samples[:5],
                     "recovered": False,
                     "disposed": is_disp,
-                    "disposed_at": disposed_map.get(event_id),
+                    "disposed_at": max((disposed_map.get(i, "") for i in all_sub_ids), default="") if is_disp else None,
                 }
             )
 
@@ -1888,14 +1786,10 @@ class HezhouSmartLightService:
             if not rtu_code_val and pcode.startswith("0774"):
                 rtu_code_val = pcode
 
-            cab_pkg_key = f"CAB-{rtu_code_val}" if rtu_code_val else ""
-            is_disp = (
-                event_id in disposed_map
-                or (not is_rec and aid in disposed_raw)
-                or (not is_rec and bool(cab_pkg_key) and cab_pkg_key in disposed_map)
-            )
+            is_disp = event_id in disposed_map or (not is_rec and aid in disposed_raw)
 
             if not is_rec and aid:
+                repair_details[event_id] = {"coord": _resolve_coord(it), "poles": [pcode] if pcode else []}
                 underlying_by_event[event_id] = {
                     "rtu_ids": [aid] if origin_tbl == "rtu" else [],
                     "lamp_report_ids": [aid] if origin_tbl == "report" else [],
@@ -1932,7 +1826,7 @@ class HezhouSmartLightService:
                     "sample_poles": [pcode] if (pcode and not pcode.startswith("0774")) else [],
                     "recovered": is_rec,
                     "disposed": is_disp,
-                    "disposed_at": disposed_map.get(event_id) or disposed_map.get(aid) or (disposed_map.get(cab_pkg_key) if cab_pkg_key else None),
+                    "disposed_at": disposed_map.get(event_id) or disposed_map.get(aid),
                 }
             )
 
@@ -1972,6 +1866,7 @@ class HezhouSmartLightService:
             "category_counts": category_counts,
             "all_clusters": all_clusters,
             "underlying_by_event": underlying_by_event,
+            "repair_details": repair_details,
         }
 
     async def get_canvas_briefing(self) -> dict[str, Any]:
@@ -2013,20 +1908,13 @@ class HezhouSmartLightService:
 
         # Unified saving math shared with Tab 3 (50% midnight aux-arm dimming across city aux rated kW).
         aux_kw_city = _to_float(cockpit.get("aux_road_kw"))
-        if aux_kw_city <= 0.0:
-            total_kw = _to_float(cockpit.get("total_rated_kw"))
-            aux_lamps = _to_int(cockpit.get("aux_road_lamps"))
-            lamp_tot = max(1, _to_int(cockpit.get("lamp_total"), 1))
-            aux_kw_city = round(total_kw * (aux_lamps / lamp_tot), 2) if (total_kw > 0 and aux_lamps > 0) else 380.0
-        saving_kwh_month = int(round(aux_kw_city * 0.50 * midnight_hours * 30.0))
-
-        reg_roads = _to_int(cockpit.get("street_total"), 99)
-        active_roads = (
-            _to_int(cockpit["active_street_total"])
-            if "active_street_total" in cockpit and _to_int(cockpit["active_street_total"]) > 0
-            else (len(catalog_rows) if len(catalog_rows) >= 50 else min(96, reg_roads))
+        saving_kwh_month = (
+            round(aux_kw_city * 0.50 * midnight_hours * 30)
+            if aux_kw_city > 0 and cockpit.get("sunrise_time") else None
         )
-        active_plans = _to_int(cockpit.get("active_plans"), 26)
+        reg_roads = _to_int(cockpit.get("street_total"), len(catalog_rows))
+        active_roads = _to_int(cockpit.get("active_street_total"), len(catalog_rows))
+        active_plans = _to_int(cockpit.get("active_plans"))
 
         # Insight 1: Critical Root-Cause Outage (cross-verify tonight's live status & NEVER glue unrelated cabinets!)
         live_by_road = {str(s.get("street_name") or ""): s for s in catalog_rows if s.get("street_name")}
@@ -2036,7 +1924,10 @@ class HezhouSmartLightService:
         crit_road = str(worst_street.get("street_name") or "")
         crit_unlit = _to_int(worst_street.get("abnormal_close_count"))
         crit_open = round(_to_float(worst_street.get("open_rate_pct")), 2)
-        crit_online = round(_to_float(worst_street.get("online_rate_pct"), 95.0), 2)
+        crit_online = (
+            f"{_to_float(worst_street['online_rate_pct']):.2f}%"
+            if worst_street.get("online_rate_pct") is not None else "暂无数据"
+        )
 
         live_st = live_by_road.get(crit_road) if crit_road else None
         has_live_metrics = live_st is not None and "live_lit_poles" in live_st
@@ -2068,8 +1959,8 @@ class HezhouSmartLightService:
                 sr_rtu = str(same_road_cluster.get("rtu_code") or "")
                 sr_title = str(same_road_cluster.get("title") or sr_rtu)
                 detail_txt = (
-                    f"AI 9层拓扑推理：{crit_road}控制器在线率 {crit_online}% 但成片未亮，同路配电箱「{sr_title}」"
-                    f"存在未处置根因告警（关联 {_to_int(same_road_cluster.get('raw_count'))} 条原始告警），派单修箱即可整段复亮。"
+                    f"AI 9层拓扑推理：{crit_road}控制器在线率 {crit_online} 但成片未亮，同路配电箱「{sr_title}」"
+                    f"存在未处置根因告警（关联 {_to_int(same_road_cluster.get('raw_count'))} 条原始告警），请核对回路与异常灯杆的对应关系。"
                 )
                 crit_focus: dict[str, Any] = {"road": crit_road, "cabinet_code": sr_rtu}
             else:
@@ -2079,7 +1970,7 @@ class HezhouSmartLightService:
                     else ""
                 )
                 detail_txt = (
-                    f"AI 9层拓扑推理：{crit_road}控制器在线率达 {crit_online}%，{live_note}"
+                    f"AI 9层拓扑推理：{crit_road}控制器在线率达 {crit_online}，{live_note}"
                     "建议进入拓扑地图核查本路供电配电箱接触器支路与出线空开状态。"
                 )
                 crit_focus = {"road": crit_road}
@@ -2087,7 +1978,7 @@ class HezhouSmartLightService:
                 "id": "insight-critical-outage",
                 "level": "critical",
                 "badge": "紧急 · 连片灭灯根因",
-                "title": f"{crit_road}异常灭灯 {crit_unlit} 盏（昨夜考核亮灯率 {crit_open}% / 在线率 {crit_online}%）",
+                "title": f"{crit_road}异常灭灯 {crit_unlit} 盏（昨夜考核亮灯率 {crit_open}% / 在线率 {crit_online}）",
                 "detail": detail_txt,
                 "target_tab": "topology",
                 "focus": crit_focus,
@@ -2117,62 +2008,65 @@ class HezhouSmartLightService:
                 "ask_prompt": f"帮我深度诊断配电箱 {tc_rtu} 下游连片告警的拓扑根因",
             }
         else:
-            fallback_road = crit_road or "桃源路"
+            fallback_road = crit_road
             rec_note = (
                 f"今晚实时巡测已恢复 {live_lit}/{live_poles} 杆正常亮灯，仅余 {live_faults} 杆零散异常。"
                 if recovered_tonight
-                else "当前全城配电箱级连片根因包已全部处置清零。"
+                else "本次查询未见待办配电箱事件，请结合巡测数据复核。"
             )
             insight_crit = {
                 "id": "insight-critical-healthy",
                 "level": "critical",
                 "badge": "状态 · 重点路段复核",
-                "title": f"{fallback_road}实时供电复核（昨夜报表灭灯 {crit_unlit} 盏）",
+                "title": f"{fallback_road}供电复核（报表灭灯 {crit_unlit} 盏）" if crit_road else "暂无道路考核数据",
                 "detail": rec_note,
                 "target_tab": "topology",
                 "focus": {"road": fallback_road},
                 "ask_prompt": f"帮我核查{fallback_road}今晚实时亮灯与剩余异常灯杆情况",
             }
 
-        # Insight 2: Night Dimming Energy Optimization (unified with Tab 3 saving math & active_plans=26)
         insight_saving = {
             "id": "insight-saving-dimming",
             "level": "saving",
-            "badge": "AI 节能建议",
-            "title": f"全城辅道灯下半夜精细化调光 50% 基准可月省 ~{saving_kwh_month:,} kWh",
-            "detail": (
-                f"对比贺州当前在运行 {active_plans} 套有效时控方案，下半夜（22:30–{sunrise}，共 {midnight_hours:g}h）"
-                "保持主道灯 100% 保障国标照度、辅道灯调光至 50%，兼顾交通安全与节电降碳。"
+            "badge": "节能测算",
+            "title": (
+                f"辅道灯下半夜调至 50%，较满亮每月约少用 {saving_kwh_month:,} kWh"
+                if saving_kwh_month is not None else "缺少辅道灯功率或日出数据，暂无法估算"
             ),
+            "detail": "按额定功率和 30 天估算。实际增减用电还需对照现行时控方案与照度要求。",
             "target_tab": "control",
-            "focus": {"road": "景观大道"},
-            "ask_prompt": "帮我测算景观大道主道全亮、辅道调光50%的夜间节电收益并生成安全控灯预览",
+            "focus": {},
+            "ask_prompt": "请根据现行时控方案，找出适合下半夜辅道灯调光的道路并测算节电收益",
         }
 
         # Insight 3: Predictive Sub-health
         drop_cabs = [r for r in energy_rows if str(r.get("energy_anomaly_type")) == "DROP_GT_50PCT"]
         spike_cabs = [r for r in energy_rows if str(r.get("energy_anomaly_type")) == "SPIKE_GT_50PCT"]
         missing_cabs = [r for r in energy_rows if str(r.get("energy_anomaly_type")) == "MISSING_METER_UPLOAD"]
-        sample_pole = "爱莲西路001"
-        sample_dev_desc = "如爱莲西路001额定220W实测仅8.59W（衰减96%）"
-        if power_dev_page and power_dev_page[0]:
-            p0 = power_dev_page[0][0]
-            p_code = str(p0.get("灯杆编号") or "")
-            if p_code:
-                sample_pole = p_code
-                rated_v = _to_float(p0.get("额定功率(W)"), 220.0)
-                meas_v = _to_float(p0.get("实测功率(W)"), 8.59)
-                sample_dev_desc = f"如{p_code}额定{rated_v:g}W实测仅{meas_v:g}W"
+        health_focus = {"health_node": "power_deviation"}
+        if power_dev_page is None:
+            power_note = "单灯功率诊断暂不可用，请稍后重试。"
+        elif not power_dev_page[0]:
+            power_note = "本次诊断未检出功率偏离灯具。"
+        else:
+            sample = power_dev_page[0][0]
+            code = str(sample.get("灯杆编号") or "").strip()
+            rated = _to_float(sample.get("额定功率(W)"), -1)
+            measured = _to_float(sample.get("实测功率(W)"), -1)
+            power_note = f"功率偏离记录共 {power_dev_page[1]} 条。"
+            if code and rated > 0 and measured >= 0:
+                health_focus["pole_code"] = code
+                power_note += f"{code} 额定 {rated:g} W，实测 {measured:g} W。"
 
         missing_note = f"（另 {len(missing_cabs)} 台抄表未回传已剥离待补抄）" if missing_cabs else ""
         insight_subhealth = {
             "id": "insight-subhealth-audit",
             "level": "subhealth",
             "badge": "亚健康预测",
-            "title": f"检出 {len(drop_cabs)} 台配电箱日电量骤降 >50%、{len(spike_cabs)} 台激增及多盏单灯功率衰减",
-            "detail": f"去重日抄表稽核{missing_note}与 :5100 实时诊断识别出隐性故障（{sample_dev_desc}），建议纳入预防性消缺。",
+            "title": f"检出 {len(drop_cabs)} 台配电箱日电量骤降 >50%、{len(spike_cabs)} 台激增",
+            "detail": f"{power_note}{missing_note}",
             "target_tab": "audit",
-            "focus": {"health_node": "power_deviation", "pole_code": sample_pole},
+            "focus": health_focus,
             "ask_prompt": "帮我梳理贺州全城日电量异常波动的控制箱和满亮功率严重衰减的单灯亚健康清单",
         }
 
@@ -2195,13 +2089,13 @@ class HezhouSmartLightService:
                 "rtus_disabled": _to_int(cockpit.get("rtu_disabled")),
                 "poles": _to_int(cockpit.get("pole_total")),
                 "lamps": _to_int(cockpit.get("lamp_total")),
-                "relays": _to_int(cockpit.get("relay_total"), 434),
-                "rated_kw": round(_to_float(cockpit.get("total_rated_kw")), 2),
+                "relays": _to_int(cockpit.get("relay_total")),
+                "rated_kw": round(_to_float(cockpit.get("total_rated_kw")), 2) if cockpit.get("total_rated_kw") is not None else None,
                 "active_plans": active_plans,
             },
             "kpis": {
-                "open_rate_pct": round(_to_float(cockpit.get("open_rate_pct")), 2),
-                "online_rate_pct": round(_to_float(cockpit.get("online_rate_pct")), 2),
+                "open_rate_pct": round(_to_float(cockpit.get("open_rate_pct")), 2) if cockpit.get("open_rate_pct") is not None else None,
+                "online_rate_pct": round(_to_float(cockpit.get("online_rate_pct")), 2) if cockpit.get("online_rate_pct") is not None else None,
                 "report_date": str(cockpit.get("open_rate_date") or ""),
                 "raw_alarms": raw_alarms,
                 "root_cause_clusters": root_clusters,
@@ -2250,7 +2144,7 @@ class HezhouSmartLightService:
                     _to_float(r.get("open_rate_pct"), 100.0),
                 ),
             )
-            sel_road = str(worst[0].get("street_name") or "桃源路") if worst else "桃源路"
+            sel_road = str(worst[0].get("street_name") or "") if worst else ""
             origin_road = sel_road
 
         # Determine requested scope_mode ("cabinet" when cabinet_code/cabinet-search is given without road).
@@ -2378,7 +2272,7 @@ class HezhouSmartLightService:
             ):
                 matched_cabs.append(focused_raw)
 
-        if not matched_cabs and all_cab_rows and not sel_road and not sel_search and not sel_pole:
+        if not matched_cabs and all_cab_rows and not sel_cab and not sel_road and not sel_search and not sel_pole:
             matched_cabs = all_cab_rows[:131]
 
         poles_out: list[dict[str, Any]] = [
@@ -2623,7 +2517,7 @@ class HezhouSmartLightService:
             causal_rows = await self._sql.query(
                 build_q2_3_causal_topology_sql(
                     cabinet_codes=[q23_cab_key] if q23_cab_key else None,
-                    road=None,
+                    pole_ids=[p["pole_id"] for p in scoped_poles] if effective_scope == "road" else None,
                     disposed_alarm_ids=disposed_raw,
                 ),
                 max_rows=200,
@@ -2637,6 +2531,7 @@ class HezhouSmartLightService:
             causal_rows = await self._sql.query(
                 build_q2_3_causal_topology_sql(
                     cabinet_codes=target_cab_codes or None,
+                    pole_ids=[p["pole_id"] for p in poles_out],
                     road=None if target_cab_codes else (effective_road or None),
                     disposed_alarm_ids=disposed_raw,
                 ),
@@ -2720,13 +2615,11 @@ class HezhouSmartLightService:
         single_cab_mode = scoped_to_cabinet or len(cabinets) == 1
 
         # Count poles, faulted poles & unlit poles per cabinet ON THIS CURRENT POLE SLICE (fixing D-05 false attribution!).
-        poles_by_cab: dict[str, int] = {}
         faults_by_cab: dict[str, int] = {}
         unlit_by_cab: dict[str, int] = {}
         for p in poles:
             ck = str(p.get("cabinet_code") or "")
             if ck:
-                poles_by_cab[ck] = poles_by_cab.get(ck, 0) + 1
                 if p.get("status") == "unlit":
                     unlit_by_cab[ck] = unlit_by_cab.get(ck, 0) + 1
                 if p.get("is_fault", p.get("status") in {"unlit", "lit_alarm", "alarm"}):
@@ -2753,14 +2646,12 @@ class HezhouSmartLightService:
         # In multi-cabinet road mode, ONLY allow a cabinet to claim road power-outage root-cause if it actually feeds >=1 UNLIT pole on this road
         # (a lit_alarm pole like 星光路三G001 on 0037 is energized & lit, so 0037's loop alarm on another street cannot explain 星光路's unlit poles!).
         def _cab_eligible_for_root(c: dict[str, Any]) -> bool:
-            if single_cab_mode:
+            if single_cab_mode and (scope_mode == "cabinet" or not c.get("is_cross_street")):
                 return True
             ck = str(c.get("rtu_code") or c.get("cabinet_code") or "")
-            if total_poles == 0:
-                return True
-            if fault_poles > 0:
+            if scope_mode == "road" and c.get("is_cross_street"):
                 return unlit_by_cab.get(ck, 0) > 0
-            return poles_by_cab.get(ck, 0) > 0 and len(cabinets) == 1
+            return total_poles == 0 or unlit_by_cab.get(ck, 0) > 0
 
         eligible_rtu_codes = {
             str(c.get("rtu_code") or c.get("cabinet_code") or "")
@@ -2795,7 +2686,7 @@ class HezhouSmartLightService:
             if lpid:
                 loops_seen[lpid] = r
 
-            if not single_cab_mode and rcode and rcode not in eligible_rtu_codes:
+            if rcode and rcode not in eligible_rtu_codes:
                 continue
 
             verdict = str(r.get("diagnosis_verdict") or "NORMAL")
@@ -2811,7 +2702,7 @@ class HezhouSmartLightService:
             for r in relays_seen.values()
             if _to_int(r.get("relay_enabled"), 1) == 0
             and _to_int(r.get("downstream_lamps")) > 0
-            and (single_cab_mode or str(r.get("rtu_code") or "") in eligible_rtu_codes)
+            and str(r.get("rtu_code") or "") in eligible_rtu_codes
         ]
         for r in disabled_relays:
             rcode = str(r.get("rtu_code") or "")
@@ -2822,7 +2713,7 @@ class HezhouSmartLightService:
             r
             for r in loops_seen.values()
             if str(r.get("diagnosis_verdict")) in {"BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE", "RELAY_DISABLED_UNLIT"}
-            and (single_cab_mode or str(r.get("rtu_code") or "") in eligible_rtu_codes)
+            and str(r.get("rtu_code") or "") in eligible_rtu_codes
         ]
 
         has_cab_root = bool(
@@ -2835,7 +2726,7 @@ class HezhouSmartLightService:
         )
 
         if not cabinets:
-            primary_cab: dict[str, Any] = {"cabinet_code": "-", "rtu_code": "-", "name": "配电箱", "u_a": 225.0, "u_b": 225.0, "u_c": 225.0}
+            primary_cab: dict[str, Any] = {}
         elif len(cabinets) == 1:
             primary_cab = cabinets[0]
         else:
@@ -2871,7 +2762,15 @@ class HezhouSmartLightService:
         fault_breakdown_txt = _format_fault_breakdown(unlit_only, lit_alarm_only)
         primary_cab_faults = faults_by_cab.get(cab_rtu_str, fault_poles if single_cab_mode else 0)
 
-        if has_cab_root:
+        if not cabinets and not poles:
+            verdict_level = "unknown"
+            verdict_title = "未匹配到照明设备"
+            verdict_detail = "请核对道路、配电箱或灯杆编号。"
+        elif not cabinets:
+            verdict_level = "unknown"
+            verdict_title = f"未匹配到供电箱，已查到 {total_poles} 杆，其中 {fault_poles} 杆异常"
+            verdict_detail = "请核对供电箱与灯杆的关联，暂无法判断上游供电状态。"
+        elif has_cab_root:
             verdict_level = "cabinet_root_cause"
             if offline_cabs:
                 reason = (
@@ -2893,8 +2792,8 @@ class HezhouSmartLightService:
             sibling_note = f"（另其余控制箱下辖 {sibling_cnt} 杆零散单灯异常）" if sibling_cnt > 0 else ""
             if fault_poles > 0:
                 verdict_detail = (
-                    f"AI 沿 9 层供电拓扑确认：下游 {attributed_cnt} 杆异常（{fault_breakdown_txt}）收敛至上游配电箱（RTU {cab_rtu_str}）{sibling_note}，"
-                    "派单检修配电箱支路与接触器即可成片复亮，无需盲目逐杆换灯。"
+                    f"当前范围内下游 {attributed_cnt} 杆异常，请优先核查上游配电箱（RTU {cab_rtu_str}）{sibling_note}，"
+                    "请核实失电支路与下游灯杆的关联，再确定检修范围。"
                 )
             else:
                 verdict_detail = (
@@ -2918,6 +2817,12 @@ class HezhouSmartLightService:
                 cab_dist = f"（分布于 {', '.join(fault_cab_parts[:4])}）" if fault_cab_parts else ""
                 verdict_title = f"零散单灯硬件异常：上游配电箱供电正常，检出 {fault_poles} 杆异常（{fault_breakdown_txt}）"
                 verdict_detail = f"关联配电箱三相电压与接触器支路供电正常，异常局限在下游 {fault_poles} 杆{cab_dist}单灯控制器、驱动电源或光源模组。"
+        elif total_poles and unmonitored_poles == total_poles and not any(
+            _to_float(c.get("total_current_a")) > 0.5 for c in cabinets
+        ):
+            verdict_level = "unknown"
+            verdict_title = "缺少带电巡测数据"
+            verdict_detail = "无法确认下游亮灯状态，请核对回路电流或等待巡测。"
         elif single_cab_mode:
             verdict_level = "healthy"
             if total_poles == 0:
@@ -2951,23 +2856,12 @@ class HezhouSmartLightService:
             verdict_title = f"全链路供电健康：{road_name or '当前路段'} {lit_poles}/{total_poles} 杆正常运行"
             verdict_detail = "从配电箱三相进线、接触器支路、回路到双臂灯具全链路电参正常。"
 
-        if cross_street_note:
-            verdict_detail = f"{verdict_detail} {cross_street_note}".strip()
-
-        # Layer 8 real controller telemetry counts & Layer 9 real alarming lamp head counts!
         monitored_poles = sum(1 for p in poles if p.get("has_coplog", True))
         live_online_poles = sum(1 for p in poles if p.get("live_online", False))
         patrol_pending_poles = sum(1 for p in poles if p.get("sub_status") == "patrol_pending")
-        q23_online_ctrls = sum(_to_int(r.get("online_controllers")) for r in loops_seen.values())
-        online_ctrls = max(live_online_poles, min(monitored_poles, q23_online_ctrls))
-
-        q23_alarm_lamp_heads = sum(_to_int(r.get("alarm_lamps")) for r in loops_seen.values())
-        pole_alarm_heads = sum(_to_int(p.get("alarm_count")) for p in poles)
-        alarm_lamp_heads = (
-            pole_alarm_heads
-            if pole_alarm_heads > 0
-            else (q23_alarm_lamp_heads if single_cab_mode else 0)
-        )
+        online_ctrls = live_online_poles
+        # A zero on the selected road is a measured count, never an invitation to use cabinet totals.
+        active_alarm_count = sum(_to_int(p.get("alarm_count")) for p in poles)
 
         if total_poles == 0:
             layer7_sub = "台账未挂载单灯控制器灯杆"
@@ -3047,27 +2941,27 @@ class HezhouSmartLightService:
             },
             {
                 "layer": "4. 接触器支路",
-                "title": f"共 {max(len(relays_seen), 1)} 路接触器支路",
+                "title": f"共 {len(relays_seen)} 路接触器支路",
                 "subtitle": (
                     f"{len(disabled_relays)} 路支路停用/未吸合"
                     if disabled_relays
-                    else "常规支路与常电保护配置正常"
+                    else ("未见支路停用" if relays_seen else "缺少支路映射")
                 ),
                 "status": "fault" if disabled_relays else "ok",
             },
             {
                 "layer": "5. 路灯开关组",
-                "title": f"开关组 {max(len(switches_seen), 1)} 组",
-                "subtitle": "配电箱出线开关映射完整",
+                "title": f"开关组 {len(switches_seen)} 组",
+                "subtitle": "配电箱出线开关映射" if switches_seen else "缺少开关映射",
                 "status": "warn" if outage_loops else "ok",
             },
             {
                 "layer": "6. 供电回路",
-                "title": f"监测回路 {max(len(loops_seen), 1)} 条",
+                "title": f"监测回路 {len(loops_seen)} 条",
                 "subtitle": (
                     f"{'、'.join(sorted(rtu_alarm_names)) or f'{len(outage_loops)}条回路异常失电'}"
                     if (outage_loops or rtu_alarm_names)
-                    else "各回路电流与漏电监测正常"
+                    else ("未见回路异常" if loops_seen else "缺少回路映射")
                 ),
                 "status": "fault" if outage_loops else ("warn" if rtu_alarm_names else "ok"),
             },
@@ -3081,19 +2975,21 @@ class HezhouSmartLightService:
                 "layer": "8. 单灯控制器",
                 "title": layer8_title,
                 "subtitle": layer8_sub,
-                "status": "warn" if (lit_alarm_only > 0 or alarm_lamp_heads > 0) else "ok",
+                "status": "warn" if (lit_alarm_only > 0 or active_alarm_count > 0) else "ok",
             },
             {
                 "layer": "9. 双臂灯具光源",
                 "title": f"主/辅道灯具 {total_arms} 盏",
                 "subtitle": (
                     "0 告警（无单灯终端故障）"
-                    if total_poles == 0 or alarm_lamp_heads == 0
-                    else f"活跃单灯硬件告警 {alarm_lamp_heads} 盏"
+                    if total_poles == 0 or active_alarm_count == 0
+                    else f"活跃单灯硬件告警 {active_alarm_count} 条"
                 ),
-                "status": "fault" if (has_cab_root and fault_poles > 0) else ("warn" if alarm_lamp_heads > 0 else "ok"),
+                "status": "fault" if (has_cab_root and fault_poles > 0) else ("warn" if active_alarm_count > 0 else "ok"),
             },
         ]
+        if not cabinets:
+            nodes = [nodes[0], *nodes[6:]]
         out: dict[str, Any] = {
             "verdict_level": verdict_level,
             "verdict_title": verdict_title,
@@ -3105,7 +3001,7 @@ class HezhouSmartLightService:
             "unlit_poles": unlit_only,
             "lit_alarm_poles": lit_alarm_only,
             "unmonitored_poles": unmonitored_poles,
-            "nodes": nodes,
+            "nodes": nodes if cabinets or poles else [],
         }
         if cross_street_note:
             out["cross_street_note"] = cross_street_note
@@ -3135,16 +3031,17 @@ class HezhouSmartLightService:
         sel_target = (target or "").strip()
         if not sel_target:
             if ttype == "pole":
-                sel_target = "平安西路002"
+                raise SmartLightError("请选择具体灯杆编号。")
             elif ttype == "cabinet":
                 first_with_poles = next(
                     (c for c in cab_rows if _to_int(c.get("downstream_pole_count") or c.get("pole_count")) > 0),
                     cab_rows[0] if cab_rows else {},
                 )
-                sel_target = str(first_with_poles.get("rtu_code") or "07740001")
+                sel_target = str(first_with_poles.get("rtu_code") or first_with_poles.get("control_cabinet_code") or "")
             else:
-                names = {str(s.get("street_name") or "") for s in street_rows}
-                sel_target = "景观大道" if "景观大道" in names else (str(street_rows[0].get("street_name")) if street_rows else "景观大道")
+                sel_target = next((str(s["street_name"]) for s in street_rows if s.get("street_name")), "")
+        if not sel_target:
+            raise SmartLightNotFoundError("台账没有可用的控制目标。")
 
         effect_rows = await self._sql.query(
             build_q3_1_target_effects_sql(target_type=ttype, target=sel_target),
@@ -3179,12 +3076,16 @@ class HezhouSmartLightService:
         other_lamps = 0
         other_w = 0.0
 
+        power_known = bool(sun_row.get("sunrise_time"))
         for r in effect_rows:
             if distinct_poles <= 0:
                 poles_max = max(poles_max, _to_int(r.get("pole_count")))
             eff_name = str(r.get("lamp_effect_name") or "")
             l_cnt = _to_int(r.get("lamp_count"))
             w_val = _to_float(r.get("total_rated_w"))
+            if (main_enabled and "主道" in eff_name) or (aux_enabled and "辅道" in eff_name):
+                if w_val <= 0 or _to_int(r.get("missing_rated_power")):
+                    power_known = False
             if "主道" in eff_name:
                 main_lamps += l_cnt
                 main_w += w_val
@@ -3195,6 +3096,7 @@ class HezhouSmartLightService:
                 other_lamps += l_cnt
                 other_w += w_val
 
+        power_known = power_known and bool((main_enabled and main_lamps) or (aux_enabled and aux_lamps))
         main_kw = round(main_w / 1000.0, 2)
         aux_kw = round(aux_w / 1000.0, 2)
         other_kw = round(other_w / 1000.0, 2)
@@ -3215,10 +3117,10 @@ class HezhouSmartLightService:
         inc_saved_kw = 0.0
         if main_enabled:
             full_saved_kw += main_kw * max(0.0, (100 - m_dim) / 100.0)
-            inc_saved_kw += main_kw * max(0.0, (cur_main_pct - m_dim) / 100.0)
+            inc_saved_kw += main_kw * (cur_main_pct - m_dim) / 100.0
         if aux_enabled:
             full_saved_kw += aux_kw * max(0.0, (100 - a_dim) / 100.0)
-            inc_saved_kw += aux_kw * max(0.0, (cur_aux_pct - a_dim) / 100.0)
+            inc_saved_kw += aux_kw * (cur_aux_pct - a_dim) / 100.0
 
         full_nightly_kwh = round(full_saved_kw * low_traffic_hours, 2)
         full_monthly_kwh = round(full_nightly_kwh * 30.0, 1)
@@ -3330,9 +3232,9 @@ class HezhouSmartLightService:
                 {
                     "target_type": "pole",
                     "value": sel_target,
-                    "label": f"{sel_target}（单杆 / {max(1, total_l)}灯）",
-                    "poles": max(1, poles_max),
-                    "lamps": max(1, total_l),
+                    "label": f"{sel_target}（单杆 / {total_l}灯）",
+                    "poles": poles_max,
+                    "lamps": total_l,
                 },
             )
 
@@ -3367,13 +3269,13 @@ class HezhouSmartLightService:
                 "sunset": sunset,
                 "is_daytime_cut": is_daytime,
                 "midnight_hours": low_traffic_hours,
-                "nightly_saved_kwh": full_nightly_kwh,
-                "monthly_saved_kwh": full_monthly_kwh,
-                "monthly_saved_cny": full_monthly_cny,
-                "full_baseline_saving_kwh_month": full_monthly_kwh,
-                "incremental_nightly_saved_kwh": inc_nightly_kwh,
-                "incremental_saving_kwh_month": inc_monthly_kwh,
-                "incremental_saving_cny_month": inc_monthly_cny,
+                "nightly_saved_kwh": full_nightly_kwh if power_known else None,
+                "monthly_saved_kwh": full_monthly_kwh if power_known else None,
+                "monthly_saved_cny": full_monthly_cny if power_known else None,
+                "full_baseline_saving_kwh_month": full_monthly_kwh if power_known else None,
+                "incremental_nightly_saved_kwh": inc_nightly_kwh if power_known and plan_rows else None,
+                "incremental_saving_kwh_month": inc_monthly_kwh if power_known and plan_rows else None,
+                "incremental_saving_cny_month": inc_monthly_cny if power_known and plan_rows else None,
                 "baseline_main_pct": cur_main_pct,
                 "baseline_aux_pct": cur_aux_pct,
                 "control_mode": "temporary_live_override",
@@ -3423,35 +3325,12 @@ class HezhouSmartLightService:
                     request_prefix="canvas-act-lamps",
                 ),
             )
-            if not matched_lamps:
-                # Single-arm corridor fallback if effect naming differs (e.g. 景观灯/人行道 only)
-                matched_lamps = await self._resolve_all_target_lamps(
-                    scope=ttype,
-                    street=clean_target if ttype == "street" else None,
-                    cabinet_code=clean_target if ttype == "cabinet" else None,
-                    pole_codes=[clean_target] if ttype == "pole" else None,
-                    request_prefix="canvas-act-lamps-fallback",
-                )
-            if not matched_lamps:
-                raise SmartLightNotFoundError(f"未在贺州照明库中找到目标：{clean_target}。")
-
-            selected_lamps: list[dict[str, Any]] = []
+            selected_lamps = selected_arms(matched_lamps, main_enabled, m_dim, aux_enabled, a_dim)
             arm_actions: list[str] = []
-            if main_enabled:
+            if any("主道" in str(r["effect_name"]) for r in selected_lamps):
                 arm_actions.append(f"主道灯{m_dim}%")
-            if aux_enabled:
+            if any("辅道" in str(r["effect_name"]) for r in selected_lamps):
                 arm_actions.append(f"辅道灯{a_dim}%")
-
-            for lp in matched_lamps:
-                eff_name = str(lp.get("effect_name") or "")
-                if "主道" in eff_name and main_enabled:
-                    selected_lamps.append({**lp, "_target_dimming": m_dim})
-                elif "辅道" in eff_name and aux_enabled:
-                    selected_lamps.append({**lp, "_target_dimming": a_dim})
-
-            if not selected_lamps:
-                fallback_dim = m_dim if main_enabled else a_dim
-                selected_lamps = [{**lp, "_target_dimming": fallback_dim} for lp in matched_lamps]
 
             warnings: list[str] = []
             if not self._config.allow_live_control:
@@ -3472,18 +3351,14 @@ class HezhouSmartLightService:
                 )
                 for r in selected_lamps[:20]
             ]
-            rev = compute_revision(
-                [
-                    [r.get("lamp_id"), _to_int(r.get("is_switch_on")) > 0, _to_int(r.get("dimming_value"))]
-                    for r in selected_lamps
-                ]
-            )
+            rev = lamp_revision(selected_lamps)
             action_summary = " + ".join(arm_actions)
             pole_cnt = len({str(r.get("post_id") or r.get("post_code")) for r in selected_lamps})
             target_prefix = f"配电箱{clean_target}" if ttype == "cabinet" else clean_target
             norm_params: dict[str, JsonValue] = {
                 "scope": ttype,
                 "target": clean_target,
+                "lamp_set": lamp_revision(selected_lamps, include_state=False),
                 "street": clean_target if ttype == "street" else str(selected_lamps[0].get("street_name") or ""),
                 "cabinet_code": clean_target if ttype == "cabinet" else str(selected_lamps[0].get("rtu_code") or ""),
                 "pole_codes": [clean_target] if ttype == "pole" else [],
@@ -3519,6 +3394,7 @@ class HezhouSmartLightService:
                 target_type=ttype,
                 target=clean_target,
                 rehearsal=not self._config.allow_live_control,
+                extra_params={"origin": "hezhou.canvas"},
             )
             return {
                 "stage": "prepared",
@@ -3526,15 +3402,16 @@ class HezhouSmartLightService:
                 "rehearsal": not self._config.allow_live_control,
             }
 
+        if not operation_id or step not in {"confirm", "revert"}:
+            raise SmartLightError("确认或解除必须提供原操作单编号。")
+        original = self._ledger.get_operation(operation_id)
+        if (original is None or original.params.get("origin") != "hezhou.canvas"
+                or (clean_target and (clean_target != original.target or ttype != original.target_type))):
+            raise SmartLightConflictError("未找到对应目标的控灯预览，请重新核对。")
+        stored = self._ledger.claim_operation(
+            operation_id, rehearsal=not self._config.allow_live_control, revert=step == "revert",
+        )
         if step == "confirm":
-            if not operation_id:
-                raise SmartLightError("确认执行必须提供预演生成的 operation_id。")
-            stored = self._ledger.get_operation(operation_id)
-            if stored is None:
-                raise SmartLightNotFoundError(f"未找到待确认的操作单：{operation_id}。")
-            if stored.status != "prepared":
-                raise SmartLightConflictError(f"操作单当前状态为 {stored.status}，请重新生成预览后再确认。")
-
             ts = time.time()
             if not self._config.allow_live_control:
                 receipt = f"REHEARSAL-{stored.operation_id[:8].upper()}"
@@ -3558,158 +3435,55 @@ class HezhouSmartLightService:
 
             # Live hardware dispatch (allow_live_control=True)
             res = await self._dispatch_live_canvas_control(stored.proposal)
-            final_status = "applied" if res.status == "applied" else res.status
-            self._ledger.finalize_operation(stored.operation_id, status=final_status, result=res, rehearsal=False)
+            self._ledger.finalize_operation(stored.operation_id, status=res.status, result=res, rehearsal=False)
             return {
-                "stage": final_status,
+                "stage": res.status,
                 "proposal": stored.proposal.model_dump(mode="json"),
                 "result": res.model_dump(mode="json"),
                 "rehearsal": False,
             }
 
-        if step == "revert":
-            stored_rev = (
-                self._ledger.get_operation(operation_id)
-                if operation_id
-                else self._ledger.get_latest_operation_for_target(ttype, clean_target)
-            )
-            eff_scope = stored_rev.target_type if (stored_rev and stored_rev.target_type in {"street", "cabinet", "pole"}) else ttype
-            rev_target = clean_target or (stored_rev.target if stored_rev else "当前目标")
-            if not self._config.allow_live_control:
-                rec_code = f"REHEARSAL-REV-{(stored_rev.operation_id[:6] if stored_rev else uuid.uuid4().hex[:6]).upper()}"
-                if stored_rev is not None:
-                    self._ledger.mark_reverted(operation_id=stored_rev.operation_id, receipt_code=rec_code)
-                return {
-                    "stage": "reverted",
-                    "operation_id": stored_rev.operation_id if stored_rev else operation_id,
-                    "receipt_code": rec_code,
-                    "rehearsal": True,
-                    "message": f"预演回执（实控开关未开启，未动现场电闸）：已为「{rev_target}」记录解除临时控制并恢复原夜间方案。",
-                }
+        if stored.rehearsal:
+            receipt = f"REHEARSAL-REV-{operation_id[:8].upper()}"
+            message = f"已记录「{stored.target}」解除临时控制预演，未下发现场。"
+        else:
+            result = await self._dispatch_live_canvas_control(stored.proposal, cancel=True)
+            if result.status != "applied":
+                self._ledger.finalize_operation(operation_id, status=result.status, result=result, rehearsal=False)
+                return {"stage": result.status, "result": result.model_dump(mode="json"), "rehearsal": False}
+            receipt = f"LIVE-REV-{operation_id[:8].upper()}"
+            message = f"「{stored.target}」原操作灯臂的解除指令已下发，请核对巡测结果。"
+        self._ledger.mark_reverted(operation_id=operation_id, receipt_code=receipt)
+        return {"stage": "reverted", "operation_id": operation_id, "receipt_code": receipt,
+                "rehearsal": stored.rehearsal, "message": message}
 
-            # Live cancelSwitch when allow_live_control=True
-            client = self._smartweb_client()
-            lamps = await self._resolve_all_target_lamps(
-                scope=eff_scope,
-                street=rev_target if eff_scope == "street" else None,
-                cabinet_code=rev_target if eff_scope == "cabinet" else None,
-                pole_codes=[rev_target] if eff_scope == "pole" else None,
-                request_prefix="canvas-revert-lamps",
-            )
-            control_mode = "STREET" if eff_scope == "street" else "LAMPPOST"
-            id_key = "street_id" if control_mode == "STREET" else "post_id"
-            id_list = sorted({str(r.get(id_key)) for r in lamps if r.get(id_key)})
-            eff_ids = sorted({str(r.get("effect_id")) for r in lamps if r.get("effect_id")})
-            param_list = [
-                {
-                    "lampPostLampEffectId": eid,
-                    "lampPostOperationMode": "ON",
-                    "lampPostEnergyMode": "NONE",
-                    "lampPostDimmingValue": "100",
-                }
-                for eid in (eff_ids or ["default"])
-            ]
-            await client.post_form(
-                "/singlelamp/cancelSwitch",
-                {"controlMode": control_mode, "idList": id_list, "paramList": param_list, "onSpecialLamp": "0"},
-                is_write=True,
-            )
-            rec_code = f"LIVE-REV-{(stored_rev.operation_id[:6] if stored_rev else uuid.uuid4().hex[:6]).upper()}"
-            if stored_rev is not None:
-                self._ledger.mark_reverted(operation_id=stored_rev.operation_id, receipt_code=rec_code)
-            return {
-                "stage": "reverted",
-                "operation_id": stored_rev.operation_id if stored_rev else operation_id,
-                "receipt_code": rec_code,
-                "rehearsal": False,
-                "message": f"已向贺州现场下发「{rev_target}」解除临时控制指令，恢复自动时控方案。",
-            }
-
-        raise SmartLightError(f"不支持的控制步骤：{step}")
-
-    async def _dispatch_live_canvas_control(self, proposal: OperationProposal) -> OperationResult:
-        """Dispatch dual-arm safe ``/singlelamp/switch`` when ``allow_live_control=True``."""
-        ts = time.time()
+    async def _dispatch_live_canvas_control(
+        self, proposal: OperationProposal, *, cancel: bool = False,
+    ) -> OperationResult:
         client = self._smartweb_client()
         p = proposal.params
-        scope = str(p.get("scope") or "street")
-        target_val = str(p.get("target") or p.get("street") or "")
-        cab_val = str(p.get("cabinet_code") or target_val)
-        main_en = bool(p.get("main_enabled", True))
-        main_dim = _to_int(p.get("main_dimming"), 100)
-        aux_en = bool(p.get("aux_enabled", False))
-        aux_dim = _to_int(p.get("aux_dimming"), 50)
-
-        matched_lamps = await self._resolve_all_target_lamps(
+        scope, target = str(p["scope"]), str(p["target"])
+        main, aux = bool(p["main_enabled"]), bool(p["aux_enabled"])
+        lamps = await self._resolve_all_target_lamps(
             scope=scope,
-            street=target_val if scope == "street" else None,
-            cabinet_code=cab_val if scope == "cabinet" else None,
-            pole_codes=[target_val] if scope == "pole" else None,
-            main_enabled=main_en,
-            aux_enabled=aux_en,
-            request_prefix="canvas-live-lamps",
+            street=target if scope == "street" else None,
+            cabinet_code=target if scope == "cabinet" else None,
+            pole_codes=[target] if scope == "pole" else None,
+            main_enabled=main, aux_enabled=aux, request_prefix="canvas-live-lamps",
         )
-        if not matched_lamps:
-            matched_lamps = await self._resolve_all_target_lamps(
-                scope=scope,
-                street=target_val if scope == "street" else None,
-                cabinet_code=cab_val if scope == "cabinet" else None,
-                pole_codes=[target_val] if scope == "pole" else None,
-                request_prefix="canvas-live-lamps-fb",
-            )
-
-        selected: list[dict[str, Any]] = []
-        eff_dim_map: dict[str, int] = {}
-        for lp in matched_lamps:
-            eff_name = str(lp.get("effect_name") or "")
-            eff_id = str(lp.get("effect_id") or "")
-            if "主道" in eff_name and main_en:
-                selected.append(lp)
-                if eff_id:
-                    eff_dim_map[eff_id] = main_dim
-            elif "辅道" in eff_name and aux_en:
-                selected.append(lp)
-                if eff_id:
-                    eff_dim_map[eff_id] = aux_dim
-
-        if not selected:
-            selected = matched_lamps
-            for lp in selected:
-                eid = str(lp.get("effect_id") or "default")
-                eff_dim_map[eid] = main_dim if main_en else aux_dim
-
-        cur_rev = compute_revision(
-            [[r.get("lamp_id"), _to_int(r.get("is_switch_on")) > 0, _to_int(r.get("dimming_value"))] for r in selected]
-        )
-        if cur_rev != proposal.expected_revision:
-            return OperationResult(status="conflict", message="目标灯具状态已变更，请重新预览。", receipt_code=None, executed_at=ts, affected=0)
-
-        control_mode = "STREET" if scope == "street" else "LAMPPOST"
-        id_key = "street_id" if control_mode == "STREET" else "post_id"
-        id_list = sorted({str(r.get(id_key)) for r in selected if r.get(id_key)})
-        param_list: list[dict[str, str]] = []
-        for eff_id, dim in sorted(eff_dim_map.items()):
-            param_list.append(
-                {
-                    "lampPostLampEffectId": eff_id,
-                    "lampPostOperationMode": "OFF" if dim == 0 else "ON",
-                    "lampPostEnergyMode": "NONE" if dim in (0, 100) else "DIMMING",
-                    "lampPostDimmingValue": str(dim),
-                }
-            )
+        selected = selected_arms(lamps, main, _to_int(p["main_dimming"]), aux, _to_int(p["aux_dimming"]))
+        expected = p["lamp_set"] if cancel else proposal.expected_revision
+        if lamp_revision(selected, include_state=not cancel) != expected:
+            return OperationResult(status="conflict", message="目标灯具或状态已变化，请核对。", executed_at=time.time())
         resp = await client.post_form(
-            "/singlelamp/switch",
-            {"controlMode": control_mode, "idList": id_list, "paramList": param_list, "onSpecialLamp": "0"},
-            is_write=True,
+            "/singlelamp/cancelSwitch" if cancel else "/singlelamp/switch",
+            lamp_command(selected, cancel=cancel), is_write=True,
         )
-        if not (resp is True or str(resp).strip().lower() == "true"):
-            return OperationResult(status="failed", message="照明实控接口返回失败。", receipt_code=None, executed_at=time.time(), affected=0)
+        if resp is not True and str(resp).strip().lower() != "true":
+            return OperationResult(status="failed", message="照明接口未确认成功，请核对现场。", executed_at=time.time())
         return OperationResult(
-            status="applied",
-            message=clip(f"已向贺州现场下发双臂控灯指令，覆盖{len(selected)}盏灯具。", 300),
-            receipt_code=f"LIVE-{proposal.operation_id[:8].upper()}",
-            executed_at=time.time(),
-            affected=len(selected),
+            status="applied", message=f"已向贺州现场下发指令，覆盖{len(selected)}盏灯具。",
+            receipt_code=f"LIVE-{proposal.operation_id[:8].upper()}", executed_at=time.time(), affected=len(selected),
         )
 
     async def get_canvas_alarms(
@@ -3743,76 +3517,51 @@ class HezhouSmartLightService:
         underlying_by_event = cast(dict[str, dict[str, list[str]]], snap["underlying_by_event"])
         id_set = {e.strip() for e in (event_ids or []) if e and e.strip()}
 
-        to_dispose: list[tuple[str, int]] = []
-        rtu_raw_ids: list[str] = []
-        lamp_report_ids: list[str] = []
-        lamp_all_raw_ids: list[str] = []
+        selected = [
+            c for c in clusters if not c["disposed"]
+            and ((recovered_only and c["recovered"]) or c["event_id"] in id_set)
+        ]
+        if id_set - {c["event_id"] for c in selected}:
+            raise SmartLightConflictError("事件内容或状态已变化，请刷新后重新选择。")
 
-        for c in clusters:
-            if c.get("disposed"):
-                continue
-            eid = str(c.get("event_id") or "")
-            match = (bool(recovered_only) and bool(c.get("recovered"))) or (bool(id_set) and eid in id_set)
-            if not match:
-                continue
-            raw_cnt = max(1, _to_int(c.get("raw_count"), 1))
-            to_dispose.append((eid, raw_cnt))
-
-            under = underlying_by_event.get(eid)
-            if under is not None:
-                rtu_raw_ids.extend(under.get("rtu_ids") or [])
-                lamp_report_ids.extend(under.get("lamp_report_ids") or [])
-                lamp_all_raw_ids.extend(under.get("lamp_report_ids") or [])
-                lamp_all_raw_ids.extend(under.get("lamp_live_ids") or [])
-            elif eid.startswith("LAMP-"):
-                lid = eid.removeprefix("LAMP-")
-                lamp_report_ids.append(lid)
-                lamp_all_raw_ids.append(lid)
-
-        now_str = self._now().strftime("%Y-%m-%d %H:%M:%S")
         is_rehearsal = not self._config.allow_live_control
-        disposed_count, raw_archived = self._ledger.mark_alarms_disposed(
-            to_dispose,
-            remark="照明工作台确认处置归档",
-            rehearsal=is_rehearsal,
-            disposed_at=now_str,
-        )
+        now_str = self._now().strftime("%Y-%m-%d %H:%M:%S")
+        remark = "照明工作台确认处置归档"
+        disposed = self._disposed_raw_ids()
+        rtu_ids: set[str] = set()
+        report_ids: set[str] = set()
+        live_ids: set[str] = set()
+        recovered = []
+        for cluster in selected:
+            eid = cluster["event_id"]
+            if cluster["recovered"]:
+                recovered.append((eid, 1))
+                continue
+            under = underlying_by_event.get(eid)
+            if not under or len({aid for ids in under.values() for aid in ids}) != cluster["raw_count"]:
+                raise SmartLightConflictError("原始告警编号不完整，无法归档。")
+            rtu_ids.update(under["rtu_ids"])
+            report_ids.update(under["lamp_report_ids"])
+            live_ids.update(under["lamp_live_ids"])
 
-        # Record underlying active RTU & lamp alarm IDs so Topology, Briefing, Overview & Agent Tools stay 100% synced!
-        propagated_entries: list[tuple[str, int]] = []
-        for rid in sorted(set(rtu_raw_ids)):
-            propagated_entries.append((rid, 1))
-        for lid in sorted(set(lamp_all_raw_ids)):
-            propagated_entries.append((lid, 1))
-            propagated_entries.append((f"LAMP-{lid}", 1))
-        if propagated_entries:
-            self._ledger.mark_alarms_disposed(
-                propagated_entries,
-                remark="照明工作台根因穿透归档",
-                rehearsal=is_rehearsal,
-                disposed_at=now_str,
+        pending = (rtu_ids | report_ids | live_ids) - disposed
+        if pending and not is_rehearsal:
+            if live_ids - disposed - report_ids:
+                raise SmartLightError("事件含未关联处置单的实时告警，请先核实现场恢复状态。")
+            await self._smartweb_client().dispose_alarms(
+                sorted(rtu_ids - disposed), sorted(report_ids - disposed),
+                remark=remark, now=now_str, ledger=self._ledger,
             )
-
-        if self._config.allow_live_control and self._config.api_base:
-            uniq_rtu = sorted(set(rtu_raw_ids))
-            uniq_lamp_rep = sorted(set(lamp_report_ids))
-            if uniq_rtu or uniq_lamp_rep:
-                client = self._smartweb_client()
-                if uniq_rtu:
-                    await client.post_form(
-                        "/rHisHitchAlarm/setRtuConductStatusDisposed",
-                        {"json": ",".join(uniq_rtu[:100])},
-                        is_write=True,
-                    )
-                if uniq_lamp_rep:
-                    await client.post_form(
-                        "/lHitchAlarmReport/handlingAlarm",
-                        {
-                            "ids": ",".join(uniq_lamp_rep[:100]),
-                            "json": {"remark": "AI工作台消警归档", "conductDate": now_str},
-                        },
-                        is_write=True,
-                    )
+        elif pending:
+            self._ledger.mark_alarms_disposed(
+                [(key, 1) for key in pending], remark=remark, rehearsal=True, disposed_at=now_str,
+            )
+        if recovered:
+            self._ledger.mark_alarms_disposed(
+                recovered, remark=remark, rehearsal=is_rehearsal, disposed_at=now_str,
+            )
+        disposed_count = len(selected)
+        raw_archived = len(pending) + len(recovered)
 
         fresh = await self.get_canvas_alarms(filter="all")
         return {
@@ -3971,8 +3720,9 @@ class HezhouSmartLightService:
         today_str = self._now().date().isoformat()
 
         if kind == "repair_sheet":
-            alarms_data = await self.get_canvas_alarms(filter="all")
-            clusters = cast(list[dict[str, Any]], alarms_data.get("clusters") or [])
+            snapshot = await self._load_full_alarms_snapshot()
+            clusters = cast(list[dict[str, Any]], snapshot["all_clusters"])
+            details = snapshot["repair_details"]
             export_items = [
                 c
                 for c in clusters
@@ -3986,14 +3736,20 @@ class HezhouSmartLightService:
                 "设备/RTU编号",
                 "故障标题",
                 "关联原始告警数",
-                "代表故障灯杆",
+                "关联灯杆",
+                "GCJ-02经度",
+                "GCJ-02纬度",
+                "备件建议",
                 "AI根因研判与抢修建议",
                 "处置状态",
             ]
             sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "已自愈"}
             kind_cn = {"cabinet": "配电箱/支路级根因", "lamp": "零散单灯故障"}
-            rows = [
-                {
+            rows = []
+            for idx, c in enumerate(export_items, start=1):
+                detail = details.get(c["event_id"], {})
+                lng, lat = detail.get("coord", (0, 0))
+                rows.append({
                     "工单序号": idx,
                     "故障层级": kind_cn.get(str(c.get("kind")), "照明告警"),
                     "严重级别": sev_cn.get(str(c.get("severity")), "中"),
@@ -4001,12 +3757,16 @@ class HezhouSmartLightService:
                     "设备/RTU编号": c.get("device_code") or "",
                     "故障标题": c.get("title") or "",
                     "关联原始告警数": _to_int(c.get("raw_count"), 1),
-                    "代表故障灯杆": "、".join(cast(list[str], c.get("sample_poles") or [])),
+                    "关联灯杆": "、".join(detail.get("poles", [])),
+                    "GCJ-02经度": f"{lng:.6f}" if lng else "",
+                    "GCJ-02纬度": f"{lat:.6f}" if lat else "",
+                    "备件建议": (
+                        "先核对配电箱回路及保护器件规格，按检测结果备件" if c["kind"] == "cabinet"
+                        else "先核对灯具功率、驱动及控制器型号，按检测结果备件"
+                    ),
                     "AI根因研判与抢修建议": c.get("evidence") or "",
                     "处置状态": "待派单消缺",
-                }
-                for idx, c in enumerate(export_items, start=1)
-            ]
+                })
             return encode_xlsx_export_payload(
                 filename=f"贺州照明现场抢修单_{today_str}.xlsx",
                 sheet_title="贺州照明现场抢修单",
@@ -4049,42 +3809,19 @@ class HezhouSmartLightService:
 
             if spec is not None:
                 all_paged = await self._diag.get_all_paged(spec.path, page_size=100)
-                if all_paged is not None and all_paged[0]:
-                    d_rows = all_paged[0]
-                    cols = [str(k) for k in d_rows[0].keys()]
-                    return encode_xlsx_export_payload(
-                        filename=f"贺州照明亚健康整改台账_{today_str}.xlsx",
-                        sheet_title=spec.title,
-                        columns=cols,
-                        rows=d_rows,
-                    )
-
-            audit_data = await self.get_canvas_audit(health_node=target_node)
-            detail = cast(dict[str, Any] | None, audit_data.get("health_detail"))
-            if detail and detail.get("rows"):
-                cols = [str(c) for c in cast(list[Any], detail.get("columns") or [])]
-                d_rows = cast(list[dict[str, Any]], detail["rows"])
-                title = str(detail.get("title") or "照明亚健康整改台账")
-            else:
-                cols = ["体检节点", "体检项", "异常数量", "严重级别", "整改说明"]
-                cards = cast(list[dict[str, Any]], audit_data.get("health_cards") or [])
-                d_rows = [
-                    {
-                        "体检节点": c.get("node"),
-                        "体检项": c.get("title"),
-                        "异常数量": c.get("count"),
-                        "严重级别": c.get("severity"),
-                        "整改说明": c.get("summary"),
-                    }
-                    for c in cards
-                ]
-                title = "贺州照明亚健康体检汇总"
-            return encode_xlsx_export_payload(
-                filename=f"贺州照明亚健康整改台账_{today_str}.xlsx",
-                sheet_title=title,
-                columns=cols,
-                rows=d_rows,
-            )
+                if all_paged is None or len(all_paged[0]) != all_paged[1]:
+                    raise SmartLightError("体检分页数据不完整，已停止导出，请稍后重试。")
+                if not all_paged[0]:
+                    raise SmartLightError("当前体检项没有可导出的异常记录。")
+                d_rows = all_paged[0]
+                cols = [str(k) for k in d_rows[0].keys()]
+                return encode_xlsx_export_payload(
+                    filename=f"贺州照明亚健康整改台账_{today_str}.xlsx",
+                    sheet_title=spec.title,
+                    columns=cols,
+                    rows=d_rows,
+                )
+            raise SmartLightError("未知体检项，无法导出对应明细。")
 
         # kind == "energy_audit" -> ALL 131 cabinets lossless!
         raw_energy = await self._sql.query(

@@ -8,6 +8,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from nanobot.smartlight.errors import SmartLightConflictError, SmartLightNotFoundError
+
+PROPOSAL_TTL_SECONDS = 30 * 60
+
 OperationKind = Literal["lamp.control", "lamp.cancel_override", "rtu.switch", "alarm.dispose"]
 OPERATION_KINDS: tuple[OperationKind, ...] = (
     "lamp.control",
@@ -72,6 +76,57 @@ def compute_revision(state_payload: Any) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def lamp_revision(lamps: list[dict[str, Any]], *, include_state: bool = True) -> str:
+    return compute_revision([
+        [r["post_id"], r["lamp_id"], r["effect_id"], r.get("effect_name"),
+         *([r.get("is_online"), r.get("is_switch_on"), r.get("dimming_value")] if include_state else [])]
+        for r in lamps
+    ])
+
+
+def lamp_command(
+    lamps: list[dict[str, Any]], *, dimming: int = 100, cancel: bool = False,
+) -> dict[str, Any]:
+    # SmartWeb STREET uses road-side IDs. Send the exact confirmed pole set instead.
+    if not lamps:
+        raise SmartLightConflictError("未匹配到可操作灯具。")
+    levels: dict[str, int] = {}
+    for row in lamps:
+        effect_id = str(row["effect_id"])
+        level = 100 if cancel else int(row.get("_target_dimming", dimming))
+        if levels.setdefault(effect_id, level) != level:
+            raise SmartLightConflictError("灯臂用途与调光值冲突，请重新选择。")
+    return {
+        "controlMode": "LAMPPOST",
+        "idList": sorted({str(row["post_id"]) for row in lamps}),
+        "paramList": [
+            {
+                "lampPostLampEffectId": effect_id,
+                "lampPostOperationMode": "OFF" if level == 0 else "ON",
+                "lampPostEnergyMode": "NONE" if level in (0, 100) else "DIMMING",
+                "lampPostDimmingValue": str(level),
+            }
+            for effect_id, level in sorted(levels.items())
+        ],
+        "onSpecialLamp": "0",
+    }
+
+
+def selected_arms(
+    lamps: list[dict[str, Any]], main_enabled: bool, main_dim: int, aux_enabled: bool, aux_dim: int,
+) -> list[dict[str, Any]]:
+    selected = []
+    for row in lamps:
+        label = str(row.get("effect_name") or "")
+        if main_enabled and "主道" in label:
+            selected.append({**row, "_target_dimming": main_dim})
+        elif aux_enabled and "辅道" in label:
+            selected.append({**row, "_target_dimming": aux_dim})
+    if not selected:
+        raise SmartLightNotFoundError("目标没有所选灯臂，请重新选择。")
+    return selected
 
 
 def build_preview_records(proposal: OperationProposal) -> list[dict[str, Any]]:
