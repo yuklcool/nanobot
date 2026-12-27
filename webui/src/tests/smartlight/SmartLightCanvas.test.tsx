@@ -2362,6 +2362,7 @@ describe("Lighting asset shortcuts", () => {
         fireEvent.click(button);
         await waitFor(() => expect(copied).toBe("07740084 / 桃源路 / GCJ-02 111.552000,24.413000"));
         expect(document.activeElement).toBe(button);
+        expect(await drawer.findByText("已复制设备与定位坐标")).toBeVisible();
       } finally {
         clipboard.mockRestore();
         if (legacy) Object.defineProperty(document, "execCommand", legacy);

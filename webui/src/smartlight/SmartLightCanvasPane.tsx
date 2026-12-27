@@ -1,3 +1,4 @@
+import { LocalToastViewport, ToastProvider } from "@/components/ui/toast";
 import "./leaflet-overrides.css";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -921,7 +922,10 @@ export function SmartLightCanvasPane({
           <SheetDescription className="sr-only">
             贺州实时智慧照明五合一动态工作台
           </SheetDescription>
-          {workspaceBody}
+          <ToastProvider scopeKey="smartlight-sheet">
+            <LocalToastViewport surface="preview" />
+            {workspaceBody}
+          </ToastProvider>
         </SheetContent>
       </Sheet>
     );

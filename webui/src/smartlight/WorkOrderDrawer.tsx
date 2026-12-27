@@ -1,3 +1,4 @@
+import { LocalToastViewport, ToastProvider } from "@/components/ui/toast";
 import { hasHezhouCoord } from "./types";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { useState } from "react";
@@ -95,10 +96,13 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
         </div>
         <input className={cn(field, "w-full")} type="search" aria-label="筛选抢修工单" placeholder="工单号、班组、道路或设备"
           value={keyword} onChange={(ev) => setKeyword(ev.target.value)} />
-        <div className="min-h-0 space-y-2 overflow-y-auto">
-          {rows.map((order) => <OrderCard key={order.order_id + ":" + order.revision} order={order} {...actions} />)}
-          {!rows.length && <p className="p-3 text-muted-foreground">{board ? "没有匹配工单" : "正在读取工单..."}</p>}
-        </div>
+        <ToastProvider scopeKey="repair-orders">
+          <LocalToastViewport surface="preview" />
+          <div className="min-h-0 space-y-2 overflow-y-auto">
+            {rows.map((order) => <OrderCard key={order.order_id + ":" + order.revision} order={order} {...actions} />)}
+            {!rows.length && <p className="p-3 text-muted-foreground">{board ? "没有匹配工单" : "正在读取工单..."}</p>}
+          </div>
+        </ToastProvider>
       </SheetContent>
     </Sheet>
   );
