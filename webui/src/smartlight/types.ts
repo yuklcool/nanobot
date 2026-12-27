@@ -1379,6 +1379,7 @@ export function normalizePlansOverview(raw: unknown) {
       return {
         plan_id: asStr(p.plan_id), name: asStr(p.name), end_date: asStr(p.end_date), expiring: asBool(p.expiring),
         effects: strings(p.effects), roads: strings(p.roads), overlap_roads: strings(p.overlap_roads),
+        unmatched_roads: strings(p.unmatched_roads),
         poles: asNum(p.poles), lamps: asNum(p.lamps), monthly_kwh: asOptNum(p.monthly_kwh), monthly_cny: asOptNum(p.monthly_cny),
         segments: asArray(p.segments).map((item) => {
           const s = asRecord(item);
@@ -1396,7 +1397,7 @@ export function normalizePlansOverview(raw: unknown) {
     }),
     gaps: asArray(data.gaps).map((value) => {
       const g = asRecord(value);
-      return { road: asStr(g.road), poles: asNum(g.poles), main_lamps: asNum(g.main_lamps),
+      return { road: asStr(g.road), unmatched: asBool(g.unmatched), poles: asNum(g.poles), main_lamps: asNum(g.main_lamps),
         aux_lamps: asNum(g.aux_lamps), kw: asOptNum(g.kw), monthly_kwh: asOptNum(g.monthly_kwh) };
     }),
   };

@@ -101,12 +101,17 @@ def plans_overview(data: Row, *, midnight_hours: float) -> Row:
     plans: list[Row] = []
     covered: set[int] = set()
     road_plans: dict[str, list[Row]] = defaultdict(list)
+    configured: set[str] = set()
     for plan in data.get("plans") or ():
         item, hit = _simulated_plan(plan, steps[plan["plan_id"]], by_street, data, start, end)
         covered.update(hit)
         plans.append(item)
         item["overlap_roads"] = []
-        for street in {groups[i]["street_id"] for i in hit}:
+        requested = {s for step in steps[plan["plan_id"]] for s in step["streets"] or () if s in by_street}
+        configured.update(requested)
+        served = {groups[i]["street_id"] for i in hit}
+        item["unmatched_roads"] = sorted(groups[by_street[s][0]]["road"] for s in requested - served)
+        for street in served:
             road_plans[street].append(item)
 
     gaps: list[Row] = []
@@ -128,7 +133,7 @@ def plans_overview(data: Row, *, midnight_hours: float) -> Row:
             "road": road, "poles": len({p for g in assets for p in g["poles"]}),
             "main_lamps": sum(g["lamps"] for g in assets if g["effect"] == "主道灯"),
             "aux_lamps": sum(g["lamps"] for g in aux), "kw": round(kw, 2) if all(g["rated"] for g in assets) else None,
-            "monthly_kwh": kwh,
+            "monthly_kwh": kwh, "unmatched": street in configured,
         })
     gaps.sort(key=lambda r: (-(r["monthly_kwh"] or 0), -(r["kw"] or 0), r["road"]))
     return {

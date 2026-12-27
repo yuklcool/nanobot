@@ -1650,7 +1650,14 @@ WITH target_street AS (
 )
 """
         join_filter = "FROM target_street ts JOIN sl.control_unit_filter f ON ts.street_id = ANY(string_to_array(f.street_filter, ','))"
-        extra_where = ""
+        extra_where = """
+  AND EXISTS (
+      SELECT 1 FROM sl.l_lamppost lp JOIN sl.l_alonelamp al USING (lamp_post_id)
+      WHERE lp.street_id = ts.street_id
+        AND (NULLIF(f.street_side_filter, '') IS NULL OR lp.street_side_id = ANY(string_to_array(f.street_side_filter, ',')))
+        AND (NULLIF(f.lamppost_number_filter, '') IS NULL OR lp.lamp_post_number::text = ANY(string_to_array(f.lamppost_number_filter, ',')))
+        AND (NULLIF(f.lamp_effect_filter, '') IS NULL OR al.lamp_effect_id = ANY(string_to_array(f.lamp_effect_filter, ',')))
+  )"""
         sel_street = "ts.street_name"
     else:
         street_cte = ""
@@ -1686,7 +1693,7 @@ SELECT {sel_street},
 JOIN sl.l_control_unit u ON u.filter_id = f.filter_id
 JOIN sl.l_onoff_time t ON t.onoff_time_id = u.onoff_time_id
 JOIN sl.l_onoff_plan p ON p.onoff_plan_id = t.onoff_plan_id
-WHERE COALESCE(p.is_enable, 1) = 1
+WHERE p.is_enable = 1
   AND (p.end_date IS NULL OR p.end_date >= CURRENT_DATE)
   AND COALESCE(t.is_enabled, 1) = 1
   {extra_where}

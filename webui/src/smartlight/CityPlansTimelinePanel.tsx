@@ -33,6 +33,7 @@ function Timeline({ plan, sunset, sunrise }: { plan: CityPlans["plans"][number];
             `月省 ${fmt(plan.monthly_kwh)} kWh / ${fmt(plan.monthly_cny)} 元`}
         </strong>
       </div>
+      {plan.unmatched_roads.length > 0 && <p className={warning}>已选道路但未匹配灯具 / {plan.unmatched_roads.join("、")}</p>}
       {plan.overlap_roads.length > 0 && <p className={warning}>多方案共路，请核对控制范围 / {plan.overlap_roads.join("、")}</p>}
       <div>
         <div className="mb-1 flex justify-between text-[11px] text-muted-foreground">
@@ -97,7 +98,7 @@ export function CityPlansTimelinePanel({ load, onImport, onSendPrompt }: {
   }}>重新加载节能方案</button>;
   if (!data) return <p role="status" className="text-xs text-muted-foreground">正在核对全城节能方案...</p>;
   const q = keyword.trim().toLowerCase();
-  const plans = data.plans.filter((p) => gaps || [p.name, ...p.roads, ...p.effects].some((v) => v.toLowerCase().includes(q)));
+  const plans = data.plans.filter((p) => gaps || [p.name, ...p.roads, ...p.unmatched_roads, ...p.effects].some((v) => v.toLowerCase().includes(q)));
   const roads = data.gaps.filter((g) => !gaps || g.road.toLowerCase().includes(q));
   const tiles = [
     ["有效方案", data.plans.length + " 套", `停用 ${data.disabled} / 过期 ${data.expired}`],
@@ -140,6 +141,7 @@ export function CityPlansTimelinePanel({ load, onImport, onSendPrompt }: {
                   {!g.aux_lamps ? "无辅道灯，建议另拟方案" : g.monthly_kwh == null ? "暂无法估算" : `月可省 ${fmt(g.monthly_kwh)} kWh`}
                 </strong>
               </div>
+              {g.unmatched && <p className={warning}>方案已选该路，但未匹配灯具。请核对路侧、杆序和灯具用途。</p>}
               <p>{g.poles} 杆 / 主道 {g.main_lamps} 盏 / 辅道 {g.aux_lamps} 盏 / {g.kw == null ? "额定功率待核实" : g.kw + " kW"}</p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground hover:opacity-90"

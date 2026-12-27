@@ -429,7 +429,7 @@ function createFixtureRpcResponder() {
             end_date: "2026-12-31", expiring: true, effects: ["辅道灯"], lamps: 150, poles: 150,
             segments: [{ minutes: 240, brightness: 100 }, { minutes: 510, brightness: 0 }],
             steps: [{ time: "22:00", action: "关灯", effects: ["辅道灯"], sides: ["北侧"], lamps: 150 }] }],
-          gaps: [{ road: "潇贺大道西段", main_lamps: 25, aux_lamps: 25, poles: 25, kw: 4, monthly_kwh: 240 }],
+          gaps: [{ road: "潇贺大道西段", unmatched: true, main_lamps: 25, aux_lamps: 25, poles: 25, kw: 4, monthly_kwh: 240 }],
         };
       case "smartlight.canvas.cabinet_matrix":
       case "smartlight.canvas.global_search":
@@ -2252,6 +2252,7 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.getByText(/北侧/)).toBeVisible();
       expect(screen.getByText(/辅道灯.*关灯/, { selector: "li" })).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: /节能空白高潜道路榜/ }));
+      expect(screen.getByText(/方案已选该路/)).toBeVisible();
       expect(screen.getByText("让小羲定制节能草案")).toBeVisible();
       const sims = () => socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim");
       const before = sims().length;

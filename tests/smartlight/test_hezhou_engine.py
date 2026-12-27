@@ -2251,6 +2251,8 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     plans_sql = build_q3_3_street_plans_sql(street_name="贺州大道")
     cab_plans_sql = build_q3_3_street_plans_sql(cabinet_code="07740079")
     assert "rtu_filter" not in cab_plans_sql
+    assert "lp.street_id = ts.street_id" in plans_sql and "lp.street_side_id = ANY" in plans_sql
+    assert "lp.lamp_post_number::text = ANY" in plans_sql and "al.lamp_effect_id = ANY" in plans_sql
     assert "::numeric, 2)::float8 AS total_rated_kw" in effects_sql
     assert "end_date IS NULL OR p.end_date >= CURRENT_DATE" in plans_sql
     assert "end_date IS NULL OR end_date >= CURRENT_DATE" in Q1_1_COCKPIT_SUMMARY
@@ -2977,11 +2979,11 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
             "sunset": "18:00", "sunrise": "6:00", "effects": {"aux": "辅道灯"}, "sides": {"n": "北侧"},
             "expired": 1, "disabled": 2, "plans": [{"plan_id": "p", "name": "跨路"}, {"plan_id": "q", "name": "单杆"}],
             "inventory": [group, dict(group, street_id="b", road="乙", poles=[2]), dict(group, side="s", poles=[3]),
-                          dict(group, street_id="c", road="丙", poles=[4]), dict(group, number="4", poles=[5])],
+                          dict(group, street_id="c", road="丙", side="s", poles=[4]), dict(group, number="4", poles=[5])],
             "steps": [dict(step, on_off_model=3, start_time="02:00", dimming_pct=100, action_label="全亮"),
                       step, dict(step, strat_time_type=1, start_adjust_min=15, dimming_pct=100),
                       dict(step, strat_time_type=2, on_off_model=3),
-                      dict(step, plan_id="q", numbers=["3"], streets=["a"], on_off_model=1)],
+                      dict(step, plan_id="q", numbers=["3"], streets=["a", "c"], on_off_model=1)],
         }
         return httpx.Response(200, json={"ok": True, "rows": [data]})
 
@@ -2995,4 +2997,5 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
     assert plan["steps"][2]["action"] == "关灯" and plan["steps"][2]["brightness"] == 0
     assert plan["monthly_kwh"] == 540 and plan["monthly_cny"] == 421.2
     assert single["monthly_kwh"] == 60
+    assert single["unmatched_roads"] == ["丙"] and result["gaps"][0]["unmatched"]
     assert result["gaps"][0]["road"] == "丙" and result["potential_kwh"] == 112.5
