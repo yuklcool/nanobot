@@ -78,6 +78,9 @@ class MockCanvasSocket {
 function createFixtureRpcResponder() {
   let recoveredDisposed = false;
   let singleClusterDisposed = false;
+  let revision = 0;
+  let order: Record<string, unknown> | null = null;
+  let memo: Record<string, unknown> | null = null;
 
   const buildAlarms = () => {
     const activeClusters = singleClusterDisposed ? 65 : 66;
@@ -410,6 +413,17 @@ function createFixtureRpcResponder() {
         };
       }
 
+      case "smartlight.canvas.work_orders":
+        return { orders: order ? [order] : [], counts: { pending: Number(order?.status === "pending"),
+          in_progress: Number(order?.status === "in_progress") }, notes: memo ? [memo] : [] };
+      case "smartlight.canvas.work_order_act":
+        order = { status: "pending", crew: "待指派", suggested_parts: "交流接触器", ...order, ...payload,
+          order_id: "WO-20261228-001", revision: ++revision };
+        return { order };
+      case "smartlight.canvas.shift_note_act":
+        memo = payload.action === "delete" ? null : payload.action === "toggle_pin"
+          ? { ...memo, pinned: true } : { ...payload, note_id: "m1" };
+        return { note: memo };
       case "smartlight.canvas.alarms":
         return buildAlarms();
 
@@ -2229,6 +2243,55 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("smartlight-view-topology");
       await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+    } finally { close(); }
+  });
+
+  it("turns an active cluster into one local repair, assigns, verifies and opens the device", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-rtu");
+      fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
+      const cluster = await screen.findByTestId("alarm-cluster-CAB-07740084");
+      fireEvent.click(within(cluster).getByText(/一键转抢修工单/));
+      const drawer = within(await screen.findByRole("dialog", { name: "抢修工单看板" }));
+      await drawer.findByText("WO-20261228-001");
+      expect(drawer.getByText(/建议备件/)).toHaveTextContent("交流接触器");
+      expect(drawer.getByText("指派并开始抢修")).toBeDisabled();
+      fireEvent.change(drawer.getByLabelText("班组"), { target: { value: "二班" } });
+      fireEvent.click(drawer.getByText("指派并开始抢修"));
+      expect(await drawer.findByText("确认复亮验收")).toBeDisabled();
+      fireEvent.change(drawer.getByLabelText("现场备注与复亮验收说明"), { target: { value: "现场复测已复亮" } });
+      fireEvent.click(drawer.getByText("确认复亮验收"));
+      fireEvent.click(await drawer.findByText("关闭工单"));
+      await drawer.findByText("已关闭");
+      expect(within(cluster).getByText(/WO-20261228-001/)).toHaveTextContent("已关闭");
+      expect(within(cluster).queryByText(/一键转抢修工单/)).toBeNull();
+      const writes = socket.sent.filter((f) => f.action === "smartlight.canvas.work_order_act");
+      expect(writes).toHaveLength(4);
+      expect(writes[0].payload).toMatchObject({ action: "create", source_ref: "CAB-07740084",
+        cabinet_code: "07740084", diagnosis: expect.stringContaining("桃源路001") });
+      fireEvent.click(drawer.getByText(/定位拓扑/));
+      await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
+        .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+      expect(socket.sent.some((f) => f.action === "smartlight.canvas.control_act" || f.action === "smartlight.canvas.alarms_dispose")).toBe(false);
+    } finally { close(); }
+  });
+
+  it("adds, pins and confirms deletion of a handover note and opens the board from AI focus", async () => {
+    const { socket, close } = workspace();
+    try {
+      const notes = within(await screen.findByRole("region", { name: "当班值班交接备忘录" }));
+      fireEvent.change(notes.getByLabelText("备忘正文"), { target: { value: "夜间复查" } });
+      fireEvent.click(notes.getByText("新增备忘"));
+      fireEvent.click(await notes.findByText("置顶"));
+      await notes.findByText("取消置顶");
+      fireEvent.click(notes.getByText("删除"));
+      fireEvent.click(notes.getByText("确认删除"));
+      await notes.findByText("暂无交接备忘");
+      act(() => socket.push({ event: "smartlight.canvas_focus", chat_id: "hz-chat-1", tab: "alarms",
+        focus: { category: "work_orders", target: "桃源路", source: "pending" }, turn_id: "work-1" }));
+      expect(await screen.findByLabelText("筛选抢修工单")).toHaveValue("桃源路");
+      expect(screen.getByText("待派单 (0)")).toHaveAttribute("aria-pressed", "true");
     } finally { close(); }
   });
 

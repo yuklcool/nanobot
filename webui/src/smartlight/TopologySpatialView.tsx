@@ -1,3 +1,4 @@
+import type { CreateRepair } from "./types";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { RefreshCw, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,7 @@ export function TopologySpatialView({
   focusSeq,
   onQuery,
   onMatrix,
+  onRepair,
   onHistory,
   onNavigateTab,
   onSendPrompt,
@@ -60,6 +62,7 @@ export function TopologySpatialView({
   focus: SmartLightCanvasFocusTarget | null;
   focusSeq: number;
   onMatrix?: () => void;
+  onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   onQuery: (params: {
     road?: string;
@@ -637,6 +640,7 @@ export function TopologySpatialView({
                 pole_code: pole.pole_code,
               })
             }
+            onRepair={onRepair}
             onHistory={onHistory}
             onAskAi={onSendPrompt}
           />

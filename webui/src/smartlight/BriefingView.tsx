@@ -1,3 +1,4 @@
+import { ShiftNotesCard } from "./ShiftNotesCard";
 import { useState } from "react";
 import { ArrowRight, Download, MessageSquare, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -36,6 +37,7 @@ function resolveInsightFocus(insight: CanvasInsight): SmartLightCanvasFocusTarge
 export function BriefingView({
   data,
   loading,
+  notes,
   onMatrix,
   onExportHandover,
   onNavigateTab,
@@ -43,6 +45,7 @@ export function BriefingView({
 }: {
   data: CanvasBriefingResponse | null;
   loading: boolean;
+  notes?: Parameters<typeof ShiftNotesCard>[0];
   onMatrix?: () => void;
   onExportHandover: () => Promise<CanvasExportXlsxResponse>;
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
@@ -228,6 +231,8 @@ export function BriefingView({
           </div>
         </button>
       </div>
+
+      {notes && <ShiftNotesCard {...notes} />}
 
       {/* Proactive AI Insights */}
       <div className="space-y-2.5">

@@ -40,6 +40,22 @@ def export_shift_handover(
     for insight in briefing["insights"]:
         overview.append(["AI 主动研判", f"{insight['title']}。{insight['detail']}"])
 
+    board = ledger.work_orders()
+    overview.append(["值班备忘", "最近 7 天及全部置顶事项，时间按北京时间显示"])
+    for item in board["notes"]:
+        prefix = "重点 / " if item["pinned"] else ""
+        overview.append([prefix + item["shift_type"], f"{item['created_at']} {item['author']}：{item['content']}"])
+
+    stages = {"pending": "待派单", "in_progress": "抢修中", "verified": "已复亮验收", "closed": "已关闭"}
+    severity = {"critical": "紧急", "high": "高", "medium": "中", "low": "低"}
+    sources = {"alarm_cluster": "告警", "pole": "灯杆", "cabinet": "配电箱", "subhealth": "体检", "manual": "手动"}
+    orders = [
+        [o["order_id"], stages[o["status"]], severity[o["severity"]], o["title"], o["crew"], o["road"],
+         o["cabinet_code"], o["pole_code"], o["lng"], o["lat"], o["diagnosis"], o["suggested_parts"],
+         o["note"], sources[o["source_kind"]], o["source_ref"], o["created_at"], o["updated_at"]]
+        for o in board["orders"]
+    ]
+
     flags = {"drop": "电量骤降", "spike": "电量偏高", "missing_upload": "抄表缺失待补抄"}
     anomalies: list[list[Any]] = []
     if readings is None:
@@ -71,4 +87,6 @@ def export_shift_handover(
         ("能耗异动与缺抄表", ["稽核结果", "RTU编号", "控制箱名称", "所属道路", "抄表日期",
                        "前7日均电量(kWh)", "最新日电量(kWh)", "变化率(%)"], anomalies),
         ("本班操作与消警台账", ["更新时间", "模式", "操作", "处置内容", "状态", "回执", "操作单或告警编号"], records),
+        ("抢修工单全量台账", ["工单号", "状态", "紧急度", "标题", "班组", "道路", "箱号或终端号", "灯杆号",
+                         "经度", "纬度", "根因说明", "建议备件", "现场备注与验收说明", "来源", "关联对象", "创建时间", "更新时间"], orders),
     ])

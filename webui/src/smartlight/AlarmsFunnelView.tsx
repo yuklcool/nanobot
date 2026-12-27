@@ -1,3 +1,4 @@
+import { repairStates, type CreateRepair, type WorkBoard } from "./types";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -71,6 +72,9 @@ export function AlarmsFunnelView({
   data,
   loading,
   filter,
+  board,
+  onOrders,
+  onRepair,
   initialEvent,
   initialKeyword,
   onFilterChange,
@@ -82,6 +86,9 @@ export function AlarmsFunnelView({
   data: CanvasAlarmsResponse | null;
   loading: boolean;
   filter: CanvasAlarmFilter;
+  board?: WorkBoard | null;
+  onOrders?: (query?: string) => void;
+  onRepair?: CreateRepair;
   initialEvent?: string;
   initialKeyword?: string;
   onFilterChange: (next: CanvasAlarmFilter) => void;
@@ -90,6 +97,8 @@ export function AlarmsFunnelView({
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
 }) {
+  const orders = useMemo(() => new Map((board?.orders ?? []).filter((o) => o.source_kind === "alarm_cluster")
+    .map((o) => [o.source_ref, o])), [board]);
   const beginAttempt = useToastAttempt("smartlight-alarms");
   const [keyword, setKeyword] = useState(initialKeyword ?? "");
   const [focusedEvent, setFocusedEvent] = useState(initialEvent);
@@ -296,6 +305,9 @@ export function AlarmsFunnelView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onOrders && <Button type="button" size="sm" className="h-8 text-xs" onClick={() => onOrders()}>
+            🔧 抢修工单看板 (待办 {board?.pending ?? "..."})
+          </Button>}
           <Button
             type="button"
             size="sm"
@@ -455,6 +467,7 @@ export function AlarmsFunnelView({
         ) : (
           <>
             {paginatedClusters.map((cluster) => {
+              const order = orders.get(cluster.event_id);
               const sev = severityBadge(cluster.severity);
               const isExpanded = expandedIds.has(cluster.event_id);
               const validRoad = resolveClusterValidRoad(cluster);
@@ -554,6 +567,23 @@ export function AlarmsFunnelView({
                         <Zap className="h-3 w-3" aria-hidden />
                         <span>定位拓扑</span>
                       </Button>
+                      {order ? (
+                        <button type="button" className="rounded-lg bg-primary/10 p-1.5 text-xs text-primary"
+                          onClick={() => onOrders?.(order.order_id)}>
+                          {order.order_id} / {repairStates[order.status]}
+                        </button>
+                      ) : onRepair && !cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" ? (
+                        <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+                          onClick={() => onRepair({
+                            source_kind: "alarm_cluster", source_ref: cluster.event_id, title: cluster.title.slice(0, 240),
+                            road: resolveClusterValidRoad(cluster), severity: cluster.severity,
+                            lng: cluster.lng, lat: cluster.lat,
+                            cabinet_code: cluster.rtu_code || (cluster.kind === "cabinet" ? cluster.device_code : undefined),
+                            pole_code: cluster.kind === "lamp" ? cluster.sample_poles[0] || (cluster.rtu_code ? undefined : cluster.device_code) : undefined,
+                            diagnosis: [cluster.evidence, cluster.sample_poles.length ? "关联灯杆 " + cluster.sample_poles.join("、") : ""]
+                              .filter(Boolean).join("。").slice(0, 2000),
+                          })}>🔧 一键转抢修工单</Button>
+                      ) : null}
                       {!cluster.disposed ? (
                         <Button
                           type="button"

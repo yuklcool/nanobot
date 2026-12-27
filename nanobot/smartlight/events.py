@@ -22,6 +22,7 @@ SMARTLIGHT_CANVAS_TABS: tuple[SmartLightCanvasTab, ...] = (
 
 _TOOL_TO_TAB: dict[str, tuple[SmartLightCanvasTab, str]] = {
     "smartlight_overview": ("briefing", "overview"),
+    "smartlight_work_orders": ("alarms", "work_orders"),
     "smartlight_schedule": ("briefing", "schedule"),
     "smartlight_query_poles": ("topology", "poles"),
     "smartlight_rtu_status": ("topology", "rtu"),
@@ -80,7 +81,7 @@ def canvas_focus_from_tool_call(
     params: Mapping[str, Any] | None,
     result_text: Any,
 ) -> tuple[SmartLightCanvasTab, dict[str, Any]] | None:
-    """Map any of the 12 ``smartlight_*`` tool calls to ``(tab, focus_dict)``.
+    """Map any of the ``smartlight_*`` tool calls to ``(tab, focus_dict)``.
 
     Returns ``None`` for non-SmartLight tools or error results so callers can
     safely invoke this unconditionally in ``after_execute_tool``.
@@ -159,6 +160,18 @@ def canvas_focus_from_tool_call(
     }
     if tool_name in {"smartlight_energy", "smartlight_daily_energy", "smartlight_lighting_rate"}:
         focus["chart_mode"] = "rate" if tool_name == "smartlight_lighting_rate" else "energy"
+    if tool_name == "smartlight_work_orders":
+        if not parsed:
+            return None
+        if args.get("action") == "add_note":
+            return "briefing", {"category": "shift_notes", "summary": summary}
+        focus["category"] = "work_orders"
+        order = parsed.get("order")
+        if isinstance(order, dict):
+            focus["target"] = _clean_str(cast(dict[str, Any], order).get("order_id"))
+        else:
+            focus["target"] = _clean_str(args.get("query") or pole_code or cabinet_code or road) or ""
+            focus["source"] = _clean_str(args.get("status")) or "all"
     if tool_name == "smartlight_schedule" and (requested_road := _clean_str(args.get("road"))):
         tab = "control"
         focus.update(target_type="street", target=requested_road)

@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
 from nanobot.agent.tools.context import RequestContext, ToolContext
@@ -28,6 +31,7 @@ from nanobot.runtime_context import (
 from nanobot.smartlight.errors import SmartLightError
 from nanobot.smartlight.operations import OPERATION_KINDS, OperationKind, build_preview_records
 from nanobot.smartlight.service import SmartLightService, get_smartlight_service
+from nanobot.smartlight.work_orders import CreateNote, CreateOrder, WorkQuery
 
 _WS_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -115,6 +119,7 @@ class SmartLightOverviewTool(_SmartLightTool):
                 f"当前数据源：{mode_desc}。",
                 "白天断电规则：白天非亮灯时段，常规路灯控制箱支路处于正常断开状态，下游单灯控制器离线、电压为0、功率为0属正常现象（24小时常电外接支路除外）；排查故障、在线率和亮灯率时须结合夜间亮灯窗口判断，切勿把白天正常断电误判为故障。",
                 "表达规范：向用户回复时仅使用清晰易懂的中文照明业务术语，严禁暴露数据库表名、字段名、SQL语句、内部接口路径、工具名称或内部代码标识。",
+                "工单和交接备忘使用 smartlight_work_orders。只在用户明确要求时写入本地台账，不能据此宣称现场已派人、已消警或已复亮。",
                 "安全控灯红线：任何单灯开关/调光、解除临时控制、RTU支路合分闸或报警批量处置，都必须先调用 smartlight_propose_operation 生成预览与确认卡片，由运维人员在界面点击「确认执行」后才会真正执行；在用户点击确认前，严禁声称操作已生效。遇到跨区同名道路（例如多个区域的「人民路」）时，必须先向用户确认所属区域。",
             ]
         )
@@ -497,6 +502,69 @@ class SmartLightScheduleTool(_SmartLightTool):
             return _json_dumps(res.to_payload())
         except SmartLightError as exc:
             return ToolResult.error(exc.message, error_code=exc.code)
+
+
+@tool_parameters(
+    tool_parameters_schema(
+        required=["action"],
+        action=StringSchema("list 查工单和备忘，create 建抢修单，add_note 写交接备忘", enum=["list", "create", "add_note"]),
+        query=StringSchema("查单关键词，如工单号、道路、班组或设备", nullable=True),
+        status=StringSchema("筛选工单状态", enum=["pending", "in_progress", "verified", "closed"], nullable=True),
+        title=StringSchema("建单标题，简述故障", nullable=True),
+        road=StringSchema("道路名称", nullable=True),
+        cabinet_code=StringSchema("配电箱或终端号", nullable=True),
+        pole_code=StringSchema("灯杆编号", nullable=True),
+        event_id=StringSchema("仅填写已知的告警事件包编号", nullable=True),
+        severity=StringSchema("紧急度", enum=["critical", "high", "medium", "low"], nullable=True),
+        diagnosis=StringSchema("核查依据和初步判断", nullable=True),
+        suggested_parts=StringSchema("建议备件", nullable=True),
+        crew=StringSchema("班组名称", nullable=True),
+        content=StringSchema("交接备忘正文", nullable=True),
+        shift_type=StringSchema("班次", enum=["白班", "夜班", "交接提醒"], nullable=True),
+        pinned=BooleanSchema(description="是否置顶备忘", nullable=True),
+    )
+)
+class SmartLightWorkOrdersTool(_SmartLightTool):
+    _plugin_discoverable = True
+    _scopes = {"core"}
+    name = "smartlight_work_orders"  # pyright: ignore[reportAssignmentType]
+    description = (  # pyright: ignore[reportAssignmentType]
+        "查抢修工单、值班备忘，或在用户明确要求时新建本地抢修单、记录交接备忘。"
+        "仅写本地运维台账，不通知班组、不控灯、不消警。建议或草案只查询。"
+    )
+
+    @property
+    def read_only(self) -> bool:
+        return False
+
+    async def execute(self, action: str, **kwargs: Any) -> str:
+        params = {k: v for k, v in kwargs.items() if v is not None}
+        try:
+            if action == "list":
+                for field in ("pole_code", "cabinet_code", "road"):
+                    if field in params and "query" not in params:
+                        params["query"] = params.pop(field)
+                data = await self._service.get_canvas_work_orders(WorkQuery.model_validate(params))
+                return _json_dumps({"summary": f"匹配 {len(data['orders'])} 张工单，展示前 20 张和近期 10 条备忘",
+                                    "counts": data["counts"], "orders": data["orders"][:20], "notes": data["notes"][:10]})
+            if action == "add_note":
+                note = CreateNote.model_validate({**params, "action": "create"})
+                result = await self._service.act_canvas_shift_note(note)
+                return _json_dumps({"summary": "已记录本地交接备忘。", **result})
+            if action != "create":
+                return ToolResult.error("只支持查单、建单或记录备忘。")
+            event = params.pop("event_id", None)
+            kind = "alarm_cluster" if event else "pole" if params.get("pole_code") else "cabinet" if params.get("cabinet_code") else "manual"
+            req = CreateOrder.model_validate({**params, "action": "create", "source_kind": kind, "source_ref": event or ""})
+            result = await self._service.act_canvas_work_order(req)
+            summary = "已有对应工单，未重复创建" if result["duplicate"] else "已建本地工单，待派单"
+            return _json_dumps({"summary": f"{summary} {result['order']['order_id']}，未通知班组或操作设备。", **result})
+        except ValidationError:
+            return ToolResult.error("请核对工单标题、查询条件或备忘正文。")
+        except SmartLightError as exc:
+            return ToolResult.error(exc.message, error_code=exc.code)
+        except sqlite3.Error:
+            return ToolResult.error("运维台账暂时不可用，请稍后查询核对。")
 
 
 @tool_parameters(

@@ -183,14 +183,16 @@ async def test_tool_loader_discovery_and_runtime_context() -> None:
     )
     loader.load(ctx_enabled, reg_enabled)
     sl_names = sorted(name for name in reg_enabled.tool_names if name.startswith("smartlight_"))
-    assert sl_names == sorted(TOOL_COLUMNS.keys())
-    assert len(sl_names) == 12
+    assert sl_names == sorted([*TOOL_COLUMNS, "smartlight_work_orders"])
+    assert len(sl_names) == 13
 
     providers = []
     for name in sl_names:
         tool = reg_enabled.get(name)
         assert tool is not None
-        if name == "smartlight_propose_operation":
+        if name == "smartlight_work_orders":
+            assert tool.read_only is False and "不控灯" in tool.description
+        elif name == "smartlight_propose_operation":
             assert tool.read_only is False
             assert "确认执行" in tool.description
         else:

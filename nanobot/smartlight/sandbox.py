@@ -34,6 +34,7 @@ from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
 from nanobot.smartlight.plans import plans_overview
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
+from nanobot.smartlight.work_orders import LocalMaintenance
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 # Lighting window for local-time daytime vs nighttime semantics.
@@ -147,7 +148,7 @@ def _normalize_effect(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-class DemoSmartLightService:
+class DemoSmartLightService(LocalMaintenance):
     """Stateful deterministic SmartLight digital twin for offline / demo usage."""
 
     source_mode: SourceMode = "demo"

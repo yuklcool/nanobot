@@ -1,3 +1,4 @@
+import type { CreateRepair } from "./types";
 import { useEffect, useMemo, useState } from "react";
 import { ListFilter, MessageSquare, Search, ShieldCheck, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -69,6 +70,7 @@ export function SpatialAssetDrawer({
   selectedEntity,
   onSelectCabinet,
   onSelectPole,
+  onRepair,
   onHistory,
   onSwitchToCabinetScope,
   onSendCabinetToControl,
@@ -86,6 +88,7 @@ export function SpatialAssetDrawer({
   selectedEntity: SelectedSpatialEntity | null;
   onSelectCabinet: (cabinet: CanvasCabinetNode, options?: { flyTo?: boolean }) => void;
   onSelectPole: (pole: CanvasPoleNode, options?: { flyTo?: boolean }) => void;
+  onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   onSwitchToCabinetScope: (cabinet: CanvasCabinetNode) => void;
   onSendCabinetToControl: (cabinet: CanvasCabinetNode) => void;
@@ -537,6 +540,26 @@ export function SpatialAssetDrawer({
         data-testid="drawer-pinned-inspector"
         className="max-h-[52%] shrink-0 overflow-y-auto border-t border-border/70 bg-card/95 p-2.5 text-xs"
       >
+        {onRepair && selectedEntity && (
+          <Button type="button" variant="outline" size="sm" className="mb-2 h-7 w-full text-xs"
+            onClick={() => {
+              const { road, lng, lat } = selectedEntity.item;
+              const position = hasValidCoord(lng, lat) ? { lng, lat } : {};
+              if (selectedEntity.kind === "pole") {
+                const pole = selectedEntity.item;
+                onRepair({ source_kind: "pole", source_ref: pole.pole_code, road, ...position,
+                  title: pole.pole_code + " 现场检修", pole_code: pole.pole_code, cabinet_code: pole.cabinet_code,
+                  diagnosis: pole.arms.map((arm) => [arm.effect, armMeasurement(arm), arm.alarm_names].filter(Boolean).join(" "))
+                    .join("；").slice(0, 2000) || pole.alarm_names?.join("、") });
+              } else {
+                const cab = selectedEntity.item;
+                onRepair({ source_kind: "cabinet", source_ref: cab.rtu_code || cab.cabinet_code, road, ...position,
+                  title: cab.name + " 配电箱检修", cabinet_code: cab.rtu_code || cab.cabinet_code,
+                  severity: cab.status === "offline" || cab.status === "alarm" ? "high" : "medium",
+                  diagnosis: `箱体告警 ${cab.alarm_count} 条，三相电压 ${cab.u_a} / ${cab.u_b} / ${cab.u_c} V` });
+              }
+            }}>🔧 建抢修单</Button>
+        )}
         {selectedEntity?.kind === "cabinet" ? (
           <PinnedCabinetInspector
             cabinet={selectedEntity.item}

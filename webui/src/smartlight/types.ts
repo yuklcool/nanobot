@@ -364,6 +364,8 @@ export interface CanvasAlarmFunnel {
 }
 
 export interface CanvasAlarmCluster {
+  lng?: number;
+  lat?: number;
   event_id: string;
   kind: "cabinet" | "lamp" | "recovered";
   severity: "critical" | "high" | "medium" | "recovered";
@@ -1136,6 +1138,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       ...(rtuCode ? { rtu_code: rtuCode } : {}),
       raw_count: asNum(rec.raw_count, 1),
       evidence: asStr(rec.evidence),
+      lng: asOptNum(rec.lng), lat: asOptNum(rec.lat),
       related_poles: asArray(rec.related_poles).map((p) => asStr(p)).filter(Boolean),
       sample_poles: asArray(rec.sample_poles).map((p) => asStr(p)).filter(Boolean),
       recovered: asBool(rec.recovered, kind === "recovered"),
@@ -1403,3 +1406,50 @@ export function normalizePlansOverview(raw: unknown) {
   };
 }
 export type CityPlans = ReturnType<typeof normalizePlansOverview>;
+
+export const repairStates = {
+  pending: "待派单", in_progress: "抢修中", verified: "已复亮验收", closed: "已关闭",
+} as const;
+export type RepairStatus = keyof typeof repairStates;
+export type RepairDraft = {
+  source_kind: "alarm_cluster" | "pole" | "cabinet" | "subhealth" | "manual";
+  source_ref: string;
+  title: string;
+  road?: string;
+  cabinet_code?: string;
+  pole_code?: string;
+  severity?: string;
+  diagnosis?: string;
+  lng?: number;
+  lat?: number;
+};
+export type CreateRepair = (draft: RepairDraft) => void;
+export function normalizeWorkBoard(raw: unknown) {
+  const data = asRecord(raw);
+  if (!Array.isArray(data.orders) || !Array.isArray(data.notes)) throw new Error("运维台账数据不完整");
+  const counts = asRecord(data.counts);
+  return {
+    pending: asNum(counts.pending) + asNum(counts.in_progress),
+    orders: asArray(data.orders).map((value) => {
+      const o = asRecord(value);
+      const status = asStr(o.status);
+      if (!Object.hasOwn(repairStates, status)) throw new Error("工单状态无法识别");
+      return {
+        order_id: asStr(o.order_id), status: status as RepairStatus, revision: asNum(o.revision),
+        source_kind: asStr(o.source_kind), source_ref: asStr(o.source_ref), title: asStr(o.title),
+        road: asStr(o.road), cabinet_code: asStr(o.cabinet_code), pole_code: asStr(o.pole_code),
+        severity: asStr(o.severity), diagnosis: asStr(o.diagnosis), suggested_parts: asStr(o.suggested_parts),
+        crew: asStr(o.crew), note: asStr(o.note), updated_at: asStr(o.updated_at), created_at: asStr(o.created_at),
+        lng: asOptNum(o.lng), lat: asOptNum(o.lat),
+      };
+    }),
+    notes: asArray(data.notes).map((value) => {
+      const n = asRecord(value);
+      return { note_id: asStr(n.note_id), shift_type: asStr(n.shift_type), created_at: asStr(n.created_at),
+        content: asStr(n.content), author: asStr(n.author), pinned: asBool(n.pinned) };
+    }),
+  };
+}
+export type WorkBoard = ReturnType<typeof normalizeWorkBoard>;
+export type RepairOrder = WorkBoard["orders"][number];
+export type BoardAction = (payload: Record<string, unknown>) => Promise<boolean>;

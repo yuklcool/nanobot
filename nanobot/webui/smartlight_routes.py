@@ -24,6 +24,7 @@ from nanobot.smartlight.errors import (
     SmartLightUnavailableError,
 )
 from nanobot.smartlight.operations import clip
+from nanobot.smartlight.work_orders import NOTE_ACTION, ORDER_ACTION, WorkQuery
 
 if TYPE_CHECKING:
     from nanobot.webui.gateway_services import GatewayServices
@@ -345,6 +346,13 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             raise SmartLightUnavailableError("当前未开通全域搜索。")
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), req.model_dump())
 
+    if action == "smartlight.canvas.work_orders":
+        return await service.get_canvas_work_orders(WorkQuery.model_validate(payload))
+    if action == "smartlight.canvas.work_order_act":
+        return await service.act_canvas_work_order(ORDER_ACTION.validate_python(payload))
+    if action == "smartlight.canvas.shift_note_act":
+        return await service.act_canvas_shift_note(NOTE_ACTION.validate_python(payload))
+
     if action == "smartlight.canvas.plans_overview":
         CanvasBriefingRequest.model_validate(payload)
         method = getattr(service, "get_canvas_plans_overview", None)
@@ -400,6 +408,9 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.alarms",
         "smartlight.canvas.alarms_dispose",
         "smartlight.canvas.global_search",
+        "smartlight.canvas.work_orders",
+        "smartlight.canvas.work_order_act",
+        "smartlight.canvas.shift_note_act",
         "smartlight.canvas.plans_overview",
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",

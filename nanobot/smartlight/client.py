@@ -40,6 +40,7 @@ from nanobot.smartlight.operations import (
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
 from nanobot.smartlight.shift_handover import export_shift_handover
+from nanobot.smartlight.work_orders import LocalMaintenance
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 _SUNRISE_HM = (6, 30)
@@ -286,7 +287,7 @@ class SmartWebClient:
         return confirmed
 
 
-class LiveSmartLightService:
+class LiveSmartLightService(LocalMaintenance):
     """Live SmartWeb-backed SmartLightService implementing exact contract schemas."""
 
     source_mode: SourceMode = "live"

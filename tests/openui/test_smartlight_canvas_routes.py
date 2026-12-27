@@ -967,6 +967,21 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
         alarms = await _rpc(gw, "smartlight.canvas.alarms", {"filter": "all"})
         assert alarms["ok"] is True
 
+        work = "smartlight.canvas.work_order_act"
+        notes = "smartlight.canvas.shift_note_act"
+        for invalid in ({"action": "create", "title": " "}, {"action": "create", "title": "a", "lng": 300},
+                        {"action": "create", "title": "secret-private-value", "allowLiveControl": True},
+                        {"action": "delete"}, {"action": "create", "title": "t", "source_kind": "alarm_cluster"}):
+            rejected = await _rpc(gw, work, invalid)
+            assert not rejected["ok"] and "secret-private-value" not in str(rejected)
+        assert not (await _rpc(gw, notes, {"action": "create", "pinned": "true", "content": "t"}))["ok"]
+        assert not (await _rpc(gw, "smartlight.canvas.work_orders", {"status": "invalid"}))["ok"]
+        created = await _rpc(gw, work, {"action": "create", "title": "照明巡修", "pole_code": "现场001"})
+        oid = created["result"]["order"]["order_id"]
+        assert not (await _rpc(gw, work, {"action": "update_status", "order_id": oid, "status": "closed"}))["ok"]
+        assert (await _rpc(gw, notes, {"action": "create", "content": "注意复核"}))["ok"]
+        board = (await _rpc(gw, "smartlight.canvas.work_orders", {"status": "pending"}))["result"]
+        assert board["orders"][0]["order_id"] == oid and board["notes"][0]["content"] == "注意复核"
         plans = await _rpc(gw, "smartlight.canvas.plans_overview", {})
         assert plans["ok"] and plans["result"]["plans"] and plans["result"]["gaps"]
         assert not (await _rpc(gw, "smartlight.canvas.plans_overview", {"target": "解放路"}))["ok"]
@@ -993,7 +1008,7 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
         handover = await _rpc(gw, "smartlight.canvas.export_xlsx", {"kind": "shift_handover"})
         assert handover["ok"] and "早班值班交接单" in handover["result"]["filename"]
         with zipfile.ZipFile(io.BytesIO(base64.b64decode(handover["result"]["base64"]))) as workbook:
-            assert "xl/worksheets/sheet4.xml" in workbook.namelist()
+            assert "xl/worksheets/sheet5.xml" in workbook.namelist()
     finally:
         await channel._cleanup_connection(conn)
         await channel._commands.close()

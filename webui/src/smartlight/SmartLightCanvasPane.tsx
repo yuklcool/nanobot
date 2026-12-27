@@ -15,6 +15,8 @@ import { BriefingView } from "./BriefingView";
 import { CabinetHistoryDrawer } from "./CabinetHistoryDrawer";
 import { CabinetMatrixModal } from "./CabinetMatrixModal";
 import { GlobalSearchPalette } from "./GlobalSearchPalette";
+import { useWorkBoard } from "./useWorkBoard";
+import { WorkOrderDrawer } from "./WorkOrderDrawer";
 import { ControlSimulatorView } from "./ControlSimulatorView";
 import { EnergyAuditView } from "./EnergyAuditView";
 import { TopologySpatialView } from "./TopologySpatialView";
@@ -153,6 +155,8 @@ export function SmartLightCanvasPane({
   const { width, panelRef, startResize } = useSmartLightCanvasResize(shellRef, mode === "docked" && open);
   const beginAttempt = useToastAttempt("smartlight-canvas-rpc");
 
+  const work = useWorkBoard(client, open, activeTab, focusSeq, focus);
+  const refreshWork = work.refresh;
   const [briefing, setBriefing] = useState<CanvasBriefingResponse | null>(null);
   const [topology, setTopology] = useState<CanvasTopologyResponse | null>(null);
   const [controlSim, setControlSim] = useState<CanvasControlSimResponse | null>(null);
@@ -534,6 +538,7 @@ export function SmartLightCanvasPane({
   ]);
 
   const handleRefresh = useCallback(() => {
+    void refreshWork();
     void fetchBriefing();
     if (activeTab === "topology") {
       void fetchTopology({
@@ -560,6 +565,7 @@ export function SmartLightCanvasPane({
     fetchBriefing,
     fetchControlSim,
     fetchCity,
+    refreshWork,
     fetchTopology,
     topology,
   ]);
@@ -791,6 +797,13 @@ export function SmartLightCanvasPane({
         ) : null}
       </div>
 
+      {work.drawer && <WorkOrderDrawer {...work.drawer} key={focusSeq} board={work.board} busy={work.busy}
+        changeOrder={work.changeOrder} onClose={() => work.setDrawer(null)}
+        onLocate={(next) => {
+          work.setDrawer(null);
+          if (contentRef.current) contentRef.current.scrollTop = 0;
+          onSelectTab("topology", next);
+        }} />}
       {directory === "search" && <GlobalSearchPalette {...directoryActions} />}
       {directory === "matrix" && <CabinetMatrixModal {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
@@ -800,6 +813,7 @@ export function SmartLightCanvasPane({
       <div ref={contentRef} className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeTab === "briefing" ? (
           <BriefingView
+            notes={{ board: work.board, busy: work.busy, changeNote: work.changeNote, highlight: focus?.category === "shift_notes" }}
             data={briefing}
             onMatrix={() => setDirectory("matrix")}
             loading={loadingMap.briefing}
@@ -812,6 +826,7 @@ export function SmartLightCanvasPane({
         {visitedTopology || activeTab === "topology" ? (
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
+              onRepair={work.create}
               data={topology}
               onMatrix={() => setDirectory("matrix")}
               onHistory={openHistory}
@@ -842,6 +857,9 @@ export function SmartLightCanvasPane({
 
         {activeTab === "alarms" ? (
           <AlarmsFunnelView
+            board={work.board}
+            onOrders={(query = "") => { work.setDrawer({ query }); void refreshWork(); }}
+            onRepair={work.create}
             key={focus?.event_id ? focusSeq : "alarms"}
             initialEvent={focus?.event_id}
             initialKeyword={focus?.event_id ? focus.alarm_type : undefined}
@@ -861,6 +879,7 @@ export function SmartLightCanvasPane({
 
         {activeTab === "audit" ? (
           <EnergyAuditView
+            onRepair={work.create}
             data={audit}
             trends={city}
             onHistory={openHistory}

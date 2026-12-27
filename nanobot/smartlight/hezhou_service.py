@@ -79,6 +79,7 @@ from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_
 from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, plans_overview
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
+from nanobot.smartlight.work_orders import LocalMaintenance
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 PoleStatus = Literal["lit", "lit_alarm", "unlit", "unmonitored", "daytime_off"]
@@ -447,7 +448,7 @@ def _relay_revision(rows: list[dict[str, Any]]) -> str:
     ])
 
 
-class HezhouSmartLightService:
+class HezhouSmartLightService(LocalMaintenance):
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
     source_mode: SourceMode = "live"
@@ -1851,6 +1852,11 @@ class HezhouSmartLightService:
                     "disposed_at": disposed_map.get(event_id) or disposed_map.get(aid),
                 }
             )
+
+        for cluster in all_clusters:
+            details = repair_details.get(cluster["event_id"])
+            if details and _valid_hezhou_coord(*details["coord"]):
+                cluster["lng"], cluster["lat"] = details["coord"]
 
         # Reuse only for search. The funnel and all writes always read the source again.
         self._search_alarms = (time.monotonic(), set(disposed_map), [c for c in all_clusters if not c["recovered"]])

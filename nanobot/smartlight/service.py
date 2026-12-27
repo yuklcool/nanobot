@@ -18,13 +18,18 @@ from nanobot.smartlight.operations import (
     SourceMode,
 )
 from nanobot.smartlight.sandbox import DemoSmartLightService
+from nanobot.smartlight.work_orders import NoteAction, OrderAction, WorkQuery
 
 
 @runtime_checkable
 class SmartLightService(Protocol):
     source_mode: SourceMode
 
-    # 13 Agent tool & two-step confirmation methods
+    async def get_canvas_work_orders(self, req: WorkQuery) -> dict[str, Any]: ...
+    async def act_canvas_work_order(self, req: OrderAction) -> dict[str, Any]: ...
+    async def act_canvas_shift_note(self, req: NoteAction) -> dict[str, Any]: ...
+
+    # Agent tool & two-step confirmation methods
     async def overview(self) -> SmartLightReadResult: ...
     async def alarm_summary(
         self,

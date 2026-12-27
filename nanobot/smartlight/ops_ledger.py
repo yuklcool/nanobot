@@ -13,18 +13,38 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, cast
 
-from nanobot.smartlight.errors import SmartLightConflictError
+from nanobot.smartlight.errors import SmartLightConflictError, SmartLightNotFoundError
 from nanobot.smartlight.operations import PROPOSAL_TTL_SECONDS, OperationProposal, OperationResult
+from nanobot.smartlight.work_orders import NoteAction, OrderAction
 
+_BEIJING = timezone(timedelta(hours=8))
+_STATES = ("pending", "in_progress", "verified", "closed")
 LEDGER_FILENAME = "smartlight_ops.sqlite3"
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS repair_orders (
+    serial INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT UNIQUE NOT NULL,
+    source_kind TEXT NOT NULL, source_ref TEXT NOT NULL,
+    title TEXT NOT NULL, road TEXT NOT NULL, cabinet_code TEXT NOT NULL, pole_code TEXT NOT NULL,
+    lng REAL, lat REAL, severity TEXT NOT NULL, diagnosis TEXT NOT NULL, suggested_parts TEXT NOT NULL,
+    crew TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','in_progress','verified','closed')),
+    note TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_active_repair ON repair_orders(source_kind, source_ref)
+    WHERE status <> 'closed';
+
+CREATE TABLE IF NOT EXISTS shift_notes (
+    note_id TEXT PRIMARY KEY, shift_date TEXT NOT NULL, shift_type TEXT NOT NULL, author TEXT NOT NULL,
+    content TEXT NOT NULL, pinned INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS disposed_alarms (
     event_id TEXT PRIMARY KEY,
     raw_count INTEGER NOT NULL DEFAULT 1,
@@ -122,6 +142,97 @@ class SmartLightOpsLedger:
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
+
+    def work_orders(self, *, status: str | None = None, query: str = "") -> dict[str, Any]:
+        """Return filtered orders, global counters and seven Beijing dates plus older pinned notes."""
+        since = (datetime.now(_BEIJING) - timedelta(days=6)).date().isoformat()
+        with self._lock, self._conn as db:
+            db.execute("BEGIN")
+            counts = dict.fromkeys(_STATES, 0)
+            counts.update(db.execute("SELECT status, COUNT(*) FROM repair_orders GROUP BY status").fetchall())
+            orders = [dict(r) for r in db.execute(
+                """SELECT * FROM repair_orders WHERE (? IS NULL OR status = ?)
+                   AND instr(lower(order_id||' '||title||' '||road||' '||cabinet_code||' '||pole_code||' '||crew),lower(?)) > 0
+                   ORDER BY updated_at DESC, serial DESC""", (status, status, query),
+            )]
+            notes = [dict(r, pinned=bool(r["pinned"])) for r in db.execute(
+                """SELECT * FROM shift_notes WHERE pinned = 1 OR shift_date >= ?
+                   ORDER BY pinned DESC, created_at DESC, rowid DESC""", (since,),
+            )]
+        return {"orders": orders, "counts": counts, "notes": notes}
+
+    def act_work_order(self, req: OrderAction) -> dict[str, Any]:
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = datetime.now(_BEIJING)
+            stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+            if req.action == "create":
+                duplicate = db.execute(
+                    """SELECT * FROM repair_orders WHERE source_kind=? AND source_ref=?
+                       AND (status <> 'closed' OR source_kind='alarm_cluster') ORDER BY serial DESC LIMIT 1""",
+                    (req.source_kind, req.source_ref),
+                ).fetchone()
+                if duplicate:
+                    return {"order": dict(duplicate), "duplicate": True}
+                seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='repair_orders'").fetchone()
+                order_id = f"WO-{now:%Y%m%d}-{(seq[0] if seq else 0) + 1:03d}"
+                db.execute(
+                    """INSERT INTO repair_orders
+                       (order_id, source_kind, source_ref, title, road, cabinet_code, pole_code, lng, lat,
+                        severity, diagnosis, suggested_parts, crew, status, note, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+                    (order_id, req.source_kind, req.source_ref, req.title, req.road, req.cabinet_code, req.pole_code,
+                     req.lng, req.lat, req.severity, req.diagnosis, req.suggested_parts, req.crew, req.note, stamp, stamp),
+                )
+            else:
+                order_id = req.order_id
+                row = db.execute("SELECT * FROM repair_orders WHERE order_id=?", (order_id,)).fetchone()
+                if not row:
+                    raise SmartLightNotFoundError("未找到抢修工单。")
+                if req.revision is not None and req.revision != row["revision"]:
+                    raise SmartLightConflictError("工单已更新，请刷新后重试。")
+                if req.action == "delete":
+                    db.execute("DELETE FROM repair_orders WHERE order_id=?", (order_id,))
+                    return {"deleted": order_id}
+                current = row["status"]
+                status = req.status or current
+                if current == "closed" or _STATES.index(status) - _STATES.index(current) not in (0, 1):
+                    raise SmartLightConflictError("请按待派单、抢修中、复亮验收、关闭的顺序办理。")
+                crew = req.crew or row["crew"]
+                note = row["note"] if req.note is None else req.note
+                if status != "pending" and crew == "待指派":
+                    raise SmartLightConflictError("请先填写抢修班组。")
+                if status in ("verified", "closed") and (not note or (current == "in_progress" and not req.note)):
+                    raise SmartLightConflictError("请填写现场复亮验收说明。")
+                db.execute(
+                    """UPDATE repair_orders SET crew=?, note=?, status=?, updated_at=?, revision=revision+1
+                       WHERE order_id=?""", (crew, note, status, stamp, order_id),
+                )
+            result = db.execute("SELECT * FROM repair_orders WHERE order_id=?", (order_id,)).fetchone()
+            return {"order": dict(result), "duplicate": False}
+
+    def act_shift_note(self, req: NoteAction) -> dict[str, Any]:
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            stamp = datetime.now(_BEIJING).strftime("%Y-%m-%d %H:%M:%S")
+            if req.action == "create":
+                note_id = f"SN-{uuid.uuid4().hex}"
+                db.execute(
+                    """INSERT INTO shift_notes (note_id,shift_date,shift_type,author,content,pinned,created_at,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (note_id, stamp[:10], req.shift_type, req.author, req.content, req.pinned, stamp, stamp),
+                )
+            else:
+                note_id = req.note_id
+                if req.action == "delete":
+                    if not db.execute("DELETE FROM shift_notes WHERE note_id=?", (note_id,)).rowcount:
+                        raise SmartLightNotFoundError("备忘已删除或不存在。")
+                    return {"deleted": note_id}
+                db.execute("UPDATE shift_notes SET pinned=1-pinned,updated_at=? WHERE note_id=?", (stamp, note_id))
+            row = db.execute("SELECT * FROM shift_notes WHERE note_id=?", (note_id,)).fetchone()
+            if not row:
+                raise SmartLightNotFoundError("备忘已删除或不存在。")
+            return {"note": dict(row, pinned=bool(row["pinned"]))}
 
     def _merge_legacy_root_ledger_locked(self, active_db: Path) -> None:
         """Import disposals from legacy ``<data_root>/smartlight_ops.sqlite3`` when running under ``sessions/<id>/``."""

@@ -2803,13 +2803,19 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     with pytest.raises(SmartLightConflictError):
         await svc.act_canvas_control(step="revert", operation_id=oid, target="桃源路")
     calls.clear()
+    from nanobot.smartlight.work_orders import CreateNote, CreateOrder
+
+    await svc.act_canvas_shift_note(CreateNote(action="create", content="复核夜间抢修", pinned=True))
+    await svc.act_canvas_work_order(CreateOrder(action="create", title="补换驱动", road="桃源路"))
     exported = await svc.export_canvas_xlsx(kind="shift_handover")
     assert exported["filename"] == "贺州照明早班值班交接单_20261226.xlsx"
     for request_id in ("canvas-alm-q42", "canvas-brief-q52"):
         assert sum(call["request_id"] == request_id for call in calls) == 1
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
-    assert wb.sheetnames == ["值班总览与研判", "待抢修根因与单灯", "能耗异动与缺抄表", "本班操作与消警台账"]
-    overview, repairs, energy, logs = wb.worksheets
+    assert wb.sheetnames == ["值班总览与研判", "待抢修根因与单灯", "能耗异动与缺抄表", "本班操作与消警台账", "抢修工单全量台账"]
+    overview, repairs, energy, logs, orders = wb.worksheets
+    assert "复核夜间抢修" in dict(overview.values)["重点 / 交接提醒"]
+    assert orders["B2"].value == "待派单" and orders["D2"].value == "补换驱动"
     assert dict(overview.values)["待办数"] == repairs.max_row - 1
     assert dict(overview.values)["亮灯率（%）"] == 98.52
     assert energy.max_row == 3

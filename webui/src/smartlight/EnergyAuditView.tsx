@@ -1,3 +1,4 @@
+import type { CreateRepair } from "./types";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, MessageSquare, RefreshCw, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -67,6 +68,7 @@ function resolveHealthRowFocus(row: Record<string, unknown>): SmartLightCanvasFo
 export function EnergyAuditView({
   data,
   trends,
+  onRepair,
   onHistory,
   loading,
   chartMode,
@@ -79,6 +81,7 @@ export function EnergyAuditView({
 }: {
   data: CanvasAuditResponse | null;
   trends?: CanvasTrends | null;
+  onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   loading: boolean;
   chartMode: "rate" | "energy";
@@ -589,9 +592,9 @@ export function EnergyAuditView({
                           {col}
                         </th>
                       ))}
-                      {anyLocatableDetailRow ? (
+                      {anyLocatableDetailRow || onRepair ? (
                         <th className="whitespace-nowrap border-b border-border/70 px-2.5 py-1.5 text-right font-medium">
-                          空间联动
+                          现场运维
                         </th>
                       ) : null}
                     </tr>
@@ -611,8 +614,17 @@ export function EnergyAuditView({
                               {formatCellValue(row[col])}
                             </td>
                           ))}
-                          {anyLocatableDetailRow ? (
+                          {anyLocatableDetailRow || onRepair ? (
                             <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
+                              {onRepair && <button type="button" className="mr-1 rounded border border-border px-2 py-1 hover:bg-accent"
+                                onClick={() => {
+                                  const detail = currentDetail.columns.map((col) => col + " " + formatCellValue(row[col])).join("，");
+                                  const ref = rowFocus?.pole_code || rowFocus?.cabinet_code || detail;
+                                  onRepair({ source_kind: "subhealth", source_ref: (currentDetail.node + "/" + ref).slice(0, 400),
+                                    title: (currentDetail.title + " / " + (rowFocus ? targetId : "体检复核")).slice(0, 240),
+                                    road: rowFocus?.road, cabinet_code: findRowField(row, CAB_COL_KEYS),
+                                    pole_code: rowFocus?.pole_code, diagnosis: detail.slice(0, 2000) });
+                                }}>建抢修单</button>}
                               {rowFocus ? (
                                 <button
                                   type="button"
