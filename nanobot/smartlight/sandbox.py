@@ -29,6 +29,7 @@ from nanobot.smartlight.operations import (
     compute_revision,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 # Lighting window for local-time daytime vs nighttime semantics.
@@ -1273,15 +1274,15 @@ class DemoSmartLightService:
         effect = _normalize_effect(str(params.get("lamp_effect") or "").strip() or None)
         switch_on_mode = str(params.get("switch_on_mode") or "all").strip().lower()
         if switch_on_mode not in {"all", "half_odd", "half_even"}:
-            raise SmartLightError("switch_on_mode 仅支持 all、half_odd 或 half_even。")
+            raise SmartLightError("请选择全部灯杆、单号杆或双号杆。")
 
         scope = str(params.get("scope") or ("pole" if pole_codes else "street")).strip().lower()
         if scope not in {"pole", "street"}:
-            raise SmartLightError("控灯范围 scope 仅支持 pole（灯杆）或 street（道路）。")
+            raise SmartLightError("控灯范围仅支持灯杆或道路。")
 
         if scope == "pole":
             if not pole_codes:
-                raise SmartLightError("按灯杆控灯时必须提供至少一个灯杆编号（pole_codes）。")
+                raise SmartLightError("按灯杆控灯时必须提供至少一个灯杆编号。")
             code_set = {c.lower() for c in pole_codes}
             targets = [lp for lp in self._lamps if lp.pole_code.lower() in code_set]
             if effect:
@@ -1293,7 +1294,7 @@ class DemoSmartLightService:
                 scope_label += f"等{len({lp.pole_code for lp in targets})}杆"
         else:
             if not street:
-                raise SmartLightError("按道路控灯时必须提供道路名称（street）。")
+                raise SmartLightError("按道路控灯时必须提供道路名称。")
             matched_roads = [
                 r for r in self._roads
                 if (street == r.name or street in r.name)
@@ -1305,7 +1306,7 @@ class DemoSmartLightService:
             if len(matched_roads) > 1 and not district:
                 districts = "、".join(r.district for r in matched_roads)
                 raise SmartLightError(
-                    f"存在多条同名道路「{matched_roads[0].name}」（分属：{districts}），请指定区域（district）后再发起控灯预览。"
+                    f"存在多条同名道路「{matched_roads[0].name}」（分属：{districts}），请指定区域后再发起控灯预览。"
                 )
             road_ids = {r.road_id for r in matched_roads}
             targets = [lp for lp in self._lamps if lp.road_id in road_ids]
@@ -1355,7 +1356,7 @@ class DemoSmartLightService:
         cabinet_code = str(params.get("cabinet_code") or "").strip()
         action = str(params.get("action") or "").strip().lower()
         if action not in {"on", "off"}:
-            raise SmartLightError("RTU支路操作 action 必须为 on（合闸）或 off（分闸）。")
+            raise SmartLightError("支路操作请选择合闸或分闸。")
 
         cab: _Cabinet | None = None
         if rtu_code:
@@ -1368,18 +1369,18 @@ class DemoSmartLightService:
                 None,
             )
         if cab is None:
-            raise SmartLightError("未找到目标控制箱或RTU，请核对 rtu_code 或 cabinet_code。")
+            raise SmartLightError("未找到目标控制箱或RTU，请核对控制箱或终端编号。")
 
         exclude_ext = bool(params.get("exclude_ext_power", True))
         raw_relays = params.get("relays")
         req_nums: list[int] | None = None
         if raw_relays is not None:
             if not isinstance(raw_relays, list) or not raw_relays:
-                raise SmartLightError("relays 需为非空支路编号列表，例如 [1, 2]。")
+                raise SmartLightError("请至少选择一条支路。")
             try:
                 req_nums = sorted({int(x) for x in cast(list[Any], raw_relays)})
             except (TypeError, ValueError) as exc:
-                raise SmartLightError("relays 支路编号必须为整数。") from exc
+                raise SmartLightError("支路编号必须为整数。") from exc
 
         candidates = [r for r in cab.relays if req_nums is None or r.number in req_nums]
         if not candidates:
@@ -1417,7 +1418,7 @@ class DemoSmartLightService:
         else:
             alarm_ids = []
         if not alarm_ids:
-            raise SmartLightError("请至少提供一条待处置的报警编号（alarm_ids）。")
+            raise SmartLightError("请至少提供一条待处置的报警编号。")
 
         remark = clip(str(params.get("remark") or "运维确认已处置").strip(), 200)
         by_id = {a.alarm_id.upper(): a for a in self._alarms}
@@ -1467,17 +1468,17 @@ class DemoSmartLightService:
                 if raw_dim is not None:
                     action = "off" if int(raw_dim) == 0 else "dim"
                 else:
-                    raise SmartLightError("单灯控制 action 必须为 on（开灯）、off（关灯）或 dim（调光）。")
+                    raise SmartLightError("单灯操作请选择开灯、关灯或调光。")
             if action == "off":
                 dimming = 0
             elif action == "on":
                 dimming = 100 if raw_dim is None else int(raw_dim)
             else:
                 if raw_dim is None:
-                    raise SmartLightError("调光操作必须指定 1-100 的亮度值（dimming）。")
+                    raise SmartLightError("调光操作必须指定 1-100 的亮度值。")
                 dimming = int(raw_dim)
             if dimming < 0 or dimming > 100:
-                raise SmartLightError("调光值 dimming 必须在 0 到 100 之间。")
+                raise SmartLightError("调光值必须在 0 到 100 之间。")
             if action == "dim" and dimming == 0:
                 action = "off"
 
@@ -1700,7 +1701,7 @@ class DemoSmartLightService:
                 created_at=time.time(),
             )
 
-        raise SmartLightError(f"不支持的操作类型：{kind}")
+        raise SmartLightError("暂不支持此类照明操作。")
 
     async def execute_operation(self, proposal: OperationProposal) -> OperationResult:
         """Re-resolve targets from proposal.params, verify revision, and apply to the twin."""
@@ -1879,7 +1880,7 @@ class DemoSmartLightService:
 
             return OperationResult(
                 status="failed",
-                message=f"不支持的操作类型：{proposal.kind}",
+                message="暂不支持此类照明操作。",
                 receipt_code=None,
                 executed_at=ts,
                 affected=0,
@@ -2206,6 +2207,7 @@ class DemoSmartLightService:
                     {"time": "06:30", "main_pct": 0, "aux_pct": 0},
                 ],
             },
+            "recent_operations": self._ledger.recent_operations(rehearsal=True, origin="demo.canvas"),
             "live_control": False,
         }
 
@@ -2240,11 +2242,13 @@ class DemoSmartLightService:
                     "dimming": dim,
                 },
             )
-            self._ledger.save_prepared_operation(prop, target_type=target_type, target=clean_t, rehearsal=True)
+            self._ledger.save_prepared_operation(
+                prop, target_type=target_type, target=clean_t, rehearsal=True, extra_params={"origin": "demo.canvas"},
+            )
             return {"stage": "prepared", "proposal": prop.model_dump(mode="json"), "rehearsal": True}
         if step == "confirm":
             if not operation_id:
-                raise SmartLightError("确认执行需要 operation_id。")
+                raise SmartLightError("确认执行需要原操作单编号。")
             stored = self._ledger.get_operation(operation_id)
             if stored is None:
                 raise SmartLightNotFoundError("未找到待确认操作单。")
@@ -2252,7 +2256,7 @@ class DemoSmartLightService:
                 raise SmartLightConflictError("该操作单已执行，请重新预览。")
             res = OperationResult(
                 status="applied",
-                message=clip(f"预演回执（实控开关未开启，未动现场电闸）：已执行沙箱控灯「{stored.proposal.title}」。", 300),
+                message=clip(f"预演回执（实控开关未开启，未动现场电闸）：已记录模拟控灯「{stored.proposal.title}」。", 300),
                 receipt_code=f"DEMO-{operation_id[:8].upper()}",
                 executed_at=time.time(),
                 affected=stored.proposal.target_count,
@@ -2391,7 +2395,7 @@ class DemoSmartLightService:
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]:
         al = await self.get_canvas_alarms(filter="all")
@@ -2406,7 +2410,15 @@ class DemoSmartLightService:
                 "关联告警数": c["raw_count"],
             }
             for c in clusters
+            if kind != "shift_handover" or (not c["disposed"] and not c["recovered"])
         ]
+        if kind == "shift_handover":
+            audit = await self.get_canvas_audit(chart_mode="energy")
+            return export_shift_handover(
+                day=self._now().date().isoformat(), briefing=await self.get_canvas_briefing(),
+                repair_columns=cols, repairs=rows, readings=audit["energy_anomalies"], ledger=self._ledger,
+                city="演示",
+            )
         return encode_xlsx_export_payload(
             filename=f"照明抢修单_{self._now().date().isoformat()}.xlsx",
             sheet_title="照明抢修单",

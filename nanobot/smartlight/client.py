@@ -36,6 +36,7 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 _SUNRISE_HM = (6, 30)
@@ -93,15 +94,13 @@ def _unwrap_payload(raw: Any) -> Any:
     ):
         code: Any = mapping.get("code")
         if code is not None and str(code) not in {"200", "0", "OK", "ok"}:
-            msg = str(mapping.get("message") or mapping.get("msg") or "照明业务系统返回异常")
-            raise SmartLightUnavailableError(clip(msg, 200))
+            raise SmartLightUnavailableError("照明业务系统未能完成请求，请稍后重试。")
         if (
             mapping.get("isSuccess") is False
             or mapping.get("isSuccessed") is False
             or mapping.get("success") is False
         ):
-            msg = str(mapping.get("message") or mapping.get("msg") or "照明业务系统请求未成功")
-            raise SmartLightUnavailableError(clip(msg, 200))
+            raise SmartLightUnavailableError("照明业务系统未能完成请求，请稍后重试。")
         return mapping["data"]
     return mapping
 
@@ -163,7 +162,7 @@ class SmartWebClient:
     ) -> None:
         err = config.live_config_error()
         if err is not None:
-            raise SmartLightConfigError(err)
+            raise SmartLightConfigError("照明服务配置不完整，请联系管理员。")
         self._config = config
         self._api_base = config.api_base.rstrip("/")
         self._transport = transport
@@ -235,9 +234,9 @@ class SmartWebClient:
         if response.status_code >= 500:
             if is_write:
                 raise SmartLightOutcomeUnknownError()
-            raise SmartLightUnavailableError(f"照明业务系统服务异常（HTTP {response.status_code}）。")
+            raise SmartLightUnavailableError("照明业务系统服务异常，请稍后重试。")
         if response.status_code >= 400:
-            raise SmartLightUnavailableError(f"照明业务系统拒绝了请求（HTTP {response.status_code}）。")
+            raise SmartLightUnavailableError("照明业务系统拒绝了请求，请稍后重试。")
 
         text = response.text.strip()
         if not text:
@@ -921,10 +920,10 @@ class LiveSmartLightService:
             effect = None
         scope = str(params.get("scope") or ("pole" if pole_codes else "street")).strip().lower()
         if scope not in {"pole", "street"}:
-            raise SmartLightError("控灯范围 scope 仅支持 pole 或 street。")
+            raise SmartLightError("控灯范围仅支持灯杆或道路。")
 
         if str(params.get("switch_on_mode") or "all").lower() != "all":
-            raise SmartLightError("当前 SmartWeb 接口不提供可核验的单双号杆序，请指定灯杆编号。")
+            raise SmartLightError("当前照明系统不提供可核验的单双号杆序，请指定灯杆编号。")
         posts: list[dict[str, Any]] = []
         if scope == "pole":
             if not pole_codes or len(pole_codes) > MAX_RECORDS:
@@ -937,7 +936,7 @@ class LiveSmartLightService:
                 posts.extend(matches)
         else:
             if not street:
-                raise SmartLightError("按道路控灯时必须提供道路名称（street）。")
+                raise SmartLightError("按道路控灯时必须提供道路名称。")
             batch, total = await self._fetch_poles_raw(road=street, limit=MAX_RECORDS)
             posts = [p for p in batch if _pick(p, "StreetName", "streetName") == street]
             streets = {_pick(p, "StreetID", "streetId") for p in posts}
@@ -1002,10 +1001,10 @@ class LiveSmartLightService:
         cabinet_code = str(params.get("cabinet_code") or "").strip()
         action = str(params.get("action") or "").strip().lower()
         if action not in {"on", "off"}:
-            raise SmartLightError("RTU支路操作 action 必须为 on 或 off。")
+            raise SmartLightError("支路操作请选择合闸或分闸。")
         query = rtu_code or cabinet_code
         if not query:
-            raise SmartLightError("必须提供 rtu_code 或 cabinet_code。")
+            raise SmartLightError("必须提供控制箱或终端编号。")
 
         raw_rtu = await self._client.post_form(
             "/rRtu/getDataByCondition",
@@ -1077,7 +1076,7 @@ class LiveSmartLightService:
         daytime = _is_daytime(now)
         warnings: list[str] = []
         if not self._config.allow_live_control:
-            warnings.append("当前真实系统控制保护已开启（allow_live_control=false），仅可预览，确认下发将被拒绝")
+            warnings.append("当前真实系统控制保护已开启，仅可预览，确认下发将被拒绝")
 
         if kind in ("lamp.control", "lamp.cancel_override"):
             lamps, norm, scope_label = await self._resolve_live_lamps(params)
@@ -1085,10 +1084,10 @@ class LiveSmartLightService:
                 action = str(params.get("action") or "").strip().lower()
                 raw_dim = params.get("dimming")
                 if action not in {"on", "off", "dim"}:
-                    raise SmartLightError("单灯控制 action 必须为 on、off 或 dim。")
+                    raise SmartLightError("单灯操作请选择开灯、关灯或调光。")
                 dimming = 0 if action == "off" else (100 if action == "on" and raw_dim is None else int(raw_dim))  # type: ignore[arg-type]
                 if dimming < 0 or dimming > 100:
-                    raise SmartLightError("调光值 dimming 必须在 0 到 100 之间。")
+                    raise SmartLightError("调光值必须在 0 到 100 之间。")
                 norm["action"] = "off" if dimming == 0 else action
                 norm["dimming"] = dimming
                 action_text = "关灯(0%)" if dimming == 0 else ("全亮(100%)" if dimming == 100 else f"调光至{dimming}%")
@@ -1178,7 +1177,7 @@ class LiveSmartLightService:
             else:
                 ids = []
             if not ids:
-                raise SmartLightError("请至少提供一条待处置的报警编号（alarm_ids）。")
+                raise SmartLightError("请至少提供一条待处置的报警编号。")
             remark = clip(str(params.get("remark") or "运维确认已处置").strip(), 200)
             rtu_rows, _ = await self._fetch_rtu_alarms(status="未处置", limit=MAX_RECORDS)
             lamp_rows, _ = await self._fetch_lamp_alarms(status="未处置", limit=MAX_RECORDS)
@@ -1216,7 +1215,7 @@ class LiveSmartLightService:
                 created_at=time.time(),
             )
 
-        raise SmartLightError(f"不支持的操作类型：{kind}")
+        raise SmartLightError("暂不支持此类照明操作。")
 
     async def execute_operation(self, proposal: OperationProposal) -> OperationResult:
         """Re-resolve, check allow_live_control & revision, dispatch once (never auto-retry)."""
@@ -1226,7 +1225,7 @@ class LiveSmartLightService:
         if not self._config.allow_live_control:
             return OperationResult(
                 status="failed",
-                message="真实系统写入控制开关未开启（allow_live_control=false），已拒绝执行。",
+                message="真实系统写入控制开关未开启，已拒绝执行。",
                 receipt_code=None,
                 executed_at=ts,
                 affected=0,
@@ -1300,7 +1299,7 @@ class LiveSmartLightService:
             raw_failed = resp_dict.get("list")
             failed_items: list[Any] = cast(list[Any], raw_failed) if isinstance(raw_failed, list) else []
             if not isinstance(raw_failed, list):
-                raise SmartLightOutcomeUnknownError("支路接口未返回有效回执，请核对现场状态。")
+                raise SmartLightOutcomeUnknownError("未收到有效支路回执，请核对现场状态。")
             if failed_items:
                 return OperationResult(status="failed", message=clip(f"部分支路切换失败（失败项{len(failed_items)}个）。", 300), receipt_code=receipt, executed_at=time.time(), affected=0)
             return OperationResult(
@@ -1335,7 +1334,7 @@ class LiveSmartLightService:
                 affected=affected,
             )
 
-        return OperationResult(status="failed", message=f"不支持的操作类型：{proposal.kind}", receipt_code=None, executed_at=ts, affected=0)
+        return OperationResult(status="failed", message="暂不支持此类照明操作。", receipt_code=None, executed_at=ts, affected=0)
 
     # ------------------------------------------------------------------
     # Canvas WS RPCs (SmartWeb fallback implementation)
@@ -1375,7 +1374,7 @@ class LiveSmartLightService:
                     "level": "critical" if raw_alarms else "info",
                     "badge": "实时告警",
                     "title": f"当前未处置告警 {raw_alarms} 条",
-                    "detail": "来自 SmartWeb 实时接口统计。",
+                    "detail": "按最新上报告警统计。",
                     "target_tab": "alarms",
                     "focus": {},
                     "ask_prompt": "帮我查看当前未处置的照明报警并给出处置建议",
@@ -1455,7 +1454,7 @@ class LiveSmartLightService:
             "causal_chain": {
                 "verdict_level": "cabinet_root_cause" if is_fault else "unknown",
                 "verdict_title": "配电箱终端告警/离线" if is_fault else "缺少供电拓扑数据",
-                "verdict_detail": "SmartWeb 仅提供当前巡测列表，无法确认完整供电链路。",
+                "verdict_detail": "仅有本次巡测记录，无法确认完整供电链路。",
                 "scope": "cabinet" if focused is not None else "road",
                 "focus_cabinet_code": str(focused["rtu_code"] if focused else ""),
                 "nodes": [],
@@ -1506,6 +1505,7 @@ class LiveSmartLightService:
                     {"time": "06:30", "main_pct": 0, "aux_pct": 0},
                 ],
             },
+            "recent_operations": self._ledger.recent_operations(rehearsal=not self._config.allow_live_control, origin="live.canvas"),
             "live_control": bool(self._config.allow_live_control),
         }
 
@@ -1665,15 +1665,24 @@ class LiveSmartLightService:
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]:
-        if kind != "repair_sheet":
-            raise SmartLightError("当前 SmartWeb 接口不支持该类稽核导出。")
+        if kind not in {"repair_sheet", "shift_handover"}:
+            raise SmartLightError("当前照明系统不支持该类稽核导出。")
         al = await self.alarm_list(status="未处置", limit=MAX_RECORDS)
         if al.truncated:
             raise SmartLightError("当前告警清单不完整，已停止导出。")
         cols = list(al.records[0].keys()) if al.records else ["报警编号", "报警类型", "设备编号"]
+        if kind == "shift_handover":
+            briefing = await self.get_canvas_briefing()
+            disposed = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
+            archived = {key.removeprefix("LAMP-").removeprefix("RTU-") for key in disposed}
+            pending = [r for r in al.records if str(r["报警编号"]) not in archived and r["报警状态"] != "已处置"]
+            return export_shift_handover(
+                day=self._now().date().isoformat(), briefing=briefing, repair_columns=cols,
+                repairs=pending, readings=None, ledger=self._ledger,
+            )
         return encode_xlsx_export_payload(
             filename=f"照明导出_{self._now().date().isoformat()}.xlsx",
             sheet_title="照明导出台账",

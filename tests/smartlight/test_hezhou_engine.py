@@ -25,6 +25,7 @@ from nanobot.smartlight import (
     HezhouSmartLightService,
     SmartLightCanvasFocus,
     SmartLightConflictError,
+    build_multi_sheet_xlsx_bytes,
     build_xlsx_bytes,
     canvas_focus_from_tool_call,
     sql_ilike_contains,
@@ -1287,7 +1288,7 @@ def test_xlsx_stdlib_ooxml_fallback_and_formula_sanitization() -> None:
 def test_events_canvas_focus_mapping_for_all_12_tools() -> None:
     tool_cases: list[tuple[str, dict[str, Any], dict[str, Any], str]] = [
         ("smartlight_overview", {}, {"summary": "贺州总览", "records": []}, "briefing"),
-        ("smartlight_schedule", {"road": "景观大道"}, {"summary": "时间表", "records": []}, "briefing"),
+        ("smartlight_schedule", {"road": "景观大道"}, {"summary": "时间表", "records": []}, "control"),
         ("smartlight_query_poles", {"pole_code": "平安西路002"}, {"summary": "单灯", "records": [{"道路": "平安西路", "灯杆编号": "平安西路002"}]}, "topology"),
         ("smartlight_rtu_status", {"rtu_code": "07740084"}, {"summary": "RTU", "records": []}, "topology"),
         ("smartlight_diagnose_dark_area", {}, {"summary": "已完成「桃源路」9层供电拓扑黑灯根因诊断", "records": []}, "topology"),
@@ -2491,6 +2492,12 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
 
     xlsx_energy = await svc.export_canvas_xlsx(kind="energy_audit")
     assert xlsx_energy["row_count"] == 131
+    handover = await svc.export_canvas_xlsx(kind="shift_handover")
+    wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(handover["base64"])))
+    assert wb.worksheets[1].max_row == 6
+    missing = [r for r in wb.worksheets[2].values if r[0] == "抄表缺失待补抄"]
+    assert {r[1] for r in missing} == {"07740116", "07740117", "07740119"}
+    assert all(r[-2:] == (None, None) for r in missing)
     xlsx_subhealth = await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
     assert xlsx_subhealth["row_count"] == 1230
 
@@ -2706,3 +2713,124 @@ async def test_export_rejects_missing_or_malformed_total(bad_total: object) -> N
     svc = HezhouSmartLightService(_hezhou_config(), diagnosis_transport=httpx.MockTransport(diagnosis))
     with pytest.raises(SmartLightError, match="完整"):
         await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
+
+
+def test_operation_focus_and_schedule_use_exact_targets() -> None:
+    def focus(kind: str, **params: Any) -> tuple[str, dict[str, Any]] | None:
+        return canvas_focus_from_tool_call("smartlight_propose_operation", {}, json.dumps({
+            "operation_proposal": {"kind": kind, "params": params},
+        }))
+
+    alarm = focus("alarm.dispose", alarm_ids=["1"])
+    assert alarm and alarm[0] == "alarms" and alarm[1]["category"] == "alarm.dispose"
+    rtu = focus("rtu.switch", rtu_code="07740079", cabinet_code="箱名")
+    assert rtu and rtu[0] == "control" and rtu[1]["target_type"] == "cabinet" and rtu[1]["target"] == "07740079"
+    cancel = focus("lamp.cancel_override", scope="pole", pole_codes=["桃源路001"])
+    assert cancel and cancel[1]["target"] == "桃源路001" and "main_dimming" not in cancel[1]
+    assert focus("lamp.cancel_override", scope="pole", pole_codes=["A", "B"]) is None
+    for action, dim in [("on", 100), ("off", 0)]:
+        f = focus("lamp.control", scope="street", street="桃源路", action=action)
+        assert f and f[1]["main_enabled"] and f[1]["aux_enabled"]
+        assert f[1]["main_dimming"] == f[1]["aux_dimming"] == dim
+    main = focus("lamp.control", scope="cabinet", cabinet_code="0079", action="on", lamp_effect="主道灯", dimming=35)
+    assert main and main[1]["main_dimming"] == 35 and not main[1]["aux_enabled"]
+    assert focus("lamp.control", scope="street", street="桃源路", action="dim") is None
+    assert focus("lamp.control", scope="street", street="桃源路", dimming=True) is None
+    assert focus("lamp.control", scope="street", street="桃源路", lamp_effect="景观灯", action="off") is None
+    schedule = canvas_focus_from_tool_call("smartlight_schedule", {"road": "桃源路"}, "{}")
+    assert schedule and schedule[0] == "control" and schedule[1]["target"] == "桃源路"
+    city = canvas_focus_from_tool_call("smartlight_schedule", {}, '{"records":[{"道路":"桃源路"}]}')
+    assert city and city[0] == "briefing"
+
+
+@pytest.mark.parametrize("force_stdlib", [True, False])
+def test_multiple_sheets_protect_formulas_and_fit_chinese(force_stdlib: bool) -> None:
+    raw = build_multi_sheet_xlsx_bytes([
+        ("第一/页", ["道路名称"], [{"道路名称": "贺州景观大道辅道灯"}]),
+        ("第二页", ["=标题", "电量", "内容"], [["   +高危", -42, "@公式"], ["-表达式", 0, "=1+1"]]),
+    ], force_stdlib=force_stdlib)
+    wb = openpyxl.load_workbook(io.BytesIO(raw))
+    assert wb.sheetnames == ["第一_页", "第二页"]
+    assert wb.worksheets[0].column_dimensions["A"].width >= 18
+    assert list(wb.worksheets[1].values) == [
+        ("'=标题", "电量", "内容"), ("'+高危", -42, "'@公式"), ("'-表达式", 0, "'=1+1"),
+    ]
+
+
+async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
+    transport, calls = _make_sql_mock()
+    diag, _ = _make_diag_mock()
+
+    def service(live: bool = False) -> HezhouSmartLightService:
+        return HezhouSmartLightService(
+            _hezhou_config(allow_live_control=live), data_dir=tmp_path,
+            sql_transport=transport, diagnosis_transport=diag, clock=lambda: NOW_HEZHOU,
+        )
+
+    svc = service()
+    prep = await svc.act_canvas_control(step="prepare", target="景观大道", main_enabled=False)
+    oid = prep["proposal"]["operation_id"]
+    assert not svc.ledger.recent_operations(rehearsal=True)
+    await svc.act_canvas_control(step="confirm", operation_id=oid)
+    svc.ledger.mark_alarms_disposed([("A100", 1)], disposed_at="2026-12-26 07:50:00", remark="已恢复")
+    svc.ledger.mark_alarms_disposed([("B200", 1)], disposed_at="2026-12-26 07:52:00", rehearsal=False)
+    svc.ledger.close()
+    svc = service()
+    sim = await svc.get_canvas_control_sim(target="桃源路")
+    op, = sim["recent_operations"]
+    assert op["operation_id"] == oid and op["can_revert"] and op["target"] == "景观大道"
+    assert op["rehearsal"] and op["receipt_code"] and "params" not in op
+    assert not (await service(True).get_canvas_control_sim(target="景观大道"))["recent_operations"]
+    with pytest.raises(SmartLightConflictError):
+        await svc.act_canvas_control(step="revert", operation_id=oid, target="桃源路")
+    calls.clear()
+    exported = await svc.export_canvas_xlsx(kind="shift_handover")
+    assert exported["filename"] == "贺州照明早班值班交接单_20261226.xlsx"
+    for request_id in ("canvas-alm-q42", "canvas-brief-q52"):
+        assert sum(call["request_id"] == request_id for call in calls) == 1
+    wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
+    assert wb.sheetnames == ["值班总览与研判", "待抢修根因与单灯", "能耗异动与缺抄表", "本班操作与消警台账"]
+    overview, repairs, energy, logs = wb.worksheets
+    assert dict(overview.values)["待办数"] == repairs.max_row - 1
+    assert dict(overview.values)["亮灯率（%）"] == 98.52
+    assert energy.max_row == 3
+    assert {r[0] for r in list(energy.values)[1:]} == {"电量骤降", "电量偏高"}
+    assert {r[-1] for r in list(logs.values)[1:]} == {oid, "A100"}
+    assert exported["row_count"] == sum(ws.max_row - 1 for ws in wb.worksheets)
+    await svc.act_canvas_control(step="revert", operation_id=oid)
+    after = (await svc.get_canvas_control_sim(target="景观大道"))["recent_operations"][0]
+    assert after["status"] == "reverted" and not after["can_revert"]
+    with pytest.raises(SmartLightConflictError):
+        await svc.act_canvas_control(step="revert", operation_id=oid)
+
+
+async def test_previous_simulator_receipts_recover_only_verified_rehearsals(tmp_path: Path) -> None:
+    transport, _ = _make_sql_mock()
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=transport)
+    prep = await svc.act_canvas_control(step="prepare", target="景观大道", main_enabled=False)
+    oid = prep["proposal"]["operation_id"]
+    await svc.act_canvas_control(step="confirm", operation_id=oid)
+    stored = svc.ledger.get_operation(oid)
+    assert stored and stored.result
+    params = dict(stored.proposal.params)
+    del params["lamp_set"]
+    for idx in range(13):
+        proposal = stored.proposal.model_copy(update={"params": params, "operation_id": f"{idx:032x}"})
+        svc.ledger.save_prepared_operation(
+            proposal, target_type="street", target="景观大道", rehearsal=idx != 12,
+            extra_params={"origin": "hezhou.tool"} if idx == 11 else None,
+        )
+        svc.ledger.finalize_operation(
+            proposal.operation_id, status="applied", rehearsal=idx != 12, result=stored.result,
+        )
+    recent = svc.ledger.recent_operations(rehearsal=True, origin="hezhou.canvas")
+    assert [r["operation_id"] for r in recent] == [f"{i:032x}" for i in range(10, 0, -1)]
+    assert not svc.ledger.recent_operations(rehearsal=False, origin="hezhou.canvas")
+    assert (await svc.act_canvas_control(step="revert", operation_id=f"{10:032x}"))["stage"] == "reverted"
+    with pytest.raises(SmartLightConflictError):
+        await svc.act_canvas_control(step="revert", operation_id=f"{11:032x}")
+    live = HezhouSmartLightService(_hezhou_config(allow_live_control=True), data_dir=tmp_path)
+    with pytest.raises(SmartLightConflictError):
+        await live.act_canvas_control(step="revert", operation_id=f"{12:032x}")
+    live.ledger.close()
+    svc.ledger.close()

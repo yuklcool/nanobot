@@ -32,6 +32,7 @@ import {
   type CanvasControlActResponse,
   type CanvasControlSimResponse,
   type CanvasControlTargetType,
+  type CanvasExportKind,
   type CanvasExportXlsxResponse,
   type CanvasTopologyResponse,
   type CanvasTopologyScopeMode,
@@ -263,6 +264,7 @@ export function SmartLightCanvasPane({
     [client, reportRpcError, setTabLoading],
   );
 
+  const lastControlQuery = useRef<SmartLightCanvasFocusTarget>({});
   const fetchControlSim = useCallback(
     async (
       params: {
@@ -275,6 +277,7 @@ export function SmartLightCanvasPane({
       } = {},
     ) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+      lastControlQuery.current = params;
       const reqId = ++reqSeqRef.current.control;
       setTabLoading("control", true);
       try {
@@ -424,6 +427,7 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "alarms") {
+      if (hasUnconsumedFocus && focus?.category === "alarm.dispose") setAlarmFilter("all");
       if (!loadedTabsRef.current.has("alarms") || hasUnconsumedFocus) {
         void fetchAlarms();
       }
@@ -470,10 +474,7 @@ export function SmartLightCanvasPane({
         scope_mode: topology?.scope_mode ?? topology?.selected.scope_mode,
       });
     } else if (activeTab === "control") {
-      void fetchControlSim({
-        target_type: controlSim?.selected_target.target_type,
-        target: controlSim?.selected_target.target || undefined,
-      });
+      void fetchControlSim(lastControlQuery.current);
     } else if (activeTab === "alarms") {
       void fetchAlarms();
     } else if (activeTab === "audit") {
@@ -483,7 +484,6 @@ export function SmartLightCanvasPane({
     activeTab,
     auditChartMode,
     auditHealthNode,
-    controlSim,
     fetchAlarms,
     fetchAudit,
     fetchBriefing,
@@ -503,10 +503,18 @@ export function SmartLightCanvasPane({
       aux_enabled: boolean;
       aux_dimming: number;
     }): Promise<CanvasControlActResponse> => {
-      const raw = await client.requestMutation("smartlight.canvas.control_act", params);
-      return normalizeControlAct(raw);
+      try {
+        const { step, operation_id, target_type, target } = params;
+        const payload = step === "prepare" ? params : { step, operation_id, target_type, target };
+        const raw = await client.requestMutation("smartlight.canvas.control_act", payload);
+        return normalizeControlAct(raw);
+      } finally {
+        if (params.step !== "prepare" && mountedRef.current) {
+          void fetchControlSim(lastControlQuery.current);
+        }
+      }
     },
-    [client],
+    [client, fetchControlSim],
   );
 
   const handleAlarmsDispose = useCallback(
@@ -529,7 +537,7 @@ export function SmartLightCanvasPane({
 
   const handleExportXlsx = useCallback(
     async (
-      kind: "repair_sheet" | "subhealth_sheet" | "energy_audit",
+      kind: CanvasExportKind,
       node?: string,
     ): Promise<CanvasExportXlsxResponse> => {
       const payload: Record<string, unknown> = { kind };
@@ -702,6 +710,7 @@ export function SmartLightCanvasPane({
           <BriefingView
             data={briefing}
             loading={loadingMap.briefing}
+            onExportHandover={() => handleExportXlsx("shift_handover")}
             onNavigateTab={onSelectTab}
             onSendPrompt={onSendPrompt}
           />
@@ -726,7 +735,7 @@ export function SmartLightCanvasPane({
           <ControlSimulatorView
             data={controlSim}
             loading={loadingMap.control}
-            focus={focus}
+            focus={focus ?? lastControlQuery.current}
             focusSeq={focusSeq}
             onSimulate={(params) => { void fetchControlSim(params); }}
             onControlAct={handleControlAct}

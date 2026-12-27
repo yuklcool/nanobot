@@ -15,6 +15,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+Sheet = tuple[str, Sequence[str], Sequence[Sequence[Any] | Mapping[str, Any]]]
+_Matrix = list[list[str | int | float]]
+_Workbook = list[tuple[str, _Matrix]]
+
 XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 _ILLEGAL_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -87,66 +91,55 @@ def _normalize_rows(
     return matrix
 
 
-def _build_with_openpyxl(
-    sheet_title: str,
-    columns: Sequence[str],
-    matrix: list[list[str | int | float]],
-) -> bytes:
+def _widths(matrix: _Matrix) -> list[int]:
+    return [
+        min(48, max(12, max(_display_width(row[i]) for row in matrix[:201]) + 3))
+        for i in range(len(matrix[0]))
+    ]
+
+
+def _build_with_openpyxl(sheets: _Workbook) -> bytes:
     import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     wb = openpyxl.Workbook()
-    ws = wb.active
-    assert ws is not None
-    ws.title = _clean_sheet_title(sheet_title)
-
+    wb.remove(wb.worksheets[0])
     header_fill = PatternFill(fill_type="solid", fgColor="1E293B")
     header_font = Font(name="Microsoft YaHei", size=10, bold=True, color="FFFFFF")
     body_font = Font(name="Microsoft YaHei", size=10)
     thin = Side(border_style="thin", color="CBD5E1")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    ws.append([_normalize_cell(col) for col in columns])
-    for col_idx in range(1, len(columns) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-        cell.border = border
-
-    for r_idx, row_vals in enumerate(matrix, start=2):
-        ws.append(row_vals)
-        for col_idx in range(1, len(columns) + 1):
-            cell = ws.cell(row=r_idx, column=col_idx)
-            cell.font = body_font
-            cell.border = border
-            cell.alignment = Alignment(vertical="center", wrap_text=False)
-
-    ws.freeze_panes = "A2"
-
-    for col_idx, col_name in enumerate(columns, start=1):
-        max_w = _display_width(col_name) + 4
-        for row_vals in matrix[:200]:
-            max_w = max(max_w, _display_width(row_vals[col_idx - 1]) + 3)
-        ws.column_dimensions[get_column_letter(col_idx)].width = max(12, min(48, max_w))
+    for title, matrix in sheets:
+        ws = wb.create_sheet(title)
+        for r_idx, row_vals in enumerate(matrix, start=1):
+            ws.append(row_vals)
+            for col_idx in range(1, len(row_vals) + 1):
+                cell = ws.cell(row=r_idx, column=col_idx)
+                cell.font = header_font if r_idx == 1 else body_font
+                cell.border = border
+                if r_idx == 1:
+                    cell.fill = header_fill
+                cell.alignment = Alignment(
+                    horizontal="center" if r_idx == 1 else "general", vertical="center", wrap_text=True,
+                )
+        ws.freeze_panes = "A2"
+        for idx, width in enumerate(_widths(matrix), start=1):
+            ws.column_dimensions[get_column_letter(idx)].width = width
 
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-def _build_with_stdlib_ooxml(
-    sheet_title: str,
-    columns: Sequence[str],
-    matrix: list[list[str | int | float]],
-) -> bytes:
-    """Minimal spec-compliant OOXML ``.xlsx`` writer using stdlib ``zipfile``."""
-    safe_title = xml_escape(_clean_sheet_title(sheet_title), {'"': "&quot;"})
-    all_rows: list[list[str | int | float]] = [[_normalize_cell(c) for c in columns], *matrix]
-
+def _sheet_xml(matrix: _Matrix) -> str:
+    widths = "".join(
+        f'<col min="{idx}" max="{idx}" width="{width}" customWidth="1"/>'
+        for idx, width in enumerate(_widths(matrix), start=1)
+    )
     row_xml_parts: list[str] = []
-    for r_idx, row_vals in enumerate(all_rows, start=1):
+    for r_idx, row_vals in enumerate(matrix, start=1):
         cell_parts: list[str] = []
         style_attr = ' s="1"' if r_idx == 1 else ""
         for c_idx, val in enumerate(row_vals, start=1):
@@ -160,12 +153,31 @@ def _build_with_stdlib_ooxml(
                 )
         row_xml_parts.append(f'<row r="{r_idx}">{"".join(cell_parts)}</row>')
 
-    sheet_xml = (
+    return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<cols>{widths}</cols>"
         f"<sheetData>{''.join(row_xml_parts)}</sheetData>"
         "</worksheet>"
     )
+
+
+def _build_with_stdlib_ooxml(sheets: _Workbook) -> bytes:
+    overrides: list[str] = []
+    entries: list[str] = []
+    relations: list[str] = []
+    for idx, (title, _) in enumerate(sheets, start=1):
+        safe_title = xml_escape(title, {'"': "&quot;"})
+        entries.append(f'<sheet name="{safe_title}" sheetId="{idx}" r:id="rId{idx}"/>')
+        overrides.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        relations.append(
+            f'<Relationship Id="rId{idx}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{idx}.xml"/>'
+        )
     content_types_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -173,8 +185,7 @@ def _build_with_stdlib_ooxml(
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/xl/workbook.xml" '
         'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        f"{''.join(overrides)}"
         '<Override PartName="/xl/styles.xml" '
         'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
         "</Types>"
@@ -191,16 +202,14 @@ def _build_with_stdlib_ooxml(
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        f'<sheets><sheet name="{safe_title}" sheetId="1" r:id="rId1"/></sheets>'
+        f"<sheets>{''.join(entries)}</sheets>"
         "</workbook>"
     )
     workbook_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" '
-        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
-        'Target="worksheets/sheet1.xml"/>'
-        '<Relationship Id="rId2" '
+        f"{''.join(relations)}"
+        f'<Relationship Id="rId{len(sheets) + 1}" '
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
         'Target="styles.xml"/>'
         "</Relationships>"
@@ -233,7 +242,8 @@ def _build_with_stdlib_ooxml(
         zf.writestr("xl/workbook.xml", workbook_xml)
         zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels_xml)
         zf.writestr("xl/styles.xml", styles_xml)
-        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        for idx, (_, matrix) in enumerate(sheets, start=1):
+            zf.writestr(f"xl/worksheets/sheet{idx}.xml", _sheet_xml(matrix))
     return buf.getvalue()
 
 
@@ -245,13 +255,26 @@ def build_xlsx_bytes(
     force_stdlib: bool = False,
 ) -> bytes:
     """Generate valid ``.xlsx`` bytes using ``openpyxl`` or stdlib fallback."""
-    matrix = _normalize_rows(columns, rows)
+    return build_multi_sheet_xlsx_bytes([(sheet_title, columns, rows)], force_stdlib=force_stdlib)
+
+
+def build_multi_sheet_xlsx_bytes(sheets: Sequence[Sheet], *, force_stdlib: bool = False) -> bytes:
+    if not sheets:
+        raise ValueError("A workbook needs at least one sheet")
+    normalized: _Workbook = []
+    names: set[str] = set()
+    for title, columns, rows in sheets:
+        name = _clean_sheet_title(title)
+        if not columns or name.casefold() in names:
+            raise ValueError("Sheets require columns and distinct names")
+        names.add(name.casefold())
+        normalized.append((name, [[_normalize_cell(col) for col in columns], *_normalize_rows(columns, rows)]))
     if not force_stdlib:
         try:
-            return _build_with_openpyxl(sheet_title, columns, matrix)
+            return _build_with_openpyxl(normalized)
         except ImportError:
             pass
-    return _build_with_stdlib_ooxml(sheet_title, columns, matrix)
+    return _build_with_stdlib_ooxml(normalized)
 
 
 def encode_xlsx_export_payload(
@@ -263,16 +286,15 @@ def encode_xlsx_export_payload(
     force_stdlib: bool = False,
 ) -> dict[str, Any]:
     """Build the ``smartlight.canvas.export_xlsx`` wire response dict."""
+    return encode_workbook(filename, [(sheet_title, columns, rows)], force_stdlib=force_stdlib)
+
+
+def encode_workbook(filename: str, sheets: Sequence[Sheet], *, force_stdlib: bool = False) -> dict[str, Any]:
     safe_name = filename if filename.lower().endswith(".xlsx") else f"{filename}.xlsx"
-    xlsx_bytes = build_xlsx_bytes(
-        sheet_title=sheet_title,
-        columns=columns,
-        rows=rows,
-        force_stdlib=force_stdlib,
-    )
+    xlsx_bytes = build_multi_sheet_xlsx_bytes(sheets, force_stdlib=force_stdlib)
     return {
         "filename": safe_name,
         "mime_type": XLSX_MIME_TYPE,
         "base64": base64.b64encode(xlsx_bytes).decode("ascii"),
-        "row_count": len(rows),
+        "row_count": sum(len(rows) for _, _, rows in sheets),
     }

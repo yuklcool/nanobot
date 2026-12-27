@@ -1,12 +1,16 @@
-import { ArrowRight, MessageSquare, Sparkles } from "@/icons";
+import { useState } from "react";
+import { ArrowRight, Download, MessageSquare, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import type {
   CanvasBriefingResponse,
+  CanvasExportXlsxResponse,
   CanvasInsight,
   SmartLightCanvasFocusTarget,
   SmartLightCanvasTab,
 } from "./types";
+import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const INSIGHT_BADGE_CLASS: Record<CanvasInsight["level"], string> = {
   critical: "bg-destructive text-destructive-foreground",
@@ -32,14 +36,34 @@ function resolveInsightFocus(insight: CanvasInsight): SmartLightCanvasFocusTarge
 export function BriefingView({
   data,
   loading,
+  onExportHandover,
   onNavigateTab,
   onSendPrompt,
 }: {
   data: CanvasBriefingResponse | null;
   loading: boolean;
+  onExportHandover: () => Promise<CanvasExportXlsxResponse>;
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
 }) {
+  const [exporting, setExporting] = useState(false);
+  const beginAttempt = useToastAttempt("smartlight-handover");
+
+  async function exportHandover() {
+    if (exporting) return;
+    setExporting(true);
+    const attempt = beginAttempt();
+    try {
+      const file = await onExportHandover();
+      triggerBase64XlsxDownload(file);
+      attempt.show?.({ tone: "success", message: "已导出《" + file.filename + "》" });
+    } catch (err) {
+      attempt.show?.({ tone: "error", message: err instanceof Error ? err.message : "交接单导出失败，请重试" });
+    } finally {
+      setExporting(false);
+    }
+  }
+
   if (!data && loading) {
     return (
       <div className="space-y-3 p-4 text-xs text-muted-foreground">
@@ -73,13 +97,32 @@ export function BriefingView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">昨晚至今晨 | 贺州全城照明 AI 态势简报</h2>
           <p className="text-xs text-muted-foreground">
-            直连贺州实测库 sl.r_coplog_phase / sl.open_rate / 28项硬件亚健康诊断引擎
+            直连贺州实测运行数据、夜间亮灯监测与 28 项硬件亚健康诊断
           </p>
         </div>
         <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 font-mono text-xs text-muted-foreground">
           巡检窗口 {clock.sunset} ~ {clock.sunrise}
           {kpis.report_date ? ` (${kpis.report_date})` : ""}
         </span>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          type="button" size="sm" className="h-8 gap-1 px-2.5 text-xs"
+          disabled={exporting} onClick={() => { void exportHandover(); }}
+        >
+          <Download className="h-3.5 w-3.5" aria-hidden />
+          {exporting ? "正在生成交接单..." : "导出早班交接单"}
+        </Button>
+        <Button
+          type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
+          onClick={() => onSendPrompt(
+            "请根据最新照明值班总览、告警和能耗数据生成早班交接汇报。列出巡检窗口、亮灯率与在线率、待抢修根因和单灯、能耗异动与缺抄表，按优先级给出接班建议。区分预演和实控，缺少数据的项目标明待核实。",
+          )}
+        >
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+          让小羲生成早班交接汇报
+        </Button>
       </div>
 
       {/* 6 Live Hezhou KPI Cards (Container-Responsive) */}
@@ -144,10 +187,10 @@ export function BriefingView({
         >
           <div className="text-xs text-muted-foreground">在运行单灯节能方案</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {scale.active_plans ?? "—"} 套
+            {scale.active_plans ?? "暂无"} 套
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            全城额定总功率 {scale.rated_kw?.toLocaleString() ?? "—"} kW
+            全城额定总功率 {scale.rated_kw?.toLocaleString() ?? "暂无"} kW
           </div>
         </button>
 
@@ -176,7 +219,7 @@ export function BriefingView({
         >
           <div className="text-xs text-muted-foreground">全城设施台账规模</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {scale.roads ?? "—"} 路 / {scale.cabinets ?? "—"} 箱
+            {scale.roads ?? "暂无"} 路 / {scale.cabinets ?? "暂无"} 箱
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
             纳管 {scale.poles.toLocaleString()} 根灯杆（点击体检台账）

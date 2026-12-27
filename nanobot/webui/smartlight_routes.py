@@ -141,7 +141,7 @@ class CanvasAuditRequest(BaseModel):
 class CanvasExportXlsxRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"]
+    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"]
     node: Annotated[str, Field(max_length=120)] | None = None
 
 
@@ -152,6 +152,8 @@ def sanitize_smartlight_error(
 ) -> str:
     """Scrub internal URLs, host:port endpoints, IP addresses, and tokens/headers."""
     if not raw_message or not raw_message.strip():
+        return fallback
+    if re.search(r"\bsl\.[a-z_]\w*|[:：]\d{4,5}\b", raw_message, re.IGNORECASE | re.ASCII):
         return fallback
     cleaned = _SECRET_KV_RE.sub("[已脱敏]", raw_message)
     cleaned = _URL_RE.sub("[内部接口]", cleaned)
@@ -241,14 +243,14 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         CanvasBriefingRequest.model_validate(payload)
         method = getattr(service, "get_canvas_briefing", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用总览工作台接口。")
+            raise SmartLightUnavailableError("当前未开通总览工作台功能。")
         return await cast("Callable[..., Awaitable[Any]]", method)()
 
     if action == "smartlight.canvas.topology":
         req = CanvasTopologyRequest.model_validate(payload)
         method = getattr(service, "get_canvas_topology", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用拓扑空间工作台接口。")
+            raise SmartLightUnavailableError("当前未开通拓扑空间工作台功能。")
         kwargs: dict[str, Any] = {}
         if (road := _strip_or_none(req.road)) is not None:
             kwargs["road"] = road
@@ -266,7 +268,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         req = CanvasControlSimRequest.model_validate(payload)
         method = getattr(service, "get_canvas_control_sim", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用控灯策略沙盘接口。")
+            raise SmartLightUnavailableError("当前未开通控灯策略沙盘功能。")
         kwargs = {}
         if req.target_type is not None:
             kwargs["target_type"] = req.target_type
@@ -286,7 +288,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         req = CanvasControlActRequest.model_validate(payload)
         method = getattr(service, "act_canvas_control", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用受控操作执行接口。")
+            raise SmartLightUnavailableError("当前未开通受控操作执行功能。")
         kwargs = {
             "step": req.step,
             "operation_id": _strip_or_none(req.operation_id),
@@ -303,7 +305,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         req = CanvasAlarmsRequest.model_validate(payload)
         method = getattr(service, "get_canvas_alarms", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用告警降噪工作台接口。")
+            raise SmartLightUnavailableError("当前未开通告警降噪工作台功能。")
         kwargs = {"filter": req.filter} if req.filter is not None else {}
         return await _invoke_service_method(
             cast("Callable[..., Awaitable[Any]]", method),
@@ -315,7 +317,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         req = CanvasAlarmsDisposeRequest.model_validate(payload)
         method = getattr(service, "dispose_canvas_alarms", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用告警处置接口。")
+            raise SmartLightUnavailableError("当前未开通告警处置功能。")
         kwargs = {}
         if req.event_ids is not None:
             kwargs["event_ids"] = [item.strip() for item in req.event_ids if item.strip()]
@@ -327,7 +329,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         req = CanvasAuditRequest.model_validate(payload)
         method = getattr(service, "get_canvas_audit", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用能耗稽核与体检接口。")
+            raise SmartLightUnavailableError("当前未开通能耗稽核与体检功能。")
         kwargs = {}
         if req.chart_mode is not None:
             kwargs["chart_mode"] = req.chart_mode
@@ -339,7 +341,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         req = CanvasExportXlsxRequest.model_validate(payload)
         method = getattr(service, "export_canvas_xlsx", None)
         if not callable(method):
-            raise SmartLightUnavailableError("当前照明数据源未启用台账导出接口。")
+            raise SmartLightUnavailableError("当前未开通台账导出功能。")
         kwargs = {"kind": req.kind}
         if (node := _strip_or_none(req.node)) is not None:
             kwargs["node"] = node
@@ -377,7 +379,7 @@ async def dispatch_smartlight_request(
     elif isinstance(payload, dict):
         payload_dict = cast(dict[str, Any], payload)
     else:
-        return SmartLightRouteResponse(status=400, message="请求参数必须为 JSON 对象。")
+        return SmartLightRouteResponse(status=400, message="请求内容不完整，请检查后重试。")
 
     service = gateway.smartlight
     if service is None:

@@ -87,6 +87,8 @@ export function AlarmsFunnelView({
   onSendPrompt: (prompt: string) => void;
 }) {
   const beginAttempt = useToastAttempt("smartlight-alarms");
+  const [keyword, setKeyword] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [justDisposedIds, setJustDisposedIds] = useState<Set<string>>(() => new Set());
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
@@ -131,34 +133,32 @@ export function AlarmsFunnelView({
   }, [allClusters, data?.funnel.category_counts]);
 
   const filteredClusters = useMemo(() => {
-    if (filter === "disposed") {
-      return allClusters.filter((c) => c.disposed);
-    }
-    if (filter === "recovered") {
-      return allClusters.filter((c) => c.recovered || c.kind === "recovered");
-    }
-    if (filter === "cabinet") {
-      return allClusters.filter(
-        (c) => c.kind === "cabinet" && !c.recovered && (!c.disposed || justDisposedIds.has(c.event_id)),
-      );
-    }
-    if (filter === "lamp") {
-      return allClusters.filter(
-        (c) => c.kind === "lamp" && !c.recovered && (!c.disposed || justDisposedIds.has(c.event_id)),
-      );
-    }
-    // Default "all": 全部待办 (active undisposed cabinet + lamp items, plus items just disposed in this view)
-    return allClusters.filter(
-      (c) =>
-        !(c.recovered || c.kind === "recovered")
-        && (!c.disposed || justDisposedIds.has(c.event_id)),
-    );
-  }, [allClusters, filter, justDisposedIds]);
+    const query = keyword.trim().toLowerCase();
+    return allClusters.filter((c) => {
+      const recovered = c.recovered || c.kind === "recovered";
+      if (filter === "disposed") {
+        if (!c.disposed) return false;
+      } else if (filter === "recovered") {
+        if (!recovered) return false;
+      } else if (recovered || (filter !== "all" && c.kind !== filter)
+        || (c.disposed && !justDisposedIds.has(c.event_id))) {
+        return false;
+      }
+      return !query || [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
+        ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(query));
+    });
+  }, [allClusters, filter, justDisposedIds, keyword]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
     [filteredClusters, visibleLimit],
   );
+
+  const pendingIds = paginatedClusters
+    .filter((c) => !c.disposed && !c.recovered && c.kind !== "recovered")
+    .map((c) => c.event_id);
+  const chosenIds = pendingIds.filter((id) => selected.has(id));
+  const allSelected = pendingIds.length > 0 && chosenIds.length === pendingIds.length;
 
   // Fix A-01: Seed initial top-2 expanded cards in useEffect (never `|| idx < 2` in render!) so top 2 cards are 100% collapsible!
   useEffect(() => {
@@ -173,6 +173,7 @@ export function AlarmsFunnelView({
   }, [filter, filteredClusters]);
 
   function handleSelectFilterPill(nextFilter: CanvasAlarmFilter) {
+    setSelected(new Set());
     setJustDisposedIds(new Set());
     setVisibleLimit(PAGE_SIZE);
     onFilterChange(nextFilter);
@@ -187,19 +188,20 @@ export function AlarmsFunnelView({
     });
   }
 
-  async function handleDisposeOne(cluster: CanvasAlarmCluster) {
-    if (busyKey) return;
-    setBusyKey(cluster.event_id);
+  async function handleDispose(ids: string[], recovered = false) {
+    if (busyKey || !ids.length || ids.length > 500) return;
+    setBusyKey(ids.length === 1 ? ids[0]! : "batch-selected");
     const attempt = beginAttempt();
     try {
-      const res = await onDispose({ event_ids: [cluster.event_id] });
+      const res = await onDispose({ event_ids: ids });
       if (!attempt.current()) return;
-      setJustDisposedIds((prev) => new Set(prev).add(cluster.event_id));
+      setJustDisposedIds((prev) => new Set([...prev, ...ids]));
+      setSelected((prev) => new Set([...prev].filter((id) => !ids.includes(id))));
       attempt.show?.({
         tone: "success",
         message: res.rehearsal
           ? "已记录处置预演，未向现场系统消警"
-          : cluster.recovered
+          : recovered
             ? "已在本地归档自愈事件"
             : "已确认处置 " + res.raw_archived + " 条关联告警",
       });
@@ -388,11 +390,50 @@ export function AlarmsFunnelView({
         </span>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <input
+          type="search"
+          aria-label="搜索告警"
+          placeholder="搜索道路、箱号、RTU、杆号或故障标题"
+          value={keyword}
+          onChange={(event) => {
+            setKeyword(event.target.value);
+            setVisibleLimit(PAGE_SIZE);
+            setSelected(new Set());
+          }}
+          className="h-8 min-w-0 flex-1 basis-60 rounded-lg border border-border bg-background px-2.5"
+        />
+        {pendingIds.length > 0 && (
+          <>
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                disabled={busyKey !== null || loading || pendingIds.length > 500}
+                onChange={() => setSelected(new Set(allSelected ? [] : pendingIds))}
+              />
+              本页全选
+            </label>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              disabled={!chosenIds.length || busyKey !== null || loading}
+              onClick={() => { void handleDispose(chosenIds); }}
+            >
+              批量标记已处置（已选 {chosenIds.length} 项）
+            </Button>
+            {pendingIds.length > 500 && <span>每次最多处置 500 项，请缩小筛选范围或分批勾选。</span>}
+          </>
+        )}
+      </div>
+
       {/* Collapsible Cluster Cards + 30-Item Pagination */}
       <div className="space-y-2">
         {loading && allClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
-            正在执行贺州全库告警拓扑归并...
+            正在汇总关联告警...
           </div>
         ) : paginatedClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
@@ -416,6 +457,20 @@ export function AlarmsFunnelView({
                   <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-start">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        {!cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" && (
+                          <input
+                            type="checkbox"
+                            aria-label={"选择告警 " + cluster.title}
+                            checked={selected.has(cluster.event_id)}
+                            disabled={busyKey !== null || loading || (chosenIds.length >= 500 && !selected.has(cluster.event_id))}
+                            onChange={() => setSelected((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(cluster.event_id)) next.delete(cluster.event_id);
+                              else next.add(cluster.event_id);
+                              return next;
+                            })}
+                          />
+                        )}
                         <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>
                         <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
                           {kindLabel(cluster.kind)} | 聚合 {cluster.raw_count} 条原始告警
@@ -492,7 +547,7 @@ export function AlarmsFunnelView({
                           size="sm"
                           variant="outline"
                           disabled={busyKey !== null}
-                          onClick={() => { void handleDisposeOne(cluster); }}
+                          onClick={() => { void handleDispose([cluster.event_id], cluster.recovered); }}
                           className="h-7 px-2.5 text-xs"
                         >
                           {busyKey === cluster.event_id ? "处置中..." : "标记已处置"}

@@ -159,31 +159,56 @@ def canvas_focus_from_tool_call(
     }
     if tool_name in {"smartlight_energy", "smartlight_daily_energy", "smartlight_lighting_rate"}:
         focus["chart_mode"] = "rate" if tool_name == "smartlight_lighting_rate" else "energy"
+    if tool_name == "smartlight_schedule" and (requested_road := _clean_str(args.get("road"))):
+        tab = "control"
+        focus.update(target_type="street", target=requested_road)
     if tool_name == "smartlight_propose_operation":
         proposal = (parsed or {}).get("operation_proposal")
         if not isinstance(proposal, dict):
             return None
+        proposal = cast(dict[str, Any], proposal)
+        kind = proposal.get("kind")
         control = proposal.get("params")
-        if proposal.get("kind") != "lamp.control" or not isinstance(control, dict):
+        if not isinstance(control, dict) or not isinstance(kind, str):
             return None
-        scope = control.get("scope")
-        codes = control.get("pole_codes") or []
-        if scope == "pole" and isinstance(codes, list) and len(codes) == 1:
-            target = codes[0]
-        elif scope in {"cabinet", "street"}:
-            target = control.get("cabinet_code" if scope == "cabinet" else "street")
+        control = cast(dict[str, Any], control)
+        focus["category"] = kind
+        if kind == "alarm.dispose":
+            tab = "alarms"
+        elif kind == "rtu.switch":
+            cabinet_code = _clean_str(control.get("rtu_code") or control.get("cabinet_code"))
+            if not cabinet_code:
+                return None
+            focus.update(target_type="cabinet", target=cabinet_code)
+        elif kind in {"lamp.control", "lamp.cancel_override"}:
+            scope = control.get("scope")
+            raw_poles = control.get("pole_codes")
+            codes = cast(list[Any], raw_poles) if isinstance(raw_poles, list) else []
+            if scope == "pole" and len(codes) == 1:
+                target = codes[0]
+            elif scope == "cabinet":
+                target = control.get("cabinet_code") or control.get("rtu_code")
+            elif scope == "street":
+                target = control.get("street")
+            else:
+                return None
+            if not isinstance(target, str) or not target.strip() or control.get("switch_on_mode", "all") != "all":
+                return None
+            focus.update(target_type=scope, target=target.strip())
+            if kind == "lamp.control":
+                effect = control.get("lamp_effect")
+                dimming = control.get("dimming")
+                if dimming is None:
+                    dimming = {"on": 100, "off": 0}.get(str(control.get("action")))
+                if effect not in (None, "", "主道灯", "辅道灯") or type(dimming) is not int or not 0 <= dimming <= 100:
+                    return None
+                focus.update(main_enabled=effect != "辅道灯", aux_enabled=effect != "主道灯")
+                if focus["main_enabled"]:
+                    focus["main_dimming"] = dimming
+                if focus["aux_enabled"]:
+                    focus["aux_dimming"] = dimming
         else:
             return None
-        effect = control.get("lamp_effect")
-        dimming = control.get("dimming")
-        if (not isinstance(target, str) or not target or effect not in {"主道灯", "辅道灯"}
-                or type(dimming) is not int or not 0 <= dimming <= 100
-                or control.get("switch_on_mode", "all") != "all"):
-            # The simulator cannot represent arbitrary sets of lamp heads.
-            return None
-        main = effect == "主道灯"
-        focus.update(target_type=scope, target=target, main_enabled=main, aux_enabled=not main)
-        focus["main_dimming" if main else "aux_dimming"] = dimming
     if road is not None:
         focus["road"] = road
     if cabinet_code is not None:

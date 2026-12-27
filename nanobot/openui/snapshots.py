@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from nanobot.openui.data import DisplayTable
 
-_INTERACTION_LIBRARY_HASH = "91599721a5e5eb2e058e15424db9cc28182b04ebe94137fa391293d32c58459d"
+_INTERACTION_LIBRARY_HASH = "76522817b8c85c2d0a775639211949aeb567a3cd8115ebc07ba6c0bfdd9d58b5"
 
 MAX_SOURCE_BYTES = 128 * 1024
 MAX_STATE_BYTES = 16 * 1024
@@ -62,7 +62,8 @@ class UiSnapshot(BaseModel):
         # Previously deployed layouts remain readable with the current component schema.
         if value in {"fd244e5ffb3c47f121cff843c8127f003b3b9ab5a0b351de969365ba62ed2ed3",
                      "df25b055fcb2bfa96e83154123dc6c04a2d9261553126dbc135549b0f278637c",
-                     "d9b9864e7d1e988c3655ed54fa0d47f7cf6aa2be439343d69a79f6dccb057f70"}:
+                     "d9b9864e7d1e988c3655ed54fa0d47f7cf6aa2be439343d69a79f6dccb057f70",
+                     "91599721a5e5eb2e058e15424db9cc28182b04ebe94137fa391293d32c58459d"}:
             return _INTERACTION_LIBRARY_HASH
         return value
 

@@ -250,7 +250,21 @@ export interface CanvasControlSimulation {
   curve: CanvasCurvePoint[];
 }
 
+export interface CanvasControlReceipt {
+  operation_id: string;
+  target_type: CanvasControlTargetType;
+  target: string;
+  title: string;
+  summary: string;
+  status: string;
+  rehearsal: boolean;
+  receipt_code: string;
+  updated_at: string;
+  can_revert: boolean;
+}
+
 export interface CanvasControlSimResponse {
+  recent_operations?: CanvasControlReceipt[];
   targets: CanvasControlTargetOption[];
   cabinets: CanvasControlTargetOption[];
   selected_target: CanvasControlSelectedTarget;
@@ -320,6 +334,7 @@ export interface CanvasAlarmCluster {
   raw_count: number;
   evidence: string;
   sample_poles: string[];
+  related_poles?: string[];
   recovered: boolean;
   disposed: boolean;
   disposed_at: string | null;
@@ -381,6 +396,8 @@ export interface CanvasAuditResponse {
   health_cards: CanvasHealthCard[];
   health_detail: CanvasHealthDetail | null;
 }
+
+export type CanvasExportKind = "repair_sheet" | "subhealth_sheet" | "energy_audit" | "shift_handover";
 
 export interface CanvasExportXlsxResponse {
   filename: string;
@@ -843,6 +860,23 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
     },
     relays,
     existing_plans: existingPlans,
+    recent_operations: asArray(data.recent_operations).flatMap((item): CanvasControlReceipt[] => {
+      const r = asRecord(item);
+      if (!asStr(r.operation_id) || !asStr(r.target) || typeof r.rehearsal !== "boolean"
+        || (r.target_type !== "street" && r.target_type !== "cabinet" && r.target_type !== "pole")) return [];
+      return [{
+        operation_id: asStr(r.operation_id),
+        target_type: r.target_type,
+        target: asStr(r.target),
+        title: asStr(r.title),
+        summary: asStr(r.summary),
+        status: asStr(r.status),
+        rehearsal: r.rehearsal,
+        receipt_code: asStr(r.receipt_code),
+        updated_at: asStr(r.updated_at),
+        can_revert: r.can_revert === true && r.status === "applied" && r.rehearsal === !data.live_control,
+      }];
+    }),
     simulation: {
       sunrise: asStr(sim.sunrise, "07:15"),
       sunset: asStr(sim.sunset, "17:53"),
@@ -890,7 +924,7 @@ function normalizeControlResult(raw: unknown, fallbackStatus: CanvasControlResul
       status === "conflict"
         ? "操作状态发生并发冲突，请重新生成预览"
         : status === "failed"
-          ? "现场网关执行失败，请核查终端通信后重试"
+          ? "现场执行失败，请核查终端通信后重试"
           : "指令已记录",
     ),
     receipt_code: typeof res.receipt_code === "string" && res.receipt_code ? res.receipt_code : null,
@@ -916,7 +950,7 @@ export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
       parsedResult?.message || data.message,
       stage === "conflict"
         ? "控灯状态冲突或预览已过期，请重新生成影响预览"
-        : "现场网关控灯指令执行失败",
+        : "现场控灯指令执行失败",
     );
     return {
       stage,
@@ -968,6 +1002,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       ...(rtuCode ? { rtu_code: rtuCode } : {}),
       raw_count: asNum(rec.raw_count, 1),
       evidence: asStr(rec.evidence),
+      related_poles: asArray(rec.related_poles).map((p) => asStr(p)).filter(Boolean),
       sample_poles: asArray(rec.sample_poles).map((p) => asStr(p)).filter(Boolean),
       recovered: asBool(rec.recovered, kind === "recovered"),
       disposed: asBool(rec.disposed, false),

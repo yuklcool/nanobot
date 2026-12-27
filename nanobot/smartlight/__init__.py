@@ -40,6 +40,7 @@ from nanobot.smartlight.service import (
 )
 from nanobot.smartlight.xlsx_export import (
     XLSX_MIME_TYPE,
+    build_multi_sheet_xlsx_bytes,
     build_xlsx_bytes,
     encode_xlsx_export_payload,
 )
@@ -74,6 +75,7 @@ __all__ = [
     "StoredControlOperation",
     "TOOL_COLUMNS",
     "XLSX_MIME_TYPE",
+    "build_multi_sheet_xlsx_bytes",
     "build_preview_records",
     "build_xlsx_bytes",
     "canvas_focus_from_tool_call",

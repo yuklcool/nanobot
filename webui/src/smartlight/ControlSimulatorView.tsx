@@ -7,11 +7,23 @@ import type {
   CanvasControlActResponse,
   CanvasControlProposal,
   CanvasControlResult,
+  CanvasControlReceipt,
   CanvasControlSimResponse,
   CanvasControlTargetOption,
   CanvasControlTargetType,
   SmartLightCanvasFocusTarget,
 } from "./types";
+
+const PRESETS = [
+  { label: "下半夜节能", main: 100, aux: 50 },
+  { label: "迎检全亮", main: 100, aux: 100 },
+  { label: "深夜极限省电", main: 70, aux: 0 },
+  { label: "仅调辅道", main: null, aux: 50 },
+];
+
+const RECEIPT_STATUS: Record<string, string> = {
+  applied: "已执行", reverted: "已解除", conflict: "状态已变化", failed: "未成功", unknown: "待核实",
+};
 
 type ControlStage =
   | { kind: "draft" }
@@ -84,7 +96,7 @@ export function ControlSimulatorView({
 
   const debounceTimer = useRef<number | null>(null);
   const pendingAct = useRef(false);
-  const consumedLocalFocusSeqRef = useRef<number>(0);
+  const consumedLocalFocusSeqRef = useRef<number>(-1);
 
   useEffect(() => {
     if (!data) return;
@@ -118,10 +130,10 @@ export function ControlSimulatorView({
       setTargetType(nextType);
       setTargetValue(nextTarget);
       setContextRoad(focus.road ?? "");
-      if (typeof focus.main_enabled === "boolean") setMainEnabled(focus.main_enabled);
-      if (typeof focus.main_dimming === "number") setMainDimming(focus.main_dimming);
-      if (typeof focus.aux_enabled === "boolean") setAuxEnabled(focus.aux_enabled);
-      if (typeof focus.aux_dimming === "number") setAuxDimming(focus.aux_dimming);
+      setMainEnabled(focus.main_enabled ?? true);
+      setMainDimming(focus.main_dimming ?? 100);
+      setAuxEnabled(focus.aux_enabled ?? true);
+      setAuxDimming(focus.aux_dimming ?? 50);
       setStage({ kind: "draft" });
     }
   }, [focus, focusSeq]);
@@ -253,8 +265,22 @@ export function ControlSimulatorView({
     }
   }
 
-  async function runStep(step: "prepare" | "confirm" | "revert", operationId?: string) {
-    if (pendingAct.current || !effectiveTarget) return;
+  function applyPreset(main: number | null, aux: number) {
+    setStage({ kind: "draft" });
+    setMainEnabled(main !== null);
+    setMainDimming(main ?? mainDimming);
+    setAuxEnabled(true);
+    setAuxDimming(aux);
+    scheduleSimulate({
+      target_type: targetType, target: effectiveTarget,
+      main_enabled: main !== null, main_dimming: main ?? mainDimming,
+      aux_enabled: true, aux_dimming: aux,
+    }, true);
+  }
+
+  async function runStep(step: "prepare" | "confirm" | "revert", operationId?: string, receipt?: CanvasControlReceipt) {
+    const target = receipt?.target ?? effectiveTarget;
+    if (pendingAct.current || !target) return;
     pendingAct.current = true;
     setBusyStep(step);
     const attempt = beginAttempt();
@@ -262,8 +288,8 @@ export function ControlSimulatorView({
       const response = await onControlAct({
         step,
         ...(operationId ? { operation_id: operationId } : {}),
-        target_type: targetType,
-        target: effectiveTarget,
+        target_type: receipt?.target_type ?? targetType,
+        target,
         main_enabled: mainEnabled,
         main_dimming: mainDimming,
         aux_enabled: auxEnabled,
@@ -297,10 +323,12 @@ export function ControlSimulatorView({
             : `控灯指令已正式下发，回执 ${response.result.receipt_code ?? ""}`,
         });
       } else if (response.stage === "reverted") {
-        setStage({ kind: "draft" });
+        if (!receipt || (stage.kind === "applied" && stage.operationId === operationId)) {
+          setStage({ kind: "draft" });
+        }
         attempt.show?.({
           tone: "info",
-          message: response.message || `已解除 ${effectiveTarget} 的临时控制，恢复原方案运行`,
+          message: response.message || `已解除 ${target} 的临时控制，恢复原方案运行`,
         });
       }
     } catch (err) {
@@ -357,11 +385,11 @@ export function ControlSimulatorView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">人机共驾安全控灯 &amp; 夜间分时调光仿真沙盘</h2>
           <p className="text-xs text-muted-foreground">
-            支持按道路 / 按配电箱 / 按单杆三级精准控灯 | 双臂防误关 | 24h外接电支路安全锁 | 两步 CAS 确认
+            支持按道路 / 按配电箱 / 按单杆三级精准控灯 | 双臂防误关 | 24h外接电支路安全锁 | 先预览再确认
           </p>
         </div>
         <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
-          {data?.live_control ? "实控授权已开启（确认后下发现场临时指令）" : "安全预演模式（仅写本地审计回执，不动现场电闸）"}
+          {data?.live_control ? "实控授权已开启（确认后下发现场临时指令）" : "安全预演模式（仅记录预演，不动现场电闸）"}
         </span>
       </div>
 
@@ -428,8 +456,8 @@ export function ControlSimulatorView({
 
               {sel ? (
                 <span data-testid="control-target-breakdown" className="font-mono text-[11px] text-muted-foreground">
-                  {sel.poles}杆 | 主{sel.main_lamps}盏({sel.main_kw?.toFixed(1) ?? "—"}kW) | 辅{sel.aux_lamps}盏(
-                  {sel.aux_kw?.toFixed(1) ?? "—"}kW)
+                  {sel.poles}杆 | 主{sel.main_lamps}盏({sel.main_kw?.toFixed(1) ?? "暂无"}kW) | 辅{sel.aux_lamps}盏(
+                  {sel.aux_kw?.toFixed(1) ?? "暂无"}kW)
                   {sel.other_lamps > 0
                     ? ` | 其他灯臂${sel.other_lamps}盏(${sel.other_kw.toFixed(1)}kW)`
                     : ""}
@@ -478,6 +506,25 @@ export function ControlSimulatorView({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="常用调光场景">
+            {PRESETS.map(({ label, main, aux }) => (
+              <button
+                key={label}
+                type="button"
+                disabled={busyStep !== null || !effectiveTarget}
+                aria-pressed={(main === null ? !mainEnabled : mainEnabled && mainDimming === main)
+                  && auxEnabled && auxDimming === aux}
+                className="rounded-lg border border-border/70 bg-card p-2 text-left text-xs hover:bg-accent aria-pressed:border-primary disabled:opacity-50"
+                onClick={() => applyPreset(main, aux)}
+              >
+                <span className="block font-medium">{label}</span>
+                <span className="text-muted-foreground">
+                  主{main === null ? "保持原状" : main + "%"} / 辅{aux}%
+                </span>
+              </button>
+            ))}
           </div>
 
           {/* Dual-Arm Independent Controls */}
@@ -765,14 +812,16 @@ export function ControlSimulatorView({
                 <div className="flex items-center justify-between text-xs">
                   <span className="flex items-center gap-1.5 font-semibold text-foreground">
                     <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden />
-                    <span>第 1 步：生成网关影响范围预览</span>
+                    <span>第 1 步：预览控灯影响范围</span>
                   </span>
                   <span className="font-mono text-muted-foreground">
                     目标范围 {sel?.poles ?? 0} 杆 / 预计命中 {affectedLamps} 盏灯
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  确认执行下发的是当前时段实时临时调光指令（不覆盖既有分时方案存档，可随时一键解除恢复既有方案）；预览阶段绝不向现场发令。
+                  {data?.live_control
+                    ? "预览不下发指令。确认后临时调光，解除后恢复既有分时方案。"
+                    : "场景仅用于曲线仿真。确认后生成预演回执，不改变现场亮度或分时方案。"}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -827,9 +876,9 @@ export function ControlSimulatorView({
                     （{mainEnabled ? `主道->${mainDimming}%` : "主道锁定不动"}；
                     {auxEnabled ? `辅道->${auxDimming}%` : "辅道锁定不动"}）
                   </li>
-                  <li>控制模式：实时临时调光指令（确认后立即作用于目标控制器，不影响分时计划表）</li>
+                  <li>{data?.live_control ? "确认后下发临时调光指令，不更改分时计划" : "确认后只记录预演，不改变现场照明"}</li>
                   {sim?.is_daytime_cut ? (
-                    <li>白天断电提醒：当前处于 {sim.sunrise}~{sim.sunset} 静默期，指令将排入今晚合闸队列</li>
+                    <li>白天断电提醒：当前处于 {sim.sunrise}~{sim.sunset} 静默期，请在送电后核对现场状态</li>
                   ) : null}
                   {stage.proposal.warnings.map((w, idx) => (
                     <li key={idx}>{w}</li>
@@ -862,7 +911,7 @@ export function ControlSimulatorView({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    ✓ {stage.rehearsal ? "预演回执（实控开关未开启，未动现场电闸）" : "实控回执（已下发至现场网关）"}
+                    ✓ {stage.rehearsal ? "预演回执（实控开关未开启，未动现场电闸）" : "实控回执（已下发至现场）"}
                   </span>
                   {stage.result.receipt_code ? (
                     <span className="font-mono text-foreground">{stage.result.receipt_code}</span>
@@ -887,6 +936,40 @@ export function ControlSimulatorView({
           </div>
         </div>
       </div>
+
+      <section className="space-y-2 text-xs" aria-label="近期控灯操作台账与一键恢复">
+        <h3 className="font-semibold">近期控灯操作台账与一键恢复</h3>
+        {data?.recent_operations?.length ? data.recent_operations.map((op) => (
+          <div key={op.operation_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 p-2.5">
+            <div className="min-w-0 flex-1 basis-48 space-y-1 break-words">
+              <p className="font-medium" title={op.summary}>{op.title || op.target}</p>
+              <p className="text-muted-foreground">
+                <strong className={op.rehearsal ? "text-primary" : "text-destructive"}>
+                  {op.rehearsal ? "预演" : "实控"}
+                </strong>{" "}
+                {RECEIPT_STATUS[op.status] ?? "待核实"} / {op.updated_at}
+              </p>
+              {op.receipt_code && <p className="break-all text-muted-foreground">回执 {op.receipt_code}</p>}
+            </div>
+            {op.can_revert && op.status === "applied" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label={"解除临时控制 " + op.target}
+                disabled={busyStep !== null || loading}
+                onClick={() => { void runStep("revert", op.operation_id, op); }}
+                className="h-7 gap-1 text-xs"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden />
+                解除临时控制
+              </Button>
+            )}
+          </div>
+        )) : (
+          <p className="text-muted-foreground">{loading ? "正在读取回执..." : "暂无控灯回执"}</p>
+        )}
+      </section>
     </div>
   );
 }

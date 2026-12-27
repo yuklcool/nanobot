@@ -149,7 +149,7 @@ class SmartLightService(Protocol):
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]: ...
 
@@ -173,16 +173,16 @@ def get_smartlight_service(
     try:
         mode = config.resolved_mode()
     except ValueError as exc:
-        raise SmartLightConfigError(str(exc)) from exc
+        raise SmartLightConfigError("照明服务配置无效，请联系管理员。") from exc
 
     if mode == "hezhou":
         err = config.hezhou_config_error()
         if err is not None:
-            raise SmartLightConfigError(err)
+            raise SmartLightConfigError("照明服务配置不完整，请联系管理员。")
     elif mode == "live":
         err = config.live_config_error()
         if err is not None:
-            raise SmartLightConfigError(err)
+            raise SmartLightConfigError("照明服务配置不完整，请联系管理员。")
 
     cfg_key = _cache_key(config)
     dir_key = str(Path(data_dir).resolve()) if data_dir is not None else ""

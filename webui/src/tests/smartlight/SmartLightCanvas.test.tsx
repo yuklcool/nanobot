@@ -11,6 +11,7 @@ import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
 import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
+import { BriefingView } from "../../smartlight/BriefingView";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import {
@@ -26,7 +27,7 @@ import {
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
-import { normalizeAudit, normalizeControlAct, type CanvasTopologyResponse } from "../../smartlight/types";
+import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, type CanvasTopologyResponse } from "../../smartlight/types";
 
 class MockCanvasSocket {
   static instances: MockCanvasSocket[] = [];
@@ -753,7 +754,8 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
         expect(payload).not.toHaveProperty("road");
         expect(payload).not.toHaveProperty("cabinet_code");
       }
-      expect(controls.at(-1)?.payload).toMatchObject({ step: "revert", operation_id: "a".repeat(32) });
+      expect(controls.at(-2)?.payload).toMatchObject({ step: "revert", operation_id: "a".repeat(32) });
+      expect(controls.at(-1)?.action).toBe("smartlight.canvas.control_sim");
 
       // TAB 4: AlarmsFunnelView — badge invariance across filter pill clicks + top-2 collapse + disposal
       fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
@@ -769,8 +771,12 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       expect(screen.queryByTestId("alarm-cluster-REC-07740012")).toBeNull();
       fireEvent.click(screen.getByTestId("alarm-filter-cabinet"));
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      fireEvent.change(screen.getByRole("searchbox", { name: "搜索告警" }), { target: { value: "07740084" } });
+      expect(screen.getByTestId("alarm-cluster-CAB-07740084")).toBeVisible();
       fireEvent.click(screen.getByTestId("alarm-filter-lamp"));
+      expect(screen.getByText("当前筛选条件下无告警记录。")).toBeVisible();
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
       fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
       expect(screen.getByTestId("alarm-cluster-REC-07740012")).toBeInTheDocument();
@@ -807,6 +813,12 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       expect(downloadedBlob.size).toBe(4);
       expect(anchorClick).toHaveBeenCalledTimes(1);
 
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      fireEvent.click(await screen.findByRole("button", { name: "导出早班交接单" }));
+      await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(2));
+      expect(socket.sent.filter((f) => f.action === "smartlight.canvas.export_xlsx").at(-1)?.payload)
+        .toEqual({ kind: "shift_handover" });
+
       // TAB 5: EnergyAuditView — MISSING_METER_UPLOAD + total_count + [定位地图]
       fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
       await screen.findByTestId("smartlight-view-audit");
@@ -824,7 +836,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       expect(detailPanel).toHaveTextContent("爱莲西路001");
 
       fireEvent.click(within(detailPanel).getByRole("button", { name: "导出整改台账 Excel" }));
-      await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
       expect(revokeObjectURL).not.toThrow();
 
       // E-03: Clicking [定位地图] inside health-detail-panel jumps straight to Tab 2 Topology!
@@ -1945,5 +1957,93 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     } finally {
       view.unmount();
     }
+  });
+});
+
+
+describe("SmartLight shift operations", () => {
+  it("requests a handover report and uses operator-facing copy", () => {
+    const send = vi.fn();
+    const rpc = createFixtureRpcResponder();
+    const view = render(
+      <ToastProvider>
+        <BriefingView data={normalizeBriefing(rpc("smartlight.canvas.briefing", {}))} loading={false}
+          onSendPrompt={send} onNavigateTab={vi.fn()} onExportHandover={vi.fn()} />
+      </ToastProvider>,
+    );
+    expect(view.container).not.toHaveTextContent(/sl\.|:5100/);
+    fireEvent.click(screen.getByRole("button", { name: "让小羲生成早班交接汇报" }));
+    expect(send).toHaveBeenCalledWith(expect.stringContaining("早班交接汇报"));
+    view.unmount();
+  });
+
+  it("simulates four presets without dispatch and releases the original receipt after switching roads", async () => {
+    const simulate = vi.fn();
+    const actControl = vi.fn().mockResolvedValue({ stage: "reverted", message: "已解除预演" });
+    const receipt = {
+      target_type: "cabinet", target: "07740088", operation_id: "b".repeat(32), status: "applied",
+      title: "城东公园 辅道灯50%", rehearsal: true, can_revert: true, receipt_code: "TEST-01",
+    };
+    const data = normalizeControlSim({
+      ...createFixtureRpcResponder()("smartlight.canvas.control_sim", { target: "景观大道" }) as object,
+      recent_operations: [
+        receipt, { ...receipt, operation_id: "c".repeat(32), status: "reverted" },
+        { ...receipt, operation_id: "d".repeat(32), rehearsal: false },
+      ],
+    });
+    const view = render(
+      <ToastProvider>
+        <ControlSimulatorView data={data} loading={false} focus={null} focusSeq={0}
+          onSimulate={simulate} onControlAct={actControl} onSendPrompt={vi.fn()} />
+      </ToastProvider>,
+    );
+    for (const [name, main, aux] of [
+      ["下半夜节能", 100, 50], ["迎检全亮", 100, 100], ["深夜极限省电", 70, 0], ["仅调辅道", null, 50],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(name) }));
+      expect(simulate).toHaveBeenLastCalledWith(expect.objectContaining({
+        target: "景观大道", main_enabled: main !== null, ...(main === null ? {} : { main_dimming: main }),
+        aux_enabled: true, aux_dimming: aux,
+      }));
+    }
+    expect(simulate).toHaveBeenCalledTimes(4);
+    expect(actControl).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("勾选控制主道灯")).not.toBeChecked();
+    const ledger = screen.getByRole("region", { name: "近期控灯操作台账与一键恢复" });
+    expect(ledger).toHaveTextContent("已解除");
+    expect(ledger).toHaveTextContent("实控");
+    fireEvent.click(within(ledger).getByRole("button", { name: /解除临时控制/ }));
+    await waitFor(() => expect(actControl).toHaveBeenCalledWith(expect.objectContaining({
+      target_type: "cabinet", target: "07740088", operation_id: receipt.operation_id, step: "revert",
+    })));
+    view.unmount();
+  });
+
+  it("selects only visible pending alarms, drops hidden selections and searches beyond sample poles", async () => {
+    const data = normalizeAlarms(createFixtureRpcResponder()("smartlight.canvas.alarms", {}));
+    data.clusters[0]!.related_poles = ["桃源路006"];
+    data.clusters.push({ ...data.clusters[1]!, event_id: "LAMP-ARCHIVED", disposed: true });
+    const dispose = vi.fn().mockResolvedValue({ disposed_count: 2, raw_archived: 54, rehearsal: true, alarms: data });
+    const view = render(
+      <ToastProvider>
+        <AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()}
+          onDispose={dispose} onExportRepairXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />
+      </ToastProvider>,
+    );
+    const search = screen.getByRole("searchbox");
+    fireEvent.click(screen.getByLabelText("本页全选"));
+    expect(screen.getByRole("button", { name: /批量标记已处置/ })).toHaveTextContent("已选 2 项");
+    for (const term of ["桃源路006", "07740084", "欠电流", "rtu"]) {
+      fireEvent.change(search, { target: { value: term } });
+      expect(screen.getByTestId("alarm-cluster-CAB-07740084")).toBeVisible();
+      expect(screen.queryByTestId("alarm-cluster-LAMP-AL001")).toBeNull();
+      expect(screen.getByRole("button", { name: /批量标记已处置/ })).toBeDisabled();
+    }
+    fireEvent.change(search, { target: { value: "路" } });
+    fireEvent.click(screen.getByLabelText("本页全选"));
+    fireEvent.click(screen.getByRole("button", { name: /批量标记已处置/ }));
+    await waitFor(() => expect(dispose).toHaveBeenCalledWith({ event_ids: ["CAB-07740084", "LAMP-AL001"] }));
+    expect(dispose).toHaveBeenCalledTimes(1);
+    view.unmount();
   });
 });

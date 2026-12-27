@@ -105,9 +105,9 @@ class HezhouSqlClient:
         url = query_url.strip()
         login = login_id.strip()
         if not url:
-            raise SmartLightConfigError("Hezhou SQL 模式缺少 sqlQueryUrl 配置。")
+            raise SmartLightConfigError("贺州照明数据服务尚未配置。")
         if not login:
-            raise SmartLightConfigError("Hezhou SQL 模式缺少 sqlLoginId（X-Login-Id 租户标识）。")
+            raise SmartLightConfigError("贺州照明数据服务尚未授权。")
         self._query_url = url
         self._login_id = login
         self._api_token = api_token.strip()
@@ -153,27 +153,27 @@ class HezhouSqlClient:
                     headers=self._headers(len(body_bytes)),
                 )
         except httpx.TimeoutException as exc:
-            raise SmartLightUnavailableError("照明实时数据库查询超时，请稍后重试。") from exc
+            raise SmartLightUnavailableError("照明实时数据查询超时，请稍后重试。") from exc
         except httpx.HTTPError as exc:
-            raise SmartLightUnavailableError("照明实时数据库连接失败，请检查数据网关服务状态。") from exc
+            raise SmartLightUnavailableError("照明实时数据连接失败，请稍后重试。") from exc
 
         if response.status_code == 401:
-            raise SmartLightUnavailableError("照明数据库访问鉴权未通过，请核查网关凭证配置。")
+            raise SmartLightUnavailableError("照明数据服务未授权，请联系管理员。")
         if response.status_code >= 500:
-            raise SmartLightUnavailableError("照明数据库查询执行异常，请稍后重试。")
+            raise SmartLightUnavailableError("照明数据服务查询执行异常，请稍后重试。")
         if response.status_code >= 400:
-            raise SmartLightUnavailableError(f"照明数据库拒绝了查询请求（HTTP {response.status_code}）。")
+            raise SmartLightUnavailableError("照明业务系统拒绝了查询请求，请稍后重试。")
 
         try:
             parsed = response.json()
         except ValueError as exc:
-            raise SmartLightUnavailableError("照明数据库返回了非 JSON 响应。") from exc
+            raise SmartLightUnavailableError("照明数据服务返回的数据格式异常。") from exc
 
         if not isinstance(parsed, dict):
-            raise SmartLightUnavailableError("照明数据库查询未成功返回结果。")
+            raise SmartLightUnavailableError("照明数据服务查询未成功返回结果。")
         parsed_dict = cast(dict[str, Any], parsed)
         if not parsed_dict.get("ok"):
-            raise SmartLightUnavailableError("照明数据库查询未成功返回结果。")
+            raise SmartLightUnavailableError("照明数据服务查询未成功返回结果。")
 
         raw_rows = parsed_dict.get("rows")
         if not isinstance(raw_rows, list):

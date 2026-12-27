@@ -13,7 +13,7 @@ export function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
 
 export function triggerBase64XlsxDownload(payload: CanvasExportXlsxResponse): void {
   if (!payload.base64) {
-    throw new Error("Empty Excel export payload");
+    throw new Error("未收到导出文件，请重试");
   }
   const bytes = decodeBase64Bytes(payload.base64);
   const blob = new Blob([bytes], {

@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -68,6 +68,7 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
+from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 _TARIFF_CNY_PER_KWH = 0.78
@@ -449,7 +450,7 @@ class HezhouSmartLightService:
     ) -> None:
         err = config.hezhou_config_error()
         if err is not None:
-            raise SmartLightConfigError(err)
+            raise SmartLightConfigError("照明服务配置不完整，请联系管理员。")
         self._config = config
         self._clock: Callable[[], datetime] = clock or datetime.now
         self._sql = HezhouSqlClient(
@@ -465,7 +466,7 @@ class HezhouSmartLightService:
             transport=diagnosis_transport,
         )
         self._smartweb_transport = smartweb_transport
-        self._ledger = SmartLightOpsLedger(data_dir)
+        self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
     @property
     def ledger(self) -> SmartLightOpsLedger:
@@ -481,7 +482,7 @@ class HezhouSmartLightService:
         err = self._config.live_config_error()
         if err is not None:
             raise SmartLightConfigError(
-                "开启实控写入（allow_live_control=true）时必须配置有效的 apiBase 与租户标识（organId）。"
+                "现场控制尚未配置完成，请联系管理员。"
             )
         return SmartWebClient(self._config, transport=self._smartweb_transport)
 
@@ -514,7 +515,7 @@ class HezhouSmartLightService:
                 request_id=f"{request_prefix}-p{offset // SQL_MAX_ROWS_CEILING + 1}",
             )
             if all_rows and chunk and chunk[0].get("lamp_post_id") == all_rows[-SQL_MAX_ROWS_CEILING].get("lamp_post_id"):
-                raise SmartLightError("灯杆分页结果重复，请重新查询。")
+                raise SmartLightError("灯杆记录重复，请重新查询。")
             all_rows.extend(chunk)
             if len(chunk) < SQL_MAX_ROWS_CEILING:
                 break
@@ -553,7 +554,7 @@ class HezhouSmartLightService:
                 request_id=f"{request_prefix}-p{offset // SQL_MAX_ROWS_CEILING + 1}",
             )
             if all_lamps and chunk and chunk[0].get("lamp_id") == all_lamps[-SQL_MAX_ROWS_CEILING].get("lamp_id"):
-                raise SmartLightError("灯具分页结果重复，无法确认影响范围。")
+                raise SmartLightError("灯具记录重复，无法确认影响范围。")
             all_lamps.extend(chunk)
             if len(chunk) < SQL_MAX_ROWS_CEILING:
                 break
@@ -727,7 +728,7 @@ class HezhouSmartLightService:
         ]
         total_cnt = sum(v[0] for v in grouped.values())
         undisp_cnt = sum(v[1] for v in grouped.values())
-        summary = f"贺州实测全表汇总共统计{len(grouped)}类报警，合计{total_cnt}条，其中未处置{undisp_cnt}条。"
+        summary = f"贺州共统计{len(grouped)}类报警，合计{total_cnt}条，其中未处置{undisp_cnt}条。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1273,7 +1274,7 @@ class HezhouSmartLightService:
         is_daytime = bool(sun_row.get("is_daytime_cut"))
         warnings: list[str] = []
         if not self._config.allow_live_control:
-            warnings.append("当前实控开关未开启(allow_live_control=false)，确认后生成安全预演回执，不动现场电闸")
+            warnings.append("当前实控开关未开启，确认后生成安全预演回执，不动现场电闸")
 
         if kind in ("lamp.control", "lamp.cancel_override"):
             raw_poles = params.get("pole_codes") or params.get("pole_code")
@@ -1288,13 +1289,13 @@ class HezhouSmartLightService:
             default_scope = "pole" if pole_codes else ("cabinet" if cab_code and not street else "street")
             scope = str(params.get("scope") or default_scope).strip().lower()
             if scope not in {"pole", "cabinet", "street"}:
-                raise SmartLightError("控灯范围 scope 仅支持 pole、cabinet 或 street。")
+                raise SmartLightError("控灯范围仅支持灯杆、配电箱或道路。")
             if scope == "pole" and not pole_codes:
-                raise SmartLightError("按灯杆控灯时必须提供灯杆编号（pole_codes）。")
+                raise SmartLightError("按灯杆控灯时必须提供灯杆编号。")
             if scope == "cabinet" and not cab_code:
-                raise SmartLightError("按配电箱控灯时必须提供控制箱/RTU编号（cabinet_code）。")
+                raise SmartLightError("按配电箱控灯时必须提供控制箱/RTU编号。")
             if scope == "street" and not street:
-                raise SmartLightError("按道路控灯时必须提供道路名称（street）。")
+                raise SmartLightError("按道路控灯时必须提供道路名称。")
 
             switch_mode = str(params.get("switch_on_mode") or "all").strip().lower()
             lamps = await self._resolve_all_target_lamps(
@@ -1307,7 +1308,7 @@ class HezhouSmartLightService:
             )
             if not lamps:
                 target_desc = cab_code if scope == "cabinet" else (street or ",".join(pole_codes))
-                raise SmartLightNotFoundError(f"未在贺州照明库中找到匹配的目标灯具：{target_desc}。")
+                raise SmartLightNotFoundError(f"未在贺州照明设施中找到匹配的目标灯具：{target_desc}。")
 
             norm: dict[str, JsonValue] = {
                 "scope": scope,
@@ -1326,12 +1327,12 @@ class HezhouSmartLightService:
                     if raw_dim is not None:
                         action = "off" if int(raw_dim) == 0 else "dim"
                     else:
-                        raise SmartLightError("单灯控制 action 必须为 on、off 或 dim。")
+                        raise SmartLightError("单灯操作请选择开灯、关灯或调光。")
                 if action == "dim" and raw_dim is None:
                     raise SmartLightError("调光必须指定亮度百分比。")
                 dimming = 0 if action == "off" else (100 if action == "on" and raw_dim is None else int(raw_dim))  # type: ignore[arg-type]
                 if dimming < 0 or dimming > 100:
-                    raise SmartLightError("调光值 dimming 必须在 0 到 100 之间。")
+                    raise SmartLightError("调光值必须在 0 到 100 之间。")
                 norm["action"] = "off" if dimming == 0 else action
                 norm["dimming"] = dimming
                 action_text = "关灯(0%)" if dimming == 0 else ("全亮(100%)" if dimming == 100 else f"调光至{dimming}%")
@@ -1395,9 +1396,9 @@ class HezhouSmartLightService:
             query = str(params.get("rtu_code") or params.get("cabinet_code") or "").strip()
             action = str(params.get("action") or "").strip().lower()
             if action not in {"on", "off"}:
-                raise SmartLightError("RTU支路操作 action 必须为 on 或 off。")
+                raise SmartLightError("支路操作请选择合闸或分闸。")
             if not query:
-                raise SmartLightError("必须提供 rtu_code 或 cabinet_code。")
+                raise SmartLightError("必须提供控制箱或终端编号。")
 
             rel_rows = await self._sql.query(
                 build_resolve_rtu_relays_sql(query=query),
@@ -1482,7 +1483,7 @@ class HezhouSmartLightService:
             else:
                 ids = []
             if not ids:
-                raise SmartLightError("请至少提供一条待处置的报警编号（alarm_ids）。")
+                raise SmartLightError("请至少提供一条待处置的报警编号。")
             remark = clip(str(params.get("remark") or "运维确认已处置").strip(), 200)
             disposed_raw = self._disposed_raw_ids()
             raw_alarms = await self._sql.query(
@@ -1538,7 +1539,7 @@ class HezhouSmartLightService:
             )
             return proposal
 
-        raise SmartLightError(f"不支持的操作类型：{kind}")
+        raise SmartLightError("暂不支持此类照明操作。")
 
     async def execute_operation(self, proposal: OperationProposal) -> OperationResult:
         """Execute an OpenUI-confirmed operation (rehearsal ledger if allow_live_control=False, SmartWeb if True)."""
@@ -1611,7 +1612,7 @@ class HezhouSmartLightService:
             endpoint = "/singlelamp/cancelSwitch" if cancel else "/singlelamp/switch"
             resp = await client.post_form(endpoint, command, is_write=True)
             if not (resp is True or str(resp).strip().lower() == "true"):
-                return OperationResult(status="failed", message="照明实控接口返回执行未成功，请核查设备通信。", receipt_code=None, executed_at=time.time(), affected=0)
+                return OperationResult(status="failed", message="现场控制未成功，请核查设备通信。", receipt_code=None, executed_at=time.time(), affected=0)
             result = OperationResult(
                 status="applied",
                 message=clip(f"已向贺州现场下发控灯指令，覆盖{len(lamps)}盏灯具。", 300),
@@ -1673,7 +1674,7 @@ class HezhouSmartLightService:
             )
             return result
 
-        return OperationResult(status="failed", message=f"不支持的操作类型：{proposal.kind}", receipt_code=None, executed_at=ts, affected=0)
+        return OperationResult(status="failed", message="暂不支持此类照明操作。", receipt_code=None, executed_at=ts, affected=0)
 
     # ==================================================================
     # Part B: 8 Canvas WS RPC Methods (`LOCKED WIRE CONTRACT V3`)
@@ -1700,7 +1701,7 @@ class HezhouSmartLightService:
                 request_id=f"canvas-alm-q43-p{offset // SQL_MAX_ROWS_CEILING + 1}",
             )
             if page and page[0].get("alarm_id") == item_rows[-SQL_MAX_ROWS_CEILING].get("alarm_id"):
-                raise SmartLightError("告警分页结果重复，无法确认完整清单。")
+                raise SmartLightError("告警记录重复，无法确认完整清单。")
             item_rows.extend(page)
 
         disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
@@ -1768,6 +1769,7 @@ class HezhouSmartLightService:
                     "raw_count": raw_cnt,
                     "evidence": evidence,
                     "sample_poles": samples[:5],
+                    "related_poles": samples,
                     "recovered": False,
                     "disposed": is_disp,
                     "disposed_at": max((disposed_map.get(i, "") for i in all_sub_ids), default="") if is_disp else None,
@@ -1870,7 +1872,11 @@ class HezhouSmartLightService:
         }
 
     async def get_canvas_briefing(self) -> dict[str, Any]:
-        """Tab 1: ``smartlight.canvas.briefing``."""
+        briefing, _, _ = await self._briefing_snapshot()
+        return briefing
+
+    async def _briefing_snapshot(self) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+        """The briefing and handover details must use the same alarms and meter readings."""
         disposed_raw = self._disposed_raw_ids()
         (
             cockpit,
@@ -2025,7 +2031,7 @@ class HezhouSmartLightService:
                 "ask_prompt": f"帮我核查{fallback_road}今晚实时亮灯与剩余异常灯杆情况",
             }
 
-        insight_saving = {
+        insight_saving: dict[str, Any] = {
             "id": "insight-saving-dimming",
             "level": "saving",
             "badge": "节能测算",
@@ -2106,7 +2112,7 @@ class HezhouSmartLightService:
                 "monthly_saving_kwh": saving_kwh_month,
             },
             "insights": [insight_crit, insight_saving, insight_subhealth],
-        }
+        }, alarms_snap, energy_rows
 
     async def get_canvas_topology(
         self,
@@ -3107,11 +3113,10 @@ class HezhouSmartLightService:
 
         m_dim = max(0, min(100, int(main_dimming)))
         a_dim = max(0, min(100, int(aux_dimming)))
-        eff_main_pct = m_dim if main_enabled else 100
-        eff_aux_pct = a_dim if aux_enabled else 100
-
         low_traffic_hours = _calc_midnight_hours(sunrise)
         cur_main_pct, cur_aux_pct = _extract_midnight_schedule_baseline(plan_rows)
+        eff_main_pct = m_dim if main_enabled else cur_main_pct
+        eff_aux_pct = a_dim if aux_enabled else cur_aux_pct
 
         full_saved_kw = 0.0
         inc_saved_kw = 0.0
@@ -3281,6 +3286,7 @@ class HezhouSmartLightService:
                 "control_mode": "temporary_live_override",
                 "curve": curve,
             },
+            "recent_operations": self._ledger.recent_operations(rehearsal=not self._config.allow_live_control, origin="hezhou.canvas"),
             "live_control": bool(self._config.allow_live_control),
         }
 
@@ -3307,7 +3313,7 @@ class HezhouSmartLightService:
 
         if step == "prepare":
             if not clean_target:
-                raise SmartLightError("控灯预演必须指定目标道路、配电箱或灯杆（target）。")
+                raise SmartLightError("控灯预演必须指定目标道路、配电箱或灯杆。")
             if not main_enabled and not aux_enabled:
                 raise SmartLightError("请至少勾选一路受控灯臂（主道灯或辅道灯）；未勾选灯臂默认锁定保持原状。")
 
@@ -3405,7 +3411,9 @@ class HezhouSmartLightService:
         if not operation_id or step not in {"confirm", "revert"}:
             raise SmartLightError("确认或解除必须提供原操作单编号。")
         original = self._ledger.get_operation(operation_id)
-        if (original is None or original.params.get("origin") != "hezhou.canvas"
+        if (original is None
+                or (step == "confirm" and original.params.get("origin") != "hezhou.canvas")
+                or (step == "revert" and not original.is_canvas_receipt("hezhou.canvas"))
                 or (clean_target and (clean_target != original.target or ttype != original.target_type))):
             raise SmartLightConflictError("未找到对应目标的控灯预览，请重新核对。")
         stored = self._ledger.claim_operation(
@@ -3480,7 +3488,7 @@ class HezhouSmartLightService:
             lamp_command(selected, cancel=cancel), is_write=True,
         )
         if resp is not True and str(resp).strip().lower() != "true":
-            return OperationResult(status="failed", message="照明接口未确认成功，请核对现场。", executed_at=time.time())
+            return OperationResult(status="failed", message="未收到成功回执，请核对现场。", executed_at=time.time())
         return OperationResult(
             status="applied", message=f"已向贺州现场下发指令，覆盖{len(selected)}盏灯具。",
             receipt_code=f"LIVE-{proposal.operation_id[:8].upper()}", executed_at=time.time(), affected=len(selected),
@@ -3531,7 +3539,7 @@ class HezhouSmartLightService:
         rtu_ids: set[str] = set()
         report_ids: set[str] = set()
         live_ids: set[str] = set()
-        recovered = []
+        recovered: list[tuple[str, int]] = []
         for cluster in selected:
             eid = cluster["event_id"]
             if cluster["recovered"]:
@@ -3713,14 +3721,15 @@ class HezhouSmartLightService:
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]:
         """Tab 4 & 5: ``smartlight.canvas.export_xlsx`` (100% lossless full-table & full-page exports)."""
         today_str = self._now().date().isoformat()
 
-        if kind == "repair_sheet":
-            snapshot = await self._load_full_alarms_snapshot()
+        if kind in {"repair_sheet", "shift_handover"}:
+            handover = await self._briefing_snapshot() if kind == "shift_handover" else None
+            snapshot = handover[1] if handover else await self._load_full_alarms_snapshot()
             clusters = cast(list[dict[str, Any]], snapshot["all_clusters"])
             details = snapshot["repair_details"]
             export_items = [
@@ -3745,7 +3754,7 @@ class HezhouSmartLightService:
             ]
             sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "已自愈"}
             kind_cn = {"cabinet": "配电箱/支路级根因", "lamp": "零散单灯故障"}
-            rows = []
+            rows: list[dict[str, Any]] = []
             for idx, c in enumerate(export_items, start=1):
                 detail = details.get(c["event_id"], {})
                 lng, lat = detail.get("coord", (0, 0))
@@ -3767,6 +3776,12 @@ class HezhouSmartLightService:
                     "AI根因研判与抢修建议": c.get("evidence") or "",
                     "处置状态": "待派单消缺",
                 })
+            if handover:
+                briefing, _, energy = handover
+                return export_shift_handover(
+                    day=briefing["clock"]["date"], briefing=briefing, repair_columns=columns, repairs=rows,
+                    readings=[_format_energy_anomaly_row(r) for r in energy], ledger=self._ledger, city="贺州",
+                )
             return encode_xlsx_export_payload(
                 filename=f"贺州照明现场抢修单_{today_str}.xlsx",
                 sheet_title="贺州照明现场抢修单",
@@ -3810,7 +3825,7 @@ class HezhouSmartLightService:
             if spec is not None:
                 all_paged = await self._diag.get_all_paged(spec.path, page_size=100)
                 if all_paged is None or len(all_paged[0]) != all_paged[1]:
-                    raise SmartLightError("体检分页数据不完整，已停止导出，请稍后重试。")
+                    raise SmartLightError("体检数据不完整，已停止导出，请稍后重试。")
                 if not all_paged[0]:
                     raise SmartLightError("当前体检项没有可导出的异常记录。")
                 d_rows = all_paged[0]

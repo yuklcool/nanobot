@@ -186,7 +186,7 @@ export function EnergyAuditView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">真实能耗精算稽核 &amp; 28项硬件亚健康体检台</h2>
           <p className="text-xs text-muted-foreground">
-            直连贺州去重日结电表台账与 :5100 实时分页诊断，精准区分抄表缺失待补抄与电量断崖异动
+            直连贺州日结电表台账与硬件亚健康实时诊断
           </p>
         </div>
 
@@ -237,7 +237,7 @@ export function EnergyAuditView({
           <span className="font-semibold text-foreground">
             {chartMode === "rate"
               ? "主干道单灯亮灯率与上线率实测排行（点击任意道路一键下钻空间拓扑）"
-              : "配电箱日用电量对比稽核（去重校准 sl.r_energy_report，单独标记缺抄表待补抄）"}
+              : "配电箱日用电量对比稽核（已自动去重校准，单独标记抄表缺失待补抄）"}
           </span>
 
           <div className="flex items-center gap-1.5">
@@ -468,11 +468,11 @@ export function EnergyAuditView({
         )}
       </div>
 
-      {/* :5100 AI Sub-Health Cards */}
+      {/* Sub-health cards */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
           <span className="text-foreground">🩺 AI 数据与设备亚健康体检（点击任意卡片展开实时明细并导出全量整改台账）</span>
-          <span className="font-normal text-muted-foreground">诊断引擎：实时分页真值校准</span>
+          <span className="font-normal text-muted-foreground">按最新巡测结果统计</span>
         </div>
 
         <div className="sl-health-grid">

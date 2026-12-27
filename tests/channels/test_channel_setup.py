@@ -47,6 +47,7 @@ INTERNAL_CHANNEL_FIELDS = {
         "openuiEnabled",
         "openui.capacity",
         "openui.concurrency",
+        "openui.defaultMode",
         "openui.generation",
         "openui.maxOutputTokens",
         "openui.tables",

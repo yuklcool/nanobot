@@ -653,6 +653,11 @@ async def test_all_eight_canvas_actions_strict_schemas_and_error_redaction(tmp_p
         for secret_fragment in ("http-sql-server", "8787", "10.10.50.138", "5100", "Bearer", "super-secret-jwt-999"):
             assert secret_fragment not in leaked_msg
 
+        for raw in ("读取 sl.r_energy_report 失败", "读取sl.open_rate失败", "硬件诊断 :5100 暂不可用", "诊断:5100连接失败"):
+            svc.next_error = SmartLightUnavailableError(raw)
+            error = await _rpc(gw, "smartlight.canvas.briefing", {})
+            assert error["error"]["message"] == "照明业务系统暂时无法访问，请稍后重试。"
+
         svc.next_error = RuntimeError("ConnectError to http://123.232.113.241:4304/smartlight token=xyz123")
         crashed = await _rpc(gw, "smartlight.canvas.briefing", {})
         assert crashed["ok"] is False and crashed["error"]["status"] == 503
@@ -967,6 +972,10 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
 
         xlsx = await _rpc(gw, "smartlight.canvas.export_xlsx", {"kind": "repair_sheet"})
         assert xlsx["ok"] is True and base64.b64decode(xlsx["result"]["base64"])[:4] == b"PK\x03\x04"
+        handover = await _rpc(gw, "smartlight.canvas.export_xlsx", {"kind": "shift_handover"})
+        assert handover["ok"] and "早班值班交接单" in handover["result"]["filename"]
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(handover["result"]["base64"]))) as workbook:
+            assert "xl/worksheets/sheet4.xml" in workbook.namelist()
     finally:
         await channel._cleanup_connection(conn)
         await channel._commands.close()

@@ -165,12 +165,13 @@ class HezhouDiagnosisClient:
         raw_rows = payload_dict.get("data")
         if not isinstance(raw_rows, list):
             return None
-        rows = [cast(dict[str, Any], item) for item in cast(list[Any], raw_rows) if isinstance(item, dict)]
-        raw_total = payload_dict.get("total")
-        if not str(raw_total).isascii() or not str(raw_total).isdigit():
+        items = cast(list[Any], raw_rows)
+        rows = [cast(dict[str, Any], item) for item in items if isinstance(item, dict)]
+        raw_total = str(payload_dict.get("total"))
+        if not raw_total.isascii() or not raw_total.isdigit():
             return None
         total = int(raw_total)
-        if total < len(rows) or len(rows) != len(raw_rows) or str(payload_dict.get("pageNum", page_num)) != str(page_num):
+        if total < len(rows) or len(rows) != len(items) or str(payload_dict.get("pageNum", page_num)) != str(page_num):
             return None
         return rows, total
 

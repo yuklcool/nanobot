@@ -117,7 +117,7 @@ def lamp_command(
 def selected_arms(
     lamps: list[dict[str, Any]], main_enabled: bool, main_dim: int, aux_enabled: bool, aux_dim: int,
 ) -> list[dict[str, Any]]:
-    selected = []
+    selected: list[dict[str, Any]] = []
     for row in lamps:
         label = str(row.get("effect_name") or "")
         if main_enabled and "主道" in label:

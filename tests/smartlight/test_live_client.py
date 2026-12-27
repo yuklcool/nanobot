@@ -10,12 +10,12 @@ import httpx
 import pytest
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
-from nanobot.smartlight.errors import SmartLightConflictError, SmartLightError
 from nanobot.smartlight import (
     TOOL_COLUMNS,
     LiveSmartLightService,
     SmartLightOutcomeUnknownError,
 )
+from nanobot.smartlight.errors import SmartLightConflictError, SmartLightError
 
 NIGHT_NOW = datetime(2026, 12, 25, 21, 0, 0)
 
@@ -194,6 +194,8 @@ async def test_live_reads_request_shaping_and_record_normalization() -> None:
     assert briefing["scale"]["rtus_total"] == 10
     assert briefing["scale"]["rtus_online"] == 9
     assert briefing["kpis"]["saving_potential_kwh_month"] is None
+    handover = await svc.export_canvas_xlsx(kind="shift_handover")
+    assert handover["filename"] == "照明早班值班交接单_20261225.xlsx"
     for tool_name, res in checks:
         assert res.source_mode == "live"
         assert len(res.records) > 0
@@ -262,7 +264,7 @@ async def test_live_writes_refused_without_allow_live_control_and_shaped_properl
         "lamp.control",
         {"scope": "pole", "pole_codes": ["人民路001"], "lamp_effect": "主道灯", "action": "dim", "dimming": 60},
     )
-    assert any("allow_live_control=false" in w for w in prop.warnings)
+    assert any("仅可预览" in w and "allow_live_control" not in w for w in prop.warnings)
     res_refused = await locked_svc.execute_operation(prop)
     assert res_refused.status == "failed"
     assert writes == []
@@ -333,6 +335,8 @@ async def test_live_writes_refused_without_allow_live_control_and_shaped_properl
     assert writes[-1][1]["controlMode"] == "LAMPPOST"
     assert json.loads(writes[-1][1]["idList"]) == ["P1"]
     assert json.loads(writes[-1][1]["paramList"])[0]["lampPostDimmingValue"] == "30"
+    receipt, = (await live_svc.get_canvas_control_sim(target="人民路"))["recent_operations"]
+    assert receipt["can_revert"] and not receipt["rehearsal"] and receipt["operation_id"] == op
     with pytest.raises(SmartLightConflictError):
         await live_svc.act_canvas_control(step="confirm", operation_id=op)
     with pytest.raises(SmartLightConflictError):

@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, cast
 
@@ -65,6 +66,18 @@ class StoredControlOperation:
     created_at: float
     updated_at: float
 
+    def is_canvas_receipt(self, origin: str) -> bool:
+        if self.proposal.kind != "lamp.control" or self.status == "prepared":
+            return False
+        if "origin" in self.params:
+            return self.params["origin"] == origin
+        # Existing Hezhou dry runs predate the origin tag. Never infer ownership of a live dispatch.
+        return (
+            origin == "hezhou.canvas" and self.rehearsal and self.proposal.source_mode == "live"
+            and self.params.get("scope") == self.target_type and self.params.get("target") == self.target
+            and {"main_enabled", "main_dimming", "aux_enabled", "aux_dimming"} <= self.params.keys()
+        )
+
 
 def extract_disposed_raw_alarm_ids(disposed_map: dict[str, str]) -> set[str]:
     """Return raw underlying RTU/lamp alarm IDs from ``disposed_map`` (excluding ``REC-*`` & ``CAB-*`` package keys)."""
@@ -89,7 +102,8 @@ def extract_disposed_raw_alarm_ids(disposed_map: dict[str, str]) -> set[str]:
 class SmartLightOpsLedger:
     """Thread-safe local SQLite ledger for SmartLight operational state."""
 
-    def __init__(self, data_dir: Path | None = None) -> None:
+    def __init__(self, data_dir: Path | None = None, *, display_zone: tzinfo | None = None) -> None:
+        self._display_zone = display_zone
         self._lock = threading.Lock()
         self._db_path: Path | None = None
         if data_dir is not None:
@@ -249,6 +263,55 @@ class SmartLightOpsLedger:
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
         )
+
+    def recent_operations(
+        self, *, rehearsal: bool, origin: str | None = None, limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """List submitted controls, never exposing dispatch parameters or changing operation state."""
+        recent: list[dict[str, Any]] = []
+        if limit <= 0:
+            return recent
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM control_operations
+                WHERE rehearsal = ? AND status <> 'prepared'
+                ORDER BY updated_at DESC, rowid DESC
+                """,
+                (int(rehearsal),),
+            )
+            for row in rows:
+                op = self._row_to_stored(row)
+                if op.proposal.kind == "alarm.dispose" or (origin and not op.is_canvas_receipt(origin)):
+                    continue
+                recent.append({
+                    "operation_id": op.operation_id, "target_type": op.target_type, "target": op.target,
+                    "title": op.proposal.title, "summary": op.proposal.summary,
+                    "status": op.status, "rehearsal": op.rehearsal, "receipt_code": op.receipt_code,
+                    "updated_at": datetime.fromtimestamp(op.updated_at, self._display_zone).strftime("%Y-%m-%d %H:%M:%S"),
+                    "can_revert": origin is not None and op.status == "applied",
+                })
+                if len(recent) == limit:
+                    break
+        return recent
+
+    def recent_disposals(self, *, rehearsal: bool, limit: int = 10) -> list[dict[str, Any]]:
+        mode = "rehearsal" if rehearsal else "live"
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT event_id, raw_count, remark, disposed_at FROM disposed_alarms
+                WHERE mode = ? ORDER BY disposed_at DESC, rowid DESC LIMIT ?
+                """,
+                (mode, max(0, limit)),
+            ).fetchall()
+        results = [{**dict(row), "event_id": row["event_id"].removeprefix(f"{mode}:")} for row in rows]
+        if self._display_zone:
+            for item in results:
+                # Disposal times are written in the service's local wall clock.
+                stamp = datetime.fromisoformat(item["disposed_at"])
+                item["disposed_at"] = stamp.astimezone(self._display_zone).strftime("%Y-%m-%d %H:%M:%S")
+        return results
 
     def get_operation(self, operation_id: str) -> StoredControlOperation | None:
         with self._lock:
