@@ -764,7 +764,7 @@ export function WorkspaceTopBar({
           {inChat && <div
             ref={setThreadActionsHost}
             data-testid="topbar-thread-actions"
-            className="host-no-drag flex h-7 shrink-0 items-center gap-0.5 empty:hidden [&_button]:inline-flex [&_button]:h-7 [&_button]:w-7 [&_button]:items-center [&_button]:justify-center [&_button]:rounded-full [&_button]:p-0 [&_button]:text-muted-foreground/80 [&_button:hover]:bg-foreground/[0.06] [&_button:hover]:text-foreground dark:[&_button:hover]:bg-white/[0.09] [&_svg]:h-4 [&_svg]:w-4 max-md:[&_[data-prompt-navigator-trigger]]:hidden max-md:[&_[data-session-info-trigger]]:hidden"
+            className="host-no-drag flex h-7 shrink-0 items-center gap-0.5 empty:hidden [&_button]:inline-flex [&_button]:h-7 [&_button:not([data-header-label])]:w-7 [&_button]:items-center [&_button]:justify-center [&_button]:rounded-full [&_button:not([data-header-label])]:p-0 [&_button]:text-muted-foreground/80 [&_button:hover]:bg-foreground/[0.06] [&_button:hover]:text-foreground dark:[&_button:hover]:bg-white/[0.09] [&_svg]:h-4 [&_svg]:w-4 max-md:[&_[data-prompt-navigator-trigger]]:hidden max-md:[&_[data-session-info-trigger]]:hidden"
           />}
 
           {archiveActive ? (

@@ -85,29 +85,30 @@ export function SmartLightCanvasToggleButton({
   const shortTab = t(`openui.smartlight.tabsShort.${activeTab}`);
 
   return (
-    <HoverHint content={hint} side="bottom">
+    <HoverHint content={`${hint} (${shortTab})`} side="bottom">
       <Button
         type="button"
         variant={open ? "secondary" : "outline"}
         size="sm"
         aria-label={label}
         aria-pressed={open}
+        data-header-label=""
         data-testid="smartlight-canvas-toggle"
         onClick={onToggle}
         className={cn(
-          "host-no-drag relative h-7 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+          "host-no-drag relative h-7 w-7 shrink-0 gap-1.5 rounded-full p-0 text-xs font-medium lg:w-auto lg:px-2.5",
           open ? "border border-primary/40 text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
       >
         <Columns2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-        <span>照明工作台</span>
-        <span className="rounded-full bg-primary/15 px-1.5 py-0.2 text-[10px] font-semibold text-primary">
+        <span className="hidden lg:inline">{label}</span>
+        <span className="hidden rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary lg:inline">
           {shortTab}
         </span>
         {hasUnreadFocus && !open ? (
           <span
             data-testid="smartlight-canvas-pulse"
-            className="inline-block h-2 w-2 rounded-full bg-primary"
+            className="absolute end-0 top-0 h-2 w-2 rounded-full bg-primary"
             aria-hidden
           />
         ) : null}
@@ -542,7 +543,7 @@ export function SmartLightCanvasPane({
   const liveControl = briefing?.live_control ?? capability.live_control === true;
   const sourceMode = briefing?.source_mode ?? capability.source_mode;
   const scaleText = briefing
-    ? `${briefing.scale.roads ?? "—"}路 / ${briefing.scale.cabinets ?? "—"}箱 / ${briefing.scale.poles.toLocaleString()}杆`
+    ? `${briefing.scale.roads ?? "-"}路 / ${briefing.scale.cabinets ?? "-"}箱 / ${briefing.scale.poles.toLocaleString()}杆`
     : "连接贺州实测台账...";
   const clock = briefing?.clock;
 

@@ -1,23 +1,33 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import manifest from "../../nanobot/openui/generated/chat-library.json" with { type: "json" };
 
 const key = "websocket:review";
 const title = "Review the release checklist";
 const secondKey = "websocket:notes";
-async function openReview(page: Page, split = false) {
+async function openReview(page: Page, { split = false, smartlight = false } = {}) {
   const sessions = [{ key, title }, ...(split ? [{ key: secondKey, title: "Release notes" }] : [])];
   let sidebar = split ? { workbench: { version: 1, tabs: { [`tab:${key}`]: {
     explicit: true, title: "Review", paneKeys: [key, secondKey], layout: "columns",
   } } } } : {};
   let socket!: WebSocketRoute;
-  await page.addInitScript(() => localStorage.setItem("nanobot.locale", "en"));
+  await page.addInitScript(locale => localStorage.setItem("nanobot.locale", locale), smartlight ? "zh-CN" : "en");
   await page.route("**/webui/bootstrap*", route => route.fulfill({ json: {
     token: "test", api_token: "test", ws_path: "/rename-events", expires_in: 300,
     terminal: { webui: { capabilities: ["webui.core.v1"] } },
   } }));
   await page.routeWebSocket("**/rename-events*", ws => {
     socket = ws;
+    const capability = { protocol: 1, library_hash: manifest.library_hash };
+    if (smartlight) ws.send(JSON.stringify({ event: "ready", chat_id: "review", client_id: "browser",
+      openui: { ...capability, modes: ["markdown", "auto", "openui"], default_mode: "auto",
+        smartlight: { enabled: true, source_mode: "live", operations: true, canvas: true, live_control: false } },
+    }));
     ws.onMessage(data => {
       const request = JSON.parse(String(data));
+      if (request.action === "openui.subscribe") {
+        ws.send(JSON.stringify({ event: "webui_response", request_id: request.request_id, ok: true,
+          result: { capability, session_generation: null, blocks: [] } }));
+      }
       if (request.action === "sidebar.update") {
         sidebar = request.payload.state;
         ws.send(JSON.stringify({ event: "webui_response", request_id: request.request_id, ok: true, result: sidebar }));
@@ -37,8 +47,32 @@ async function openReview(page: Page, split = false) {
     active_turn_id: "check", starts_turn: true, text: "Check the release" }));
 }
 
+test("keeps the lighting workspace toggle inside its hit area next to the OpenUI selector", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openReview(page, { smartlight: true });
+  const actions = page.getByTestId("topbar-thread-actions");
+  const mode = actions.getByRole("combobox");
+  const toggle = actions.getByRole("button", { name: "照明工作台", exact: true });
+  await mode.waitFor();
+  await page.getByTestId("smartlight-tab-audit").click();
+  await expect(toggle.getByText("能耗体检")).toBeVisible();
+  for (const width of [1440, 1024, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    expect(await toggle.evaluate(button => button.scrollWidth - button.clientWidth)).toBeLessThanOrEqual(1);
+    await mode.click({ trial: true });
+    await toggle.click({ trial: true });
+    await page.getByTestId("topbar-global-menu").click({ trial: true });
+  }
+  await expect(toggle.getByText("能耗体检")).toBeHidden();
+  await mode.selectOption("openui");
+  await expect(mode).toHaveValue("openui");
+  await toggle.click();
+  await expect(page.getByTestId("smartlight-canvas-surface")).toBeVisible();
+});
+
 test("switches split panes with a click and renames directly from the current title", async ({ page }) => {
-  const startReview = await openReview(page, true);
+  const startReview = await openReview(page, { split: true });
   const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
   const review = breadcrumb.getByRole("button", { name: new RegExp(`^(?:Rename: )?${title}$`) });
   const notes = breadcrumb.getByRole("button", { name: /^(?:Rename: )?Release notes$/ });
