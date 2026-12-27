@@ -204,13 +204,20 @@ def build_dedup_active_lamp_alarms_ctes_sql(disposed_alarm_ids: Iterable[str] = 
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     lr_disp_filter = f"AND lr.lamp_hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     la_disp_filter = f"AND la.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
+    # Match equipment IDs bytewise, without locale-aware sorting of thousands of Chinese pole codes.
+    report_key = '''
+        COALESCE(lp.lamp_post_code, lr.lamp_post_code, lr.lamp_hitch_alarm_id) COLLATE "C",
+        COALESCE(NULLIF(lr.lamp_effect_id, ''), COALESCE(lr.lamp_effect, '')) COLLATE "C",
+        COALESCE(lr.hitch_dic_id, '') COLLATE "C"
+    '''
+    live_key = '''
+        COALESCE(lp.lamp_post_code, la.lamp_post_id, la.hitch_alarm_id) COLLATE "C",
+        COALESCE(la.lamp_effect_id, al.lamp_effect_id, '') COLLATE "C",
+        COALESCE(la.hitch_dic_id, '') COLLATE "C"
+    '''
     return f"""
 active_lamp_rep_dedup AS (
-    SELECT DISTINCT ON (
-               COALESCE(lp.lamp_post_code, lr.lamp_post_code, lr.lamp_hitch_alarm_id),
-               COALESCE(NULLIF(lr.lamp_effect_id, ''), COALESCE(lr.lamp_effect, '')),
-               COALESCE(lr.hitch_dic_id, '')
-           )
+    SELECT DISTINCT ON ({report_key})
            lr.lamp_hitch_alarm_id AS alarm_id,
            'report'::text AS origin_tbl,
            COALESCE(lr.hitch_dic_id, '') AS hitch_dic_id,
@@ -236,17 +243,11 @@ active_lamp_rep_dedup AS (
     LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = lr.lamp_effect_id
     WHERE COALESCE(lr.is_conduct, 0) = 0
       {lr_disp_filter}
-    ORDER BY COALESCE(lp.lamp_post_code, lr.lamp_post_code, lr.lamp_hitch_alarm_id),
-             COALESCE(NULLIF(lr.lamp_effect_id, ''), COALESCE(lr.lamp_effect, '')),
-             COALESCE(lr.hitch_dic_id, ''),
+    ORDER BY {report_key},
              lr.last_date DESC NULLS LAST
 ),
 active_lamp_live_only AS (
-    SELECT DISTINCT ON (
-               COALESCE(lp.lamp_post_code, la.lamp_post_id, la.hitch_alarm_id),
-               COALESCE(la.lamp_effect_id, al.lamp_effect_id, ''),
-               COALESCE(la.hitch_dic_id, '')
-           )
+    SELECT DISTINCT ON ({live_key})
            la.hitch_alarm_id AS alarm_id,
            'live'::text AS origin_tbl,
            COALESCE(la.hitch_dic_id, '') AS hitch_dic_id,
@@ -284,9 +285,7 @@ active_lamp_live_only AS (
                 OR alu.lamp_effect_id = COALESCE(la.lamp_effect_id, al.lamp_effect_id, '')
             )
       )
-    ORDER BY COALESCE(lp.lamp_post_code, la.lamp_post_id, la.hitch_alarm_id),
-             COALESCE(la.lamp_effect_id, al.lamp_effect_id, ''),
-             COALESCE(la.hitch_dic_id, ''),
+    ORDER BY {live_key},
              la.last_date DESC NULLS LAST
 ),
 merged_active_lamp_alarms AS (
@@ -1737,6 +1736,7 @@ Q4_1_ALARM_FUNNEL = build_q4_1_alarm_funnel_sql()
 
 def build_q4_2_cabinet_clusters_sql(*, active_only: bool = False) -> str:
     dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql()
+    code = 'lamp_post_code COLLATE "C"' if active_only else "lamp_post_code"
     ctes = f"""
 WITH {dedup_ctes},
 disabled_rtus AS (
@@ -1773,11 +1773,11 @@ lamp_by_rtu AS (
     SELECT rtu_id,
            COUNT(*) AS downstream_fault_cnt,
            COUNT(*) FILTER (WHERE hitch_dic_id IN ('htch074', 'htch007', 'htch075')) AS power_dark_cnt,
-           COUNT(DISTINCT lamp_post_code) FILTER (WHERE lamp_post_code <> '') AS affected_poles,
+           COUNT(DISTINCT {code}) FILTER (WHERE lamp_post_code <> '') AS affected_poles,
            STRING_AGG(DISTINCT hitch_name, '、') AS lamp_fault_types,
            MIN(occur_date) AS first_lamp_occur,
            MAX(last_date) AS last_lamp_seen,
-           ARRAY_AGG(DISTINCT lamp_post_code ORDER BY lamp_post_code) FILTER (WHERE lamp_post_code <> '') AS sample_poles,
+           ARRAY_AGG(DISTINCT {code} ORDER BY {code}) FILTER (WHERE lamp_post_code <> '') AS sample_poles,
            STRING_AGG(alarm_id, ',') FILTER (WHERE origin_tbl = 'report') AS lamp_report_ids_csv,
            STRING_AGG(alarm_id, ',') FILTER (WHERE origin_tbl = 'live') AS lamp_live_ids_csv
     FROM lamp_faults
@@ -1848,7 +1848,12 @@ isolated AS (
       AND COALESCE(m.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus)
       AND NOT EXISTS (SELECT 1 FROM cab c WHERE c.rtu_id = m.resolved_rtu_id)
 )
-SELECT (SELECT JSON_AGG(cab) FROM cab) AS cabinets, (SELECT JSON_AGG(isolated) FROM isolated) AS lamps
+SELECT (SELECT JSON_AGG(brief) FROM (
+            SELECT rtu_code, control_cabinet_name, rtu_name, valid_street_name, rtu_alarm_types,
+                   correlated_lamp_fault_types, sample_poles, rtu_alarm_ids_csv, lamp_report_ids_csv,
+                   lamp_live_ids_csv, rtu_alarm_count, correlated_lamp_alarms, affected_poles FROM cab
+        ) brief) AS cabinets,
+       (SELECT JSON_AGG(isolated) FROM isolated) AS lamps
 """
     return f"{ctes}{clusters};"
 
