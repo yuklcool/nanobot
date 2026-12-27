@@ -15,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.diagnosis_client import health_summary
 from nanobot.smartlight.directory import search_results
 from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, reading
 from nanobot.smartlight.errors import (
@@ -1669,6 +1670,14 @@ class LiveSmartLightService(LocalMaintenance):
     ) -> dict[str, Any]:
         rates = await self.lighting_rate()
         health = await self.data_health()
+        groups = [("hardware", "复核功率和驱动状态。"), ("records", "核查控制器供电和通信。"),
+                  ("safety", "核对开关计划与现场反馈。")]
+        cards: list[dict[str, Any]] = [
+            {"node": f"node_{idx}", "title": str(r["体检项"]), "count": _to_int(r["异常数量"]),
+             "severity": "high" if r["严重程度"] == "高" else "medium", "summary": str(r["说明"]),
+             "category": group, "advice": advice}
+            for idx, (r, (group, advice)) in enumerate(zip(health.records, groups, strict=True))
+        ]
         return {
             "chart_mode": chart_mode,
             "rate_ranking": [
@@ -1683,16 +1692,8 @@ class LiveSmartLightService(LocalMaintenance):
                 for r in rates.records
             ],
             "energy_anomalies": [],
-            "health_cards": [
-                {
-                    "node": f"node_{idx}",
-                    "title": str(r["体检项"]),
-                    "count": _to_int(r["异常数量"]),
-                    "severity": "high" if r["严重程度"] == "高" else "medium",
-                    "summary": str(r["说明"]),
-                }
-                for idx, r in enumerate(health.records)
-            ],
+            "health_cards": cards,
+            "health_summary": health_summary(cards),
             "health_detail": None,
         }
 

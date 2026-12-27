@@ -114,6 +114,38 @@
   }
 }
 
+@container canvas (max-width: 540px) {
+  .sl-health-details thead {
+    display: none;
+  }
+  .sl-health-details,
+  .sl-health-details tbody {
+    display: block;
+  }
+  .sl-health-details tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0.5rem;
+  }
+  .sl-health-details td[data-column] {
+    padding: 0.25rem;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .sl-health-details td[data-column]::before {
+    content: attr(data-column);
+    display: block;
+    opacity: 0.7;
+  }
+  .sl-health-details .sl-health-actions {
+    position: static;
+    grid-column: 1 / -1;
+    width: auto;
+    box-shadow: none;
+    text-align: left;
+  }
+}
+
 /* Stacking context isolation so Leaflet z-index (200..1000) never bleeds over Radix Sheet/Popover/Toast */
 .smartlight-leaflet-shell {
   container: gis / inline-size;

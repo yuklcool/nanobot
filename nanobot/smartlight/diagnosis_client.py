@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
+from urllib.parse import parse_qsl
 
 import httpx
 
@@ -26,63 +28,78 @@ class DiagnosisNodeSpec:
     path: str
     title: str
     severity: str
-    summary_keys: tuple[str, ...]
-    default_desc: str
+    category: str
+    advice: str
 
 
-# Fast (< 2.0s) verified `:5100` sub-health endpoints.
-FAST_DIAGNOSIS_NODES: tuple[DiagnosisNodeSpec, ...] = (
-    DiagnosisNodeSpec(
-        node="power_deviation",
-        path="/api/v0/light/power/deviation",
-        title="满亮有功功率严重偏离额定值",
-        severity="high",
-        summary_keys=("E1",),
-        default_desc="100%调光下实测有功功率显著低于登记额定功率，疑似驱动电源或灯珠模组衰减",
-    ),
-    DiagnosisNodeSpec(
-        node="dimming_zero",
-        path="/api/v0/light/ops/dimming-zero",
-        title="夜间带电期调光值为0%异常",
-        severity="high",
-        summary_keys=("F1",),
-        default_desc="夜间亮灯时段控制器在线有电压但调光指令停留在0%，导致灯具不亮",
-    ),
-    DiagnosisNodeSpec(
-        node="lamppost_coplog",
-        path="/api/v0/light/audit/lamppost-coplog",
-        title="单灯控制器长期无巡测上报",
-        severity="medium",
-        summary_keys=("D2_T2",),
-        default_desc="单灯控制器近30天无有效巡测记录，建议排查NB-IoT/通信卡或供电",
-    ),
-    DiagnosisNodeSpec(
-        node="rtu_energy",
-        path="/api/v0/light/audit/rtu-energy",
-        title="配电箱日用电量剧烈异动",
-        severity="high",
-        summary_keys=("A2",),
-        default_desc="控制箱日抄表电量相比近期基准出现断崖跌落或异常激增",
-    ),
-    DiagnosisNodeSpec(
-        node="electric_mutation",
-        path="/api/v0/light/electric/mutation",
-        title="供电回路电流日间突变",
-        severity="medium",
-        summary_keys=("D4_T2",),
-        default_desc="同一回路连续夜间巡测电流发生显著比例突变，提示支路负载异常",
-    ),
-    DiagnosisNodeSpec(
-        node="coords_quality",
-        path="/api/v0/light/quality/coords",
-        title="控制箱空间坐标缺失或越界",
-        severity="low",
-        summary_keys=("B1",),
-        default_desc="控制箱登记经纬度缺失或偏离贺州辖区范围，需现场复核补录",
-    ),
+# Empty paths use the same cabinet / meter snapshot as the rest of the audit.
+def _rule(node: str, path: str, title: str, severity: str, category: str, advice: str) -> DiagnosisNodeSpec:
+    return DiagnosisNodeSpec(node, "/api/v0/light/" + path if path else "", title, severity, category, advice)
+
+
+FAST_DIAGNOSIS_NODES = (
+    _rule("power_deviation", "power/deviation", "满亮有功功率严重偏离额定值", "high", "hardware", "核对额定功率，复测满亮功率并检查驱动电源和灯珠。"),
+    _rule("dimming_zero", "ops/dimming-zero", "关灯后仍有残留电流", "high", "safety", "核对昨日至今关灯指令，排查触点粘连和线路漏电。"),
+    _rule("lamppost_coplog", "audit/lamppost-coplog?type=2", "单灯控制器长期无巡测上报", "medium", "records", "检查近30天沉默控制器的供电、通信卡和天线。"),
+    _rule("rtu_energy", "", "配电箱日用电量剧烈异动", "high", "meter", "与前七日均值比对，复核倍率、跳闸和白天常亮。"),
+    _rule("electric_mutation", "electric/mutation", "供电回路电流日间突变", "medium", "safety", "比对同一时段负荷，核查支路断线或新增负载。"),
+    _rule("coords_quality", "quality/coords", "控制箱坐标不一致", "low", "records", "比对箱体和终端登记位置，现场复测后校正。"),
+    _rule("leakage", "electric/leakage", "断电后漏电预警", "critical", "safety", "先隔离风险区域，由持证人员检测回路绝缘。"),
+    _rule("cabinet_alarm", "", "配电箱活动告警", "high", "safety", "先核对告警类型和供电范围，再安排现场排查。"),
+    _rule("frequent_alarm", "alarm/frequent-alarm", "支路频繁报警", "high", "safety", "比对支路重复告警，排查接触器与负载波动。"),
+    _rule("short_circuit", "electric/short-circuit", "回路短路保护参数缺失", "high", "safety", "按设计图纸核实保护定值并登记。"),
+    _rule("rating_isp", "electric/rating-isp", "回路额定电流缺失", "medium", "safety", "按回路设计容量核查额定电流。"),
+    _rule("reversed", "power/reversed", "主辅灯源疑似接反", "medium", "hardware", "比对两臂功率和接线标识，核实输出顺序。"),
+    _rule("fault_rate", "alarm/fault-rate", "高故障率道路", "high", "hardware", "优先抽检集中故障灯具的驱动与防水情况。"),
+    _rule("no_source", "audit/lamppost-info?type=4", "灯杆未关联光源", "medium", "hardware", "清点灯具数量并补录光源。"),
+    _rule("output_missing", "audit/lamppost-info?type=5", "单灯输出序号缺失", "low", "hardware", "对照控制器端子补录灯臂输出序号。"),
+    _rule("duplicate_source", "audit/lamppost-info?type=6", "灯源序号重复", "low", "hardware", "核实同杆各灯臂编号与接线对应关系。"),
+    _rule("open_change", "report/open-rate-streets", "道路亮灯率显著变化", "medium", "hardware", "对照开灯计划复核暗区和灯具状态。"),
+    _rule("missing_upload", "", "电表缺抄待补抄", "medium", "meter", "检查电表通信和采集链路，补抄后再判定用电变化。"),
+    _rule("no_energy", "audit/rtu-energy?type=1", "终端能耗无记录", "medium", "meter", "核对表计地址及采集周期。"),
+    _rule("branch_missing", "audit/rtu-energy?type=3", "支路能耗无记录", "medium", "meter", "检查分支计量接线和采集状态。"),
+    _rule("branch_energy", "audit/rtu-energy?type=4", "支路能耗异常", "medium", "meter", "核对支路电量、互感器倍率与负荷变化。"),
+    _rule("never_online", "audit/lamppost-coplog?type=1", "控制器从未上线", "medium", "records", "核实设备投运状态、通信卡激活与绑定信息。"),
+    _rule("clock_drift", "ops/time-deviation-statistics?deviationMinutes=5", "单灯时钟偏差超过5分钟", "medium", "records", "复核昨日至今的设备时间及校时链路。"),
+    _rule("pole_coords", "quality/lack-info?validateType=1", "灯杆坐标缺失", "low", "records", "现场采集灯杆位置并补录。"),
+    _rule("pole_road", "quality/lack-info?validateType=2", "灯杆归属道路缺失", "low", "records", "核对杆号和供电范围并补录道路。"),
+    _rule("duplicate_label", "quality/repeat-label?validateType=1", "灯杆编号重复", "low", "records", "核对铭牌并消除重复编号。"),
+    _rule("cabinet_offline", "", "配电箱终端离线", "high", "records", "复核末次巡测时间并排查终端供电与通信。"),
+    _rule("online_change", "report/online-rate-streets", "道路上线率显著变化", "medium", "records", "排查集中离线区域的通信覆盖。"),
 )
 
 DIAGNOSIS_NODE_BY_KEY: dict[str, DiagnosisNodeSpec] = {spec.node: spec for spec in FAST_DIAGNOSIS_NODES}
+
+
+DIMENSIONS = {
+    "safety": "安全与供电隐患", "hardware": "光源与硬件衰减",
+    "meter": "计量与电表健康", "records": "通信与台账完整性",
+}
+
+
+def health_summary(cards: list[dict[str, Any]]) -> dict[str, Any]:
+    """Score risk signals, not unique assets. Missing probes never count as a clean check."""
+    dimensions: list[dict[str, Any]] = []
+    for category, title in DIMENSIONS.items():
+        checks = [c for c in cards if c["category"] == category]
+        known = [c for c in checks if c.get("available", True)]
+        for c in known:
+            n = c["count"]
+            tier = sum(n >= threshold for threshold in (1, 10, 50, 200))
+            c["deduction"] = tier * {"critical": 8, "high": 6, "medium": 4, "low": 2}[c["severity"]]
+        score = max(0, 100 - sum(c["deduction"] for c in known)) if known else None
+        dimensions.append({"category": category, "title": title, "score": score,
+                           "checked": len(known), "total": len(checks)})
+    scores = [d["score"] for d in dimensions if d["score"] is not None]
+    overall = int(sum(scores) / 4 + 0.5) if len(scores) == 4 else None
+    grade = ("数据不足" if overall is None else "优秀" if overall >= 90 else "良好" if overall >= 75
+             else "需关注" if overall >= 60 else "高风险")
+    return {
+        "score": overall, "grade": grade, "dimensions": dimensions,
+        "checked": sum(d["checked"] for d in dimensions), "total": len(cards),
+        "rule": "每维从100分起，按紧急、高、中、低风险每档扣8、6、4、2分。单项达到1、10、50、200条各扣一档，最低0分。"
+                "四维等权平均取整，90分起优秀，75分起良好，60分起需关注，低于60分为高风险。各项独立计分，未取到的数据不参与扣分。",
+    }
 
 
 class HezhouDiagnosisClient:
@@ -150,7 +167,11 @@ class HezhouDiagnosisClient:
             "pageNum": str(max(1, int(page_num))),
             "pageSize": str(max(1, min(int(page_size), 100))),
         }
-        endpoint = path if path.startswith("/") else f"/{path}"
+        endpoint, _, query = path.partition("?")
+        params.update(parse_qsl(query))
+        if endpoint.endswith(("/dimming-zero", "/time-deviation-statistics")):
+            today = datetime.now(timezone(timedelta(hours=8))).date()
+            params.update(startDate=str(today - timedelta(days=1)), endDate=str(today))
         try:
             resp = await client.get(endpoint, params=params)
             if resp.status_code != 200:
@@ -198,30 +219,33 @@ class HezhouDiagnosisClient:
                 page_size=page_size,
             )
 
-    async def get_live_node_pages(self) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
-        """Fetch live ``total`` counts for all non-SQL `:5100` nodes concurrently (bypassing stale `/summary` cache)."""
-        target_specs = [spec for spec in FAST_DIAGNOSIS_NODES if spec.node != "rtu_energy"]
+    async def get_live_node_pages(
+        self, *, audit: bool = False, selected: str | None = None,
+    ) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
+        """Use the selected page for both count and preview. Bound total wait for slow probes."""
+        specs = [s for s in FAST_DIAGNOSIS_NODES if s.path and (audit or s.node in {
+            "power_deviation", "dimming_zero", "lamppost_coplog", "electric_mutation", "coords_quality",
+        })]
         if not self._base_url:
-            return {spec.node: None for spec in target_specs}
-
+            return {spec.node: None for spec in specs}
         async with httpx.AsyncClient(
-            base_url=self._base_url,
-            timeout=httpx.Timeout(self._timeout),
-            trust_env=False,
-            transport=self._transport,
+            base_url=self._base_url, timeout=httpx.Timeout(self._timeout), trust_env=False, transport=self._transport,
         ) as client:
-            results = await asyncio.gather(
-                *(
-                    self._fetch_page_with_client(
-                        client,
-                        spec.path,
-                        page_num=1,
-                        page_size=3 if spec.node == "power_deviation" else 1,
-                    )
-                    for spec in target_specs
-                )
-            )
-        return {spec.node: res for spec, res in zip(target_specs, results, strict=False)}
+            gate = asyncio.Semaphore(6)
+
+            async def fetch(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
+                async with gate:
+                    size = 50 if selected == spec.node else 3 if spec.node == "power_deviation" else 1
+                    return await self._fetch_page_with_client(client, spec.path, page_num=1, page_size=size)
+
+            async def bounded(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
+                try:
+                    return await asyncio.wait_for(fetch(spec), timeout=2.8)
+                except asyncio.TimeoutError:
+                    return None
+
+            results = await asyncio.gather(*(bounded(s) for s in specs))
+        return {spec.node: res for spec, res in zip(specs, results, strict=True)}
 
     async def get_all_paged(
         self,

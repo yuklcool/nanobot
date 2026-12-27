@@ -21,6 +21,7 @@ from nanobot.smartlight.diagnosis_client import (
     FAST_DIAGNOSIS_NODES,
     DiagnosisNodeSpec,
     HezhouDiagnosisClient,
+    health_summary,
 )
 from nanobot.smartlight.directory import cabinet_matrix, cabinet_state, search_results
 from nanobot.smartlight.directory import resolve_coord as _resolve_coord
@@ -63,6 +64,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_resolve_rtu_relays_sql,
     build_trend_days_sql,
     build_wiring_sql,
+    sql_quote,
 )
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
 from nanobot.smartlight.operations import (
@@ -1168,10 +1170,10 @@ class HezhouSmartLightService(LocalMaintenance):
                 "说明": energy_note,
             },
             {
-                "体检项": "夜间开灯期调光值为0%异常",
+                "体检项": "关灯后仍有残留电流",
                 "异常数量": dim_zero_cnt,
                 "严重程度": "高" if dim_zero_cnt >= 20 else ("中" if dim_zero_cnt > 0 else "低"),
-                "说明": "夜间带电窗口单灯有电压但调光值停留在0%，需下发策略同步修正",
+                "说明": "昨日至今关灯后仍检测到电流，需检查触点和回路绝缘",
             },
             {
                 "体检项": "单灯控制器近30天无巡测上报",
@@ -3650,16 +3652,11 @@ class HezhouSmartLightService(LocalMaintenance):
         active_node = (health_node or "").strip() or None
         selected_spec: DiagnosisNodeSpec | None = DIAGNOSIS_NODE_BY_KEY.get(active_node) if active_node else None
 
-        rate_rows, energy_rows, cab_rows, live_pages, node_detail_page = await asyncio.gather(
+        rate_rows, energy_rows, cab_rows, live_pages = await asyncio.gather(
             self._sql.query(Q5_1_MULTI_DAY_RATES, max_rows=150, request_id="canvas-audit-q51"),
             self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id="canvas-audit-q52"),
-            self._sql.query(Q2_1_ALL_CABINETS, max_rows=150, request_id="canvas-audit-cabs"),
-            self._diag.get_live_node_pages(),
-            (
-                self._diag.get_paged(selected_spec.path, page_num=1, page_size=50)
-                if (selected_spec is not None and selected_spec.node != "rtu_energy")
-                else asyncio.sleep(0, result=None)
-            ),
+            self._sql.query(build_q2_1_cabinets_sql(self._disposed_raw_ids()), max_rows=150, request_id="canvas-audit-cabs"),
+            self._diag.get_live_node_pages(audit=True, selected=active_node),
         )
 
         rate_ranking: list[dict[str, Any]] = []
@@ -3685,90 +3682,74 @@ class HezhouSmartLightService(LocalMaintenance):
             )
 
         energy_anomalies = [_format_energy_anomaly_row(r) for r in energy_rows]
-        sql_energy_anom_cnt = sum(1 for x in energy_anomalies if x["flag"] in {"drop", "spike"})
-        missing_upload_cnt = sum(1 for x in energy_anomalies if x["flag"] == "missing_upload")
-        sql_coord_cnt = sum(1 for r in cab_rows if bool(r.get("coord_anomaly")))
+        local_rows: dict[str, list[dict[str, Any]]] = {
+            "rtu_energy": [], "missing_upload": [], "cabinet_alarm": [], "cabinet_offline": [],
+        }
+        for x in energy_anomalies:
+            if x["flag"] == "normal":
+                continue
+            missing = x["flag"] == "missing_upload"
+            local_rows["missing_upload" if missing else "rtu_energy"].append({
+                "RTU编号": x["rtu_code"], "控制箱名称": x["name"], "所属道路": x["road"],
+                "抄表日期": x["target_date"], "前7日均电量(kWh)": x["prev_avg_kwh"],
+                "最新日电量(kWh)": "待补抄" if missing else x["latest_kwh"],
+                "变化率(%)": "无法比较" if missing else x["delta_pct"], "状态说明": x["status_label"],
+            })
+        roads: dict[str, str] = {}
+        for c in cab_rows:
+            road = str(c.get("street_name") or "")
+            for key in ("rtu_code", "control_cabinet_code"):
+                if c.get(key):
+                    roads[str(c[key])] = road
+            if c.get("online_state") == "disabled":
+                continue
+            item = {"RTU编号": c.get("rtu_code"), "所属道路": road, "控制箱名称": c.get("control_cabinet_name")}
+            if c.get("online_state") == "offline":
+                local_rows["cabinet_offline"].append({**item, "末次巡测": c.get("last_patrol_time")})
+            if _to_int(c.get("active_rtu_alarms")):
+                local_rows["cabinet_alarm"].append({**item, "告警条数": c["active_rtu_alarms"],
+                                                    "告警类型": c.get("rtu_alarm_names")})
 
-        power_sample = live_pages.get("power_deviation")
-        sample_pd_text = ""
-        if power_sample and power_sample[0]:
-            p0 = power_sample[0][0]
-            sample_pd_text = (
-                f"实测如{p0.get('灯杆编号')}额定{p0.get('额定功率(W)')}W实测{p0.get('实测功率(W)')}W，疑似驱动或灯珠老化"
-            )
+        for key, rows in local_rows.items():
+            has_source = energy_rows if key in {"rtu_energy", "missing_upload"} else cab_rows
+            live_pages[key] = (rows, len(rows)) if has_source else None
 
         health_cards: list[dict[str, Any]] = []
         for spec in FAST_DIAGNOSIS_NODES:
-            if spec.node == "rtu_energy":
-                cnt = sql_energy_anom_cnt
-            elif spec.node == "coords_quality":
-                c_page = live_pages.get("coords_quality")
-                cnt = c_page[1] if (c_page is not None and c_page[1] > 0) else sql_coord_cnt
-            else:
-                n_page = live_pages.get(spec.node)
-                cnt = n_page[1] if n_page is not None else 0
-
-            if spec.node == "power_deviation" and sample_pd_text:
-                desc = sample_pd_text
-            elif spec.node == "rtu_energy" and missing_upload_cnt > 0:
-                desc = f"{spec.default_desc}（另检出 {missing_upload_cnt} 台抄表未回传已单独归入待补抄）"
-            else:
-                desc = spec.default_desc
-
-            health_cards.append(
-                {
-                    "node": spec.node,
-                    "title": spec.title,
-                    "count": cnt,
-                    "severity": spec.severity,
-                    "summary": desc,
-                }
-            )
+            page = live_pages.get(spec.node)
+            summary = ""
+            if spec.node == "power_deviation" and page and page[0]:
+                p0 = page[0][0]
+                summary = f"{p0.get('灯杆编号')}额定{p0.get('额定功率(W)')}W，实测{p0.get('实测功率(W)')}W"
+            health_cards.append({
+                "node": spec.node, "title": spec.title, "count": page[1] if page else 0,
+                "available": page is not None, "category": spec.category, "advice": spec.advice,
+                "severity": spec.severity, "summary": summary or spec.advice,
+            })
 
         health_detail: dict[str, Any] | None = None
         if selected_spec is not None:
-            detail_rows: list[dict[str, Any]] = []
-            detail_total = 0
-            if selected_spec.node == "rtu_energy":
-                detail_rows = [
-                    {
-                        "RTU编号": x["rtu_code"],
-                        "控制箱名称": x["name"],
-                        "所属道路": x["road"],
-                        "抄表日期": x["target_date"],
-                        "前7日均电量(kWh)": x["prev_avg_kwh"],
-                        "最新日电量(kWh)": x["latest_kwh"],
-                        "变化率(%)": x["delta_pct"],
-                        "状态说明": x["status_label"],
-                    }
-                    for x in energy_anomalies
-                    if x["flag"] in {"drop", "spike"}
-                ]
-                detail_total = len(detail_rows)
-            elif node_detail_page is not None:
-                detail_rows = node_detail_page[0]
-                detail_total = node_detail_page[1]
-            elif selected_spec.node == "coords_quality" and sql_coord_cnt > 0:
-                detail_rows = [
-                    {
-                        "RTU编号": str(c.get("rtu_code") or ""),
-                        "控制箱名称": str(c.get("control_cabinet_name") or c.get("rtu_name") or ""),
-                        "所属道路": str(c.get("street_name") or ""),
-                        "GCJ经度": _to_float(c.get("gcj_lng")),
-                        "GCJ纬度": _to_float(c.get("gcj_lat")),
-                    }
-                    for c in cab_rows
-                    if bool(c.get("coord_anomaly"))
-                ]
-                detail_total = len(detail_rows)
-
-            cols = list(detail_rows[0].keys()) if detail_rows else ["项目", "说明"]
+            page = live_pages.get(selected_spec.node)
+            detail_rows, detail_total = page if page is not None else ([], 0)
+            codes = {str(r["灯杆编号"]) for r in detail_rows if r.get("灯杆编号")
+                     and not (r.get("道路名称") or r.get("街道名称") or r.get("所属道路"))}
+            if codes:
+                values = ", ".join(sql_quote(code) for code in sorted(codes))
+                locations = await self._sql.query(
+                    "SELECT lp.lamp_post_code AS pole, MIN(s.street_name) AS road "
+                    "FROM sl.l_lamppost lp JOIN sl.b_street s ON s.street_id=lp.street_id "
+                    f"WHERE lp.lamp_post_code IN ({values}) GROUP BY 1 HAVING COUNT(DISTINCT lp.street_id)=1",
+                    max_rows=50, request_id="audit-pole-roads",
+                )
+                roads.update({str(r["pole"]): str(r["road"]) for r in locations})
+            for row in detail_rows:
+                code = str(row.get("灯杆编号") or row.get("RTU编号") or row.get("控制箱编码") or "")
+                if code in roads and not (row.get("道路名称") or row.get("街道名称") or row.get("所属道路")):
+                    row["所属道路"] = roads[code]
             health_detail = {
-                "node": selected_spec.node,
-                "title": selected_spec.title,
-                "columns": cols,
-                "rows": detail_rows,
-                "total_count": max(detail_total, len(detail_rows)),
+                "node": selected_spec.node, "title": selected_spec.title,
+                "columns": list(detail_rows[0]) if detail_rows else ["项目", "说明"],
+                "rows": detail_rows, "total_count": detail_total,
             }
 
         return {
@@ -3776,6 +3757,7 @@ class HezhouSmartLightService(LocalMaintenance):
             "rate_ranking": rate_ranking,
             "energy_anomalies": energy_anomalies,
             "health_cards": health_cards,
+            "health_summary": health_summary(health_cards),
             "health_detail": health_detail,
         }
 
@@ -3883,6 +3865,15 @@ class HezhouSmartLightService(LocalMaintenance):
                     rows=abn_rows,
                 )
 
+            if spec is not None and not spec.path:
+                report = await self.get_canvas_audit(health_node=spec.node)
+                detail = report["health_detail"]
+                if not detail["rows"]:
+                    raise SmartLightError("当前体检项没有可导出的异常记录。")
+                return encode_xlsx_export_payload(
+                    filename=f"贺州照明亚健康整改台账_{today_str}.xlsx", sheet_title=spec.title,
+                    columns=detail["columns"], rows=detail["rows"],
+                )
             if spec is not None:
                 all_paged = await self._diag.get_all_paged(spec.path, page_size=100)
                 if all_paged is None or len(all_paged[0]) != all_paged[1]:

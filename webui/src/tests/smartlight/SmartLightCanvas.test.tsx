@@ -498,17 +498,23 @@ function createFixtureRpcResponder() {
               has_target_reading: false,
             },
           ],
+          health_summary: {
+            score: 78, grade: "良好", checked: 27, total: 28, rule: "四维等权平均",
+            dimensions: ["safety", "hardware", "meter", "records"].map((category) => ({
+              category, title: category, score: 78, total: 7, checked: category === "safety" ? 6 : 7,
+            })),
+          },
           health_cards: [
             {
-              node: "power_deviation",
+              node: "power_deviation", category: "hardware", advice: "核查灯珠模组", deduction: 24,
               title: "满亮有功功率严重偏离额定值",
               count: 1230,
               severity: "high",
               summary: "如爱莲西路001额定220W实测8.59W，疑似驱动老化",
             },
             {
-              node: "dimming_zero",
-              title: "夜间调光值为0%静默灯具",
+              node: "dimming_zero", category: "safety", available: false,
+              title: "关灯后仍有残留电流",
               count: 1611,
               severity: "medium",
               summary: "单灯控制器调光参数被置零",
@@ -2314,6 +2320,52 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("smartlight-view-topology");
       await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+    } finally { close(); }
+  });
+
+  it("filters checks locally and opens the existing corrective order without recreating it", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-rtu");
+      fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
+      const score = within(await screen.findByRole("region", { name: "全城照明健康综合评分" }));
+      expect(score.getByText("78")).toBeVisible();
+      expect(score.getByText(/暂评/)).toBeVisible();
+      fireEvent.click(score.getByText("安全与供电"));
+      expect(screen.queryByTestId("health-card-power_deviation")).toBeNull();
+      expect(screen.getByTestId("health-card-dimming_zero")).toHaveTextContent("未取到");
+      fireEvent.click(score.getByText("光源衰减"));
+      expect(screen.queryByTestId("health-card-dimming_zero")).toBeNull();
+      expect(socket.sent.filter((x) => x.action === "smartlight.canvas.audit")).toHaveLength(1);
+      fireEvent.click(screen.getByText("核查灯珠模组"));
+      fireEvent.click(await screen.findByText(/转整改工单/));
+      await screen.findByRole("dialog", { name: "抢修工单看板" });
+      const writes = () => socket.sent.filter((x) => x.action === "smartlight.canvas.work_order_act");
+      expect(writes()[0]?.payload).toMatchObject({ action: "create", source_kind: "subhealth",
+        source_ref: "power_deviation/爱莲西路001", pole_code: "爱莲西路001", road: "爱莲西路",
+        diagnosis: expect.stringContaining("8.59"), suggested_parts: expect.stringContaining("驱动") });
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(within(screen.getByTestId("health-detail-panel")).getByText(/WO-20261228-001/));
+      await screen.findByRole("dialog", { name: "抢修工单看板" });
+      expect(writes()).toHaveLength(1);
+    } finally { close(); }
+  });
+
+  it("uses the same meter source key for the missing report and never writes false zero consumption", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-rtu");
+      fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
+      fireEvent.click(await screen.findByRole("button", { name: "配电箱日用电异动稽核" }));
+      const row = within(await screen.findByTestId("energy-row-07740117"));
+      fireEvent.click(row.getByText(/建表计核查单/));
+      await screen.findByRole("dialog", { name: "抢修工单看板" });
+      const payload = socket.sent.find((x) => x.action === "smartlight.canvas.work_order_act")?.payload;
+      expect(payload).toMatchObject({ source_ref: "missing_upload/07740117", road: "永丰路",
+        cabinet_code: "07740117", diagnosis: expect.stringContaining("抄表缺失"),
+        suggested_parts: expect.stringContaining("电表") });
+      expect(JSON.stringify(payload)).not.toMatch(/实测 0 kWh|-100%/);
     } finally { close(); }
   });
 

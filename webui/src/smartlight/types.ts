@@ -406,6 +406,7 @@ export interface CanvasRateRankRow {
 }
 
 export interface CanvasEnergyAnomalyRow {
+  target_date?: string;
   rtu_code: string;
   name: string;
   road: string;
@@ -417,7 +418,20 @@ export interface CanvasEnergyAnomalyRow {
   has_target_reading?: boolean;
 }
 
+export interface HealthSummary {
+  score?: number;
+  grade: string;
+  checked: number;
+  total: number;
+  rule: string;
+  dimensions: Array<{ category: string; title: string; score?: number; checked: number; total: number }>;
+}
+
 export interface CanvasHealthCard {
+  category?: string;
+  available?: boolean;
+  advice?: string;
+  deduction?: number;
   node: string;
   title: string;
   count: number;
@@ -489,6 +503,7 @@ export function normalizeTrends(value: unknown): CanvasTrends {
 export interface CanvasAuditResponse {
   rate_ranking: CanvasRateRankRow[];
   energy_anomalies: CanvasEnergyAnomalyRow[];
+  health_summary?: HealthSummary;
   health_cards: CanvasHealthCard[];
   health_detail: CanvasHealthDetail | null;
 }
@@ -1237,6 +1252,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
       rtu_code: asStr(rec.rtu_code),
       name: asStr(rec.name, asStr(rec.rtu_code)),
       road: asStr(rec.road),
+      target_date: asStr(rec.target_date),
       prev_avg_kwh: asNum(rec.prev_avg_kwh, 0),
       latest_kwh: asNum(rec.latest_kwh, 0),
       delta_pct: asNum(rec.delta_pct, 0),
@@ -1246,10 +1262,18 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
     };
   });
 
+  const report = asRecord(data.health_summary);
+  const dimensions = asArray(report.dimensions).map((d) => {
+    const row = asRecord(d);
+    return { category: asStr(row.category), title: asStr(row.title), score: asOptNum(row.score),
+      checked: asNum(row.checked), total: asNum(row.total) };
+  });
   const healthCards = asArray(data.health_cards).map((item, idx): CanvasHealthCard => {
     const rec = asRecord(item);
     return {
       node: asStr(rec.node, `node-${idx}`),
+      category: asStr(rec.category), advice: asStr(rec.advice),
+      available: rec.available !== false, deduction: asOptNum(rec.deduction),
       title: asStr(rec.title),
       count: asNum(rec.count, 0),
       severity: asStr(rec.severity, "medium"),
@@ -1281,6 +1305,10 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
   return {
     rate_ranking: rateRanking,
     energy_anomalies: energyAnomalies,
+    health_summary: dimensions.length ? {
+      dimensions, score: asOptNum(report.score), grade: asStr(report.grade), rule: asStr(report.rule),
+      checked: asNum(report.checked), total: asNum(report.total),
+    } : undefined,
     health_cards: healthCards,
     health_detail: healthDetail,
   };
@@ -1432,6 +1460,7 @@ export type RepairDraft = {
   pole_code?: string;
   severity?: string;
   diagnosis?: string;
+  suggested_parts?: string;
   lng?: number;
   lat?: number;
 };

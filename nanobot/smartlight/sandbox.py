@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
+from nanobot.smartlight.diagnosis_client import FAST_DIAGNOSIS_NODES, health_summary
 from nanobot.smartlight.directory import cabinet_matrix, search_results
 from nanobot.smartlight.electrical import arm_readings, phase_readings
 from nanobot.smartlight.errors import (
@@ -2480,25 +2481,21 @@ class DemoSmartLightService(LocalMaintenance):
                     "status": "ok" if lr >= 95 else "warn",
                 }
             )
-        health_cards = [
-            {
-                "node": "power_deviation",
-                "title": "满亮有功功率严重偏离额定值",
-                "count": 1,
-                "severity": "high",
-                "summary": "迎宾大道012主道灯额定180W实测72W",
-            }
-        ]
-        detail = (
-            {
-                "node": health_node,
-                "title": "满亮有功功率严重偏离额定值",
-                "columns": ["灯杆编号", "灯源用途", "额定功率(W)", "实测功率(W)"],
-                "rows": [{"灯杆编号": "迎宾大道012", "灯源用途": "主道灯", "额定功率(W)": 180.0, "实测功率(W)": 72.0}],
-            }
-            if health_node
-            else None
-        )
+        samples: dict[str, list[dict[str, Any]]] = {
+            "power_deviation": [{"灯杆编号": "迎宾大道012", "所属道路": "迎宾大道", "灯源用途": "主道灯",
+                                 "额定功率(W)": 180.0, "实测功率(W)": 72.0}],
+            "rtu_energy": [{"RTU编号": "RTU-370103", "所属道路": "解放路", "最新日电量(kWh)": 42.1, "变化率(%)": -54.0}],
+        }
+        health_cards: list[dict[str, Any]] = []
+        detail = None
+        for spec in FAST_DIAGNOSIS_NODES:
+            sample = samples.get(spec.node, [])
+            health_cards.append({"node": spec.node, "title": spec.title, "severity": spec.severity,
+                                 "summary": spec.advice, "category": spec.category, "advice": spec.advice,
+                                 "count": len(sample)})
+            if spec.node == health_node:
+                detail = {"node": spec.node, "title": spec.title, "columns": list(sample[0]) if sample else [],
+                          "rows": sample, "total_count": len(sample)}
         return {
             "chart_mode": chart_mode,
             "rate_ranking": rate_ranking,
@@ -2514,6 +2511,7 @@ class DemoSmartLightService(LocalMaintenance):
                 }
             ],
             "health_cards": health_cards,
+            "health_summary": health_summary(health_cards),
             "health_detail": detail,
         }
 

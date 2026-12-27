@@ -885,6 +885,8 @@ export function SmartLightCanvasPane({
 
         {activeTab === "audit" ? (
           <EnergyAuditView
+            board={work.board}
+            onViewOrder={(query) => work.setDrawer({ query })}
             onRepair={work.create}
             data={audit}
             trends={city}

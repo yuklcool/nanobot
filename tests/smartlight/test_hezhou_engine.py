@@ -79,6 +79,8 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
 
         body = json.loads(request.content.decode("utf-8"))
         sql = str(body["sql"])
+        if body.get("request_id") == "audit-pole-roads":
+            return httpx.Response(200, json={"ok": True, "rows": [{"pole": "爱莲西路001", "road": "爱莲西路"}]})
         max_rows = int(body["max_rows"])
         assert 1 <= max_rows <= 500
         assert "sl." in sql
@@ -1232,6 +1234,10 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert audit["health_detail"] is not None
     assert audit["health_detail"]["node"] == "power_deviation"
     assert audit["health_detail"]["rows"][0]["灯杆编号"] == "爱莲西路001"
+    assert audit["health_detail"]["rows"][0]["所属道路"] == "爱莲西路"
+    assert len({c["node"] for c in audit["health_cards"]}) == 28
+    assert all(c["category"] and c["advice"] for c in audit["health_cards"])
+    assert audit["health_summary"]["checked"] == 28
     assert any("pageNum=1" in u and "pageSize=" in u for u in diag_urls)
 
     timeout_diag, _ = _make_diag_mock(fail_timeout=True)
@@ -1247,6 +1253,8 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert "暂不可用" in insight["detail"]
     audit_fb = await svc_fallback.get_canvas_audit(chart_mode="energy", health_node="rtu_energy")
     assert len(audit_fb["energy_anomalies"]) == 2
+    assert audit_fb["health_summary"]["score"] is None
+    assert not next(c for c in audit_fb["health_cards"] if c["node"] == "power_deviation")["available"]
     assert audit_fb["health_detail"] is not None
     assert len(audit_fb["health_detail"]["rows"]) == 2  # Populated via SQL fallback!
 
@@ -2430,6 +2438,8 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
             if "OFFSET 500" in sql:
                 return httpx.Response(200, json={"ok": True, "rows": all_524_lamps[500:]})
             return httpx.Response(200, json={"ok": True, "rows": all_524_lamps[:500]})
+        if "AS pole, MIN(s.street_name)" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
         if "energy_anomaly_type" in sql:
             return httpx.Response(200, json={"ok": True, "rows": all_131_energy})
         raise AssertionError(f"Unexpected SQL:\n{sql}")
@@ -2504,6 +2514,10 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
         assert by_rtu[code]["status_code"] == "MISSING_METER_UPLOAD"
         assert by_rtu[code]["has_target_reading"] is False
         assert by_rtu[code]["delta_pct"] == 0.0
+    missing_card = next(c for c in audit["health_cards"] if c["node"] == "missing_upload")
+    assert missing_card["count"] == 3 and missing_card["category"] == "meter"
+    missing_detail = await svc.get_canvas_audit(health_node="missing_upload")
+    assert all(row["最新日电量(kWh)"] == "待补抄" for row in missing_detail["health_detail"]["rows"])
     pd_card = next(c for c in audit["health_cards"] if c["node"] == "power_deviation")
     assert pd_card["count"] == 1230
     assert audit["health_detail"] is not None
@@ -3025,3 +3039,17 @@ def test_matrix_coordinates_use_only_complete_hezhou_gcj_pairs() -> None:
     assert boxes[0]["lng"] == 111.543212
     assert boxes[-1]["lng"] == 111.51 and boxes[-1]["coord_valid"]
     assert all(not c["coord_valid"] and c["lng"] is None and c["lat"] is None for c in boxes[125:-1])
+
+
+def test_health_scoring_bands_limits_and_unavailable_dimensions() -> None:
+    from nanobot.smartlight.diagnosis_client import DIMENSIONS, health_summary
+
+    cards = [{"category": k, "count": 0, "severity": "high"} for k in DIMENSIONS]
+    assert health_summary(cards)["score"] == 100
+    for row, n in zip(cards, [1, 10, 50, 200], strict=True):
+        row["count"] = n
+    summary = health_summary(cards)
+    assert [d["score"] for d in summary["dimensions"]] == [94, 88, 82, 76]
+    assert summary["score"] == 85 and summary["grade"] == "良好"
+    assert health_summary(cards * 20)["score"] == 0
+    assert health_summary(cards[1:])["score"] is None

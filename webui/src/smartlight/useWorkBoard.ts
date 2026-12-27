@@ -25,7 +25,7 @@ export function useWorkBoard(client: NanobotClient, open: boolean, tab: string, 
 
   useEffect(() => {
     if (!open) { setDrawer(null); return; }
-    if (tab === "alarms" || tab === "briefing") void refresh();
+    if (tab === "alarms" || tab === "briefing" || tab === "audit") void refresh();
     if (focusSeq !== consumed.current) {
       consumed.current = focusSeq;
       if (focus?.category === "work_orders" && tab === "alarms") {
