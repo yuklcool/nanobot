@@ -190,6 +190,11 @@ async def test_live_reads_request_shaping_and_record_normalization() -> None:
         ("smartlight_data_health", await svc.data_health()),
         ("smartlight_schedule", await svc.schedule()),
     ]
+    topology = await svc.get_canvas_topology(cabinet_code="CAB-01")
+    pole, = topology["poles"]
+    assert [a["effect"] for a in pole["arms"]] == ["主道灯", "辅道灯"]
+    assert topology["cabinets"][0]["wiring"]["phases"][0]["voltage_v"] == 223.4
+    assert pole["arms"][0]["power_factor"] is None
     briefing = await svc.get_canvas_briefing()
     assert briefing["scale"]["rtus_total"] == 10
     assert briefing["scale"]["rtus_online"] == 9

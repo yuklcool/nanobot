@@ -11,6 +11,7 @@ import {
 } from "./map-geometry";
 import type {
   CanvasCabinetNode,
+  CanvasPoleArm,
   CanvasPoleNode,
   CanvasTopologyScopeMode,
 } from "./types";
@@ -59,6 +60,7 @@ function poleBadgeClass(pole: CanvasPoleNode): string {
 export function SpatialAssetDrawer({
   cabinets,
   poles,
+  coveragePoles = poles,
   activeRoadName,
   scopeMode,
   filterQuery,
@@ -73,6 +75,7 @@ export function SpatialAssetDrawer({
   onAskAi,
 }: {
   cabinets: readonly CanvasCabinetNode[];
+  coveragePoles?: readonly CanvasPoleNode[];
   poles: readonly CanvasPoleNode[];
   activeRoadName: string;
   scopeMode: CanvasTopologyScopeMode;
@@ -528,13 +531,14 @@ export function SpatialAssetDrawer({
 
       {/* Pinned Bottom Electrical Inspector Card */}
       <div
+        key={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : "cabinet"}
         data-testid="drawer-pinned-inspector"
-        className="shrink-0 border-t border-border/70 bg-card/95 p-2.5 text-xs"
+        className="max-h-[52%] shrink-0 overflow-y-auto border-t border-border/70 bg-card/95 p-2.5 text-xs"
       >
         {selectedEntity?.kind === "cabinet" ? (
           <PinnedCabinetInspector
             cabinet={selectedEntity.item}
-            poles={poles}
+            poles={coveragePoles}
             activeRoadName={activeRoadName}
             scopeMode={scopeMode}
             onSwitchToCabinetScope={() => onSwitchToCabinetScope(selectedEntity.item)}
@@ -551,7 +555,8 @@ export function SpatialAssetDrawer({
             onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
             onAskAi={() =>
               onAskAi(
-                `帮我诊断灯杆 ${selectedEntity.item.pole_code}（所属${selectedEntity.item.road || "当前路段"}，关联配电箱 ${selectedEntity.item.cabinet_code || "未知"}）的实时电压电流、双臂功率及异常原因`,
+                `请深度诊断灯杆 ${selectedEntity.item.pole_code}（${selectedEntity.item.road}，配电箱 ${selectedEntity.item.cabinet_code}）的电参。请结合调光和带电状态逐臂研判，给出排查建议。巡测记录：`
+                + selectedEntity.item.arms.map((arm) => `${arm.effect}，${armMeasurement(arm)}，${armDetail(arm)}，末次带电 ${arm.last_energized_at || "暂无"}，${arm.alarm_names || "无明确告警"}`).join("；"),
               )
             }
           />
@@ -732,6 +737,45 @@ function PinnedCabinetInspector({
   );
 }
 
+function armMeasurement(arm: CanvasPoleArm) {
+  const rated = arm.rated_w > 0 ? arm.rated_w + "W" : "暂无";
+  const measured = arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W";
+  return `额定 ${rated}，实测 ${measured}`;
+}
+
+function armDetail(arm: CanvasPoleArm) {
+  const supply = arm.energized === undefined ? "供电未知" : arm.energized ? "带电" : "未带电";
+  const volts = arm.voltage_v === undefined ? "电压暂无" : arm.voltage_v.toFixed(1) + " V";
+  const amps = arm.current_a === undefined ? "电流暂无" : arm.current_a.toFixed(3) + " A";
+  return `${supply} / ${arm.switch_on ? "亮度 " + arm.dimming + "%" : "关灯"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
+}
+
+function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
+  const delta = arm.power_deviation_pct;
+  const low = arm.energized && arm.switch_on && arm.dimming === 100 && delta !== undefined && delta < -30;
+  return (
+    <div className="space-y-1 rounded-lg border border-border/60 bg-background p-2 text-[11px] tabular-nums">
+      <div className="flex flex-wrap justify-between gap-x-1 font-medium">
+        <span>{arm.effect}（额定 {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
+        <span>实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+          {delta !== undefined && <div className={cn("h-full rounded-full", low ? "bg-destructive" : "bg-primary")}
+            style={{ width: Math.max(0, Math.min(100, 100 + delta)) + "%" }} />}
+        </div>
+        <span className={low ? "text-destructive" : "text-muted-foreground"}>
+          偏差 {delta === undefined ? "暂无" : (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"}
+        </span>
+      </div>
+      <p>{armDetail(arm)}</p>
+      <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
+      {arm.alarm_names && <p className="font-medium text-destructive">告警 {arm.alarm_names}</p>}
+      {low && <p className="text-destructive">满亮功率偏低，建议核查光源衰减或驱动异常。</p>}
+    </div>
+  );
+}
+
 function PinnedPoleInspector({
   pole,
   onSendToControl,
@@ -752,9 +796,19 @@ function PinnedPoleInspector({
         </span>
       </div>
 
-      <div className="font-mono text-[11px] text-muted-foreground">
-        道路:{pole.road || "未标注"} | 归属箱:{pole.cabinet_code || "未绑定"} |{" "}
-        {pole.voltage.toFixed(1)}V / {pole.current_a.toFixed(2)}A / {pole.power_w.toFixed(1)}W
+      <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
+        <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
+        <span>整杆 {pole.power_w.toFixed(1)} W</span>
+      </div>
+      <div className="flex flex-wrap gap-1.5 pt-1">
+        <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
+          <span>送入控灯沙盘</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={onAskAi} className="h-7 gap-1 px-2 text-xs">
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+          <span>让小羲深度诊断此杆电参</span>
+        </Button>
       </div>
 
       {pole.alarm_names && pole.alarm_names.length > 0 ? (
@@ -771,22 +825,10 @@ function PinnedPoleInspector({
       ) : null}
 
       {pole.arms.length > 0 ? (
-        <div className="max-h-20 space-y-1 overflow-y-auto">
-          {pole.arms.map((arm, idx) => (
-            <div
-              key={`${arm.effect}-${idx}`}
-              className="flex items-center justify-between rounded border border-border/60 bg-background px-2 py-0.5 text-[11px]"
-            >
-              <span className="font-medium text-foreground">
-                {arm.effect}（额定 {arm.rated_w}W）
-              </span>
-              <span className="font-mono text-muted-foreground">
-                实测 {arm.active_w.toFixed(1)}W | {arm.switch_on ? `${arm.dimming}%` : "关"}
-              </span>
-            </div>
-          ))}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-1.5">
+          {pole.arms.map((arm, index) => <ArmReadings key={arm.effect + index} arm={arm} />)}
         </div>
-      ) : null}
+      ) : <p className="text-muted-foreground">暂无分臂巡测数据</p>}
 
       {!mapped ? (
         <div
@@ -796,17 +838,6 @@ function PinnedPoleInspector({
           台账暂未录入 GCJ-02 坐标 (0, 0)，电参与双臂遥测仍可完整调阅与控灯。
         </div>
       ) : null}
-
-      <div className="flex flex-wrap gap-1.5 pt-1">
-        <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
-          <span>送入控灯沙盘</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={onAskAi} className="h-7 gap-1 px-2 text-xs">
-          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
-          <span>让小羲深度诊断</span>
-        </Button>
-      </div>
     </div>
   );
 }

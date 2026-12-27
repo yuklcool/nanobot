@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -14,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, reading
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
     SmartLightConflictError,
@@ -81,6 +83,13 @@ def _pick(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
         if key in mapping and mapping[key] is not None:
             return mapping[key]
     return default
+
+
+def _post_lamps(post: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = _pick(post, "AloneLamps", "aloneLamps", default=[])
+    if not isinstance(raw, list) or not raw:
+        return [post]
+    return [cast(dict[str, Any], a) for a in cast(list[Any], raw) if isinstance(a, dict)]
 
 
 def _unwrap_payload(raw: Any) -> Any:
@@ -724,13 +733,7 @@ class LiveSmartLightService:
             sname = str(_pick(post, "StreetName", "streetName", default=""))
             if road and road not in sname and road not in pcode:
                 continue
-            raw_lamps = _pick(post, "AloneLamps", "aloneLamps", default=[])
-            lamps: list[dict[str, Any]] = (
-                [cast(dict[str, Any], item) for item in cast(list[Any], raw_lamps) if isinstance(item, dict)]
-                if isinstance(raw_lamps, list) and raw_lamps
-                else [post]
-            )
-            for lp in lamps:
+            for lp in _post_lamps(post):
                 eff = str(_pick(lp, "Effect", "effect", "lampEffect", default="主道灯"))
                 if lamp_effect and lamp_effect not in {"全部", "all"} and lamp_effect not in eff:
                     continue
@@ -762,14 +765,9 @@ class LiveSmartLightService:
         summary = f"查询到{len(records)}条单灯状态记录。"
         return SmartLightReadResult(records=records, summary=summary, source_mode=self.source_mode, truncated=total > len(posts) or len(records) >= cap)
 
-    async def rtu_status(
-        self,
-        *,
-        rtu_code: str | None = None,
-        cabinet_code: str | None = None,
-        road: str | None = None,
-        only_abnormal: bool = False,
-    ) -> SmartLightReadResult:
+    async def _fetch_rtu_status(
+        self, rtu_code: str | None, cabinet_code: str | None, road: str | None,
+    ) -> tuple[list[dict[str, Any]], int]:
         filt: dict[str, Any] = {}
         if rtu_code:
             filt["_like_params"] = rtu_code
@@ -784,7 +782,17 @@ class LiveSmartLightService:
             page_num=1,
             page_size=MAX_RECORDS,
         )
-        items, total = _extract_list_and_total(raw)
+        return _extract_list_and_total(raw)
+
+    async def rtu_status(
+        self,
+        *,
+        rtu_code: str | None = None,
+        cabinet_code: str | None = None,
+        road: str | None = None,
+        only_abnormal: bool = False,
+    ) -> SmartLightReadResult:
+        items, total = await self._fetch_rtu_status(rtu_code, cabinet_code, road)
         records: list[dict[str, Any]] = []
         for it in items[:MAX_RECORDS]:
             online = _to_bool(_pick(it, "isOnline", "workState", default=True))
@@ -1393,54 +1401,56 @@ class LiveSmartLightService:
     ) -> dict[str, Any]:
         if scope_mode == "cabinet" and cabinet_code:
             road = None
-        rtu_res = await self.rtu_status(cabinet_code=cabinet_code, road=road)
-        pole_res = await self.query_poles(
-            road=road,
-            cabinet_code=cabinet_code,
-            pole_code=pole_code or search,
-            limit=MAX_RECORDS,
+        (items, _), (posts, _) = await asyncio.gather(
+            self._fetch_rtu_status(None, cabinet_code, road),
+            self._fetch_poles_raw(road=road, cabinet_code=cabinet_code, pole_code=pole_code or search),
         )
-        cabs = [
-            {
-                "cabinet_id": str(r["RTU编号"]),
-                "cabinet_code": str(r["控制箱"]),
-                "rtu_id": str(r["RTU编号"]),
-                "rtu_code": str(r["RTU编号"]),
-                "name": str(r["控制箱"]),
-                "road": road or "",
-                "status": (
-                    "offline"
-                    if r["在线状态"] != "在线"
-                    else ("alarm" if r["当前报警"] != "无" else "online")
-                ),
-                "u_a": _to_float(r["A相电压(V)"]),
-                "total_current_a": _to_float(r["总电流(A)"]),
-                "alarm_count": 0 if r["当前报警"] == "无" else 1,
-                "cop_date": str(r["末次上报时间"]),
-                "downstream_poles": 0,
-                "downstream_faults": 0,
-            }
-            for r in rtu_res.records
-        ]
-        poles = [
-            {
-                "pole_id": str(r["灯杆编号"]),
-                "pole_code": str(r["灯杆编号"]),
-                "road": str(r["道路"]),
-                "cabinet_code": cabinet_code or "",
-                "status": "lit" if "开" in str(r["开关状态"]) else "unlit",
-                "power_w": _to_float(r["功率(W)"]),
-                "arms": [
-                    {
-                        "effect": str(r["灯具"]),
-                        "active_w": _to_float(r["功率(W)"]),
-                        "switch_on": "开" in str(r["开关状态"]),
-                        "dimming": _to_int(r["调光值(%)"]),
-                    }
-                ],
-            }
-            for r in pole_res.records
-        ]
+        cabs: list[dict[str, Any]] = []
+        for item in items[:MAX_RECORDS]:
+            rtu = str(item.get("rtuCode") or "")
+            name = str(_pick(item, "controlCabInet", "rtuName", default=""))
+            online = _to_bool(_pick(item, "isOnline", "workState", default=True))
+            alarm = bool(_pick(item, "hitchIntro", "HisHitchAlarm"))
+            sample: dict[str, Any] = {"online_state": "online" if online else "offline"}
+            for index, key in enumerate("abc", 1):
+                sample[f"u_{key}"] = _pick(item, f"rtuScaleU{index}", f"u{key.upper()}")
+                sample[f"i_{key}"] = item.get(f"rtuScaleIsp{index}")
+                sample[f"{key}_power_factor"] = item.get(f"{key}PowerFactor")
+            cabs.append({
+                "cabinet_id": rtu, "cabinet_code": name, "rtu_id": rtu, "rtu_code": rtu, "name": name,
+                "road": road or "", "status": "offline" if not online else ("alarm" if alarm else "online"),
+                **{k: _to_float(v) for k, v in sample.items() if k.startswith(("u_", "i_"))},
+                "total_current_a": _to_float(_pick(item, "phaseCurrentSum", "relayCurrentSum")),
+                "alarm_count": int(alarm), "cop_date": str(_pick(item, "copDateString", "copDate", default="")),
+                "downstream_poles": 0, "downstream_faults": 0,
+                "wiring": cabinet_wiring(sample, []),
+            })
+        poles: list[dict[str, Any]] = []
+        for post in posts:
+            code = str(_pick(post, "LampPostCode", "lampPostCode", default=""))
+            street = str(_pick(post, "StreetName", "streetName", default=""))
+            if road and road not in street and road not in code:
+                continue
+            arms: list[dict[str, Any]] = []
+            for lamp in _post_lamps(post):
+                rated = _pick(lamp, "lampPower", "LampPower", "ratedPower")
+                watts = _pick(lamp, "Ap", "activePower", "power")
+                voltage = reading(_pick(lamp, "voltage", "Voltage"))
+                last = _pick(lamp, "copDate", "deviceTime") if voltage and voltage > 0 else None
+                arms.append({
+                    "effect": str(_pick(lamp, "Effect", "effect", "lampEffect", default="未分类")),
+                    "rated_w": _to_float(rated), "active_w": round(_to_float(watts), 1),
+                    "switch_on": _to_bool(_pick(lamp, "IsSwitchOn", "isSwitchOn", "switchOn")),
+                    "dimming": _to_int(_pick(lamp, "dimmingValue", "DimmingValue")),
+                    **arm_readings(rated=rated, power=watts, voltage=voltage, current=lamp.get("lampIsp"),
+                                   factor=lamp.get("powerFactor"), last_at=last, alarms=str(lamp.get("warningInfo") or "")),
+                })
+            poles.append({
+                "pole_id": code, "pole_code": code, "road": street,
+                "cabinet_code": str(post.get("rtuCode") or cabinet_code or ""),
+                "status": "lit" if any(a["switch_on"] for a in arms) else "unlit",
+                "power_w": sum(a["active_w"] for a in arms), "arms": arms,
+            })
         focused = next(
             (c for c in cabs if cabinet_code and cabinet_code in {c["rtu_code"], c["cabinet_code"]}),
             None,

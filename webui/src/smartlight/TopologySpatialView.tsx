@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { RefreshCw, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { CabinetWiringDiagram, type WiringSelection } from "./CabinetWiringDiagram";
 import { LeafletMapCanvas, type MapFlyTarget } from "./LeafletMapCanvas";
 import { SpatialAssetDrawer, type SelectedSpatialEntity } from "./SpatialAssetDrawer";
 import {
@@ -69,6 +70,8 @@ export function TopologySpatialView({
   const [originRoad, setOriginRoad] = useState<string>("");
   const [scopeMode, setScopeMode] = useState<CanvasTopologyScopeMode>("road");
   const [searchInput, setSearchInput] = useState<string>("");
+  const [selection, setSelection] = useState<WiringSelection | null>(null);
+  const mapPanel = useRef<HTMLDivElement>(null);
   const [drawerFilter, setDrawerFilter] = useState<string>("");
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [mapLayer, setMapLayer] = useState<GisBasemapLayer>("street");
@@ -110,6 +113,7 @@ export function TopologySpatialView({
   useEffect(() => {
     if (!focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
     consumedLocalFocusSeqRef.current = focusSeq;
+    setSelection(null);
     setSelectedKey("");
     setDrawerFilter("");
     const nextScope = focus.scope_mode ?? ((focus.cabinet_code || focus.rtu_code) && !focus.road ? "cabinet" : "road");
@@ -221,11 +225,10 @@ export function TopologySpatialView({
 
   const activeCabinet = useMemo<CanvasCabinetNode | null>(() => {
     if (selectedEntity?.kind === "cabinet") return selectedEntity.item;
-    if (scopedCabinet) return scopedCabinet;
     if (selectedEntity?.kind === "pole") {
-      return allCabinets.find((c) => poleBelongsToCabinet(selectedEntity.item, c)) ?? allCabinets[0] ?? null;
+      return allCabinets.find((c) => poleBelongsToCabinet(selectedEntity.item, c)) ?? null;
     }
-    return allCabinets[0] ?? null;
+    return scopedCabinet ?? allCabinets[0] ?? null;
   }, [allCabinets, scopedCabinet, selectedEntity]);
 
   const activeRoadName = roadInput || originRoad || data?.selected.origin_road || data?.selected.road || "";
@@ -289,6 +292,7 @@ export function TopologySpatialView({
 
   const handleSelectCabinet = useCallback(
     (cab: CanvasCabinetNode, opts?: { flyTo?: boolean }) => {
+      setSelection(null);
       const key = cab.cabinet_id || cab.rtu_code;
       setSelectedKey(`cab:${key}`);
       if (opts?.flyTo && hasValidCoord(cab.lng, cab.lat)) {
@@ -344,6 +348,7 @@ export function TopologySpatialView({
       const nextRoad = targetRoad ?? (originRoad || roadInput || data?.selected.road || "");
       setScopeMode("road");
       setRoadInput(nextRoad);
+      setSelection(null);
       setSelectedKey("");
       setDrawerFilter("");
       onQuery({
@@ -358,6 +363,7 @@ export function TopologySpatialView({
     setRoadInput(nextRoad);
     setOriginRoad(nextRoad);
     setScopeMode("road");
+    setSelection(null);
     setSelectedKey("");
     setDrawerFilter("");
     onQuery({
@@ -370,6 +376,7 @@ export function TopologySpatialView({
   const executeGlobalSearch = useCallback(
     (rawQuery: string) => {
       const q = rawQuery.trim();
+      setSelection(null);
       setSearchInput(q);
       if (q) {
         const localPole = allPoles.find((p) => p.pole_code.toLowerCase() === q.toLowerCase());
@@ -391,6 +398,7 @@ export function TopologySpatialView({
 
   function handleSearchSubmit(ev: FormEvent) {
     ev.preventDefault();
+    setSelection(null);
     const q = searchInput.trim();
     if (q) {
       const matchedPole = allPoles.find((p) => p.pole_code.toLowerCase().includes(q.toLowerCase()));
@@ -410,12 +418,37 @@ export function TopologySpatialView({
   function handleShowFullRoadSummary() {
     preserveFitCounterRef.current += 1;
     setScopeMode("road");
+    setSelection(null);
     setSelectedKey("");
     onQuery({
       road: activeRoadName || undefined,
       search: searchInput.trim() || undefined,
       scope_mode: "road",
     });
+  }
+
+  const relay = activeCabinet && selection?.cabinet === activeCabinet.rtu_code
+    ? activeCabinet.wiring?.relays.find((r) => r.relay_no === selection.relay) : undefined;
+  const circuit = relay?.circuits.find((c) => c.circuit_no === selection?.circuit);
+  const filtered = !!relay && (!selection?.circuit || !!circuit);
+  const wiringKey = filtered ? [selection?.cabinet, selection?.relay, selection?.circuit].join(":") : "";
+  const visiblePoles = useMemo(() => {
+    if (!filtered || !relay || !activeCabinet) return allPoles;
+    const codes = new Set(circuit?.pole_codes ?? relay.circuits.flatMap((c) => c.pole_codes));
+    return allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet) && codes.has(p.pole_code));
+  }, [activeCabinet, allPoles, circuit, filtered, relay]);
+
+  function selectWiring(next: WiringSelection | null) {
+    setSelection(next);
+    setDrawerFilter("");
+    if (!next || !activeCabinet) return;
+    setSelectedKey(`cab:${activeCabinet.cabinet_id || activeCabinet.rtu_code}`);
+    const local = new Set(allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet)).map((p) => p.pole_code));
+    const feeders = activeCabinet.wiring?.relays.find((r) => r.relay_no === next.relay)?.circuits ?? [];
+    if (feeders.some((c) => (!next.circuit || next.circuit === c.circuit_no) && c.pole_codes.some((code) => !local.has(code)))) {
+      handleSwitchToCabinetScope(activeCabinet);
+    }
+    mapPanel.current?.scrollIntoView?.({ block: "nearest" });
   }
 
   const selectedKind = selectedEntity?.kind ?? null;
@@ -434,7 +467,7 @@ export function TopologySpatialView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">供电拓扑因果图谱 &amp; GIS 空间工作台</h2>
           <p className="text-xs text-muted-foreground">
-            Leaflet 无级缩放引擎 / 跨街配电箱双作用域切换 / 单灯目录与 9 层供电因果链联动
+            选择配电箱查看接线图，点击回路定位灯杆，逐臂核对巡测数据
           </p>
         </div>
 
@@ -527,9 +560,19 @@ export function TopologySpatialView({
         </div>
       ) : null}
 
+      {filtered && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
+          <span role="status">
+            支路 {relay?.relay_no}{circuit ? " / 回路 " + circuit.circuit_no : ""}，当前范围 {visiblePoles.length} 杆
+          </span>
+          <Button size="sm" variant="outline" onClick={() => selectWiring(null)}>显示全部灯杆</Button>
+        </div>
+      )}
+
       {/* Container-Responsive 8:4 GIS Workbench (Leaflet Map + Docked SpatialAssetDrawer) */}
       <div className="sl-workbench-grid">
         <div
+          ref={mapPanel}
           data-testid="topology-map-card"
           className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-map-col")}
         >
@@ -540,10 +583,11 @@ export function TopologySpatialView({
             isActive={isActive}
             showCables={showCables}
             includeAllCabinetsInFit={!activeRoadName && scopeMode !== "cabinet"}
-            fitTriggerKey={fitTriggerKey}
+            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + visiblePoles.length}
+            wiringFocused={filtered}
             flyTarget={flyTarget}
-            cabinets={allCabinets}
-            poles={allPoles}
+            cabinets={filtered && activeCabinet ? [activeCabinet] : allCabinets}
+            poles={visiblePoles}
             selectedKind={selectedKind}
             selectedId={selectedId}
             onSelectLayer={setMapLayer}
@@ -556,8 +600,10 @@ export function TopologySpatialView({
 
         <div className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-drawer-col")}>
           <SpatialAssetDrawer
+            key={wiringKey}
             cabinets={allCabinets}
-            poles={allPoles}
+            poles={visiblePoles}
+            coveragePoles={allPoles}
             activeRoadName={activeRoadName}
             scopeMode={scopeMode}
             filterQuery={drawerFilter}
@@ -587,6 +633,16 @@ export function TopologySpatialView({
           />
         </div>
       </div>
+
+      {activeCabinet?.wiring && (
+        <CabinetWiringDiagram
+          cabinet={activeCabinet}
+          selection={filtered ? selection : null}
+          selectedPole={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : undefined}
+          onSelect={selectWiring}
+          loading={loading}
+        />
+      )}
 
       {/* 9-Layer Supply Causal Topology Chain with Loading Shimmer Guard */}
       <div

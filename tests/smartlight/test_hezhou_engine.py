@@ -31,6 +31,7 @@ from nanobot.smartlight import (
     sql_ilike_contains,
     sql_quote,
 )
+from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, phase_readings
 from nanobot.smartlight.errors import SmartLightError, SmartLightOutcomeUnknownError
 from nanobot.smartlight.hezhou_service import (
     _extract_midnight_schedule_baseline,
@@ -258,6 +259,9 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "i_b": 0.0,
                             "i_c": 0.0,
                             "total_current_a": 0.0,
+                            "a_power_factor": "0.96",
+                            "alarm_details": "回路欠电流(2-C-6|4.69/7.71)",
+                            "relay_ids": " 1,2", "relay_isps": " 10.0,4.69", "off_relay_ids": "2,2",
                             "last_patrol_time": "2026-12-26 13:15:00",
                             "pole_count": 61,
                             "lamp_count": 124,
@@ -303,6 +307,11 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
             )
 
         # Q2.2 Poles with JSON_AGG arms
+        if "wiring_roads AS" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": [{"rtu_id": "rtu-0084", "wiring_rows": [
+                {"relay_no": 2, "circuit_no": 6, "phase": "C", "external_power_flag": 1, "rated_a": 7.71,
+                 "current_a": 4.69, "pole_codes": ["桃源路001", "桃源路001"], "leak_ma": 0.55},
+            ]}]})
         if "JSON_AGG" in sql:
             return httpx.Response(
                 200,
@@ -335,6 +344,8 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "arms": [
                                 {
                                     "alone_lamp_id": "al-ty-1",
+                                    "last_energized_at": "2026-12-25T15:40:00+00:00",
+                                    "alarm_names": "进缆无电故障", "power_factor": 0.96,
                                     "arm_no": 1,
                                     "lamp_effect_id": "le934271148199780353",
                                     "lamp_effect_name": "主道灯",
@@ -1485,6 +1496,8 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
                 },
             )
 
+        if "wiring_roads AS" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
         if "JSON_AGG" in sql:
             all_jb_poles = [
                 {
@@ -1826,6 +1839,8 @@ async def test_honest_missing_coord_returns_zero_without_fake_hezhou_center_offs
                     ],
                 },
             )
+        if "wiring_roads AS" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
         if "JSON_AGG" in sql:
             return httpx.Response(
                 200,
@@ -2095,6 +2110,8 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
                     ],
                 },
             )
+        if "wiring_roads AS" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
         if "JSON_AGG" in sql:
             if "OFFSET 500" in sql:
                 return httpx.Response(200, json={"ok": True, "rows": []})
@@ -2834,3 +2851,39 @@ async def test_previous_simulator_receipts_recover_only_verified_rehearsals(tmp_
         await live.act_canvas_control(step="revert", operation_id=f"{12:032x}")
     live.ledger.close()
     svc.ledger.close()
+
+
+def test_wiring_phase_loss_no_load_and_arm_reading_quality() -> None:
+    sample = {"u_a": 225, "u_b": 222, "u_c": 219, "i_a": 12, "i_b": 8, "i_c": 10}
+    assert phase_readings(sample, set())["imbalance_pct"] == 20
+    assert phase_readings(sample, set())["status"] == "偏高"
+    assert phase_readings(dict(sample, i_a=10, i_b=10), set())["status"] == "正常"
+    assert phase_readings(dict(sample, u_c=0), set())["status"] == "缺相"
+    assert phase_readings(dict(sample, u_c=0, u_b=0), {"A"})["status"] == "单相供电"
+    assert phase_readings(dict(sample, i_a=0, i_b=0, i_c=0), set())["status"] == "空载"
+    assert phase_readings(dict(sample, i_c=None), set())["imbalance_pct"] is None
+    relay = cabinet_wiring({"on_relay_ids": "1", "off_relay_ids": "1"}, [{"relay_no": 1}])["relays"][0]
+    assert relay["state"] == "未知" and relay["current_a"] is None and not relay["circuits"]
+    arm = arm_readings(rated=150, power=120, voltage=230, current=0.56, factor=0.93, last_at=None, alarms="")
+    assert arm["power_deviation_pct"] == -20 and arm["energized"] is True
+    arm = arm_readings(rated=0, power=None, voltage=None, current=None, factor=None, last_at=None, alarms="")
+    assert arm["power_deviation_pct"] is None and arm["energized"] is None and not arm["has_power_reading"]
+
+
+async def test_topology_batches_wiring_and_keeps_patrol_readings_per_arm() -> None:
+    transport, calls = _make_sql_mock()
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=transport)
+    topo = await svc.get_canvas_topology(road="桃源路")
+    cabinet = next(c for c in topo["cabinets"] if c["rtu_code"] == "07740084")
+    wiring = cabinet["wiring"]
+    assert wiring["phases"][0]["power_factor"] == 0.96
+    relay, = wiring["relays"]
+    assert relay["protected_24h"] and relay["alarm"] and relay["state"] == "分闸"
+    assert relay["current_a"] == 4.69 and relay["leak_ma"] == 0.55
+    circuit, = relay["circuits"]
+    assert circuit["rated_a"] == 7.71 and circuit["pole_codes"] == ["桃源路001"] and circuit["pole_count"] == 1
+    arm = topo["poles"][0]["arms"][0]
+    assert arm["last_energized_at"] == "2026-12-25 23:40:00"
+    assert arm["alarm_names"] == "进缆无电故障" and arm["energized"] is False
+    assert sum(c["request_id"] == "canvas-topo-wiring" for c in calls) == 1
+    assert len(calls) == 6

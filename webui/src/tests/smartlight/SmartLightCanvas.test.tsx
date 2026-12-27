@@ -27,7 +27,7 @@ import {
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
-import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, type CanvasTopologyResponse } from "../../smartlight/types";
+import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, type CanvasTopologyResponse } from "../../smartlight/types";
 
 class MockCanvasSocket {
   static instances: MockCanvasSocket[] = [];
@@ -986,6 +986,64 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       },
     };
   }
+
+  it("links relay and circuit selections to map and drawer, and reverse highlights an inspected pole", async () => {
+    const fixture = makeCorridorTopology(3);
+    const [first, second, other] = fixture.poles;
+    other.cabinet_code = "07740085";
+    first.arms = [
+      { effect: "主道灯", rated_w: 150, active_w: 60, power_deviation_pct: -60, switch_on: true, dimming: 100,
+        voltage_v: 227, current_a: 0.28, power_factor: 0.95, energized: true, last_energized_at: "2026-12-27 21:00:00" },
+      { effect: "辅道灯", rated_w: 60, active_w: 30, power_deviation_pct: -50, switch_on: true, dimming: 50,
+        voltage_v: 221, current_a: 0.14, power_factor: 0.96, energized: true, alarm_names: "通信异常" },
+    ];
+    fixture.cabinets[0].wiring = {
+      status: "偏高", imbalance_pct: 20, phases: ["A", "B", "C"].map((name) => ({
+        name, voltage_v: 228, current_a: 10, power_factor: 0.95,
+      })),
+      relays: [{ relay_no: "1", name: "全夜", state: "合闸", protected_24h: true, enabled: true,
+        current_a: 5, leak_ma: 0.15, alarm: true, circuits: [first, second].map((pole, i) => ({
+          circuit_no: String(i + 1), name: "照明", relay_no: "1", phase: i ? "B" : "A", alarm: !i,
+          current_a: 2.5, rated_a: 4, pole_codes: [pole.pole_code, pole.pole_code], pole_count: 1,
+        })) }],
+    };
+    const onQuery = vi.fn();
+    const send = vi.fn();
+    const navigate = vi.fn();
+    const view = render(<TopologySpatialView data={normalizeTopology(fixture)} loading={false}
+      focus={null} focusSeq={0} onQuery={onQuery} onNavigateTab={navigate} onSendPrompt={send} />);
+    try {
+      const diagram = within(screen.getByRole("region", { name: "配电箱模拟接线图" }));
+      expect(diagram.getByText(/不平衡度/)).toHaveTextContent("20.0% / 偏高");
+      expect(diagram.getByText("24h 外接电保护")).toBeVisible();
+      const button = diagram.getByRole("button", { name: /A 相 回路 1/ });
+      fireEvent.click(diagram.getByRole("button", { name: /支路 1/ }));
+      expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(2);
+      expect(screen.queryByTestId("map-pole-" + other.pole_code)).toBeNull();
+      fireEvent.click(button);
+      expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(1);
+      expect(screen.queryByTestId("map-pole-" + second.pole_code)).toBeNull();
+      const marker = await screen.findByTestId("map-pole-" + first.pole_code);
+      expect(marker).toHaveAttribute("data-wiring-focus", "true");
+      fireEvent.click(marker);
+      expect(button).toHaveAttribute("aria-current", "true");
+      const panel = screen.getByTestId("drawer-pinned-inspector");
+      expect(panel).toHaveTextContent("0.280 A / 功率因数 0.95");
+      expect(panel).toHaveTextContent("北京时间）2026-12-27 21:00:00");
+      expect(panel).toHaveTextContent("通信异常");
+      expect(within(panel).getAllByText(/满亮功率偏低/)).toHaveLength(1);
+      fireEvent.click(within(panel).getByRole("button", { name: "让小羲深度诊断此杆电参" }));
+      expect(send).toHaveBeenCalledWith(expect.stringContaining("亮度 50%"));
+      fireEvent.click(within(panel).getByRole("button", { name: "送入控灯沙盘" }));
+      expect(navigate).toHaveBeenCalledWith("control", expect.objectContaining({ target: first.pole_code }));
+      fireEvent.click(screen.getByRole("button", { name: "显示全部灯杆" }));
+      expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(3);
+      expect(screen.getByTestId("map-pole-" + second.pole_code)).toBeInTheDocument();
+      expect(onQuery).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
 
   it("computes exact Web Mercator EPSG:3857 tile coordinates and 5-state pole colors", () => {
     const wx = lngToWorldPx(111.552, 15);

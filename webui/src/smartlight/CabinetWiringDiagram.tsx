@@ -1,0 +1,159 @@
+import { cn } from "@/lib/utils";
+import type { CanvasCabinetNode, WiringRelay } from "./types";
+
+const PHASE_COLOR = { A: "#d59b12", B: "#059669", C: "#e05260" } as const;
+
+function value(n: number | undefined, unit: string, digits = 2) {
+  return n === undefined ? "暂无" : n.toFixed(digits) + unit;
+}
+
+function Contactor({ relay }: { relay: WiringRelay }) {
+  const phases = new Set(relay.circuits.map((c) => c.phase));
+  return (
+    <svg className="h-20 w-full" aria-hidden="true">
+      {Object.entries(PHASE_COLOR).map(([phase, color], i) => (
+        <line key={phase} x1="0" x2="100%" y1={6 + i * 9} y2={6 + i * 9} stroke={color} strokeWidth="1.75" />
+      ))}
+      <svg viewBox="24 0 120 80">
+        {Object.entries(PHASE_COLOR).map(([phase, color], index) => {
+          if (!phases.has(phase)) return null;
+          const x = 74 + index * 10;
+          const y = 6 + index * 9;
+          return (
+            <g key={phase} stroke={color} strokeWidth="1.75">
+              <circle cx={x} cy={y} r="2" fill={color} />
+              <path d={`M${x} ${y}V37`} />
+            </g>
+          );
+        })}
+        <g stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round">
+          <rect x="62" y="37" width="44" height="35" rx="6" strokeDasharray="2 4" opacity="0.45" />
+          <path d="M84 37v6 M84 66v13" />
+          <circle cx="84" cy="45" r="2" /><circle cx="84" cy="64" r="2" />
+          {relay.state === "合闸" ? <path d="M84 47V62" /> : relay.state === "分闸"
+            ? <path d="M84 62L71 48" /> : <path strokeDasharray="2 4" d="M84 49V61" />}
+        </g>
+      </svg>
+    </svg>
+  );
+}
+
+export type WiringSelection = { cabinet: string; relay: string; circuit?: string };
+
+export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelect, loading }: {
+  cabinet: CanvasCabinetNode;
+  selectedPole?: string;
+  selection: WiringSelection | null;
+  onSelect: (selection: WiringSelection | null) => void;
+  loading: boolean;
+}) {
+  const wiring = cabinet.wiring;
+  if (!wiring) return null;
+  const warning = wiring.status === "偏高" || wiring.status === "缺相";
+  return (
+    <section aria-label="配电箱模拟接线图" className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="break-words text-sm font-semibold">{cabinet.name} / 模拟接线图</h3>
+          <p className="mt-1 text-muted-foreground">巡测 {cabinet.cop_date || "时间未知"}，点击支路或回路定位灯杆</p>
+        </div>
+        <span
+          title="各相电流与均值的最大偏差除以均值，超过 15% 提示偏高"
+          className={cn("rounded-md px-2 py-1 font-medium", warning ? "bg-destructive/10 text-destructive" : "bg-muted")}
+        >
+          三相电流不平衡度 {value(wiring.imbalance_pct, "%", 1)} / {wiring.status}
+        </span>
+      </header>
+      <div className="grid grid-cols-3 gap-1.5">
+        {wiring.phases.map((p) => (
+          <div key={p.name} className="min-w-0 rounded-lg border border-border/60 bg-muted/25 px-2 py-2">
+            <div className="flex flex-wrap items-center gap-x-2 font-semibold">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: PHASE_COLOR[p.name as keyof typeof PHASE_COLOR] }} />
+                {p.name} 相
+              </span>
+              <span>{value(p.voltage_v, " V", 1)}</span>
+            </div>
+            <div className="mt-1 flex flex-wrap justify-between gap-x-1 text-[11px]">
+              <span>{value(p.current_a, " A")}</span>
+              <span className="text-muted-foreground">功率因数 {value(p.power_factor, "")}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+      {wiring.relays.length === 0 && <p className="text-muted-foreground">暂无支路接线记录</p>}
+      <div className="overflow-x-auto pb-1">
+        <div className="flex min-w-full">
+          {wiring.relays.map((r) => {
+            const isSelected = selection?.relay === r.relay_no;
+            const containsPole = (codes: string[]) => !!selectedPole && codes.includes(selectedPole);
+            const connected = r.circuits.some((c) => containsPole(c.pole_codes));
+            const mismatch = r.state === "分闸" && (r.current_a ?? 0) > 0;
+            const key = { cabinet: cabinet.rtu_code, relay: r.relay_no };
+            return (
+              <div key={r.relay_no} className="min-w-[164px] flex-1">
+                <div className={cn("text-muted-foreground", (isSelected || connected) && "text-primary")}>
+                  <Contactor relay={r} />
+                </div>
+                <div className="px-1">
+                  <button
+                    type="button" disabled={loading}
+                    aria-pressed={isSelected && !selection?.circuit}
+                    onClick={() => onSelect(isSelected && !selection?.circuit ? null : key)}
+                    className={cn("w-full rounded-lg border bg-background p-2 text-left hover:border-primary",
+                      (isSelected || connected) && "border-primary bg-primary/5 ring-1 ring-inset ring-primary/30")}
+                  >
+                    <span className="flex flex-wrap items-center justify-between gap-1 font-semibold">
+                      <span>支路 {r.relay_no}{r.name && r.name !== r.relay_no ? " " + r.name.replace(/^支路\s*\d+/, "") : ""}</span>
+                      <span className={r.state === "合闸" ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}>{r.state}</span>
+                    </span>
+                    <span className="mt-1 flex flex-wrap gap-x-2 text-[11px]">
+                      <span>负载 {value(r.current_a, " A")}</span>
+                      <span>漏电 {value(r.leak_ma, " mA")}</span>
+                    </span>
+                    {r.protected_24h && <span className="mt-1 flex items-center gap-1 text-primary">
+                      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                        <rect x="3" y="7" width="10" height="8" rx="2" /><path d="M5 7V4a3 3 0 0 1 6 0v3M8 10v2" />
+                      </svg>24h 外接电保护
+                    </span>}
+                    {!r.enabled && <span className="block">已停用</span>}
+                    {r.alarm && <span className="block font-medium text-destructive">支路关联告警</span>}
+                    {mismatch && <span className="block text-destructive">分闸仍有电流，请核查</span>}
+                  </button>
+                  {r.circuits.map((c, index) => {
+                    const pressed = isSelected && selection?.circuit === c.circuit_no;
+                    const linked = containsPole(c.pole_codes);
+                    return (
+                      <div key={c.circuit_no} className="relative pl-4 pt-2">
+                        <svg className="absolute inset-y-0 left-0 h-full w-4 text-muted-foreground" viewBox="0 0 16 60" preserveAspectRatio="none" aria-hidden="true">
+                          <path d={index === r.circuits.length - 1 ? "M7 0V34H16" : "M7 0V60M7 34H16"} fill="none" stroke="currentColor" />
+                        </svg>
+                        <button type="button" disabled={loading || !c.pole_count} aria-pressed={pressed}
+                          aria-current={linked ? "true" : undefined}
+                          className={cn("w-full rounded-md border border-border/70 p-2 text-left disabled:opacity-70 enabled:hover:border-primary",
+                            (pressed || linked) && "border-primary bg-primary/10")}
+                          onClick={() => onSelect(pressed ? null : { ...key, circuit: c.circuit_no })}
+                        >
+                          <span className="flex flex-wrap items-center justify-between gap-1 font-medium">
+                            <span>{c.phase && c.phase + " 相 "}回路 {c.circuit_no}</span>
+                            <span className={linked ? "font-bold text-primary" : "text-muted-foreground"}>{c.pole_count} 杆</span>
+                          </span>
+                          {c.name && c.name !== c.circuit_no && <span className="block break-words">{c.name}</span>}
+                          <span className="mt-1 block text-[11px] text-muted-foreground">
+                            实测 {value(c.current_a, " A")} / 额定 {value(c.rated_a, " A")}
+                          </span>
+                          {c.alarm && <span className="block text-destructive">回路告警</span>}
+                          {linked && <span className="block font-medium text-primary">当前灯杆</span>}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}

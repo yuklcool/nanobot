@@ -292,7 +292,7 @@ merged_active_lamp_alarms AS (
 )"""
 
 
-def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
+def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, scoped: bool = False) -> str:
     """Canonical 5-state orthogonal pole classification CTE shared across Q_STREETS_CATALOG, Q2.1, and Q2.2."""
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     lr_disp_filter = f"AND lr.lamp_hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
@@ -389,6 +389,7 @@ pole_coplog_agg AS (
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lc.is_switch_on, 0) > 0) AS lit_arms,
            MAX(lc.cop_date) AS max_cop_date
     FROM sl.l_alonelamp al
+    {"JOIN target_poles tp ON tp.lamp_post_id = al.lamp_post_id" if scoped else ""}
     LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
     GROUP BY al.lamp_post_id
 ),
@@ -428,6 +429,7 @@ pole_obs_base AS (
            END AS upstream_energized,
            sw.is_daytime_cut
     FROM sl.l_lamppost lp
+    {"JOIN target_poles tp ON tp.lamp_post_id = lp.lamp_post_id" if scoped else ""}
     CROSS JOIN sun_window sw
     LEFT JOIN pole_coplog_agg pca ON pca.lamp_post_id = lp.lamp_post_id
     LEFT JOIN pole_hw_agg pha ON pha.lamp_post_id = lp.lamp_post_id
@@ -789,6 +791,35 @@ Q_STREETS_CATALOG = build_q_streets_catalog_sql()
 # ======================================================================
 
 
+def build_wiring_sql(rtu_codes: list[str]) -> str:
+    """Fetch all circuits for the displayed cabinets in one batch, including empty relays."""
+    codes = ", ".join(sql_quote(code) for code in rtu_codes)
+    return f"""
+WITH wiring_roads AS (
+    SELECT rl.rtu_id, rl.rturelay_number AS relay_no, rl.rturelay_name AS relay_name,
+           rl.is_enabled, rl.external_power_flag, rd.rturoad_number AS circuit_no,
+           rd.rturoad_name AS circuit_name, rd.power_type AS phase,
+           rd.rtu_rating_isp::float8 AS rated_a, rc.road_isp::float8 AS current_a,
+           rc.leak_current::float8 AS leak_ma,
+           ARRAY_AGG(DISTINCT lp.lamp_post_code ORDER BY lp.lamp_post_code)
+               FILTER (WHERE lp.lamp_post_code IS NOT NULL) AS pole_codes
+    FROM sl.r_rturelay rl
+    JOIN sl.r_rtu r ON r.rtu_id = rl.rtu_id
+    LEFT JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id AND rs.control_cabinet_id = r.control_cabinet_id
+    LEFT JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
+    LEFT JOIN sl.r_coplog rc ON rc.rtu_id = rl.rtu_id AND rc.rtu_road_id = rd.rturoad_id
+    LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
+    LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = al.lamp_post_id AND lp.transformer_id = r.control_cabinet_id
+    WHERE r.rtu_code IN ({codes})
+    GROUP BY rl.rtu_id, rl.rturelay_number, rl.rturelay_name, rl.is_enabled, rl.external_power_flag,
+             rd.rturoad_id, rd.rturoad_number, rd.rturoad_name, rd.power_type, rd.rtu_rating_isp,
+             rc.road_isp, rc.leak_current
+)
+SELECT w.rtu_id, JSON_AGG(w ORDER BY w.relay_no, w.circuit_no) AS wiring_rows
+FROM wiring_roads w GROUP BY w.rtu_id;
+"""
+
+
 def build_q2_1_cabinets_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
     """Build Q2.1 all-cabinets query using canonical per-pole state classification & cross-street breakdown."""
     pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids)
@@ -798,6 +829,7 @@ def build_q2_1_cabinets_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
 WITH {pole_cte},
 rtu_al AS (
     SELECT a.rtu_id,
+           STRING_AGG(a.hitch_intro, ';') FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS alarm_details,
            COUNT(*) FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS active_rtu_alarms,
            STRING_AGG(DISTINCT d.hitch_name, '、') FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS rtu_alarm_names
     FROM sl.r_hitch_alarm a
@@ -879,13 +911,14 @@ SELECT c.control_cabinet_id,
            WHEN p.cop_date >= NOW() - INTERVAL '2 hours' THEN 'online'
            ELSE 'offline'
        END AS online_state,
-       COALESCE(p.rtu_scale_u1, 0)::float8 AS u_a,
-       COALESCE(p.rtu_scale_u2, 0)::float8 AS u_b,
-       COALESCE(p.rtu_scale_u3, 0)::float8 AS u_c,
-       COALESCE(p.rtu_scale_isp1, 0)::float8 AS i_a,
-       COALESCE(p.rtu_scale_isp2, 0)::float8 AS i_b,
-       COALESCE(p.rtu_scale_isp3, 0)::float8 AS i_c,
+       p.rtu_scale_u1::float8 AS u_a,
+       p.rtu_scale_u2::float8 AS u_b,
+       p.rtu_scale_u3::float8 AS u_c,
+       p.rtu_scale_isp1::float8 AS i_a,
+       p.rtu_scale_isp2::float8 AS i_b,
+       p.rtu_scale_isp3::float8 AS i_c,
        COALESCE(p.phase_current_sum, 0)::float8 AS total_current_a,
+       ra.alarm_details, p.relay_ids, p.relay_isps, p.a_power_factor, p.b_power_factor, p.c_power_factor,
        p.on_relay_ids,
        p.off_relay_ids,
        p.cop_date::text AS last_patrol_time,
@@ -957,7 +990,7 @@ def build_q2_2_poles_sql(
     cap = max(1, min(int(limit), SQL_MAX_ROWS_CEILING))
     off = max(0, int(offset))
     offset_sql = f"OFFSET {off}" if off > 0 else ""
-    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids)
+    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids, scoped=True)
 
     return f"""
 WITH target_poles AS (
@@ -985,7 +1018,11 @@ WITH target_poles AS (
     ORDER BY lp.lamp_post_number NULLS LAST, lp.lamp_post_code, lp.lamp_post_id
     LIMIT {cap} {offset_sql}
 ),
-{pole_cte}
+{pole_cte},
+arm_faults AS (
+    SELECT lamp_post_id, eff_key, STRING_AGG(DISTINCT hitch_name, '、') AS names
+    FROM merged_pole_hw_raw WHERE eff_key <> '' GROUP BY lamp_post_id, eff_key
+)
 SELECT tp.*,
        COALESCE(pc.arm_count, COUNT(al.alone_lamp_id)) AS arm_count,
        COALESCE(pc.has_coplog, COUNT(lc.alone_lamp_id) > 0) AS has_coplog,
@@ -1024,6 +1061,13 @@ SELECT tp.*,
                    'voltage_v', COALESCE(NULLIF(lc.voltage, 0), le.voltage, 0)::float8,
                    'current_a', COALESCE(NULLIF(lc.lamp_isp, 0), le.lamp_isp, 0)::float8,
                    'active_power_w', COALESCE(lc.active_power, 0)::float8,
+                   'measured_v', lc.voltage::float8,
+                   'measured_a', lc.lamp_isp::float8,
+                   'power_factor', lc.power_factor::float8,
+                   'has_power', lc.active_power IS NOT NULL,
+                   'alarm_names', af.names,
+                   'last_energized_at', GREATEST(CASE WHEN lc.voltage > 0 THEN lc.cop_date END,
+                                                 CASE WHEN le.voltage > 0 THEN le.cop_date END)::text,
                    'cop_date', COALESCE(lc.cop_date, le.cop_date)::text,
                    'controller_no', ctrl.product_number,
                    'protocol', ctrl.networking_way,
@@ -1036,6 +1080,7 @@ FROM target_poles tp
 LEFT JOIN pole_classified pc ON pc.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
+LEFT JOIN arm_faults af ON af.lamp_post_id = al.lamp_post_id AND af.eff_key = al.lamp_effect_id
 LEFT JOIN sl.l_alonelamp_control ctrl ON ctrl.alone_lamp_control_id = al.alone_lamp_control_id
 LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
 LEFT JOIN sl.l_alonelamp_last_elecparam le ON le.alone_lamp_id = al.alone_lamp_id

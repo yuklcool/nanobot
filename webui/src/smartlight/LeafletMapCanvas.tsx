@@ -140,6 +140,7 @@ export function LeafletMapCanvas({
   isActive = true,
   showCables,
   includeAllCabinetsInFit = false,
+  wiringFocused = false,
   fitTriggerKey,
   flyTarget,
   cabinets,
@@ -158,6 +159,7 @@ export function LeafletMapCanvas({
   isActive?: boolean;
   showCables: boolean;
   includeAllCabinetsInFit?: boolean;
+  wiringFocused?: boolean;
   fitTriggerKey: string;
   flyTarget: MapFlyTarget | null;
   cabinets: readonly CanvasCabinetNode[];
@@ -699,15 +701,15 @@ export function LeafletMapCanvas({
       const fillColor = poleFillColor(pole.status, pole.sub_status);
       const radius = isSelected ? style.r + 2 : isFault ? style.r + 0.6 : style.r;
 
-      if (isSelected) {
+      if (isSelected || wiringFocused) {
         L.circleMarker([pole.lat, pole.lng], {
           pane: paneName,
           renderer,
           interactive: false,
-          radius: radius + 4.5,
+          radius: radius + (isSelected ? 4.5 : 2.5),
           color: isDarkSurface ? "#fbbf24" : "#2563eb",
-          weight: 2.2,
-          opacity: 0.95,
+          weight: isSelected ? 2.2 : 1.5,
+          opacity: isSelected ? 0.95 : 0.72,
           fill: false,
         }).addTo(targetGroup);
       }
@@ -739,6 +741,7 @@ export function LeafletMapCanvas({
       if (el) {
         el.setAttribute("data-testid", `map-pole-${pole.pole_code}`);
         el.setAttribute("data-pole-status", pole.status);
+        if (wiringFocused) el.setAttribute("data-wiring-focus", "true");
         el.setAttribute("data-pole-pane", paneName);
         el.setAttribute("data-pole-fill", fillColor);
         el.setAttribute("data-pole-r", String(radius));
@@ -755,6 +758,7 @@ export function LeafletMapCanvas({
     refreshPoleLabels,
     selectedId,
     selectedKind,
+    wiringFocused,
     zoom,
   ]);
 

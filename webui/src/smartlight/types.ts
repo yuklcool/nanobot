@@ -96,7 +96,39 @@ export interface CanvasCabinetStreetBreakdown {
   unmonitored: number;
 }
 
+export interface WiringCircuit {
+  circuit_no: string;
+  name: string;
+  phase: string;
+  relay_no: string;
+  rated_a?: number;
+  current_a?: number;
+  alarm: boolean;
+  pole_count: number;
+  pole_codes: string[];
+}
+
+export interface WiringRelay {
+  relay_no: string;
+  name: string;
+  state: string;
+  enabled: boolean;
+  protected_24h: boolean;
+  alarm: boolean;
+  current_a?: number;
+  leak_ma?: number;
+  circuits: WiringCircuit[];
+}
+
+export interface CabinetWiring {
+  phases: { name: string; voltage_v?: number; current_a?: number; power_factor?: number }[];
+  imbalance_pct?: number;
+  status: string;
+  relays: WiringRelay[];
+}
+
 export interface CanvasCabinetNode {
+  wiring?: CabinetWiring;
   cabinet_id: string;
   cabinet_code: string;
   rtu_id: string;
@@ -129,6 +161,14 @@ export interface CanvasCabinetNode {
 }
 
 export interface CanvasPoleArm {
+  voltage_v?: number;
+  current_a?: number;
+  power_factor?: number;
+  power_deviation_pct?: number;
+  has_power_reading?: boolean;
+  energized?: boolean;
+  alarm_names?: string;
+  last_energized_at?: string;
   effect: string;
   rated_w: number;
   active_w: number;
@@ -539,6 +579,37 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
   };
 }
 
+function normalizeWiring(raw: unknown): CabinetWiring | undefined {
+  const data = asRecord(raw);
+  if (!Array.isArray(data.phases)) return undefined;
+  return {
+    status: asStr(data.status, "数据不足"),
+    imbalance_pct: asOptNum(data.imbalance_pct),
+    phases: asArray(data.phases).map((item) => {
+      const p = asRecord(item);
+      return { name: asStr(p.name), voltage_v: asOptNum(p.voltage_v),
+        current_a: asOptNum(p.current_a), power_factor: asOptNum(p.power_factor) };
+    }),
+    relays: asArray(data.relays).map((item) => {
+      const r = asRecord(item);
+      return {
+        relay_no: asStr(r.relay_no), name: asStr(r.name), state: asStr(r.state, "未知"),
+        enabled: asBool(r.enabled, true), protected_24h: asBool(r.protected_24h),
+        alarm: asBool(r.alarm), current_a: asOptNum(r.current_a), leak_ma: asOptNum(r.leak_ma),
+        circuits: asArray(r.circuits).map((entry) => {
+          const c = asRecord(entry);
+          const codes = [...new Set(asArray(c.pole_codes).map((v) => asStr(v)).filter(Boolean))];
+          return {
+            circuit_no: asStr(c.circuit_no), relay_no: asStr(r.relay_no), name: asStr(c.name), phase: asStr(c.phase),
+            current_a: asOptNum(c.current_a), rated_a: asOptNum(c.rated_a), alarm: asBool(c.alarm),
+            pole_codes: codes, pole_count: codes.length,
+          };
+        }),
+      };
+    }),
+  };
+}
+
 export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
   const data = asRecord(raw);
   const selected = asRecord(data.selected);
@@ -625,6 +696,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
 
     return {
       cabinet_id: asStr(rec.cabinet_id, `cab-${idx}`),
+      wiring: normalizeWiring(rec.wiring),
       cabinet_code: asStr(rec.cabinet_code, asStr(rec.rtu_code)),
       rtu_id: asStr(rec.rtu_id),
       rtu_code: asStr(rec.rtu_code, asStr(rec.cabinet_code)),
@@ -681,7 +753,15 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
     const arms = asArray(rec.arms).map((arm): CanvasPoleArm => {
       const a = asRecord(arm);
       return {
-        effect: asStr(a.effect, "主道灯"),
+        effect: asStr(a.effect, "未分类"),
+        voltage_v: asOptNum(a.voltage_v),
+        current_a: asOptNum(a.current_a),
+        power_factor: asOptNum(a.power_factor),
+        power_deviation_pct: asOptNum(a.power_deviation_pct),
+        energized: typeof a.energized === "boolean" ? a.energized : undefined,
+        has_power_reading: asBool(a.has_power_reading, asOptNum(a.active_w) !== undefined),
+        alarm_names: asStr(a.alarm_names),
+        last_energized_at: asStr(a.last_energized_at),
         rated_w: asNum(a.rated_w, 0),
         active_w: asNum(a.active_w, 0),
         switch_on: asBool(a.switch_on, false),

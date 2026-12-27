@@ -22,6 +22,7 @@ from nanobot.smartlight.diagnosis_client import (
     DiagnosisNodeSpec,
     HezhouDiagnosisClient,
 )
+from nanobot.smartlight.electrical import arm_readings, cabinet_wiring
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
     SmartLightConflictError,
@@ -53,6 +54,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_raw_alarms_sql,
     build_resolve_lamps_sql,
     build_resolve_rtu_relays_sql,
+    build_wiring_sql,
 )
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
 from nanobot.smartlight.operations import (
@@ -363,7 +365,13 @@ def _convert_pole_row(
     for arm in raw_arms:
         arms_out.append(
             {
-                "effect": str(arm.get("lamp_effect_name") or "主道灯"),
+                "effect": str(arm.get("lamp_effect_name") or "未分类"),
+                **arm_readings(
+                    rated=arm.get("rated_w"), power=arm.get("active_power_w") if arm.get("has_power", True) else None,
+                    voltage=arm.get("measured_v", arm.get("voltage_v")),
+                    current=arm.get("measured_a", arm.get("current_a")), factor=arm.get("power_factor"),
+                    last_at=arm.get("last_energized_at"), alarms=str(arm.get("alarm_names") or ""),
+                ),
                 "rated_w": round(_to_float(arm.get("rated_w")), 1),
                 "active_w": round(_to_float(arm.get("active_power_w")), 1),
                 "switch_on": _to_int(arm.get("is_switch_on")) > 0,
@@ -2319,7 +2327,8 @@ class HezhouSmartLightService:
                 agg["unmonitored"] += 1
 
         cabinets_out: list[dict[str, Any]] = []
-        for c in matched_cabs[:131]:
+        matched_cabs = matched_cabs[:131]
+        for c in matched_cabs:
             lng, lat = _resolve_coord(c)
             online_state = str(c.get("online_state") or "online")
             rtu_alarms = _to_int(c.get("active_rtu_alarms"))
@@ -2520,33 +2529,34 @@ class HezhouSmartLightService:
                 or focused_cab.get("cabinet_id")
                 or ""
             )
-            causal_rows = await self._sql.query(
-                build_q2_3_causal_topology_sql(
-                    cabinet_codes=[q23_cab_key] if q23_cab_key else None,
-                    pole_ids=[p["pole_id"] for p in scoped_poles] if effective_scope == "road" else None,
-                    disposed_alarm_ids=disposed_raw,
-                ),
-                max_rows=200,
-                request_id="canvas-topo-q23",
-            )
+            target_cab_codes = [q23_cab_key] if q23_cab_key else []
             causal_cabs = [focused_cab]
             causal_poles = scoped_poles
             scoped_to_cabinet = True
         else:
             target_cab_codes = [str(c.get("rtu_code") or "") for c in cabinets_out[:20] if c.get("rtu_code")]
-            causal_rows = await self._sql.query(
-                build_q2_3_causal_topology_sql(
-                    cabinet_codes=target_cab_codes or None,
-                    pole_ids=[p["pole_id"] for p in poles_out],
-                    road=None if target_cab_codes else (effective_road or None),
-                    disposed_alarm_ids=disposed_raw,
-                ),
-                max_rows=300,
-                request_id="canvas-topo-q23",
-            )
             causal_cabs = cabinets_out
             causal_poles = poles_out
             scoped_to_cabinet = False
+
+        # Wiring covers the entire cabinet even when the diagnosis is scoped to one street.
+        codes = [str(c["rtu_code"]) for c in cabinets_out if c.get("rtu_code")]
+        causal_sql = build_q2_3_causal_topology_sql(
+            cabinet_codes=target_cab_codes or None,
+            pole_ids=None if focused_cab and effective_scope == "cabinet" else [p["pole_id"] for p in causal_poles],
+            road=None if focused_cab or target_cab_codes else (effective_road or None),
+            disposed_alarm_ids=disposed_raw,
+        )
+        diagnosis = self._sql.query(causal_sql, max_rows=200 if focused_cab else 300, request_id="canvas-topo-q23")
+        if codes:
+            causal_rows, wiring_rows = await asyncio.gather(
+                diagnosis, self._sql.query(build_wiring_sql(codes), max_rows=150, request_id="canvas-topo-wiring"),
+            )
+            by_rtu = {r["rtu_id"]: _parse_json_list(r.get("wiring_rows")) for r in wiring_rows}
+            for node, raw in zip(cabinets_out, matched_cabs, strict=True):
+                node["wiring"] = cabinet_wiring(raw, by_rtu.get(raw.get("rtu_id"), []))
+        else:
+            causal_rows = await diagnosis
 
         streets_out: list[dict[str, Any]] = []
         for s in street_rows:

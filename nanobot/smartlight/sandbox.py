@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
+from nanobot.smartlight.electrical import arm_readings, phase_readings
 from nanobot.smartlight.errors import (
     SmartLightConflictError,
     SmartLightError,
@@ -1972,10 +1973,12 @@ class DemoSmartLightService:
         road: str | None = None,
         cabinet_code: str | None = None,
         search: str | None = None,
+        scope_mode: Literal["road", "cabinet"] | None = None,
     ) -> dict[str, Any]:
         now = self._now()
         sel_cab = (cabinet_code or "").strip()
-        sel_road = (road or "").strip() or ("" if sel_cab else "解放路")
+        cabinet_scope = bool(sel_cab and (scope_mode == "cabinet" or not road))
+        sel_road = "" if cabinet_scope else (road or "").strip() or "解放路"
 
         def _cab_node(idx: int, c: _Cabinet) -> dict[str, Any]:
             rtu_alarms = sum(1 for a in self._alarms if not a.disposed and a.device_code == c.rtu_code)
@@ -1998,7 +2001,24 @@ class DemoSmartLightService:
                 st = "downstream_warn"
             else:
                 st = "online"
-            return {
+            relays: list[dict[str, Any]] = []
+            for relay in c.relays:
+                lamps = [a for a in self._lamps if a.cabinet_code == c.cabinet_code and a.relay_number == relay.number]
+                codes = sorted({a.pole_code for a in lamps})
+                load = sum(self._lamp_runtime_state(a, now)[4] for a in lamps)
+                current = round(load / c.voltage_a / 0.95, 2) if c.online and c.voltage_a else None
+                number = str(relay.number)
+                relays.append({
+                    "relay_no": number, "name": relay.name, "enabled": True,
+                    "state": ("合闸" if self._relay_effective_on(c, relay, now) else "分闸") if c.online else "未知",
+                    "protected_24h": relay.external_power_flag, "current_a": current,
+                    "leak_ma": relay.leak_current_ma if c.online else None, "alarm": bool(relay.fault),
+                    "circuits": [{"circuit_no": number, "relay_no": number, "name": relay.name,
+                                  "phase": "ABC"[(relay.number - 1) % 3], "current_a": current,
+                                  "rated_a": relay.rated_current_a, "alarm": bool(relay.fault),
+                                  "pole_codes": codes, "pole_count": len(codes)}],
+                })
+            node: dict[str, Any] = {
                 "cabinet_id": c.cabinet_code,
                 "cabinet_code": c.cabinet_code,
                 "rtu_id": c.rtu_code,
@@ -2019,6 +2039,9 @@ class DemoSmartLightService:
                 "downstream_poles": len(cab_poles),
                 "downstream_faults": len(fault_poles),
             }
+            sample = {**node, "online_state": st, **{f"{p}_power_factor": 0.95 if c.online else None for p in "abc"}}
+            node["wiring"] = {**phase_readings(sample, set()), "relays": relays}
+            return node
 
         cabs_out = [
             _cab_node(idx, c)
@@ -2047,12 +2070,19 @@ class DemoSmartLightService:
             any_lit = False
             tot_w = 0.0
             for arm in arms_l:
-                _, _, is_lit, dim, pw = self._lamp_runtime_state(arm, now)
+                _, powered, is_lit, dim, pw = self._lamp_runtime_state(arm, now)
+                voltage = self._cabinets[arm.cabinet_code].voltage_a if powered else 0
+                last = arm.last_report_override or self._fmt_time(now - timedelta(minutes=arm.last_report_offset_min))
                 any_lit = any_lit or is_lit
                 tot_w += pw
                 arms_json.append(
                     {
                         "effect": arm.effect,
+                        **arm_readings(
+                            rated=arm.rated_power_w, power=pw, voltage=voltage,
+                            current=round(pw / voltage / 0.95, 3) if voltage else 0, factor=0.95 if is_lit else None,
+                            last_at=last if powered or arm.last_report_override else None, alarms=arm.hardware_fault or "",
+                        ),
                         "rated_w": arm.rated_power_w,
                         "active_w": pw,
                         "switch_on": is_lit,
@@ -2115,7 +2145,8 @@ class DemoSmartLightService:
                 }
                 for r in self._roads
             ],
-            "selected": {"road": effective_road, "cabinet_code": sel_cab, "search": search or ""},
+            "selected": {"road": effective_road, "origin_road": road or "", "cabinet_code": sel_cab,
+                         "scope_mode": "cabinet" if cabinet_scope else "road", "search": search or ""},
             "cabinets": cabs_out,
             "poles": poles_out,
             "causal_chain": {

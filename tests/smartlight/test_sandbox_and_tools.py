@@ -35,6 +35,19 @@ NIGHT_NOW = datetime(2026, 12, 25, 21, 0, 0)
 DAY_NOW = datetime(2026, 12, 25, 14, 0, 0)
 
 
+async def test_cabinet_wiring_covers_all_roads_in_cabinet_scope() -> None:
+    svc = DemoSmartLightService(clock=lambda: NIGHT_NOW)
+    topology = await svc.get_canvas_topology(cabinet_code="CAB-02", road="解放路", scope_mode="cabinet")
+    cabinet = next(c for c in topology["cabinets"] if c["cabinet_code"] == "CAB-02")
+    codes = {
+        code for relay in cabinet["wiring"]["relays"]
+        for circuit in relay["circuits"] for code in circuit["pole_codes"]
+    }
+    assert codes and codes == {p["pole_code"] for p in topology["poles"]}
+    assert len({p["road"] for p in topology["poles"]}) > 1
+    assert any(len(p["arms"]) > 1 for p in topology["poles"])
+
+
 async def test_sandbox_determinism_and_exact_record_keys() -> None:
     svc1 = DemoSmartLightService(clock=lambda: NIGHT_NOW)
     svc2 = DemoSmartLightService(clock=lambda: NIGHT_NOW)
