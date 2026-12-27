@@ -116,6 +116,7 @@
 
 /* Stacking context isolation so Leaflet z-index (200..1000) never bleeds over Radix Sheet/Popover/Toast */
 .smartlight-leaflet-shell {
+  container: gis / inline-size;
   isolation: isolate;
   touch-action: none;
 }
@@ -238,4 +239,39 @@
 
 .smartlight-leaflet-shell .leaflet-tooltip-top.smartlight-gis-tooltip::before {
   border-top-color: rgba(15, 23, 42, 0.94);
+}
+
+.sl-city-dot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgb(15 23 42 / 65%);
+  cursor: pointer;
+}
+
+.sl-city-dot:hover,
+.sl-city-dot[aria-pressed="true"] {
+  outline: 3px solid #0f172a;
+  box-shadow: 0 0 0 5px white;
+}
+
+@container gis (max-width: 630px) {
+  .sl-map-layers {
+    right: 6px;
+    left: 6px;
+    top: 6px;
+    gap: 3px;
+  }
+  .sl-map-layers button {
+    padding-inline: 4px;
+  }
+  .sl-map-status {
+    top: 42px;
+    max-width: calc(100% - 20px);
+  }
+  .sl-map-coord {
+    display: none;
+  }
 }

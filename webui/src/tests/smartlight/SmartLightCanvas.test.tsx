@@ -99,6 +99,7 @@ function createFixtureRpcResponder() {
       clusters: [
         {
           event_id: "CAB-07740084",
+          lng: 111.552, lat: 24.413,
           kind: "cabinet",
           severity: "critical",
           title: "桃源路1#箱 (RTU 07740084) 支路1-2回路欠电流致下游111盏连片未亮",
@@ -450,7 +451,7 @@ function createFixtureRpcResponder() {
         return {
           streets: [{ road: "桃源路", fault_poles: 3, pole_count: 110, open_rate_pct: 98 }],
           cabinets: [
-            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", roads: ["宝泉巷"], total_current_a: 0 },
+            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", lng: 111.552, lat: 24.413, coord_valid: true, roads: ["宝泉巷"], total_current_a: 0 },
             { cabinet_code: "0031", rtu_code: "07740031", name: "城南箱", status: "healthy", total_current_a: 45 },
           ],
           poles: [{ pole_code: "爱莲西路001", road: "爱莲西路", status: "lit_alarm" }],
@@ -1138,6 +1139,76 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     const fit = computeAutoFitView(topo.cabinets, topo.poles, 680, 480);
     expect(fit.zoom).toBeGreaterThanOrEqual(12);
     expect(fit.zoom).toBeLessThanOrEqual(18);
+  });
+
+  it("maps only valid city positions, patrols filtered risks and drills into one complete cabinet", async () => {
+    const cabinets = Array.from({ length: 131 }, (_, i) => ({
+      rtu_code: "R" + i, cabinet_code: "C" + i, name: "配电箱" + i, registered_road: "桃源路",
+      status: ["downstream_warn", "alarm", "offline", "disabled"][i] ?? "healthy",
+      lng: i === 128 ? 0 : i === 129 ? 121.5 : 111.52 + i * 0.0001,
+      lat: i === 128 ? 0 : 24.41, coord_valid: i !== 130, u_a: 221, total_current_a: 13.2,
+    }));
+    const requestMutation = vi.fn().mockResolvedValue({ cabinets });
+    const navigate = vi.fn();
+    const matrix = vi.fn();
+    render(<TopologySpatialView data={makeCorridorTopology()} loading={false} focus={null} focusSeq={0}
+      client={{ requestMutation } as unknown as NanobotClient} onMatrix={matrix} cabinetCount={131}
+      onQuery={vi.fn()} onNavigateTab={navigate} onSendPrompt={vi.fn()} />);
+    expect(requestMutation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(/全城鸟瞰/));
+    await screen.findByTestId("city-box-R0");
+    expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(128);
+    expect(screen.queryByTestId("city-box-R128")).toBeNull();
+    fireEvent.click(screen.getByText("缺坐标 3 箱"));
+    expect(matrix).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByText("只看箱体告警"));
+    expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(1);
+    fireEvent.click(screen.getByText("只看异常箱"));
+    expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(3);
+    fireEvent.click(screen.getByTestId("map-locate-fault"));
+    expect(screen.getByTestId("patrol-position")).toHaveTextContent("1/3");
+    expect(screen.getByTestId("city-summary")).toHaveTextContent("配电箱1");
+    fireEvent.click(screen.getByText("上一个"));
+    expect(screen.getByTestId("patrol-position")).toHaveTextContent("3/3");
+    expect(screen.getByTestId("city-summary")).toHaveTextContent("配电箱0");
+    fireEvent.click(screen.getByTestId("city-box-R2"));
+    expect(screen.getByTestId("city-summary")).toHaveTextContent("13.2 A");
+    fireEvent.click(screen.getByText("下钻该箱拓扑与接线图"));
+    expect(navigate).toHaveBeenCalledWith("topology", { scope_mode: "cabinet", cabinet_code: "R2" });
+    expect(screen.getByTestId("topology-causal-chain")).toBeInTheDocument();
+    expect(requestMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("cycles cabinet and pole faults locally, hides healthy markers and copies only dispatchable locations", async () => {
+    const data = makeCorridorTopology(3);
+    Object.assign(data.poles[2]!, { lng: 0, lat: 0, status: "unlit" });
+    const query = vi.fn();
+    const write = vi.fn().mockResolvedValue(undefined);
+    const spy = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(write);
+    try {
+      render(<ToastProvider><TopologySpatialView data={data} loading={false} focus={null}
+        focusSeq={0} onQuery={query} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+      const copy = () => screen.getByRole("button", { name: /复制定位坐标/ });
+      fireEvent.click(copy());
+      expect(write).toHaveBeenCalledWith("桃源路1#配电箱 / 桃源路 / GCJ-02 111.520100,24.405100");
+      await screen.findByText("已复制设备与定位坐标");
+      fireEvent.click(screen.getByText(/仅看异常杆/));
+      expect(screen.queryByTestId("map-pole-潇贺大道西段002")).toBeNull();
+      expect(screen.getByText(/仅看异常杆/)).toHaveTextContent("显示 1 杆");
+      fireEvent.click(screen.getByTestId("map-locate-fault"));
+      expect(screen.getByTestId("patrol-position")).toHaveTextContent("2/2");
+      fireEvent.click(copy());
+      expect(write).toHaveBeenCalledWith("爱莲西路001 / 桃源路 / GCJ-02 111.520000,24.405000");
+      fireEvent.click(screen.getByText("上一个"));
+      expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent("桃源路1#配电箱");
+      expect(query).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText(/仅看异常杆/));
+      expect(screen.getByTestId("map-pole-潇贺大道西段002")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("drawer-pole-row-潇贺大道西段003"));
+      expect(screen.getByRole("button", { name: "台账暂缺坐标" })).toBeDisabled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("mounts real Leaflet engine with dedicated panes, AutoNavi no-referrer tiles, fractional zoom & Z20 overzoom, and offline retry", async () => {
@@ -2246,6 +2317,28 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("opens missing coordinates in the matrix and sends one cabinet-only query on city drill", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-rtu");
+      fireEvent.click(screen.getByTestId("smartlight-tab-topology"));
+      fireEvent.click(await screen.findByText(/全城鸟瞰/));
+      fireEvent.click(await screen.findByText("缺坐标 1 箱"));
+      const dialog = within(await screen.findByRole("dialog", { name: "全城配电箱健康矩阵" }));
+      await dialog.findByText(/城南箱/);
+      expect(dialog.queryByText(/桃源路箱/)).toBeNull();
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByTestId("city-box-07740084"));
+      const requests = () => socket.sent.filter((frame) => frame.action === "smartlight.canvas.topology");
+      const before = requests().length;
+      fireEvent.click(screen.getByText("下钻该箱拓扑与接线图"));
+      await waitFor(() => expect(requests()).toHaveLength(before + 1));
+      expect(requests().at(-1)?.payload).toEqual({ cabinet_code: "07740084", scope_mode: "cabinet" });
+      await screen.findByTestId("topology-causal-chain");
+    } finally { close(); }
+  });
+
   it("turns an active cluster into one local repair, assigns, verifies and opens the device", async () => {
     const { socket, close } = workspace();
     try {
@@ -2255,6 +2348,25 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(within(cluster).getByText(/一键转抢修工单/));
       const drawer = within(await screen.findByRole("dialog", { name: "抢修工单看板" }));
       await drawer.findByText("WO-20261228-001");
+      const button = drawer.getByRole("button", { name: /复制定位坐标/ });
+      const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("HTTP"));
+      const legacy = Object.getOwnPropertyDescriptor(document, "execCommand");
+      let copied = "";
+      Object.defineProperty(document, "execCommand", { configurable: true, value: () => {
+        const textarea = document.activeElement;
+        if (textarea instanceof HTMLTextAreaElement && textarea.closest('[role="dialog"]')) copied = textarea.value;
+        return true;
+      } });
+      try {
+        button.focus();
+        fireEvent.click(button);
+        await waitFor(() => expect(copied).toBe("07740084 / 桃源路 / GCJ-02 111.552000,24.413000"));
+        expect(document.activeElement).toBe(button);
+      } finally {
+        clipboard.mockRestore();
+        if (legacy) Object.defineProperty(document, "execCommand", legacy);
+        else Reflect.deleteProperty(document, "execCommand");
+      }
       expect(drawer.getByText(/建议备件/)).toHaveTextContent("交流接触器");
       expect(drawer.getByText("指派并开始抢修")).toBeDisabled();
       fireEvent.change(drawer.getByLabelText("班组"), { target: { value: "二班" } });

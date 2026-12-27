@@ -30,7 +30,12 @@ import {
   type DistantCabinetAssociation,
   type GisBasemapLayer,
 } from "./map-geometry";
-import type { CanvasCabinetNode, CanvasPoleNode } from "./types";
+import { healthLabels, type CabinetHealth, type CanvasCabinetNode, type CanvasPoleNode } from "./types";
+
+export type CityPoint = CabinetHealth & { lng: number; lat: number };
+
+const cityPriority = { alarm: 4, offline: 4, downstream_warn: 3, healthy: 2, disabled: 1 };
+
 
 export const AUTONAVI_STREET_URL =
   "https://wprd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&style=7&x={x}&y={y}&z={z}";
@@ -152,6 +157,9 @@ export function LeafletMapCanvas({
   onToggleExpand,
   onSelectPole,
   onSelectCabinet,
+  onPatrolCabinet,
+  cityPoints,
+  onCitySelect,
 }: {
   layer: GisBasemapLayer;
   expanded: boolean;
@@ -167,10 +175,13 @@ export function LeafletMapCanvas({
   selectedKind: "cabinet" | "pole" | null;
   selectedId: string;
   onSelectLayer: (next: GisBasemapLayer) => void;
-  onToggleCables: () => void;
+  onToggleCables?: () => void;
   onToggleExpand: () => void;
-  onSelectPole: (pole: CanvasPoleNode) => void;
-  onSelectCabinet: (cabinet: CanvasCabinetNode) => void;
+  onSelectPole?: (pole: CanvasPoleNode) => void;
+  onSelectCabinet?: (cabinet: CanvasCabinetNode) => void;
+  onPatrolCabinet?: (cabinet: CanvasCabinetNode) => void;
+  cityPoints?: CityPoint[];
+  onCitySelect?: (cabinet: CityPoint) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -200,26 +211,27 @@ export function LeafletMapCanvas({
   const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
   const [tileRetryNonce, setTileRetryNonce] = useState<number>(0);
   const [legendOpen, setLegendOpen] = useState<boolean>(false);
-  const faultCycleIdxRef = useRef<number>(0);
+  const [faultOnly, setFaultOnly] = useState(false);
   const lastAppliedFitKeyRef = useRef<string>("");
   const lastAppliedFlySeqRef = useRef<number>(0);
 
-  const callbacksRef = useRef({ onSelectPole, onSelectCabinet });
-  callbacksRef.current = { onSelectPole, onSelectCabinet };
+  const callbacksRef = useRef({ onSelectPole, onSelectCabinet, onCitySelect });
+  callbacksRef.current = { onSelectPole, onSelectCabinet, onCitySelect };
 
-  const mappedPoles = useMemo(
+  const locatedPoles = useMemo(
     () => poles.filter((p) => hasValidCoord(p.lng, p.lat)),
     [poles],
   );
-  const unmappedPolesCount = poles.length - mappedPoles.length;
+  const unmappedPolesCount = poles.length - locatedPoles.length;
   const mappedCabinets = useMemo(
     () => cabinets.filter((c) => hasValidCoord(c.lng, c.lat)),
     [cabinets],
   );
   const mappedFaultPoles = useMemo(
-    () => mappedPoles.filter((p) => isPoleFaultStatus(p.status)),
-    [mappedPoles],
+    () => locatedPoles.filter((p) => isPoleFaultStatus(p.status)),
+    [locatedPoles],
   );
+  const mappedPoles = faultOnly ? mappedFaultPoles : locatedPoles;
 
   const focusedCabinet = useMemo<CanvasCabinetNode | null>(() => {
     if (selectedKind !== "cabinet" || !selectedId) return null;
@@ -342,6 +354,12 @@ export function LeafletMapCanvas({
     (animate: boolean) => {
       const map = mapRef.current;
       if (!map) return;
+      if (cityPoints?.length) {
+        map.fitBounds(cityPoints.map((c) => [c.lat, c.lng]), {
+          animate: false, paddingTopLeft: [26, 72], paddingBottomRight: [40, 48], maxZoom: 17,
+        });
+        return;
+      }
       const size = map.getSize();
       const bbox = computeCorridorBounds(cabinets, poles, {
         includeAllCabinets: includeAllCabinetsInFit,
@@ -359,7 +377,7 @@ export function LeafletMapCanvas({
         map.setView([fit.centerLat, fit.centerLng], fit.zoom, { animate: false });
       }
     },
-    [cabinets, includeAllCabinetsInFit, poles],
+    [cabinets, cityPoints, includeAllCabinetsInFit, poles],
   );
 
   // Mount L.Map once
@@ -487,6 +505,7 @@ export function LeafletMapCanvas({
 
     return () => {
       observer?.disconnect();
+      map.off("moveend zoomend", syncViewportReadout);
       tileLayersRef.current = { base: null, overlay: null };
       panesReadyRef.current = null;
       mapRef.current = null;
@@ -583,7 +602,6 @@ export function LeafletMapCanvas({
     if (!fitTriggerKey || lastAppliedFitKeyRef.current === fitTriggerKey) return;
     const isInitial = lastAppliedFitKeyRef.current === "";
     lastAppliedFitKeyRef.current = fitTriggerKey;
-    faultCycleIdxRef.current = 0;
     fitCorridorOnMap(!isInitial);
   }, [fitCorridorOnMap, fitTriggerKey]);
 
@@ -734,7 +752,7 @@ export function LeafletMapCanvas({
         className: "smartlight-gis-tooltip",
       });
       marker.on("click", () => {
-        callbacksRef.current.onSelectPole(pole);
+        callbacksRef.current.onSelectPole?.(pole);
       });
 
       const el = marker.getElement();
@@ -768,6 +786,26 @@ export function LeafletMapCanvas({
     if (!groups) return;
     groups.cabinetGroup.clearLayers();
 
+    for (const c of cityPoints ?? []) {
+      const code = c.rtu_code || c.cabinet_code;
+      const selected = selectedId === code;
+      const fill = cabinetFillColor(c.status === "healthy" ? "online" : c.status);
+      const label = escapeHtml([c.cabinet_code, c.name, healthLabels[c.status]].join(" "));
+      const size = selected ? 22 : cityPriority[c.status] === 4 ? 17 : 13;
+      const marker = L.marker([c.lat, c.lng], {
+        pane: "cabinetPane", keyboard: false,
+        zIndexOffset: (selected ? 5 : cityPriority[c.status]) * 10000,
+        icon: L.divIcon({
+          className: "smartlight-city-icon", iconSize: [size, size],
+          html: `<button type="button" class="sl-city-dot" data-testid="city-box-${escapeHtml(code)}" aria-label="${label}" aria-pressed="${selected}" style="background:${fill}"></button>`,
+        }),
+      }).addTo(groups.cabinetGroup);
+      marker.bindTooltip(label, { direction: "top", offset: [0, -8] });
+      marker.on("click", () => {
+        callbacksRef.current.onCitySelect?.(c);
+        mapRef.current?.panTo([c.lat, c.lng], { animate: hasCanvas2DRef.current, duration: 0.25 });
+      });
+    }
     for (const cab of mappedCabinets) {
       const key = cab.cabinet_id || cab.rtu_code;
       const isSelected = selectedKind === "cabinet" && selectedId === key;
@@ -805,12 +843,12 @@ export function LeafletMapCanvas({
         className: "smartlight-gis-tooltip",
       });
       marker.on("click", () => {
-        callbacksRef.current.onSelectCabinet(cab);
+        callbacksRef.current.onSelectCabinet?.(cab);
       });
     }
 
     refreshPoleLabels();
-  }, [mappedCabinets, refreshPoleLabels, selectedId, selectedKind]);
+  }, [cityPoints, mappedCabinets, refreshPoleLabels, selectedId, selectedKind]);
 
   const handleZoomDelta = (delta: number) => {
     const map = mapRef.current;
@@ -822,35 +860,30 @@ export function LeafletMapCanvas({
     }
   };
 
-  const handleLocateFault = () => {
+  // Keep patrol local so inspecting a cabinet never replaces the route under inspection.
+  const patrol = [
+    ...mappedCabinets.filter((c) => c.status === "alarm" || c.status === "offline")
+      .map((c) => ({ kind: "cabinet", id: c.cabinet_id || c.rtu_code, point: c, rank: 0,
+        weight: c.alarm_count, select: () => (onPatrolCabinet ?? onSelectCabinet)?.(c) })),
+    ...mappedFaultPoles.map((p) => ({ kind: "pole", id: p.pole_id || p.pole_code, point: p,
+      rank: p.status === "unlit" ? 1 : 2, weight: 0, select: () => onSelectPole?.(p) })),
+    ...(cityPoints ?? []).filter((c) => cityPriority[c.status] >= 3)
+      .map((c) => ({ kind: "cabinet", id: c.rtu_code || c.cabinet_code, point: c,
+        rank: c.status === "downstream_warn" ? 1 : 0, weight: c.alarm_count || c.downstream_faults,
+        select: () => onCitySelect?.(c) })),
+  ].sort((a, b) => a.rank - b.rank || b.weight - a.weight);
+  const current = patrol.findIndex((target) => target.kind === selectedKind && target.id === selectedId);
+  function patrolStep(direction: number) {
     const map = mapRef.current;
-    if (!map) return;
-    if (mappedFaultPoles.length > 0) {
-      const idx = faultCycleIdxRef.current % mappedFaultPoles.length;
-      faultCycleIdxRef.current += 1;
-      const targetPole = mappedFaultPoles[idx]!;
-      callbacksRef.current.onSelectPole(targetPole);
-      const targetZoom = clampMapZoom(Math.max(map.getZoom(), 18));
-      if (hasCanvas2DRef.current) {
-        map.flyTo([targetPole.lat, targetPole.lng], targetZoom, { duration: 0.35 });
-      } else {
-        map.setView([targetPole.lat, targetPole.lng], targetZoom, { animate: false });
-      }
-      return;
-    }
-    const alarmCab = mappedCabinets.find(
-      (c) => c.status === "alarm" || c.status === "offline" || c.status === "downstream_warn",
-    );
-    if (alarmCab) {
-      callbacksRef.current.onSelectCabinet(alarmCab);
-      const targetZoom = clampMapZoom(Math.max(map.getZoom(), 17));
-      if (hasCanvas2DRef.current) {
-        map.flyTo([alarmCab.lat, alarmCab.lng], targetZoom, { duration: 0.35 });
-      } else {
-        map.setView([alarmCab.lat, alarmCab.lng], targetZoom, { animate: false });
-      }
-    }
-  };
+    if (!map || !patrol.length) return;
+    const from = current < 0 && direction < 0 ? 0 : current;
+    const target = patrol[(from + direction + patrol.length) % patrol.length]!;
+    target.select();
+    const coords: L.LatLngTuple = [target.point.lat, target.point.lng];
+    const level = target.kind === "pole" ? 18 : 17;
+    if (hasCanvas2DRef.current) map.flyTo(coords, level, { duration: 0.35 });
+    else map.setView(coords, level, { animate: false });
+  }
 
   const handleDistantCabinetClick = () => {
     const map = mapRef.current;
@@ -860,7 +893,7 @@ export function LeafletMapCanvas({
       return;
     }
     const cab = activeDistantCabinet.cabinet;
-    callbacksRef.current.onSelectCabinet(cab);
+    callbacksRef.current.onSelectCabinet?.(cab);
     if (hasCanvas2DRef.current) {
       map.flyTo([cab.lat, cab.lng], 17, { duration: 0.4 });
     } else {
@@ -875,13 +908,23 @@ export function LeafletMapCanvas({
 
   const scaleBar = useMemo(() => computeScaleBar(center.lat, zoom), [center.lat, zoom]);
   const displayCoord = cursorCoord ?? center;
-  const hasLocatableFault =
-    mappedFaultPoles.length > 0
-    || mappedCabinets.some(
-      (c) => c.status === "alarm" || c.status === "offline" || c.status === "downstream_warn",
-    );
-
   return (
+    <>
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
+      <div className="flex items-center gap-1.5 rounded-lg border bg-card p-1">
+        <TriangleAlert className="ml-1 h-3.5 w-3.5 text-destructive" aria-hidden />
+        <span>异常巡航</span>
+        <button type="button" disabled={!patrol.length} onClick={() => patrolStep(-1)}
+          className="rounded bg-muted px-2 py-1.5 hover:bg-accent disabled:opacity-50">上一个</button>
+        <span aria-live="polite" data-testid="patrol-position">{current + 1}/{patrol.length}</span>
+        <button type="button" data-testid="map-locate-fault" disabled={!patrol.length} onClick={() => patrolStep(1)}
+          className="rounded bg-muted px-2 py-1.5 hover:bg-accent disabled:opacity-50">下一个</button>
+      </div>
+      {!cityPoints && <button type="button" aria-pressed={faultOnly} onClick={() => setFaultOnly(!faultOnly)}
+        className={cn("rounded-full border px-3 py-1.5", faultOnly && "bg-primary text-primary-foreground")}>
+        仅看异常杆 / 显示 {mappedPoles.length} 杆
+      </button>}
+    </div>
     <div
       data-testid="leaflet-map-shell"
       data-basemap={offlineFallback ? "offline" : layer}
@@ -920,11 +963,11 @@ export function LeafletMapCanvas({
       <div
         onPointerDown={(ev) => ev.stopPropagation()}
         onDoubleClick={(ev) => ev.stopPropagation()}
-        className="pointer-events-none absolute top-2.5 left-2.5 z-[1100] flex max-w-[64%] flex-col items-start gap-1.5"
+        className="sl-map-status pointer-events-none absolute top-2.5 left-2.5 z-[1100] flex max-w-[64%] flex-col items-start gap-1.5"
       >
         <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-900/85 px-2.5 py-1 text-[11px] font-medium text-slate-100 shadow-sm backdrop-blur-sm">
           <span>
-            {mappedCabinets.length} 箱 / {mappedPoles.length} 杆
+            {cityPoints ? "已落图 " + cityPoints.length + " 箱" : mappedCabinets.length + " 箱 / " + mappedPoles.length + " 杆"}
           </span>
           {mappedFaultPoles.length > 0 ? (
             <span className="rounded bg-red-500/25 px-1.5 py-0.2 font-mono font-semibold text-red-200">
@@ -943,7 +986,7 @@ export function LeafletMapCanvas({
             type="button"
             data-testid="map-distant-cabinet-chip"
             onClick={handleDistantCabinetClick}
-            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-amber-400/50 bg-slate-900/88 px-2.5 py-1 text-left text-[11px] font-medium text-amber-100 shadow-sm backdrop-blur-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-amber-400/50 bg-slate-900/90 px-2.5 py-1 text-left text-[11px] font-medium text-amber-100 shadow-sm backdrop-blur-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
           >
             <span className="truncate">
               {isCenteredNearDistantCabinet
@@ -958,7 +1001,7 @@ export function LeafletMapCanvas({
             data-testid="map-offline-fallback-notice"
             className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-400/50 bg-slate-900/90 px-2.5 py-1 text-[11px] text-orange-200 shadow-sm backdrop-blur-sm"
           >
-            <span>外网底图瓦片不可达，已切换暗夜战术网格</span>
+            <span>底图暂不可用，仍可查看设备位置</span>
             <button
               type="button"
               data-testid="map-retry-tiles"
@@ -976,7 +1019,7 @@ export function LeafletMapCanvas({
       <div
         onPointerDown={(ev) => ev.stopPropagation()}
         onDoubleClick={(ev) => ev.stopPropagation()}
-        className="pointer-events-auto absolute top-2.5 right-2.5 z-[1100] flex flex-wrap items-center justify-end gap-1.5"
+        className="sl-map-layers pointer-events-auto absolute top-2.5 right-2.5 z-[1100] flex flex-wrap items-center justify-end gap-1.5"
       >
         <div
           aria-label="地图底图切换"
@@ -1005,7 +1048,7 @@ export function LeafletMapCanvas({
           })}
         </div>
 
-        <button
+        {!cityPoints && <button
           type="button"
           data-testid="map-cables-toggle"
           aria-pressed={showCables}
@@ -1014,12 +1057,12 @@ export function LeafletMapCanvas({
           className={cn(
             "inline-flex h-6 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             showCables
-              ? "border-sky-400/60 bg-slate-900/88 text-sky-200"
+              ? "border-sky-400/60 bg-slate-900/90 text-sky-200"
               : "border-slate-700/60 bg-slate-900/80 text-slate-300 hover:text-white",
           )}
         >
           <span>{showCables ? "关联示意" : "仅看点位"}</span>
-        </button>
+        </button>}
 
         <button
           type="button"
@@ -1048,20 +1091,7 @@ export function LeafletMapCanvas({
         onDoubleClick={(ev) => ev.stopPropagation()}
         className="pointer-events-auto absolute right-2.5 bottom-9 z-[1100] flex flex-col items-end gap-1"
       >
-        {hasLocatableFault ? (
-          <button
-            type="button"
-            data-testid="map-locate-fault"
-            onClick={handleLocateFault}
-            title="定位并循环巡检异常灯杆或告警配电箱"
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-red-400/60 bg-slate-900/90 px-2 text-[11px] font-semibold text-red-200 shadow-sm backdrop-blur-sm hover:bg-slate-800"
-          >
-            <TriangleAlert className="h-3 w-3 text-red-400" aria-hidden />
-            <span>定位异常</span>
-          </button>
-        ) : null}
-
-        <div className="flex flex-col overflow-hidden rounded-lg border border-slate-700/60 bg-slate-900/88 shadow-sm backdrop-blur-sm">
+        <div className="flex flex-col overflow-hidden rounded-lg border border-slate-700/60 bg-slate-900/90 shadow-sm backdrop-blur-sm">
           <button
             type="button"
             aria-label="放大地图"
@@ -1086,7 +1116,7 @@ export function LeafletMapCanvas({
             type="button"
             aria-label="重置地图视野"
             data-testid="map-zoom-reset"
-            title="复位至路段完整视野"
+            title="恢复完整视野"
             onClick={() => fitCorridorOnMap(true)}
             className="inline-flex h-7 w-7 items-center justify-center border-t border-slate-700/60 text-slate-200 hover:bg-slate-800"
           >
@@ -1131,7 +1161,7 @@ export function LeafletMapCanvas({
 
         <span
           data-testid="map-coord-readout"
-          className="hidden rounded-md bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-slate-200 backdrop-blur-sm sm:inline-block"
+          className="sl-map-coord hidden rounded-md bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-slate-200 backdrop-blur-sm sm:inline-block"
         >
           GCJ-02 | {displayCoord.lng.toFixed(5)}°E, {displayCoord.lat.toFixed(5)}°N
         </span>
@@ -1142,7 +1172,7 @@ export function LeafletMapCanvas({
         <div
           data-testid="map-legend-popover"
           onPointerDown={(ev) => ev.stopPropagation()}
-          className="pointer-events-auto absolute bottom-9 left-2.5 z-[1100] flex max-w-xs flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/92 p-2 text-[10.5px] text-slate-100 shadow-lg backdrop-blur-sm"
+          className="pointer-events-auto absolute bottom-9 left-2.5 z-[1100] flex max-w-xs flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/95 p-2 text-[10.5px] text-slate-100 shadow-lg backdrop-blur-sm"
         >
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2.5 rounded-sm bg-blue-600" />
@@ -1156,6 +1186,8 @@ export function LeafletMapCanvas({
             <span className="inline-block h-2 w-2.5 rounded-sm bg-red-600" />
             <span>配电箱自身告警/离线</span>
           </span>
+          <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-500" />停用配电箱</span>
+          {!cityPoints && <>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
             <span>正常点亮</span>
@@ -1176,11 +1208,12 @@ export function LeafletMapCanvas({
             <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
             <span>白天分闸静默</span>
           </span>
+          </>}
         </div>
       ) : null}
 
       {/* Empty / Loading Overlay */}
-      {mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
+      {!cityPoints?.length && mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 z-[1050] flex items-center justify-center p-4 text-center">
           <span className="rounded-lg bg-slate-900/80 px-3 py-1.5 text-xs text-slate-200 backdrop-blur-sm">
             {loading ? "正在加载贺州空间拓扑点位..." : "当前筛选范围内暂无已录入坐标的空间点位（可在右侧列表查看无坐标台账）"}
@@ -1188,5 +1221,6 @@ export function LeafletMapCanvas({
         </div>
       ) : null}
     </div>
+    </>
   );
 }

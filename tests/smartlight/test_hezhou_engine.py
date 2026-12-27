@@ -2945,7 +2945,7 @@ async def test_directory_shares_alarm_identity_and_scoped_pole_classification() 
                 "lamps": [{"alarm_id": "a", "hitch_name": "漏电", "lamp_post_code": "测试001"}],
             }
         else:
-            assert "pole_classified" in sql
+            assert "pole_classified" in sql and "AS rtu_gcj_lng" in sql and "AS gcj_lat" in sql
             if body["request_id"] == "search-assets":
                 assert "target_poles" in sql and "LIMIT 2" in sql
             if len(calls) == 4:
@@ -3005,3 +3005,23 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
     assert single["monthly_kwh"] == 60
     assert single["unmatched_roads"] == ["丙"] and result["gaps"][0]["unmatched"]
     assert result["gaps"][0]["road"] == "丙" and result["potential_kwh"] == 112.5
+
+
+def test_matrix_coordinates_use_only_complete_hezhou_gcj_pairs() -> None:
+    from nanobot.smartlight.directory import cabinet_matrix
+
+    rows = [{"gcj_lng": 111.54321239, "gcj_lat": 24.41}] * 125 + [
+        {"gcj_lng": 111.51, "rtu_gcj_lat": 24.42},
+        {"gcj_lng": 0, "gcj_lat": 0},
+        {"gcj_lng": 121.5, "gcj_lat": 31.2},
+        {"gcj_lng": float("nan"), "gcj_lat": 24.5},
+        {"wgs84_lng": 111.52, "wgs84_lat": 24.41},
+        {"gcj_lng": 111.53, "rtu_gcj_lng": 111.51, "rtu_gcj_lat": 24.42},
+    ]
+    matrix = cabinet_matrix(rows)
+    assert matrix["summary"]["total"] == 131
+    assert matrix["valid_coordinates"] == 126 and matrix["missing_coordinates"] == 5
+    boxes = matrix["cabinets"]
+    assert boxes[0]["lng"] == 111.543212
+    assert boxes[-1]["lng"] == 111.51 and boxes[-1]["coord_valid"]
+    assert all(not c["coord_valid"] and c["lng"] is None and c["lat"] is None for c in boxes[125:-1])

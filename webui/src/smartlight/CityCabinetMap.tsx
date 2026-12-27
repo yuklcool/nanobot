@@ -1,0 +1,78 @@
+import { useMemo, useState } from "react";
+import type { NanobotClient } from "@/lib/nanobot-client";
+import { cn } from "@/lib/utils";
+import { LeafletMapCanvas, type CityPoint } from "./LeafletMapCanvas";
+import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
+import { type GisBasemapLayer } from "./map-geometry";
+import { hasHezhouCoord, healthLabels } from "./types";
+import { useCabinetMatrix } from "./useCabinetMatrix";
+
+const filters = ["显示全部", "只看箱体告警", "只看异常箱"] as const;
+const empty = [] as const;
+
+export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onMissing, onDrill }: {
+  client: NanobotClient;
+  revision: number;
+  layer: GisBasemapLayer;
+  onLayer: (layer: GisBasemapLayer) => void;
+  isActive: boolean;
+  onMissing: () => void;
+  onDrill: (code: string) => void;
+}) {
+  const rows = useCabinetMatrix(client, revision);
+  const [filter, setFilter] = useState<typeof filters[number]>("显示全部");
+  const [selected, setSelected] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const mapped = useMemo(() => (rows ?? []).filter((c): c is CityPoint => c.coord_valid && hasHezhouCoord(c)), [rows]);
+  const points = useMemo(() => mapped.filter((c) => filter === "显示全部" || c.status === "alarm"
+    || (filter === "只看异常箱" && (c.status === "offline" || c.status === "downstream_warn"))), [mapped, filter]);
+  const box = points.find((c) => (c.rtu_code || c.cabinet_code) === selected);
+  if (!rows) return <p role="status" className="py-6 text-center text-sm">正在加载全城配电箱位置…</p>;
+  return (
+    <section aria-label="全城配电箱分布" className="space-y-2 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {filters.map((f) => (
+          <button key={f} type="button" aria-pressed={f === filter} onClick={() => { setFilter(f); setSelected(""); }}
+            className={cn("rounded-full px-2.5 py-1.5", f === filter ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}>
+            {f}
+          </button>
+        ))}
+        <button type="button" onClick={onMissing} className="ml-auto py-1 text-primary underline underline-offset-2">
+          缺坐标 {rows.length - mapped.length} 箱
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+        {(["alarm", "offline", "downstream_warn", "healthy", "disabled"] as const).map((status) => (
+          <span key={status} className="inline-flex items-center gap-1">
+            <span className={cn("size-2 rounded-full", status === "healthy" ? "bg-blue-600"
+              : status === "disabled" ? "bg-slate-500" : status === "downstream_warn" ? "bg-amber-600" : "bg-red-600")} />
+            {healthLabels[status]} {mapped.filter((c) => c.status === status).length}
+          </span>
+        ))}
+      </div>
+      <div className="relative">
+        <LeafletMapCanvas layer={layer} onSelectLayer={onLayer} isActive={isActive} expanded={expanded}
+          onToggleExpand={() => setExpanded(!expanded)} showCables={false} loading={false}
+          cabinets={empty} poles={empty} flyTarget={null} fitTriggerKey={filter + ":" + revision}
+          selectedKind={box ? "cabinet" : null} selectedId={selected} cityPoints={points}
+          onCitySelect={(c) => setSelected(c.rtu_code || c.cabinet_code)} />
+        {box && (
+          <aside data-testid="city-summary" className="absolute bottom-10 left-2 z-[1101] w-[min(22rem,calc(100%-3.5rem))] space-y-1.5 rounded-xl border bg-card/95 p-2.5 shadow-lg backdrop-blur">
+            <div className="flex items-start gap-1.5">
+              <strong className="min-w-0 flex-1 break-words">{box.cabinet_code} {box.name}</strong>
+              <span className="font-medium">{healthLabels[box.status]}</span>
+              <button aria-label="关闭配电箱摘要" type="button" className="px-1" onClick={() => setSelected("")}>×</button>
+            </div>
+            <p>三相电压 {[box.u_a, box.u_b, box.u_c].map((v) => v ?? "未知").join(" / ")} V</p>
+            <p>总电流 {box.total_current_a ?? "未知"} A，异常 {box.downstream_faults} / {box.downstream_poles} 杆</p>
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" className="rounded-md bg-primary px-2 py-1.5 text-primary-foreground"
+                onClick={() => onDrill(selected)}>下钻该箱拓扑与接线图</button>
+              <CopyCoordinatesButton point={box} road={box.registered_road} name={box.name || box.cabinet_code} />
+            </div>
+          </aside>
+        )}
+      </div>
+    </section>
+  );
+}

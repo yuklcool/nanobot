@@ -7,6 +7,19 @@ from typing import Any
 from nanobot.smartlight.electrical import phase_readings, reading
 
 
+def valid_hezhou_coord(lng: float, lat: float) -> bool:
+    return 110.4 <= lng <= 112.6 and 23.4 <= lat <= 25.6
+
+
+def resolve_coord(row: dict[str, Any]) -> tuple[float, float]:
+    """Use one complete GCJ-02 pair, never a mix of cabinet and RTU readings."""
+    for prefix in ("gcj_", "rtu_gcj_"):
+        lng, lat = reading(row.get(prefix + "lng")), reading(row.get(prefix + "lat"))
+        if lng is not None and lat is not None and valid_hezhou_coord(lng, lat):
+            return round(lng, 6), round(lat, 6)
+    return 0.0, 0.0
+
+
 def cabinet_state(online: str, alarms: int, faults: int) -> str:
     if online in {"disabled", "offline"}:
         return online
@@ -20,7 +33,9 @@ def cabinet_row(row: dict[str, Any]) -> dict[str, Any]:
     faults = int(row.get("downstream_faults") or 0)
     phases = {p.strip() for p in str(row.get("road_power_types") or "").split(",") if p.strip() in {"A", "B", "C"}}
     health = phase_readings(row, phases)
+    lng, lat = resolve_coord(row)
     return {
+        "lng": lng or None, "lat": lat or None, "coord_valid": valid_hezhou_coord(lng, lat),
         **{key: str(row.get(key) or "") for key in ("rtu_code", "cabinet_code", "name", "registered_road", "cop_date")},
         "roads": roads, "road_count": len(roads), "alarm_count": alarms, "downstream_faults": faults,
         "downstream_poles": int(row.get("downstream_poles") or 0),
@@ -35,7 +50,11 @@ def cabinet_matrix(rows: list[dict[str, Any]]) -> dict[str, Any]:
     counts = dict.fromkeys(("healthy", "downstream_warn", "alarm", "offline", "disabled"), 0)
     for cab in cabinets:
         counts[cab["status"]] += 1
-    return {"cabinets": cabinets, "summary": {"total": len(cabinets), **counts}}
+    valid = sum(1 for cab in cabinets if cab["coord_valid"])
+    return {
+        "cabinets": cabinets, "summary": {"total": len(cabinets), **counts},
+        "valid_coordinates": valid, "missing_coordinates": len(cabinets) - valid,
+    }
 
 
 def search_results(

@@ -1,3 +1,5 @@
+import type { NanobotClient } from "@/lib/nanobot-client";
+import { CityCabinetMap } from "./CityCabinetMap";
 import type { CreateRepair } from "./types";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { RefreshCw, Search, Zap } from "@/icons";
@@ -51,6 +53,9 @@ export function TopologySpatialView({
   focusSeq,
   onQuery,
   onMatrix,
+  client,
+  matrixRevision = 0,
+  cabinetCount,
   onRepair,
   onHistory,
   onNavigateTab,
@@ -61,7 +66,10 @@ export function TopologySpatialView({
   isActive?: boolean;
   focus: SmartLightCanvasFocusTarget | null;
   focusSeq: number;
-  onMatrix?: () => void;
+  onMatrix?: (missing?: boolean) => void;
+  client?: NanobotClient;
+  matrixRevision?: number;
+  cabinetCount?: number;
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   onQuery: (params: {
@@ -73,6 +81,7 @@ export function TopologySpatialView({
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
 }) {
+  const [city, setCity] = useState(false);
   const [roadInput, setRoadInput] = useState<string>("");
   const [originRoad, setOriginRoad] = useState<string>("");
   const [scopeMode, setScopeMode] = useState<CanvasTopologyScopeMode>("road");
@@ -100,7 +109,7 @@ export function TopologySpatialView({
 
   // Sync scopeMode & initial road from backend response without clobbering originRoad in cabinet mode
   useEffect(() => {
-    if (!data) return;
+    if (!data || loading) return;
     const serverScope = data.scope_mode ?? data.selected.scope_mode;
     if (serverScope === "cabinet" || serverScope === "road") {
       setScopeMode(serverScope);
@@ -114,12 +123,14 @@ export function TopologySpatialView({
     } else if (data.selected.road && !roadInput && !originRoad) {
       setRoadInput(data.selected.road);
     }
-  }, [data, originRoad, roadInput]);
+  }, [data, loading, originRoad, roadInput]);
 
   // Consume external cross-tab focus exactly once per focusSeq
   useEffect(() => {
     if (!focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
     consumedLocalFocusSeqRef.current = focusSeq;
+    setCity(false);
+    setFlyTarget(null);
     setSelection(null);
     setSelectedKey("");
     setDrawerFilter("");
@@ -127,6 +138,10 @@ export function TopologySpatialView({
     preserveFitCounterRef.current = 0;
     const nextScope = focus.scope_mode ?? ((focus.cabinet_code || focus.rtu_code) && !focus.road ? "cabinet" : "road");
     setScopeMode(nextScope);
+    if (nextScope === "cabinet" && !focus.road) {
+      setOriginRoad("");
+      setRoadInput("");
+    }
     if (focus.road !== undefined) {
       setRoadInput(focus.road);
       if (focus.road) setOriginRoad(focus.road);
@@ -470,8 +485,36 @@ export function TopologySpatialView({
 
   const fitTriggerKey = `${fitGeneration}:${scopeMode}:${data?.selected.road ?? ""}:${allPoles.length}:${allCabinets.length}`;
 
+  const modes = client && (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="inline-flex flex-wrap gap-1 rounded-xl bg-muted p-1 text-xs font-medium">
+        {[false, true].map((overview) => (
+          <button type="button" key={String(overview)} aria-pressed={city === overview}
+            onClick={() => { setFlyTarget(null); setCity(overview); }}
+            className={cn("rounded-lg px-3 py-2", city === overview ? "bg-card text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+            {overview ? "全城鸟瞰" + (cabinetCount ? " (" + cabinetCount + "箱)" : "") : "当前道路/单箱"}
+          </button>
+        ))}
+      </div>
+      {onMatrix && <Button size="sm" variant="outline" onClick={() => onMatrix()}>配电箱健康矩阵</Button>}
+    </div>
+  );
+
+  if (city && client) return (
+    <div className="space-y-3 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+      {modes}
+      <CityCabinetMap client={client} revision={matrixRevision} layer={mapLayer} onLayer={setMapLayer}
+        isActive={isActive} onMissing={() => onMatrix?.(true)}
+        onDrill={(code) => {
+          setCity(false);
+          onNavigateTab("topology", { cabinet_code: code, scope_mode: "cabinet" });
+        }} />
+    </div>
+  );
+
   return (
     <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+      {modes}
       {/* Compact Top Control Bar: Title + Road Dropdown (Live Faults + Dated Report Rate) + Global Search */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -481,7 +524,6 @@ export function TopologySpatialView({
           </p>
         </div>
 
-        {onMatrix && <Button size="sm" variant="outline" onClick={onMatrix}>配电箱健康矩阵</Button>}
         <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-1.5">
           <select
             aria-label="选择道路"
@@ -606,6 +648,7 @@ export function TopologySpatialView({
             onToggleExpand={() => setExpanded((v) => !v)}
             onSelectPole={(pole) => handleSelectPole(pole)}
             onSelectCabinet={(cab) => handleSelectCabinet(cab)}
+            onPatrolCabinet={(cab) => setSelectedKey("cab:" + (cab.cabinet_id || cab.rtu_code))}
           />
         </div>
 

@@ -163,7 +163,7 @@ export function SmartLightCanvasPane({
   const [alarms, setAlarms] = useState<CanvasAlarmsResponse | null>(null);
   const [city, setCity] = useState<CanvasTrends | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const [directory, setDirectory] = useState<"search" | "matrix" | null>(null);
+  const [directory, setDirectory] = useState<"search" | "matrix" | "missing" | null>(null);
   const [historyCode, setHistoryCode] = useState("");
   const [history, setHistory] = useState<CanvasTrends | null>(null);
   const citySeq = useRef(0);
@@ -335,6 +335,7 @@ export function SmartLightCanvasPane({
     [client, reportRpcError, setTabLoading],
   );
 
+  const [matrixRevision, setMatrixRevision] = useState(0);
   const [plansRevision, setPlansRevision] = useState(0);
   const loadPlans = useCallback(() => client.requestMutation("smartlight.canvas.plans_overview", {}), [client]);
   const lastControlQuery = useRef<SmartLightCanvasFocusTarget>({});
@@ -541,6 +542,7 @@ export function SmartLightCanvasPane({
     void refreshWork();
     void fetchBriefing();
     if (activeTab === "topology") {
+      setMatrixRevision((v) => v + 1);
       void fetchTopology({
         road: topology ? topology.selected.origin_road || topology.selected.road || undefined : undefined,
         cabinet_code: topology ? topology.selected.cabinet_code || undefined : undefined,
@@ -805,7 +807,7 @@ export function SmartLightCanvasPane({
           onSelectTab("topology", next);
         }} />}
       {directory === "search" && <GlobalSearchPalette {...directoryActions} />}
-      {directory === "matrix" && <CabinetMatrixModal {...directoryActions} />}
+      {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal missing={directory === "missing"} {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
         onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
 
@@ -828,7 +830,10 @@ export function SmartLightCanvasPane({
             <TopologySpatialView
               onRepair={work.create}
               data={topology}
-              onMatrix={() => setDirectory("matrix")}
+              client={client}
+              matrixRevision={matrixRevision}
+              cabinetCount={briefing?.scale.cabinets ?? undefined}
+              onMatrix={(missing) => setDirectory(missing ? "missing" : "matrix")}
               onHistory={openHistory}
               loading={loadingMap.topology}
               isActive={activeTab === "topology"}

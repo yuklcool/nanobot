@@ -840,7 +840,8 @@ streets AS (
     return f"""
 WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query))},
 poles AS MATERIALIZED (
-    SELECT pc.lamp_post_id, pc.control_cabinet_id, pc.street_id, pc.pole_status, pc.active_alarm_names, pc.lamp_post_code
+    SELECT pc.control_cabinet_id, pc.street_id, pc.pole_status
+           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code" if query else ""}
     FROM pole_classified pc
 ), coverage AS (
     SELECT p.control_cabinet_id, COUNT(*) AS downstream_poles,
@@ -851,6 +852,8 @@ poles AS MATERIALIZED (
     SELECT rtu_id, COUNT(*) AS alarm_count FROM sl.r_hitch_alarm WHERE conduct_statue = 1 {alarm_filter} GROUP BY 1
 ), cabinets AS (
     SELECT c.control_cabinet_code AS cabinet_code, r.rtu_code, c.control_cabinet_name AS name,
+           c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
+           r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
            s.street_name AS registered_road, cp.roads, cp.downstream_poles, cp.downstream_faults, a.alarm_count,
            cs.cab_state AS online_state, p.rtu_scale_u1::float8 AS u_a, p.rtu_scale_u2::float8 AS u_b,
            p.rtu_scale_u3::float8 AS u_c, p.rtu_scale_isp1::float8 AS i_a, p.rtu_scale_isp2::float8 AS i_b,
@@ -975,8 +978,8 @@ SELECT c.control_cabinet_id,
        r.rtu_name,
        c.street_id,
        COALESCE(s.street_name, '') AS street_name,
-       COALESCE(c.gcjx_tude, r.gcjx_tude)::float8 AS gcj_lng,
-       COALESCE(c.gcjy_tude, r.gcjy_tude)::float8 AS gcj_lat,
+       c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
+       r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
        COALESCE(c.wgs84x_tude, r.wgs84x_tude)::float8 AS wgs84_lng,
        COALESCE(c.wgs84y_tude, r.wgs84y_tude)::float8 AS wgs84_lat,
        COALESCE(c.x_tude, r.x_tude)::float8 AS bd09_lng,
@@ -1855,8 +1858,8 @@ cab_primary_street AS (
        r.rtu_id,
        r.rtu_code,
        r.rtu_name,
-       COALESCE(c.gcjx_tude, r.gcjx_tude)::float8 AS gcj_lng,
-       COALESCE(c.gcjy_tude, r.gcjy_tude)::float8 AS gcj_lat,
+       c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
+       r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
        COALESCE(cps.primary_fed_street, s.street_name, '') AS valid_street_name,
        COALESCE(s.street_name, '') AS street_name,
        CASE

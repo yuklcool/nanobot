@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { useToastAttempt } from "@/hooks/useToastAttempt";
+import { useCabinetMatrix } from "./useCabinetMatrix";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
-import { healthLabels, normalizeCabinets, type CabinetHealth, type CabinetStatus, type DirectoryActions } from "./types";
+import { healthLabels, type CabinetStatus, type DirectoryActions } from "./types";
 
 const states = Object.keys(healthLabels) as CabinetStatus[];
 const tone = {
@@ -13,27 +13,15 @@ const tone = {
 };
 const action = "rounded-md border border-border bg-background px-2 py-1.5 hover:bg-accent";
 
-export function CabinetMatrixModal({ client, onClose, onHistory, onNavigate }: DirectoryActions & { client: NanobotClient }) {
-  const [data, setData] = useState<CabinetHealth[] | null>(null);
-  const [filter, setFilter] = useState<CabinetStatus | "all">("all");
+export function CabinetMatrixModal({ client, missing = false, onClose, onHistory, onNavigate }:
+  DirectoryActions & { client: NanobotClient; missing?: boolean }) {
+  const data = useCabinetMatrix(client);
+  const [filter, setFilter] = useState<CabinetStatus | "all" | "missing">(missing ? "missing" : "all");
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState("risk");
-  const begin = useToastAttempt("cabinet-matrix");
-  useEffect(() => {
-    let current = true;
-    void client.requestMutation("smartlight.canvas.cabinet_matrix", {}).then((raw) => {
-      if (current) setData(normalizeCabinets(raw));
-    }).catch(() => {
-      if (!current) return;
-      setData([]);
-      begin().show?.({ tone: "error", message: "无法加载配电箱健康矩阵，请稍后重试" });
-    });
-    return () => { current = false; };
-  }, [client, begin]);
-
   const rows = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    return (data ?? []).filter((c) => (filter === "all" || c.status === filter)
+    return (data ?? []).filter((c) => (filter === "all" || (filter === "missing" ? !c.coord_valid : c.status === filter))
       && (!q || [c.cabinet_code, c.rtu_code, c.name, c.registered_road, ...c.roads].some((v) => v.toLowerCase().includes(q))))
       .sort((a, b) => {
         const order = a.cabinet_code.localeCompare(b.cabinet_code, "zh-CN", { numeric: true });
@@ -50,10 +38,10 @@ export function CabinetMatrixModal({ client, onClose, onHistory, onNavigate }: D
         <SheetTitle className="pr-8 text-base">全城配电箱健康矩阵</SheetTitle>
         <SheetDescription className="text-xs">末次巡测按北京时间显示，离线和停用设备仅展示最后记录。</SheetDescription>
         {data && <div className="flex flex-wrap gap-1">
-          {(["all", ...states] as const).map((s) => (
+          {(["all", ...states, "missing"] as const).map((s) => (
             <button type="button" key={s} aria-pressed={filter === s} onClick={() => setFilter(s)}
               className={cn("rounded-full px-2.5 py-1.5", filter === s ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}>
-              {s === "all" ? "全部" : healthLabels[s]} ({s === "all" ? data.length : data.filter((c) => c.status === s).length})
+              {s === "all" ? "全部" : s === "missing" ? "缺坐标" : healthLabels[s]} ({s === "all" ? data.length : data.filter((c) => s === "missing" ? !c.coord_valid : c.status === s).length})
             </button>
           ))}
         </div>}

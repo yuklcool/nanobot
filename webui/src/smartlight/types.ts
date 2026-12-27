@@ -1303,7 +1303,16 @@ export const healthLabels = {
   alarm: "箱体告警", offline: "离线", downstream_warn: "下游异常", healthy: "运行正常", disabled: "停用",
 } as const;
 export type CabinetStatus = keyof typeof healthLabels;
+export function hasHezhouCoord(point: { lng?: number; lat?: number }): point is { lng: number; lat: number } {
+  const { lng, lat } = point;
+  return typeof lng === "number" && lng >= 110.4 && lng <= 112.6
+    && typeof lat === "number" && lat >= 23.4 && lat <= 25.6;
+}
+
 export interface CabinetHealth {
+  lng?: number;
+  lat?: number;
+  coord_valid: boolean;
   cabinet_code: string;
   rtu_code: string;
   name: string;
@@ -1326,8 +1335,11 @@ export function normalizeCabinets(raw: unknown): CabinetHealth[] {
   return asArray(asRecord(raw).cabinets).map((item) => {
     const c = asRecord(item);
     const status = asStr(c.status);
+    const point = { lng: asOptNum(c.lng), lat: asOptNum(c.lat) };
+    const valid = c.coord_valid !== false && hasHezhouCoord(point);
     if (!Object.prototype.hasOwnProperty.call(healthLabels, status)) throw new Error("配电箱状态无法识别，请刷新重试");
     return {
+      ...(valid ? point : {}), coord_valid: valid,
       rtu_code: asStr(c.rtu_code), cabinet_code: asStr(c.cabinet_code), name: asStr(c.name),
       registered_road: asStr(c.registered_road), roads: asArray(c.roads).map((v) => asStr(v)),
       status: status as CabinetStatus, u_a: asOptNum(c.u_a), u_b: asOptNum(c.u_b), u_c: asOptNum(c.u_c),

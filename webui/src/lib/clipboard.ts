@@ -25,16 +25,20 @@ function copyTextWithTextarea(text: string): boolean {
   textarea.style.left = "-9999px";
   textarea.style.opacity = "0";
 
-  document.body.appendChild(textarea);
+  // A modal focus trap will immediately blur a textarea mounted outside it.
+  const previous = document.activeElement;
+  const host = previous?.closest('[role="dialog"]') ?? document.body;
+  host.appendChild(textarea);
   textarea.focus();
   textarea.select();
   textarea.setSelectionRange(0, textarea.value.length);
 
   try {
-    return document.execCommand("copy");
+    return document.activeElement === textarea && document.execCommand("copy");
   } catch {
     return false;
   } finally {
-    document.body.removeChild(textarea);
+    textarea.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
   }
 }

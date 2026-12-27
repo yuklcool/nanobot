@@ -23,6 +23,8 @@ from nanobot.smartlight.diagnosis_client import (
     HezhouDiagnosisClient,
 )
 from nanobot.smartlight.directory import cabinet_matrix, cabinet_state, search_results
+from nanobot.smartlight.directory import resolve_coord as _resolve_coord
+from nanobot.smartlight.directory import valid_hezhou_coord as _valid_hezhou_coord
 from nanobot.smartlight.electrical import arm_readings, cabinet_wiring
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
@@ -127,19 +129,6 @@ def _calc_midnight_hours(sunrise_hhmm: str, dim_start_hhmm: str = "22:30") -> fl
     end_min = _hhmm_to_minutes(sunrise_hhmm, 7 * 60 + 15)
     span_min = (24 * 60 - start_min + end_min) if end_min <= start_min else (end_min - start_min)
     return round(max(1.0, min(12.0, span_min / 60.0)), 2)
-
-
-def _valid_hezhou_coord(lng: float, lat: float) -> bool:
-    return 110.4 <= lng <= 112.6 and 23.4 <= lat <= 25.6
-
-
-def _resolve_coord(row: dict[str, Any]) -> tuple[float, float]:
-    """Pick clean GCJ-02 coordinates in Hezhou bounds; return (0.0, 0.0) when unmapped in DB."""
-    # Other coordinate systems cannot be plotted on the GCJ-02 layer as-is.
-    lng, lat = _to_float(row.get("gcj_lng")), _to_float(row.get("gcj_lat"))
-    if _valid_hezhou_coord(lng, lat):
-        return round(lng, 6), round(lat, 6)
-    return 0.0, 0.0
 
 
 def _parse_json_list(raw_val: Any) -> list[dict[str, Any]]:

@@ -2377,6 +2377,7 @@ class DemoSmartLightService(LocalMaintenance):
             topo = await self.get_canvas_topology(cabinet_code=cab.cabinet_code, scope_mode="cabinet")
             node = topo["cabinets"][0]
             boxes.append({
+                "gcj_lng": node["lng"], "gcj_lat": node["lat"],
                 **node, "roads": list({p["road"] for p in topo["poles"]}), "registered_road": node["road"],
                 "online_state": node["status"], "total_current_a": round(sum(node[k] for k in ("i_a", "i_b", "i_c")), 2),
             })
