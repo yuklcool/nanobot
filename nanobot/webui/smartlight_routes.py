@@ -131,6 +131,13 @@ class CanvasAlarmsDisposeRequest(BaseModel):
         return self
 
 
+class CanvasSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    query: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00]+$")]
+    limit: Annotated[int, Field(ge=1, le=20)] = 8
+
+
 class CanvasTrendsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -331,6 +338,20 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             kwargs["recovered_only"] = req.recovered_only
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
 
+    if action == "smartlight.canvas.global_search":
+        req = CanvasSearchRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_global_search", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通全域搜索。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), req.model_dump())
+
+    if action == "smartlight.canvas.cabinet_matrix":
+        CanvasBriefingRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_cabinet_matrix", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通配电箱健康矩阵。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {})
+
     if action == "smartlight.canvas.trends":
         req = CanvasTrendsRequest.model_validate(payload)
         method = getattr(service, "get_canvas_trends", None)
@@ -371,6 +392,8 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.control_act",
         "smartlight.canvas.alarms",
         "smartlight.canvas.alarms_dispose",
+        "smartlight.canvas.global_search",
+        "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",
         "smartlight.canvas.audit",
         "smartlight.canvas.export_xlsx",

@@ -2919,3 +2919,43 @@ async def test_history_preserves_gaps_zeroes_and_separate_week_baselines() -> No
     assert len(box["days"]) == 7 and box["days"][0]["kwh"] == 0 and box["days"][1]["kwh"] is None
     assert len(box["hours"]) == 48 and box["hours"][0]["a"] is None and box["hours"][-1]["b"] == 0
     assert "漏电超限" in box["notes"][0] and "骤降" in box["notes"][1] and "上升" in box["notes"][2]
+
+
+async def test_directory_shares_alarm_identity_and_scoped_pole_classification() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sql = body["sql"]
+        calls.append(body["request_id"])
+        result: dict[str, Any]
+        if body["request_id"] == "search-alarms":
+            assert "merged_active_lamp_alarms" in sql and "self_recovered_lamp" not in sql
+            result = {
+                "cabinets": [{"rtu_code": "07740085", "rtu_alarm_count": 2, "rtu_alarm_types": "回路欠电流",
+                              "rtu_alarm_ids_csv": "id-1,id-2", "correlated_lamp_alarms": 3}],
+                "lamps": [{"alarm_id": "a", "hitch_name": "漏电", "lamp_post_code": "测试001"}],
+            }
+        else:
+            assert "pole_classified" in sql
+            if body["request_id"] == "search-assets":
+                assert "target_poles" in sql and "LIMIT 2" in sql
+            if len(calls) == 4:
+                assert "''" in sql and r"\%" in sql and r"\_" in sql
+            result = {"cabinets": [
+                {"cabinet_code": "0085", "rtu_code": "07740085", "roads": ["甲", "乙"], "downstream_faults": 2,
+                 "u_a": 220, "u_b": 0, "u_c": 0, "road_power_types": " A,A"},
+                {"online_state": "disabled", "alarm_count": 1}, {"online_state": "offline", "alarm_count": 2},
+                {"alarm_count": 2}, {"online_state": "online"},
+            ]}
+        return httpx.Response(200, json={"ok": True, "rows": [result], "rowcount": 1})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(handler))
+    matrix = await svc.get_canvas_cabinet_matrix()
+    assert matrix["summary"] == {"total": 5, "disabled": 1, "offline": 1, "healthy": 1, "downstream_warn": 1, "alarm": 1}
+    assert matrix["cabinets"][0]["road_count"] == 2 and matrix["cabinets"][0]["imbalance_status"] == "单相供电"
+    first = await svc.get_canvas_global_search(query="欠流", limit=2)
+    assert first["alarms"][0]["raw_count"] == 5 and first["alarms"][0]["event_id"].startswith("CAB-07740085-")
+    await svc.get_canvas_global_search(query="a'%_", limit=2)
+    lamp = await svc.get_canvas_global_search(query="漏电", limit=2)
+    assert lamp["alarms"][0]["event_id"] == "LAMP-a" and calls.count("search-alarms") == 1

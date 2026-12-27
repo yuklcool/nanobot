@@ -71,6 +71,8 @@ export function AlarmsFunnelView({
   data,
   loading,
   filter,
+  initialEvent,
+  initialKeyword,
   onFilterChange,
   onDispose,
   onExportRepairXlsx,
@@ -80,6 +82,8 @@ export function AlarmsFunnelView({
   data: CanvasAlarmsResponse | null;
   loading: boolean;
   filter: CanvasAlarmFilter;
+  initialEvent?: string;
+  initialKeyword?: string;
   onFilterChange: (next: CanvasAlarmFilter) => void;
   onDispose: (payload: { event_ids?: string[]; recovered_only?: boolean }) => Promise<CanvasAlarmsDisposeResponse>;
   onExportRepairXlsx: () => Promise<CanvasExportXlsxResponse>;
@@ -87,7 +91,12 @@ export function AlarmsFunnelView({
   onSendPrompt: (prompt: string) => void;
 }) {
   const beginAttempt = useToastAttempt("smartlight-alarms");
-  const [keyword, setKeyword] = useState("");
+  const [keyword, setKeyword] = useState(initialKeyword ?? "");
+  const [focusedEvent, setFocusedEvent] = useState(initialEvent);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusedEvent && !loading) searchRef.current?.scrollIntoView?.({ block: "center" });
+  }, [focusedEvent, loading]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [justDisposedIds, setJustDisposedIds] = useState<Set<string>>(() => new Set());
@@ -144,10 +153,11 @@ export function AlarmsFunnelView({
         || (c.disposed && !justDisposedIds.has(c.event_id))) {
         return false;
       }
+      if (focusedEvent) return c.event_id === focusedEvent;
       return !query || [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
         ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(query));
     });
-  }, [allClusters, filter, justDisposedIds, keyword]);
+  }, [allClusters, filter, focusedEvent, justDisposedIds, keyword]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
@@ -176,6 +186,7 @@ export function AlarmsFunnelView({
     setSelected(new Set());
     setJustDisposedIds(new Set());
     setVisibleLimit(PAGE_SIZE);
+    if (focusedEvent) { setFocusedEvent(undefined); setKeyword(""); }
     onFilterChange(nextFilter);
   }
 
@@ -393,10 +404,12 @@ export function AlarmsFunnelView({
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <input
           type="search"
+          ref={searchRef}
           aria-label="搜索告警"
           placeholder="搜索道路、箱号、RTU、杆号或故障标题"
           value={keyword}
           onChange={(event) => {
+            setFocusedEvent(undefined);
             setKeyword(event.target.value);
             setVisibleLimit(PAGE_SIZE);
             setSelected(new Set());

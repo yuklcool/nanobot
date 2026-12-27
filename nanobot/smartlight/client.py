@@ -15,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.directory import search_results
 from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, reading
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
@@ -1636,6 +1637,21 @@ class LiveSmartLightService:
             )
         return {"disposed_count": count, "raw_archived": count, "rehearsal": rehearsal,
                 "alarms": await self.get_canvas_alarms()}
+
+    async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
+        # The legacy endpoint does not report downstream coverage or complete cabinet counts.
+        raise SmartLightUnavailableError("当前数据源未提供完整的配电箱健康台账。")
+
+    async def get_canvas_global_search(self, *, query: str, limit: int = 8) -> dict[str, Any]:
+        topo, alarms, rates = await asyncio.gather(
+            self.get_canvas_topology(search=query), self.get_canvas_alarms(), self.lighting_rate(),
+        )
+        term = query.casefold()
+        roads = [{"road": r["道路"], "open_rate_pct": r["单灯亮灯率(%)"]}
+                 for r in rates.records if term in str(r["道路"]).casefold()]
+        boxes = [{**c, "online_state": c["status"]} for c in topo["cabinets"]
+                 if term in c["rtu_code"].casefold() or term in c["name"].casefold()]
+        return search_results(query, limit, roads, boxes, topo["poles"], alarms["clusters"])
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         # The legacy endpoint only returns a partial page of meters and no hourly patrols.

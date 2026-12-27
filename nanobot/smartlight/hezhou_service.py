@@ -22,6 +22,7 @@ from nanobot.smartlight.diagnosis_client import (
     DiagnosisNodeSpec,
     HezhouDiagnosisClient,
 )
+from nanobot.smartlight.directory import cabinet_matrix, cabinet_state, search_results
 from nanobot.smartlight.electrical import arm_readings, cabinet_wiring
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
@@ -41,6 +42,7 @@ from nanobot.smartlight.hezhou_sql import (
     HezhouSqlClient,
     build_alarm_summary_sql,
     build_daily_energy_sql,
+    build_directory_sql,
     build_energy_period_sql,
     build_hourly_current_sql,
     build_q1_1_cockpit_summary_sql,
@@ -50,6 +52,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_q3_1_target_effects_sql,
     build_q3_2_relays_blast_sql,
     build_q3_3_street_plans_sql,
+    build_q4_2_cabinet_clusters_sql,
     build_q4_3_isolated_and_recovered_sql,
     build_q_streets_catalog_sql,
     build_raw_alarms_sql,
@@ -476,6 +479,7 @@ class HezhouSmartLightService:
             timeout_seconds=min(config.timeout_seconds, 6.0),
             transport=diagnosis_transport,
         )
+        self._search_alarms: tuple[float, set[str], list[dict[str, Any]]] | None = None
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
@@ -1715,6 +1719,11 @@ class HezhouSmartLightService:
                 raise SmartLightError("告警记录重复，无法确认完整清单。")
             item_rows.extend(page)
 
+        return self._alarm_snapshot(funnel_row, cab_rows, item_rows)
+
+    def _alarm_snapshot(
+        self, funnel_row: dict[str, Any], cab_rows: list[dict[str, Any]], item_rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
 
@@ -1843,6 +1852,8 @@ class HezhouSmartLightService:
                 }
             )
 
+        # Reuse only for search. The funnel and all writes always read the source again.
+        self._search_alarms = (time.monotonic(), set(disposed_map), [c for c in all_clusters if not c["recovered"]])
         cabinet_undisposed = sum(1 for c in all_clusters if c["kind"] == "cabinet" and not c["disposed"])
         lamp_undisposed = sum(1 for c in all_clusters if c["kind"] == "lamp" and not c["disposed"])
         recovered_undisposed = sum(1 for c in all_clusters if c["kind"] == "recovered" and not c["disposed"])
@@ -2412,13 +2423,8 @@ class HezhouSmartLightService:
                 road_poles = int(sb_match["poles"]) if sb_match is not None else (0 if sel_road else downstream_poles)
                 road_fault_poles = int(sb_match["fault_poles"]) if sb_match is not None else (0 if sel_road else downstream_faults)
 
-            if online_state in {"offline", "disabled"}:
-                cab_status = online_state
-            elif rtu_alarms > 0:
-                cab_status = "alarm"
-            elif downstream_faults > 0:
-                cab_status = "downstream_warn"
-            else:
+            cab_status = cabinet_state(online_state, rtu_alarms, downstream_faults)
+            if cab_status == "healthy":
                 cab_status = "online"
 
             primary_fed_road = street_breakdown[0]["road"] if street_breakdown else reg_road
@@ -3591,6 +3597,29 @@ class HezhouSmartLightService:
             "rehearsal": is_rehearsal,
             "alarms": fresh,
         }
+
+    async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
+        result = await self._sql.query_one(build_directory_sql(self._disposed_raw_ids()), request_id="canvas-matrix")
+        return cabinet_matrix(_parse_json_list(result.get("cabinets")))
+
+    async def _active_search_clusters(self) -> list[dict[str, Any]]:
+        cached = self._search_alarms
+        if cached and time.monotonic() - cached[0] < 30:
+            if cached[1] == set(self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)):
+                return cached[2]
+        result = await self._sql.query_one(build_q4_2_cabinet_clusters_sql(active_only=True), request_id="search-alarms")
+        snap = self._alarm_snapshot({}, _parse_json_list(result.get("cabinets")), _parse_json_list(result.get("lamps")))
+        return snap["all_clusters"]
+
+    async def get_canvas_global_search(self, *, query: str, limit: int = 8) -> dict[str, Any]:
+        assets, clusters = await asyncio.gather(
+            self._sql.query_one(build_directory_sql(self._disposed_raw_ids(), query, limit), request_id="search-assets"),
+            self._active_search_clusters(),
+        )
+        return search_results(
+            query, limit, _parse_json_list(assets.get("streets")), _parse_json_list(assets.get("cabinets")),
+            _parse_json_list(assets.get("poles")), clusters,
+        )
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         days = await self._sql.query(build_trend_days_sql(cabinet_code), max_rows=14, request_id="canvas-trend-days")

@@ -1,7 +1,7 @@
 import "./leaflet-overrides.css";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { Columns2, PanelRightClose, RefreshCw, Sparkles, X } from "@/icons";
+import { Columns2, PanelRightClose, RefreshCw, Search, Sparkles, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -13,6 +13,8 @@ import type { SmartLightCapability } from "../../../packages/client-events/openu
 import { AlarmsFunnelView } from "./AlarmsFunnelView";
 import { BriefingView } from "./BriefingView";
 import { CabinetHistoryDrawer } from "./CabinetHistoryDrawer";
+import { CabinetMatrixModal } from "./CabinetMatrixModal";
+import { GlobalSearchPalette } from "./GlobalSearchPalette";
 import { ControlSimulatorView } from "./ControlSimulatorView";
 import { EnergyAuditView } from "./EnergyAuditView";
 import { TopologySpatialView } from "./TopologySpatialView";
@@ -156,6 +158,8 @@ export function SmartLightCanvasPane({
   const [controlSim, setControlSim] = useState<CanvasControlSimResponse | null>(null);
   const [alarms, setAlarms] = useState<CanvasAlarmsResponse | null>(null);
   const [city, setCity] = useState<CanvasTrends | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [directory, setDirectory] = useState<"search" | "matrix" | null>(null);
   const [historyCode, setHistoryCode] = useState("");
   const [history, setHistory] = useState<CanvasTrends | null>(null);
   const citySeq = useRef(0);
@@ -245,7 +249,30 @@ export function SmartLightCanvasPane({
     return () => { current = false; };
   }, [client, historyCode, reportRpcError]);
 
+  useEffect(() => {
+    if (!open) {
+      setDirectory(null);
+      setHistoryCode("");
+      return;
+    }
+    if (historyCode || directory) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || event.altKey
+        || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("input,textarea,[contenteditable=true]")
+        && !target.closest('[data-testid="smartlight-canvas-surface"]')) return;
+      const modal = document.querySelector('[role="dialog"][data-state="open"]');
+      if (modal && !modal.querySelector('[data-testid="smartlight-canvas-surface"]')) return;
+      event.preventDefault();
+      setDirectory("search");
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [open, directory, historyCode]);
+
   function openHistory(code: string) {
+    setDirectory(null);
     setHistory(null);
     setHistoryCode(code);
   }
@@ -606,6 +633,16 @@ export function SmartLightCanvasPane({
 
   const anyLoading = loadingMap[activeTab];
 
+  const directoryActions = {
+    client, onClose: () => setDirectory(null), onHistory: openHistory,
+    onNavigate: (tab: SmartLightCanvasTab, next: SmartLightCanvasFocusTarget) => {
+      setDirectory(null);
+      if (contentRef.current) contentRef.current.scrollTop = 0;
+      if (tab === "alarms") setAlarmFilter("all");
+      onSelectTab(tab, next);
+    },
+  };
+
   const workspaceBody = (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-testid="smartlight-canvas-surface">
       {/* Top Workspace Header Strip */}
@@ -629,6 +666,11 @@ export function SmartLightCanvasPane({
           </div>
         </div>
 
+        <button type="button" onClick={() => setDirectory("search")} aria-keyshortcuts="Control+k Meta+k"
+          className="inline-flex h-8 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-xs hover:border-primary">
+          <Search className="size-3.5" aria-hidden />搜路/箱/杆/告警
+          <kbd className="rounded border bg-muted px-1 text-[10px]">Ctrl+K</kbd>
+        </button>
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           {clock ? (
             <span
@@ -746,14 +788,17 @@ export function SmartLightCanvasPane({
         ) : null}
       </div>
 
+      {directory === "search" && <GlobalSearchPalette {...directoryActions} />}
+      {directory === "matrix" && <CabinetMatrixModal {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
         onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
 
       {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}
-      <div className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div ref={contentRef} className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeTab === "briefing" ? (
           <BriefingView
             data={briefing}
+            onMatrix={() => setDirectory("matrix")}
             loading={loadingMap.briefing}
             onExportHandover={() => handleExportXlsx("shift_handover")}
             onNavigateTab={onSelectTab}
@@ -765,6 +810,7 @@ export function SmartLightCanvasPane({
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
               data={topology}
+              onMatrix={() => setDirectory("matrix")}
               onHistory={openHistory}
               loading={loadingMap.topology}
               isActive={activeTab === "topology"}
@@ -791,6 +837,9 @@ export function SmartLightCanvasPane({
 
         {activeTab === "alarms" ? (
           <AlarmsFunnelView
+            key={focus?.event_id ? focusSeq : "alarms"}
+            initialEvent={focus?.event_id}
+            initialKeyword={focus?.event_id ? focus.alarm_type : undefined}
             data={alarms}
             loading={loadingMap.alarms}
             filter={alarmFilter}

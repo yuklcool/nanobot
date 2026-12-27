@@ -421,6 +421,17 @@ function createFixtureRpcResponder() {
         singleClusterDisposed = true;
         return { disposed_count: 1, raw_archived: 53, alarms: buildAlarms() };
 
+      case "smartlight.canvas.cabinet_matrix":
+      case "smartlight.canvas.global_search":
+        return {
+          streets: [{ road: "桃源路", fault_poles: 3, pole_count: 110, open_rate_pct: 98 }],
+          cabinets: [
+            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", roads: ["宝泉巷"], total_current_a: 0 },
+            { cabinet_code: "0031", rtu_code: "07740031", name: "城南箱", status: "healthy", total_current_a: 45 },
+          ],
+          poles: [{ pole_code: "爱莲西路001", road: "爱莲西路", status: "lit_alarm" }],
+          alarms: buildAlarms().clusters.slice(0, 1),
+        };
       case "smartlight.canvas.trends": {
         const days = Array.from({ length: 14 }, (_, i) => ({
           day: "2026-12-" + (i + 10), open_pct: 98, online_pct: 90 + i / 2, missing: 1,
@@ -2164,5 +2175,78 @@ describe("Cabinet trend analysis", () => {
     expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.queryByText(/0 kWh/)).toBeNull();
     view.unmount();
+  });
+});
+
+describe("Lighting asset shortcuts", () => {
+  function workspace() {
+    const { client, socket } = setupLiveSmartLightClient();
+    const session = { key: "websocket:hz-chat-1", channel: "websocket" as const, chatId: "hz-chat-1",
+      createdAt: null, updatedAt: null, preview: "" };
+    const view = render(<ClientProvider client={client} token="tok">
+      <ThreadShell session={session} title="照明值班" onToggleSidebar={() => {}} />
+    </ClientProvider>);
+    return { socket, close: () => { view.unmount(); client.close(); } };
+  }
+
+  it("debounces global search, handles keyboard navigation and locates the exact alarm", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-rtu");
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const field = await screen.findByLabelText("搜索道路、配电箱、灯杆或告警");
+      fireEvent.change(field, { target: { value: "欠" } });
+      fireEvent.change(field, { target: { value: "欠流" } });
+      await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/聚合 53 条/);
+      expect(socket.sent.filter((f) => f.action === "smartlight.canvas.global_search")).toHaveLength(1);
+      fireEvent.keyDown(field, { key: "ArrowUp" });
+      fireEvent.keyDown(field, { key: "Enter" });
+      await screen.findByTestId("alarm-cluster-CAB-07740084");
+      expect(screen.queryByTestId("alarm-cluster-LAMP-AL001")).toBeNull();
+      expect((screen.getByLabelText("搜索告警") as HTMLInputElement).value).toContain("欠电流");
+      fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "" } });
+      expect(screen.getByTestId("alarm-cluster-LAMP-AL001")).toBeVisible();
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      await screen.findByText("全域搜索");
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByText("全域搜索")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: /搜路\/箱/ }));
+      const next = await screen.findByLabelText("搜索道路、配电箱、灯杆或告警");
+      fireEvent.change(next, { target: { value: "0084" } });
+      await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/聚合 53 条/);
+      fireEvent.keyDown(next, { key: "ArrowDown" });
+      fireEvent.keyDown(next, { key: "Enter" });
+      await screen.findByTestId("smartlight-view-topology");
+      await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
+        .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+    } finally { close(); }
+  });
+
+  it("filters and sorts cached cabinets locally and opens history from either matrix entry", async () => {
+    const { socket, close } = workspace();
+    try {
+      fireEvent.click(await screen.findByTestId("briefing-kpi-rtu"));
+      const modal = within(await screen.findByRole("dialog", { name: "全城配电箱健康矩阵" }));
+      await modal.findByText("0084 桃源路箱");
+      expect(modal.getAllByRole("article")[0]).toHaveTextContent("0084");
+      fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
+      expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
+      fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "宝泉巷" } });
+      fireEvent.click(modal.getByRole("button", { name: "箱体告警 (1)" }));
+      expect(modal.getAllByRole("article")).toHaveLength(1);
+      expect(modal.getByText("全部 (2)")).toBeVisible();
+      expect(socket.sent.filter((f) => f.action === "smartlight.canvas.cabinet_matrix")).toHaveLength(1);
+      fireEvent.click(modal.getByText("历史曲线"));
+      await screen.findByText("单箱历史电参洞察");
+      expect(socket.sent.find((f) => f.action === "smartlight.canvas.trends")?.payload).toEqual({ cabinet_code: "07740084" });
+      fireEvent.keyDown(document, { key: "Escape" });
+      fireEvent.click(screen.getByTestId("smartlight-tab-topology"));
+      fireEvent.click(await screen.findByRole("button", { name: "配电箱健康矩阵" }));
+      await screen.findByText("0084 桃源路箱");
+      fireEvent.click(screen.getAllByText("送入控灯")[0]);
+      await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.control_sim")?.payload)
+        .toMatchObject({ target_type: "cabinet", target: "07740084" }));
+      expect(socket.sent.some((f) => f.action === "smartlight.canvas.control_act")).toBe(false);
+    } finally { close(); }
   });
 });

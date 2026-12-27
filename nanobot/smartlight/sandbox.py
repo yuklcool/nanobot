@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
+from nanobot.smartlight.directory import cabinet_matrix, search_results
 from nanobot.smartlight.electrical import arm_readings, phase_readings
 from nanobot.smartlight.errors import (
     SmartLightConflictError,
@@ -2366,6 +2367,46 @@ class DemoSmartLightService:
             disposed_at=self._fmt_time(self._now()),
         )
         return {"disposed_count": cnt, "raw_archived": raw, "alarms": await self.get_canvas_alarms(filter="all")}
+
+    async def _demo_directory(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        boxes: list[dict[str, Any]] = []
+        poles: list[dict[str, Any]] = []
+        for cab in self._cabinets.values():
+            topo = await self.get_canvas_topology(cabinet_code=cab.cabinet_code, scope_mode="cabinet")
+            node = topo["cabinets"][0]
+            boxes.append({
+                **node, "roads": list({p["road"] for p in topo["poles"]}), "registered_road": node["road"],
+                "online_state": node["status"], "total_current_a": round(sum(node[k] for k in ("i_a", "i_b", "i_c")), 2),
+            })
+            for pole in topo["poles"]:
+                faults = "、".join(a["alarm_names"] for a in pole["arms"] if a["alarm_names"])
+                poles.append({
+                    "pole_code": pole["pole_code"], "road": pole["road"], "cabinet_code": cab.cabinet_code,
+                    "rtu_code": cab.rtu_code, "alarms": faults,
+                    "status": "lit_alarm" if faults and pole["status"] == "lit" else pole["status"],
+                })
+        return boxes, poles
+
+    async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
+        boxes, _ = await self._demo_directory()
+        return cabinet_matrix(boxes)
+
+    async def get_canvas_global_search(self, *, query: str, limit: int = 8) -> dict[str, Any]:
+        boxes, poles = await self._demo_directory()
+        term = query.casefold()
+        streets: list[dict[str, Any]] = []
+        for road in self._roads:
+            if term not in road.name.casefold():
+                continue
+            owned = {a.pole_code for a in self._lamps if a.road_id == road.road_id}
+            faults = sum(p["pole_code"] in owned and p["status"] in {"unlit", "lit_alarm"} for p in poles)
+            streets.append({"road": road.name, "pole_count": len(owned), "fault_poles": faults,
+                            "open_rate_pct": self._road_lighting_metrics(road, self._now())[0]})
+        return search_results(
+            query, limit, streets,
+            [b for b in boxes if any(term in v.casefold() for v in (b["name"], b["cabinet_code"], b["rtu_code"], *b["roads"]))],
+            [p for p in poles if term in p["pole_code"].casefold()], (await self.get_canvas_alarms())["clusters"],
+        )
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         end = self._now().replace(minute=0, second=0, microsecond=0)

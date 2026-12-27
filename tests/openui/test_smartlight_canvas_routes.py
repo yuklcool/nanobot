@@ -967,6 +967,14 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
         alarms = await _rpc(gw, "smartlight.canvas.alarms", {"filter": "all"})
         assert alarms["ok"] is True
 
+        matrix = await _rpc(gw, "smartlight.canvas.cabinet_matrix", {})
+        assert matrix["ok"] and matrix["result"]["summary"]["total"] == 6
+        for params in ({"query": "  "}, {"query": "箱", "limit": 21}, {"query": "箱", "limit": True}):
+            assert not (await _rpc(gw, "smartlight.canvas.global_search", params))["ok"]
+        results = await _rpc(gw, "smartlight.canvas.global_search", {"query": " 解放路 ", "limit": 1})
+        assert results["ok"] and all(len(results["result"][k]) == 1 for k in ("streets", "cabinets", "poles"))
+        leak = await _rpc(gw, "smartlight.canvas.global_search", {"query": "漏电"})
+        assert leak["result"]["alarms"][0]["raw_count"] >= 1
         trends = await _rpc(gw, "smartlight.canvas.trends", {})
         assert trends["ok"] and len(trends["result"]["days"]) == 14
         box = await _rpc(gw, "smartlight.canvas.trends", {"cabinet_code": "CAB-05"})

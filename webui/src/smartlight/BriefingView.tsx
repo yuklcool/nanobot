@@ -36,12 +36,14 @@ function resolveInsightFocus(insight: CanvasInsight): SmartLightCanvasFocusTarge
 export function BriefingView({
   data,
   loading,
+  onMatrix,
   onExportHandover,
   onNavigateTab,
   onSendPrompt,
 }: {
   data: CanvasBriefingResponse | null;
   loading: boolean;
+  onMatrix?: () => void;
   onExportHandover: () => Promise<CanvasExportXlsxResponse>;
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
@@ -130,10 +132,10 @@ export function BriefingView({
         <button
           type="button"
           data-testid="briefing-kpi-rtu"
-          onClick={() => onNavigateTab("topology")}
+          onClick={onMatrix ?? (() => onNavigateTab("topology"))}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">配电箱 / RTU 在线</div>
+          <div className="text-xs text-muted-foreground">配电箱在线 / 查看健康矩阵</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
             {scale.rtus_online.toLocaleString()}{" "}
             <span className="text-xs font-normal text-muted-foreground">/ {scale.rtus_total.toLocaleString()} 台</span>

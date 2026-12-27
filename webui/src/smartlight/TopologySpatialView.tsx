@@ -49,6 +49,7 @@ export function TopologySpatialView({
   focus,
   focusSeq,
   onQuery,
+  onMatrix,
   onHistory,
   onNavigateTab,
   onSendPrompt,
@@ -58,6 +59,7 @@ export function TopologySpatialView({
   isActive?: boolean;
   focus: SmartLightCanvasFocusTarget | null;
   focusSeq: number;
+  onMatrix?: () => void;
   onHistory?: (code: string) => void;
   onQuery: (params: {
     road?: string;
@@ -118,6 +120,8 @@ export function TopologySpatialView({
     setSelection(null);
     setSelectedKey("");
     setDrawerFilter("");
+    prevDatasetSigRef.current = "";
+    preserveFitCounterRef.current = 0;
     const nextScope = focus.scope_mode ?? ((focus.cabinet_code || focus.rtu_code) && !focus.road ? "cabinet" : "road");
     setScopeMode(nextScope);
     if (focus.road !== undefined) {
@@ -198,7 +202,8 @@ export function TopologySpatialView({
       if (found) return { kind: "pole", item: found };
     }
     if (focus?.pole_code) {
-      const fp = allPoles.find((p) => p.pole_code.includes(focus.pole_code!));
+      const fp = allPoles.find((p) => p.pole_code === focus.pole_code)
+        ?? allPoles.find((p) => p.pole_code.includes(focus.pole_code!));
       if (fp) return { kind: "pole", item: fp };
     }
     if (scopedCabinet) {
@@ -473,6 +478,7 @@ export function TopologySpatialView({
           </p>
         </div>
 
+        {onMatrix && <Button size="sm" variant="outline" onClick={onMatrix}>配电箱健康矩阵</Button>}
         <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-1.5">
           <select
             aria-label="选择道路"

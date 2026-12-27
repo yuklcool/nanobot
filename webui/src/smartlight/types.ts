@@ -11,6 +11,7 @@ export type CanvasControlTargetType = "street" | "cabinet" | "pole";
 
 export interface SmartLightCanvasFocusTarget
   extends Omit<WireSmartLightCanvasFocusTarget, "target_type"> {
+  event_id?: string;
   target_type?: CanvasControlTargetType;
   scope_mode?: CanvasTopologyScopeMode;
   chart_mode?: "rate" | "energy";
@@ -1293,4 +1294,71 @@ export function normalizeExportXlsx(raw: unknown): CanvasExportXlsxResponse {
     base64: asStr(data.base64),
     row_count: asNum(data.row_count, 0),
   };
+}
+
+export const healthLabels = {
+  alarm: "箱体告警", offline: "离线", downstream_warn: "下游异常", healthy: "运行正常", disabled: "停用",
+} as const;
+export type CabinetStatus = keyof typeof healthLabels;
+export interface CabinetHealth {
+  cabinet_code: string;
+  rtu_code: string;
+  name: string;
+  registered_road: string;
+  roads: string[];
+  status: CabinetStatus;
+  u_a?: number;
+  u_b?: number;
+  u_c?: number;
+  total_current_a?: number;
+  imbalance_status: string;
+  imbalance_pct?: number;
+  downstream_poles: number;
+  downstream_faults: number;
+  alarm_count: number;
+  cop_date: string;
+}
+
+export function normalizeCabinets(raw: unknown): CabinetHealth[] {
+  return asArray(asRecord(raw).cabinets).map((item) => {
+    const c = asRecord(item);
+    const status = asStr(c.status);
+    if (!Object.prototype.hasOwnProperty.call(healthLabels, status)) throw new Error("配电箱状态无法识别，请刷新重试");
+    return {
+      rtu_code: asStr(c.rtu_code), cabinet_code: asStr(c.cabinet_code), name: asStr(c.name),
+      registered_road: asStr(c.registered_road), roads: asArray(c.roads).map((v) => asStr(v)),
+      status: status as CabinetStatus, u_a: asOptNum(c.u_a), u_b: asOptNum(c.u_b), u_c: asOptNum(c.u_c),
+      total_current_a: asOptNum(c.total_current_a), imbalance_status: asStr(c.imbalance_status),
+      imbalance_pct: asOptNum(c.imbalance_pct), downstream_poles: asNum(c.downstream_poles, 0),
+      downstream_faults: asNum(c.downstream_faults, 0), alarm_count: asNum(c.alarm_count, 0), cop_date: asStr(c.cop_date),
+    };
+  });
+}
+
+export function normalizeSearch(raw: unknown) {
+  const data = asRecord(raw);
+  return {
+    cabinets: normalizeCabinets(raw),
+    streets: asArray(data.streets).map((v) => {
+      const s = asRecord(v);
+      return { road: asStr(s.road), pole_count: asOptNum(s.pole_count), fault_poles: asOptNum(s.fault_poles),
+        open_rate_pct: asOptNum(s.open_rate_pct), report_date: asStr(s.report_date) };
+    }),
+    poles: asArray(data.poles).map((v) => {
+      const p = asRecord(v);
+      return { pole_code: asStr(p.pole_code), road: asStr(p.road), cabinet_code: asStr(p.cabinet_code),
+        status: asStr(p.status), alarms: asStr(p.alarms) };
+    }),
+    alarms: asArray(data.alarms).map((v) => {
+      const a = asRecord(v);
+      return { event_id: asStr(a.event_id), title: asStr(a.title), detail: asStr(a.detail), raw_count: asNum(a.raw_count, 1),
+        road: asStr(a.road), device_code: asStr(a.device_code) };
+    }),
+  };
+}
+
+export interface DirectoryActions {
+  onClose: () => void;
+  onHistory: (code: string) => void;
+  onNavigate: (tab: SmartLightCanvasTab, focus: SmartLightCanvasFocusTarget) => void;
 }

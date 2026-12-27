@@ -114,6 +114,8 @@ class HezhouSqlClient:
         self._api_token = api_token.strip()
         self._timeout = timeout_seconds
         self._transport = transport
+        # Reuse the verified trust store instead of loading CA certificates for each keystroke.
+        self._tls = httpx.create_ssl_context(trust_env=False) if transport is None else True
 
     def _headers(self, content_length: int) -> dict[str, str]:
         headers: dict[str, str] = {
@@ -147,6 +149,7 @@ class HezhouSqlClient:
                 timeout=httpx.Timeout(self._timeout),
                 trust_env=False,
                 transport=self._transport,
+                verify=self._tls,
             ) as client:
                 response = await client.post(
                     self._query_url,
@@ -395,7 +398,7 @@ pole_coplog_agg AS (
     GROUP BY al.lamp_post_id
 ),
 pole_obs_base AS (
-    SELECT lp.lamp_post_id,
+    SELECT lp.lamp_post_id, lp.lamp_post_code,
            lp.street_id,
            lp.transformer_id AS control_cabinet_id,
            COALESCE(pca.arm_count, 0) AS arm_count,
@@ -790,6 +793,80 @@ Q_STREETS_CATALOG = build_q_streets_catalog_sql()
 # ======================================================================
 # Tab 2: 9-Layer Topology & GIS Spatial Map (Q2.1, Q2.2, Q2.3)
 # ======================================================================
+
+
+def build_directory_sql(disposed: Iterable[str], query: str = "", limit: int = 8) -> str:
+    """Share the topology classifier across road, cabinet and pole results in one pass."""
+    excluded = _clean_disposed_sql_list(disposed)
+    alarm_filter = f"AND hitch_alarm_id NOT IN ({excluded})" if excluded else ""
+    pattern = sql_ilike_contains(query)
+    matches = targets = restrict = ""
+    if query:
+        restrict = "WHERE c.control_cabinet_id IN (SELECT id FROM matched_boxes)"
+        targets = f"""
+matched_boxes AS MATERIALIZED (
+    SELECT c.control_cabinet_id AS id
+    FROM sl.r_control_cabinet c JOIN sl.r_rtu r ON r.control_cabinet_id = c.control_cabinet_id
+    LEFT JOIN sl.b_street s ON s.street_id = c.street_id
+    WHERE c.control_cabinet_code ILIKE {pattern} OR r.rtu_code ILIKE {pattern}
+       OR c.control_cabinet_name ILIKE {pattern} OR r.rtu_name ILIKE {pattern} OR s.street_name ILIKE {pattern}
+    UNION
+    SELECT lp.transformer_id FROM sl.l_lamppost lp JOIN sl.b_street s ON s.street_id = lp.street_id
+    WHERE s.street_name ILIKE {pattern}
+), target_poles AS MATERIALIZED (
+    SELECT lp.lamp_post_id FROM sl.l_lamppost lp LEFT JOIN sl.b_street s ON s.street_id = lp.street_id
+    WHERE lp.transformer_id IN (SELECT id FROM matched_boxes) OR s.street_name ILIKE {pattern}
+       OR lp.lamp_post_code ILIKE {pattern}
+),"""
+        matches = f""",
+streets AS (
+    SELECT s.street_name AS road, COUNT(DISTINCT p.lamp_post_id) AS pole_count,
+           COUNT(DISTINCT p.lamp_post_id) FILTER (WHERE p.pole_status IN ('unlit', 'lit_alarm')) AS fault_poles,
+           ROUND(MAX(o.open_rate) * 100, 2)::float8 AS open_rate_pct, MAX(o.report_date)::text AS report_date
+    FROM poles p JOIN sl.b_street s ON s.street_id = p.street_id
+    LEFT JOIN sl.open_rate o ON o.report_key_id = s.street_id AND o.report_type = 'street'
+        AND o.date_type = 'D' AND o.calc_mode = 2 AND o.report_date = (SELECT MAX(report_date) FROM sl.open_rate WHERE report_type = 'street'
+            AND date_type = 'D' AND calc_mode = 2 AND report_date < CURRENT_DATE)
+    WHERE s.street_name ILIKE {pattern}
+    GROUP BY s.street_id, s.street_name ORDER BY LENGTH(s.street_name), s.street_name LIMIT {int(limit)}
+), matched AS (
+    SELECT p.lamp_post_code AS pole_code, s.street_name AS road, c.control_cabinet_code AS cabinet_code,
+           r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms
+    FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id
+    LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = p.control_cabinet_id
+    LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = p.control_cabinet_id
+    WHERE p.lamp_post_code ILIKE {pattern}
+    ORDER BY LENGTH(p.lamp_post_code), p.lamp_post_code LIMIT {int(limit)}
+)"""
+    return f"""
+WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query))},
+poles AS MATERIALIZED (
+    SELECT pc.lamp_post_id, pc.control_cabinet_id, pc.street_id, pc.pole_status, pc.active_alarm_names, pc.lamp_post_code
+    FROM pole_classified pc
+), coverage AS (
+    SELECT p.control_cabinet_id, COUNT(*) AS downstream_poles,
+           COUNT(*) FILTER (WHERE p.pole_status IN ('unlit','lit_alarm')) AS downstream_faults,
+           ARRAY_AGG(DISTINCT s.street_name ORDER BY s.street_name) FILTER (WHERE s.street_name IS NOT NULL) AS roads
+    FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id GROUP BY 1
+), alarms AS (
+    SELECT rtu_id, COUNT(*) AS alarm_count FROM sl.r_hitch_alarm WHERE conduct_statue = 1 {alarm_filter} GROUP BY 1
+), cabinets AS (
+    SELECT c.control_cabinet_code AS cabinet_code, r.rtu_code, c.control_cabinet_name AS name,
+           s.street_name AS registered_road, cp.roads, cp.downstream_poles, cp.downstream_faults, a.alarm_count,
+           cs.cab_state AS online_state, p.rtu_scale_u1::float8 AS u_a, p.rtu_scale_u2::float8 AS u_b,
+           p.rtu_scale_u3::float8 AS u_c, p.rtu_scale_isp1::float8 AS i_a, p.rtu_scale_isp2::float8 AS i_b,
+           p.rtu_scale_isp3::float8 AS i_c, p.phase_current_sum::float8 AS total_current_a,
+           p.road_power_types, TO_CHAR(p.cop_date, 'YYYY-MM-DD HH24:MI:SS') AS cop_date
+    FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    JOIN cab_live_supply cs ON cs.control_cabinet_id = c.control_cabinet_id
+    LEFT JOIN sl.b_street s ON s.street_id = c.street_id LEFT JOIN coverage cp ON cp.control_cabinet_id = c.control_cabinet_id
+    LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id LEFT JOIN alarms a ON a.rtu_id = r.rtu_id
+    {restrict}
+    ORDER BY r.rtu_code
+){matches}
+SELECT (SELECT JSON_AGG(cabinets) FROM cabinets) AS cabinets
+       {", (SELECT JSON_AGG(streets) FROM streets) AS streets, (SELECT JSON_AGG(matched) FROM matched) AS poles" if query else ""}
+"""
 
 
 def build_wiring_sql(rtu_codes: list[str]) -> str:
@@ -1658,9 +1735,9 @@ FROM stage3_classified;
 Q4_1_ALARM_FUNNEL = build_q4_1_alarm_funnel_sql()
 
 
-def build_q4_2_cabinet_clusters_sql() -> str:
+def build_q4_2_cabinet_clusters_sql(*, active_only: bool = False) -> str:
     dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql()
-    return f"""
+    ctes = f"""
 WITH {dedup_ctes},
 disabled_rtus AS (
     SELECT r.rtu_id FROM sl.r_rtu r WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
@@ -1717,7 +1794,8 @@ cab_primary_street AS (
     GROUP BY lp.transformer_id, s.street_name
     ORDER BY lp.transformer_id, COUNT(*) DESC, s.street_name
 )
-SELECT c.control_cabinet_id,
+"""
+    clusters = """SELECT c.control_cabinet_id,
        c.control_cabinet_code,
        c.control_cabinet_name,
        r.rtu_id,
@@ -1755,8 +1833,24 @@ LEFT JOIN rtu_al ra ON ra.rtu_id = r.rtu_id
 LEFT JOIN lamp_by_rtu lbr ON lbr.rtu_id = r.rtu_id
 WHERE COALESCE(ra.rtu_alarm_cnt, 0) > 0 OR COALESCE(lbr.power_dark_cnt, 0) >= 5
 ORDER BY (COALESCE(ra.rtu_alarm_cnt, 0) * 10 + COALESCE(lbr.downstream_fault_cnt, 0)) DESC, r.rtu_code
-LIMIT 200;
+LIMIT 200
 """
+    if active_only:
+        # The palette needs the same event identities, including alarms beyond the first page.
+        return f"""
+{ctes},
+cab AS ({clusters}),
+isolated AS (
+    SELECT m.alarm_id, m.lamp_post_code, m.lamp_effect_name, m.hitch_name,
+           m.valid_street_name, m.street_name, m.resolved_rtu_code AS rtu_code, m.rtu_name
+    FROM merged_active_lamp_alarms m
+    WHERE m.hitch_dic_id NOT IN ('htch028', 'htch045')
+      AND COALESCE(m.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus)
+      AND NOT EXISTS (SELECT 1 FROM cab c WHERE c.rtu_id = m.resolved_rtu_id)
+)
+SELECT (SELECT JSON_AGG(cab) FROM cab) AS cabinets, (SELECT JSON_AGG(isolated) FROM isolated) AS lamps
+"""
+    return f"{ctes}{clusters};"
 
 
 Q4_2_CABINET_CLUSTERS = build_q4_2_cabinet_clusters_sql()
