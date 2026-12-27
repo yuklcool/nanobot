@@ -2959,3 +2959,40 @@ async def test_directory_shares_alarm_identity_and_scoped_pole_classification() 
     await svc.get_canvas_global_search(query="a'%_", limit=2)
     lamp = await svc.get_canvas_global_search(query="漏电", limit=2)
     assert lamp["alarms"][0]["event_id"] == "LAMP-a" and calls.count("search-alarms") == 1
+
+
+@pytest.mark.asyncio
+async def test_city_plan_night_order_scope_and_energy() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        sql = json.loads(request.content)["sql"]
+        assert "is_enable = 1 AND (end_date IS NULL OR end_date >= CURRENT_DATE)" in sql
+        assert "WHEN u.on_off_model = 3 THEN '关灯'" in sql and "strat_time_type" in sql
+        assert "LIMIT 200" not in sql
+        group = {"street_id": "a", "road": "甲", "side": "n", "number": "3", "effect": "辅道灯",
+                 "effect_id": "aux", "poles": [1], "lamps": 1, "watts": 1000, "rated": True}
+        step = {"plan_id": "p", "strat_time_type": 0, "start_adjust_min": 0, "on_off_model": 0, "power_model": 2,
+                "dimming_pct": 50, "action_label": "调光 50%", "streets": ["a", "b"], "sides": ["n"],
+                "effects": ["aux"], "numbers": None, "start_time": "22:00"}
+        data = {
+            "sunset": "18:00", "sunrise": "6:00", "effects": {"aux": "辅道灯"}, "sides": {"n": "北侧"},
+            "expired": 1, "disabled": 2, "plans": [{"plan_id": "p", "name": "跨路"}, {"plan_id": "q", "name": "单杆"}],
+            "inventory": [group, dict(group, street_id="b", road="乙", poles=[2]), dict(group, side="s", poles=[3]),
+                          dict(group, street_id="c", road="丙", poles=[4]), dict(group, number="4", poles=[5])],
+            "steps": [dict(step, on_off_model=3, start_time="02:00", dimming_pct=100, action_label="全亮"),
+                      step, dict(step, strat_time_type=1, start_adjust_min=15, dimming_pct=100),
+                      dict(step, strat_time_type=2, on_off_model=3),
+                      dict(step, plan_id="q", numbers=["3"], streets=["a"], on_off_model=1)],
+        }
+        return httpx.Response(200, json={"ok": True, "rows": [data]})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(handler))
+    result = await svc.get_canvas_plans_overview()
+    plan, single = result["plans"]
+    assert result["covered_roads"] == 2 and result["covered_lamps"] == 3
+    assert single["lamps"] == 1 and single["overlap_roads"] == ["甲"]
+    assert plan["lamps"] == plan["poles"] == 3 and plan["roads"] == ["乙", "甲"]
+    assert [s["time"] for s in plan["steps"]] == ["18:15", "22:00", "02:00", "06:00"]
+    assert plan["steps"][2]["action"] == "关灯" and plan["steps"][2]["brightness"] == 0
+    assert plan["monthly_kwh"] == 540 and plan["monthly_cny"] == 421.2
+    assert single["monthly_kwh"] == 60
+    assert result["gaps"][0]["road"] == "丙" and result["potential_kwh"] == 112.5

@@ -345,6 +345,13 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             raise SmartLightUnavailableError("当前未开通全域搜索。")
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), req.model_dump())
 
+    if action == "smartlight.canvas.plans_overview":
+        CanvasBriefingRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_plans_overview", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通节能方案全景。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {})
+
     if action == "smartlight.canvas.cabinet_matrix":
         CanvasBriefingRequest.model_validate(payload)
         method = getattr(service, "get_canvas_cabinet_matrix", None)
@@ -393,6 +400,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.alarms",
         "smartlight.canvas.alarms_dispose",
         "smartlight.canvas.global_search",
+        "smartlight.canvas.plans_overview",
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",
         "smartlight.canvas.audit",

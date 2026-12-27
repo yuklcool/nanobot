@@ -1555,6 +1555,64 @@ LIMIT 200;
 """
 
 
+_PLAN_ACTION_SQL = """CASE
+           WHEN u.on_off_model = 3 THEN 0
+           ELSE COALESCE(u.change_light, 100)
+       END AS dimming_pct,
+       CASE
+           WHEN u.on_off_model = 3 THEN '关灯'
+           WHEN u.on_off_model = 1 AND COALESCE(u.change_light, 0) = 0 THEN '隔杆关灯'
+           WHEN u.on_off_model = 1 THEN '隔杆调光 ' || COALESCE(u.change_light, 50)::text || '%'
+           WHEN COALESCE(u.on_off_model, 0) = 0 AND COALESCE(u.power_model, 0) <> 0 AND COALESCE(u.change_light, 100) = 0 THEN '关灯'
+           WHEN COALESCE(u.power_model, 0) = 0 OR COALESCE(u.change_light, 100) >= 100 THEN '全亮 100%'
+           ELSE '调光 ' || COALESCE(u.change_light, 0)::text || '%'
+       END AS action_label"""
+
+
+PLANS_OVERVIEW_SQL = f"""
+WITH enabled AS (
+    SELECT onoff_plan_id AS plan_id, onoff_plan_name AS name, end_date::text AS end_date,
+           (end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) IS TRUE AS expiring
+    FROM sl.l_onoff_plan
+    WHERE is_enable = 1 AND (end_date IS NULL OR end_date >= CURRENT_DATE)
+), steps AS MATERIALIZED (
+    SELECT p.plan_id, t.start_time, t.strat_time_type, COALESCE(t.start_adjust_time, 0) AS start_adjust_min,
+           u.on_off_model, u.power_model,
+           {_PLAN_ACTION_SQL},
+           string_to_array(f.street_filter, ',') AS streets, string_to_array(f.street_side_filter, ',') AS sides,
+           string_to_array(f.lamp_effect_filter, ',') AS effects, string_to_array(f.lamppost_number_filter, ',') AS numbers,
+           f.lamppost_group_filter AS pole_group
+    FROM enabled p JOIN sl.l_onoff_time t ON t.onoff_plan_id = p.plan_id
+    JOIN sl.l_control_unit u USING (onoff_time_id)
+    JOIN sl.control_unit_filter f USING (filter_id)
+    WHERE COALESCE(t.is_enabled, 1) = 1
+    ORDER BY t.index, u.index NULLS LAST, u.control_unit_id
+), poles AS (
+    SELECT lp.lamp_post_id, lp.street_id, lp.street_side_id, s.street_name AS road, ROW_NUMBER() OVER () AS pole,
+           CASE WHEN (lp.street_id, lp.lamp_post_number::text) IN (
+               SELECT street, UNNEST(numbers) FROM steps CROSS JOIN LATERAL UNNEST(streets) street WHERE numbers IS NOT NULL
+           )
+                THEN lp.lamp_post_number::text END AS number
+    FROM sl.l_lamppost lp JOIN sl.b_street s USING (street_id)
+), inventory AS (
+    SELECT p.street_id, p.road, p.street_side_id AS side, p.number, a.lamp_effect_id AS effect_id,
+           e.lamp_effect_name AS effect, ARRAY_AGG(DISTINCT p.pole) AS poles, COUNT(*) AS lamps,
+           SUM(a.lamp_power)::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated
+    FROM poles p JOIN sl.l_alonelamp a USING (lamp_post_id)
+    LEFT JOIN sl.b_alonelamp_effect e USING (lamp_effect_id)
+    GROUP BY 1,2,3,4,5,6
+)
+SELECT (SELECT JSON_AGG(enabled ORDER BY name) FROM enabled) AS plans,
+       (SELECT JSON_AGG(steps) FROM steps) AS steps,
+       (SELECT JSON_AGG(inventory) FROM inventory) AS inventory,
+       (SELECT JSON_OBJECT_AGG(street_side_id,street_side_name) FROM sl.b_street_side) AS sides,
+       (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable IS DISTINCT FROM 1) AS disabled,
+       (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable = 1 AND end_date < CURRENT_DATE) AS expired,
+       (SELECT sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1) AS sunset,
+       (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1) AS sunrise
+"""
+
+
 def build_q3_3_street_plans_sql(
     *,
     street_name: str | None = None,
@@ -1617,18 +1675,7 @@ SELECT {sel_street},
        u.control_unit_id,
        u.on_off_model,
        u.power_model,
-       CASE
-           WHEN u.on_off_model = 3 THEN 0
-           ELSE COALESCE(u.change_light, 100)
-       END AS dimming_pct,
-       CASE
-           WHEN u.on_off_model = 3 THEN '关灯'
-           WHEN u.on_off_model = 1 AND COALESCE(u.change_light, 0) = 0 THEN '隔杆关灯'
-           WHEN u.on_off_model = 1 THEN '隔杆调光 ' || COALESCE(u.change_light, 50)::text || '%'
-           WHEN COALESCE(u.on_off_model, 0) = 0 AND COALESCE(u.power_model, 0) <> 0 AND COALESCE(u.change_light, 100) = 0 THEN '关灯'
-           WHEN COALESCE(u.power_model, 0) = 0 OR COALESCE(u.change_light, 100) >= 100 THEN '全亮 100%'
-           ELSE '调光 ' || COALESCE(u.change_light, 0)::text || '%'
-       END AS action_label,
+       {_PLAN_ACTION_SQL},
        f.lamp_effect_filter,
        (
            SELECT STRING_AGG(e.lamp_effect_name, '、' ORDER BY e.lamp_effect_name)

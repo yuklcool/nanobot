@@ -1362,3 +1362,43 @@ export interface DirectoryActions {
   onHistory: (code: string) => void;
   onNavigate: (tab: SmartLightCanvasTab, focus: SmartLightCanvasFocusTarget) => void;
 }
+
+export function normalizePlansOverview(raw: unknown) {
+  const data = asRecord(raw);
+  if (!Array.isArray(data.plans) || !Array.isArray(data.gaps) || !data.sunset || !data.sunrise) {
+    throw new Error("节能方案数据不完整");
+  }
+  const strings = (values: unknown) => asArray(values).map((v) => asStr(v));
+  return {
+    sunset: asStr(data.sunset), sunrise: asStr(data.sunrise), disabled: asNum(data.disabled), expired: asNum(data.expired),
+    total_roads: asNum(data.total_roads), covered_roads: asNum(data.covered_roads),
+    total_lamps: asNum(data.total_lamps), covered_lamps: asNum(data.covered_lamps),
+    potential_kwh: asNum(data.potential_kwh), gap_min_kw: asNum(data.gap_min_kw), tariff: asNum(data.tariff),
+    plans: asArray(data.plans).map((value) => {
+      const p = asRecord(value);
+      return {
+        plan_id: asStr(p.plan_id), name: asStr(p.name), end_date: asStr(p.end_date), expiring: asBool(p.expiring),
+        effects: strings(p.effects), roads: strings(p.roads), overlap_roads: strings(p.overlap_roads),
+        poles: asNum(p.poles), lamps: asNum(p.lamps), monthly_kwh: asOptNum(p.monthly_kwh), monthly_cny: asOptNum(p.monthly_cny),
+        segments: asArray(p.segments).map((item) => {
+          const s = asRecord(item);
+          return { minutes: asNum(s.minutes), brightness: asOptNum(s.brightness) };
+        }),
+        steps: asArray(p.steps).map((item) => {
+          const s = asRecord(item);
+          return {
+            time: asStr(s.time), relative: asStr(s.relative), action: asStr(s.action), brightness: asNum(s.brightness),
+            effects: strings(s.effects), sides: strings(s.sides), numbers: strings(s.numbers),
+            roads: strings(s.roads), lamps: asNum(s.lamps),
+          };
+        }),
+      };
+    }),
+    gaps: asArray(data.gaps).map((value) => {
+      const g = asRecord(value);
+      return { road: asStr(g.road), poles: asNum(g.poles), main_lamps: asNum(g.main_lamps),
+        aux_lamps: asNum(g.aux_lamps), kw: asOptNum(g.kw), monthly_kwh: asOptNum(g.monthly_kwh) };
+    }),
+  };
+}
+export type CityPlans = ReturnType<typeof normalizePlansOverview>;

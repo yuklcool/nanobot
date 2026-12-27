@@ -31,6 +31,7 @@ from nanobot.smartlight.errors import (
     SmartLightNotFoundError,
 )
 from nanobot.smartlight.hezhou_sql import (
+    PLANS_OVERVIEW_SQL,
     Q1_1_COCKPIT_SUMMARY,
     Q1_2_STREET_RATES,
     Q2_1_ALL_CABINETS,
@@ -75,11 +76,10 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
+from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, plans_overview
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
-
-_TARIFF_CNY_PER_KWH = 0.78
 
 PoleStatus = Literal["lit", "lit_alarm", "unlit", "unmonitored", "daytime_off"]
 NightPoleStatus = Literal["lit", "lit_alarm", "unlit", "unmonitored"]
@@ -3148,11 +3148,11 @@ class HezhouSmartLightService:
 
         full_nightly_kwh = round(full_saved_kw * low_traffic_hours, 2)
         full_monthly_kwh = round(full_nightly_kwh * 30.0, 1)
-        full_monthly_cny = round(full_monthly_kwh * _TARIFF_CNY_PER_KWH, 1)
+        full_monthly_cny = round(full_monthly_kwh * TARIFF_CNY_PER_KWH, 1)
 
         inc_nightly_kwh = round(inc_saved_kw * low_traffic_hours, 2)
         inc_monthly_kwh = round(inc_nightly_kwh * 30.0, 1)
-        inc_monthly_cny = round(inc_monthly_kwh * _TARIFF_CNY_PER_KWH, 1)
+        inc_monthly_cny = round(inc_monthly_kwh * TARIFF_CNY_PER_KWH, 1)
 
         relays_out = [
             {
@@ -3597,6 +3597,18 @@ class HezhouSmartLightService:
             "rehearsal": is_rehearsal,
             "alarms": fresh,
         }
+
+    async def get_canvas_plans_overview(self) -> dict[str, Any]:
+        data = await self._sql.query_one(PLANS_OVERVIEW_SQL, request_id="canvas-plans")
+        sunrise = data["sunrise"] = _fmt_hhmm(data.get("sunrise"), "")
+        sunset = data["sunset"] = _fmt_hhmm(data.get("sunset"), "")
+        if not sunrise or not sunset:
+            raise SmartLightError("缺少当日日出日落时间，暂无法估算节电量。")
+        for step in data.get("steps") or ():
+            step["clock"] = _format_plan_step_time(step, sunrise=sunrise, sunset=sunset)
+            if _hhmm_to_minutes(step["clock"], -1) < 0:
+                raise SmartLightError("有方案缺少有效的动作时间，请核对。")
+        return plans_overview(data, midnight_hours=_calc_midnight_hours(sunrise))
 
     async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
         result = await self._sql.query_one(build_directory_sql(self._disposed_raw_ids()), request_id="canvas-matrix")

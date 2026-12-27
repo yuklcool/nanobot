@@ -3,6 +3,7 @@ import { MessageSquare, RotateCcw, ShieldAlert, ShieldCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
+import { CityPlansTimelinePanel } from "./CityPlansTimelinePanel";
 import type {
   CanvasControlActResponse,
   CanvasControlProposal,
@@ -54,6 +55,8 @@ export function ControlSimulatorView({
   focusSeq,
   onSimulate,
   onControlAct,
+  loadPlans,
+  plansRevision,
   onSendPrompt,
 }: {
   data: CanvasControlSimResponse | null;
@@ -68,6 +71,8 @@ export function ControlSimulatorView({
     aux_enabled: boolean;
     aux_dimming: number;
   }) => void;
+  loadPlans: () => Promise<unknown>;
+  plansRevision?: number;
   onControlAct: (params: {
     step: "prepare" | "confirm" | "revert";
     operation_id?: string;
@@ -80,6 +85,8 @@ export function ControlSimulatorView({
   }) => Promise<CanvasControlActResponse>;
   onSendPrompt: (prompt: string) => void;
 }) {
+  const [plansOpen, setPlansOpen] = useState(false);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const [targetType, setTargetType] = useState<CanvasControlTargetType>("street");
   const [targetValue, setTargetValue] = useState<string>("");
   const [contextRoad, setContextRoad] = useState<string>("");
@@ -127,6 +134,7 @@ export function ControlSimulatorView({
     const nextTarget =
       focus.target ?? focus.pole_code ?? focus.cabinet_code ?? focus.rtu_code ?? focus.road ?? "";
     if (nextTarget) {
+      setPlansOpen(false);
       setTargetType(nextType);
       setTargetValue(nextTarget);
       setContextRoad(focus.road ?? "");
@@ -223,19 +231,21 @@ export function ControlSimulatorView({
   }, [cabinetOptions, contextRoad, data?.selected_target, poleOptions, streetOptions, targetType, targetValue]);
 
   const effectiveTarget = targetValue || (targetType === data?.selected_target.target_type ? data.selected_target.target : "");
-  const sel = data?.selected_target;
+  const sel = data?.selected_target.target === effectiveTarget && data.selected_target.target_type === targetType
+    ? data.selected_target : undefined;
 
   const affectedLamps =
     (mainEnabled ? (sel?.main_lamps ?? 0) : 0) + (auxEnabled ? (sel?.aux_lamps ?? 0) : 0);
 
   // Sort 24h protected relays first so external power locks are never hidden (C-04)
   const sortedRelays = useMemo(() => {
+    if (!sel) return [];
     return [...(data?.relays ?? [])].sort((a, b) => {
       if (a.protected_24h !== b.protected_24h) return a.protected_24h ? -1 : 1;
       const rtuCmp = a.rtu_code.localeCompare(b.rtu_code, "zh-CN");
       return rtuCmp !== 0 ? rtuCmp : a.relay_no - b.relay_no;
     });
-  }, [data?.relays]);
+  }, [data?.relays, sel]);
 
   const displayedRelays = showAllRelays ? sortedRelays : sortedRelays.slice(0, 6);
   const hiddenRelayCount = Math.max(0, sortedRelays.length - 6);
@@ -265,14 +275,22 @@ export function ControlSimulatorView({
     }
   }
 
-  function applyPreset(main: number | null, aux: number) {
+  function applyPreset(main: number | null, aux: number, road?: string) {
+    if (road) {
+      setPlansOpen(false);
+      setTargetType("street");
+      setTargetValue(road);
+      setContextRoad(road);
+      setShowAllRelays(false);
+      tabsRef.current?.scrollIntoView?.({ block: "nearest" });
+    }
     setStage({ kind: "draft" });
     setMainEnabled(main !== null);
     setMainDimming(main ?? mainDimming);
     setAuxEnabled(true);
     setAuxDimming(aux);
     scheduleSimulate({
-      target_type: targetType, target: effectiveTarget,
+      target_type: road ? "street" : targetType, target: road ?? effectiveTarget,
       main_enabled: main !== null, main_dimming: main ?? mainDimming,
       aux_enabled: true, aux_dimming: aux,
     }, true);
@@ -350,7 +368,7 @@ export function ControlSimulatorView({
     void runStep("confirm", operationId);
   }
 
-  const sim = data?.simulation;
+  const sim = sel ? data?.simulation : undefined;
   const curvePoints = useMemo(() => {
     const rawCurve = sim?.curve ?? [];
     if (rawCurve.length >= 2) return rawCurve;
@@ -379,8 +397,27 @@ export function ControlSimulatorView({
     return { mainPolyline: mainPts.join(" "), auxPolyline: auxPts.join(" ") };
   }, [curvePoints]);
 
+  const viewSwitch = (
+    <div ref={tabsRef} className="flex flex-wrap gap-1.5" role="group" aria-label="控灯与策略视图">
+      {["🎛️ 实时控灯与仿真沙盘", "🗓️ 全城在运行节能策略时间轴"].map((label, index) => (
+        <button type="button" key={label} aria-pressed={plansOpen === !!index} disabled={busyStep !== null}
+          className={cn("rounded-full px-3 py-2 text-xs font-medium", plansOpen === !!index
+            ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}
+          onClick={() => setPlansOpen(!!index)}>{label}</button>
+      ))}
+    </div>
+  );
+  if (plansOpen) return (
+    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-control">
+      {viewSwitch}
+      <CityPlansTimelinePanel key={plansRevision} load={loadPlans} onSendPrompt={onSendPrompt}
+        onImport={(road) => applyPreset(100, 50, road)} />
+    </div>
+  );
+
   return (
     <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-control">
+      {viewSwitch}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">人机共驾安全控灯 &amp; 夜间分时调光仿真沙盘</h2>
@@ -705,7 +742,7 @@ export function ControlSimulatorView({
               </>
             )}
 
-            {(data?.existing_plans ?? []).length > 0 ? (
+            {sel && (data?.existing_plans ?? []).length > 0 ? (
               <div className="border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
                 在运行既有分时方案：
                 {(data?.existing_plans ?? [])

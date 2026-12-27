@@ -1638,6 +1638,9 @@ class LiveSmartLightService:
         return {"disposed_count": count, "raw_archived": count, "rehearsal": rehearsal,
                 "alarms": await self.get_canvas_alarms()}
 
+    async def get_canvas_plans_overview(self) -> dict[str, Any]:
+        raise SmartLightUnavailableError("当前数据源未提供完整的节能方案与灯具范围。")
+
     async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
         # The legacy endpoint does not report downstream coverage or complete cabinet counts.
         raise SmartLightUnavailableError("当前数据源未提供完整的配电箱健康台账。")

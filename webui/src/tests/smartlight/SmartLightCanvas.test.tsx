@@ -421,6 +421,16 @@ function createFixtureRpcResponder() {
         singleClusterDisposed = true;
         return { disposed_count: 1, raw_archived: 53, alarms: buildAlarms() };
 
+      case "smartlight.canvas.plans_overview":
+        return {
+          sunset: "18:00", sunrise: "06:30", disabled: 2, expired: 1,
+          total_roads: 2, covered_roads: 1, total_lamps: 200, covered_lamps: 150, potential_kwh: 240,
+          plans: [{ plan_id: "p", name: "双臂优化", roads: ["景观大道"], overlap_roads: ["景观大道"],
+            end_date: "2026-12-31", expiring: true, effects: ["辅道灯"], lamps: 150, poles: 150,
+            segments: [{ minutes: 240, brightness: 100 }, { minutes: 510, brightness: 0 }],
+            steps: [{ time: "22:00", action: "关灯", effects: ["辅道灯"], sides: ["北侧"], lamps: 150 }] }],
+          gaps: [{ road: "潇贺大道西段", main_lamps: 25, aux_lamps: 25, poles: 25, kw: 4, monthly_kwh: 240 }],
+        };
       case "smartlight.canvas.cabinet_matrix":
       case "smartlight.canvas.global_search":
         return {
@@ -1821,7 +1831,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }));
 
     const view = render(
-      <ToastProvider><ControlSimulatorView
+      <ToastProvider><ControlSimulatorView loadPlans={vi.fn()}
         data={{
           targets: [
             { target_type: "street", value: "星光路", label: "星光路（76杆）", poles: 76, lamps: 124 },
@@ -2101,7 +2111,7 @@ describe("SmartLight shift operations", () => {
     });
     const view = render(
       <ToastProvider>
-        <ControlSimulatorView data={data} loading={false} focus={null} focusSeq={0}
+        <ControlSimulatorView loadPlans={vi.fn()} data={data} loading={false} focus={null} focusSeq={0}
           onSimulate={simulate} onControlAct={actControl} onSendPrompt={vi.fn()} />
       </ToastProvider>,
     );
@@ -2219,6 +2229,39 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("smartlight-view-topology");
       await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+    } finally { close(); }
+  });
+
+  it("loads the city timeline on demand, filters by coverage and imports only a simulation", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-rtu");
+      fireEvent.click(screen.getByTestId("smartlight-tab-control"));
+      const toggle = await screen.findByRole("button", { name: /全城在运行节能策略时间轴/ });
+      expect(socket.sent.some((f) => f.action === "smartlight.canvas.plans_overview")).toBe(false);
+      fireEvent.click(toggle);
+      await screen.findByText("双臂优化");
+      expect(screen.getByText("75%")).toBeVisible();
+      expect(screen.getByText(/临期/, { selector: "span" })).toBeVisible();
+      expect(screen.getByText(/多方案共路/)).toBeVisible();
+      const search = screen.getByLabelText("筛选节能方案或道路");
+      fireEvent.change(search, { target: { value: "其他" } });
+      expect(screen.queryByText("双臂优化")).toBeNull();
+      fireEvent.change(search, { target: { value: "景观" } });
+      fireEvent.click(screen.getByText(/分时动作与适用范围/));
+      expect(screen.getByText(/北侧/)).toBeVisible();
+      expect(screen.getByText(/辅道灯.*关灯/, { selector: "li" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: /节能空白高潜道路榜/ }));
+      expect(screen.getByText("让小羲定制节能草案")).toBeVisible();
+      const sims = () => socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim");
+      const before = sims().length;
+      fireEvent.click(screen.getByText("导入沙盘仿真"));
+      await waitFor(() => expect(sims()).toHaveLength(before + 1));
+      expect(sims().at(-1)?.payload).toMatchObject({ target_type: "street", target: "潇贺大道西段",
+        main_enabled: true, aux_enabled: true, main_dimming: 100, aux_dimming: 50 });
+      expect(screen.getByLabelText("控制目标范围")).toHaveValue("street:潇贺大道西段");
+      expect(socket.sent.some((f) => f.action === "smartlight.canvas.control_act")).toBe(false);
+      expect(socket.sent.filter((f) => f.action === "smartlight.canvas.plans_overview")).toHaveLength(1);
     } finally { close(); }
   });
 

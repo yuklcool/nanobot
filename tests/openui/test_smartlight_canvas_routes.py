@@ -967,6 +967,9 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
         alarms = await _rpc(gw, "smartlight.canvas.alarms", {"filter": "all"})
         assert alarms["ok"] is True
 
+        plans = await _rpc(gw, "smartlight.canvas.plans_overview", {})
+        assert plans["ok"] and plans["result"]["plans"] and plans["result"]["gaps"]
+        assert not (await _rpc(gw, "smartlight.canvas.plans_overview", {"target": "解放路"}))["ok"]
         matrix = await _rpc(gw, "smartlight.canvas.cabinet_matrix", {})
         assert matrix["ok"] and matrix["result"]["summary"]["total"] == 6
         for params in ({"query": "  "}, {"query": "箱", "limit": 21}, {"query": "箱", "limit": True}):

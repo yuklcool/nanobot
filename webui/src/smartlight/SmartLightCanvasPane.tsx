@@ -331,6 +331,8 @@ export function SmartLightCanvasPane({
     [client, reportRpcError, setTabLoading],
   );
 
+  const [plansRevision, setPlansRevision] = useState(0);
+  const loadPlans = useCallback(() => client.requestMutation("smartlight.canvas.plans_overview", {}), [client]);
   const lastControlQuery = useRef<SmartLightCanvasFocusTarget>({});
   const fetchControlSim = useCallback(
     async (
@@ -541,6 +543,7 @@ export function SmartLightCanvasPane({
         scope_mode: topology?.scope_mode ?? topology?.selected.scope_mode,
       });
     } else if (activeTab === "control") {
+      setPlansRevision((v) => v + 1);
       void fetchControlSim(lastControlQuery.current);
     } else if (activeTab === "alarms") {
       void fetchAlarms();
@@ -826,6 +829,8 @@ export function SmartLightCanvasPane({
         {activeTab === "control" ? (
           <ControlSimulatorView
             data={controlSim}
+            loadPlans={loadPlans}
+            plansRevision={plansRevision}
             loading={loadingMap.control}
             focus={focus ?? lastControlQuery.current}
             focusSeq={focusSeq}

@@ -31,6 +31,7 @@ from nanobot.smartlight.operations import (
     compute_revision,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.plans import plans_overview
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
@@ -2386,6 +2387,30 @@ class DemoSmartLightService:
                     "status": "lit_alarm" if faults and pole["status"] == "lit" else pole["status"],
                 })
         return boxes, poles
+
+    async def get_canvas_plans_overview(self) -> dict[str, Any]:
+        groups = [{"street_id": a.road_id, "road": a.road_name, "side": "", "effect": a.effect,
+                   "effect_id": a.effect, "poles": [a.pole_code], "lamps": 1, "rated": True, "watts": a.rated_power_w}
+                  for a in self._lamps]
+        plans: list[dict[str, Any]] = []
+        steps: list[dict[str, Any]] = []
+        for road in self._roads:
+            if "节能" not in road.schedule_name and "调光" not in road.control_mode:
+                continue
+            plans.append({"plan_id": road.road_id, "name": road.schedule_name, "end_date": None, "expiring": False})
+            mid = 80 if "调光80%" in road.control_mode else 50
+            for clock, kind, pct in [(road.on_time, 1, 100), ("23:00", 0, mid), (road.off_time, 2, 0)]:
+                steps.append({
+                    "plan_id": road.road_id, "streets": [road.road_id], "sides": None, "numbers": None,
+                    "effects": ["辅道灯"] if kind == 0 and "辅道" in road.control_mode else [],
+                    "clock": clock, "strat_time_type": kind, "start_adjust_min": 0,
+                    "on_off_model": 3 if kind == 2 else 1 if not kind and "隔一" in road.control_mode else 0,
+                    "power_model": 2, "dimming_pct": pct, "action_label": f"调光 {pct}%",
+                })
+        return plans_overview({
+            "inventory": groups, "plans": plans, "steps": steps,
+            "sunset": "18:15", "sunrise": "06:30", "disabled": 0, "expired": 0,
+        }, midnight_hours=8.0)
 
     async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
         boxes, _ = await self._demo_directory()
