@@ -430,6 +430,59 @@ export interface CanvasHealthDetail {
   rows: Array<Record<string, unknown>>;
 }
 
+export interface TrendDay {
+  day: string;
+  open_pct?: number;
+  online_pct?: number;
+  missing?: number;
+  kwh?: number;
+}
+
+export interface CurrentHour {
+  hour: string;
+  a?: number;
+  b?: number;
+  c?: number;
+  total?: number;
+  leak_ma?: number;
+  over_limit: boolean;
+}
+
+export interface CanvasTrends {
+  name: string;
+  rtu_code: string;
+  days: TrendDay[];
+  week_change: Omit<TrendDay, "day">;
+  baseline_kwh?: number;
+  baseline_days: number;
+  hours: CurrentHour[];
+  notes: string[];
+  unavailable: string;
+}
+
+function trendValues(value: unknown) {
+  const row = asRecord(value);
+  return { open_pct: asOptNum(row.open_pct), online_pct: asOptNum(row.online_pct),
+    kwh: asOptNum(row.kwh), missing: asOptNum(row.missing) };
+}
+
+export function normalizeTrends(value: unknown): CanvasTrends {
+  const raw = asRecord(value);
+  return {
+    name: asStr(raw.name), rtu_code: asStr(raw.rtu_code),
+    days: asArray(raw.days).map((v) => ({ day: asStr(asRecord(v).day), ...trendValues(v) })),
+    week_change: trendValues(raw.week_change),
+    baseline_kwh: asOptNum(raw.baseline_kwh), baseline_days: asNum(raw.baseline_days, 0),
+    hours: asArray(raw.hours).map((v) => {
+      const h = asRecord(v);
+      return { hour: asStr(h.hour), a: asOptNum(h.a), b: asOptNum(h.b), c: asOptNum(h.c),
+        total: asOptNum(h.total), leak_ma: asOptNum(h.leak_ma), over_limit: asBool(h.over_limit) };
+    }),
+    notes: asArray(raw.notes).map((v) => asStr(v)).filter(Boolean),
+    unavailable: asStr(raw.unavailable),
+  };
+}
+
 export interface CanvasAuditResponse {
   rate_ranking: CanvasRateRankRow[];
   energy_anomalies: CanvasEnergyAnomalyRow[];

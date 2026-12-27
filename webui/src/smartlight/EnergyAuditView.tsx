@@ -3,8 +3,10 @@ import { Download, MessageSquare, RefreshCw, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
+import { TrendChartsPanel } from "./TrendChartsPanel";
 import type {
   CanvasAuditResponse,
+  CanvasTrends,
   CanvasExportXlsxResponse,
   CanvasHealthCard,
   SmartLightCanvasFocusTarget,
@@ -64,6 +66,8 @@ function resolveHealthRowFocus(row: Record<string, unknown>): SmartLightCanvasFo
 
 export function EnergyAuditView({
   data,
+  trends,
+  onHistory,
   loading,
   chartMode,
   selectedHealthNode,
@@ -74,6 +78,8 @@ export function EnergyAuditView({
   onSendPrompt,
 }: {
   data: CanvasAuditResponse | null;
+  trends?: CanvasTrends | null;
+  onHistory?: (code: string) => void;
   loading: boolean;
   chartMode: "rate" | "energy";
   selectedHealthNode: string | null;
@@ -231,6 +237,8 @@ export function EnergyAuditView({
         </div>
       </div>
 
+      {trends && <TrendChartsPanel data={trends} />}
+
       {/* Visual Horizontal Bar / Comparison Chart + Search & Expand All (E-01) */}
       <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/30 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -359,7 +367,7 @@ export function EnergyAuditView({
                 <div
                   key={item.rtu_code}
                   data-testid={`energy-row-${item.rtu_code}`}
-                  className="rounded-lg border border-border/50 bg-card/70 p-2 transition-colors hover:border-primary/50"
+                  className="relative rounded-lg border border-border/50 bg-card/70 p-2 transition-colors hover:border-primary/50"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <button
@@ -371,9 +379,12 @@ export function EnergyAuditView({
                           scope_mode: "cabinet",
                         })
                       }
-                      className="font-medium text-foreground hover:text-primary"
+                      className="relative z-10 font-medium text-foreground hover:text-primary"
                     >
-                      {item.rtu_code} {item.name}
+                      定位地图
+                    </button>
+                    <button type="button" className="mr-auto text-left font-medium text-primary after:absolute after:inset-0 after:rounded-lg" onClick={() => onHistory?.(item.rtu_code)}>
+                      {item.rtu_code} {item.name} / 历史曲线
                     </button>
                     <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
                       {isMissingUpload ? (
@@ -417,7 +428,7 @@ export function EnergyAuditView({
                               : `帮我稽核配电箱 ${item.name}（RTU ${item.rtu_code}）日用电从 ${item.prev_avg_kwh.toFixed(1)} kWh 变为 ${item.latest_kwh.toFixed(1)} kWh（${item.delta_pct.toFixed(1)}%）的原因`,
                           )
                         }
-                        className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
+                        className="relative rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
                       >
                         问小羲
                       </button>

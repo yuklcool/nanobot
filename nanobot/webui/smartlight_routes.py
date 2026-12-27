@@ -131,6 +131,12 @@ class CanvasAlarmsDisposeRequest(BaseModel):
         return self
 
 
+class CanvasTrendsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    cabinet_code: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^\S+$")] | None = None
+
+
 class CanvasAuditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -325,6 +331,13 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             kwargs["recovered_only"] = req.recovered_only
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
 
+    if action == "smartlight.canvas.trends":
+        req = CanvasTrendsRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_trends", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通多日趋势。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {"cabinet_code": req.cabinet_code})
+
     if action == "smartlight.canvas.audit":
         req = CanvasAuditRequest.model_validate(payload)
         method = getattr(service, "get_canvas_audit", None)
@@ -358,6 +371,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.control_act",
         "smartlight.canvas.alarms",
         "smartlight.canvas.alarms_dispose",
+        "smartlight.canvas.trends",
         "smartlight.canvas.audit",
         "smartlight.canvas.export_xlsx",
     }

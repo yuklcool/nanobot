@@ -1,0 +1,127 @@
+import { useState } from "react";
+import { cn } from "@/lib/utils";
+import type { CanvasTrends, TrendDay } from "./types";
+
+export function metric(value: number | undefined, unit = "") {
+  return value === undefined ? "暂无" : Number(value.toFixed(2)) + unit;
+}
+
+function change(value: number | undefined, unit: string) {
+  if (value === undefined) return "样本不足";
+  return value === 0 ? "持平" : (value > 0 ? "+" : "") + metric(value, unit);
+}
+
+const colors = ["text-teal-700 dark:text-teal-300", "text-violet-600 dark:text-violet-300"];
+
+// A missing hour or date interrupts the line, including at midnight.
+export function Trace({ values, low = 0, high, color }: {
+  values: (number | undefined)[]; low?: number; high: number; color: string;
+}) {
+  const points = values.map((v, i) => v === undefined ? null : {
+    x: (i + 0.5) * 700 / values.length, y: 138 - 132 * (v - low) / (high - low),
+  });
+  const path = points.map((p, i) => p ? (points[i - 1] ? "L" : "M") + p.x + "," + p.y : "").join(" ");
+  return (
+    <g className={color}>
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      {points.map((p, i) => p && (values.length <= 14 || (!points[i - 1] && !points[i + 1])) &&
+        <circle key={i} cx={p.x} cy={p.y} r="3.4" fill="currentColor" />)}
+    </g>
+  );
+}
+
+export function DailyChart({ days, selected, onSelect, city = false, baseline }: {
+  days: TrendDay[]; selected: number; onSelect: (index: number) => void; city?: boolean; baseline?: number;
+}) {
+  const step = 700 / days.length;
+  const peak = Math.max(1, Math.ceil(baseline ?? 0), ...days.map((d) => Math.ceil(d.kwh ?? 0)));
+  const low = Math.max(0, Math.min(99, ...days.flatMap((d) => [Math.floor(d.open_pct ?? 100), Math.floor(d.online_pct ?? 100)])) - 1);
+  const height = (v: number) => 132 * v / peak;
+  return (
+    <div className="text-[11px] tabular-nums">
+      <div className="mb-1 flex justify-between text-muted-foreground">
+        <span>电量 0 至 {peak} kWh</span>
+        {city && <span>比率 {low}% 至 100%</span>}
+      </div>
+      <div className="relative">
+        <svg viewBox="0 0 700 144" preserveAspectRatio="none" className="h-36 w-full" aria-hidden="true">
+          {[6, 50, 94, 138].map((y) => <path key={y} d={"M0 " + y + "H700"} stroke="currentColor" opacity=".12" />)}
+          <rect x={step * selected} width={step} height="144" rx="6" fill="currentColor" opacity=".055" />
+          {days.map((d, i) => d.kwh === undefined ? (
+            <rect key={d.day} x={step * (i + 0.16)} y="12" width={step * 0.68} height="126" rx="5"
+              fill="none" className="text-muted-foreground" stroke="currentColor" strokeDasharray="5 4" />
+          ) : (
+            <rect key={d.day} x={step * (i + 0.19)} width={step * 0.62} y={138 - Math.max(2, height(d.kwh))}
+              height={Math.max(2, height(d.kwh))} rx="4" fill="currentColor"
+              className={cn("text-sky-500", i === selected ? "opacity-75" : "opacity-30")} />
+          ))}
+          {baseline !== undefined && <path d={"M0 " + (138 - height(baseline)) + "H700"}
+            stroke="currentColor" strokeWidth="1.5" strokeDasharray="7 5" className={colors[1]} />}
+          {city && <>
+            <Trace values={days.map((d) => d.open_pct)} low={low} high={100} color={colors[0]} />
+            <Trace values={days.map((d) => d.online_pct)} low={low} high={100} color={colors[1]} />
+          </>}
+        </svg>
+        <div className="absolute inset-0 flex">
+          {days.map((d, i) => (
+            <button key={d.day} type="button" aria-pressed={selected === i}
+              aria-label={d.day + " " + (d.kwh === undefined ? "缺抄表" : metric(d.kwh, " kWh"))}
+              onMouseEnter={() => onSelect(i)} onFocus={() => onSelect(i)} onClick={() => onSelect(i)}
+              className="flex min-w-0 flex-1 items-center justify-center rounded focus-visible:outline-primary">
+              {d.kwh === undefined && <span className="bg-card text-muted-foreground [writing-mode:vertical-rl]">缺抄表</span>}
+              {d.kwh === 0 && <span className="self-end pb-2">0</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex text-center text-muted-foreground">
+        {days.map((d, i) => <span key={d.day} className={cn("flex-1", selected === i && "font-semibold text-foreground")}>
+          {d.day.slice(-2)}
+        </span>)}
+      </div>
+    </div>
+  );
+}
+
+export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
+  const [span, setSpan] = useState(7);
+  const [day, setDay] = useState("");
+  const days = data.days.slice(-span);
+  const selected = days.findIndex((d) => d.day === day);
+  const index = selected < 0 ? days.length - 1 : selected;
+  const point = days[index];
+  if (!point) return <p className="text-xs text-muted-foreground">{data.unavailable || "暂无全城趋势记录"}</p>;
+  const prev = data.days[data.days.indexOf(point) - 1];
+  const delta = (k: keyof Omit<TrendDay, "day">, unit: string) => {
+    const a = point[k], b = prev?.[k];
+    return a === undefined || b === undefined ? "暂无对比" : change(Number((a - b).toFixed(2)), unit);
+  };
+  const week = data.week_change;
+  return (
+    <section aria-label="全城运行趋势" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">全城运行趋势</h3>
+        <div className="flex rounded-lg bg-muted p-0.5">
+          {[7, 14].map((n) => <button type="button" key={n} aria-pressed={span === n}
+            onClick={() => { setSpan(n); setDay(""); }}
+            className={cn("rounded-md px-3 py-1", span === n && "bg-background font-semibold shadow-sm")}>{n}日</button>)}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <strong>{point.day}</strong>
+        <span className={colors[0]}>亮灯率 {metric(point.open_pct, "%")}</span>
+        <span className={colors[1]}>上线率 {metric(point.online_pct, "%")}</span>
+        <span className="text-sky-700 dark:text-sky-300">已抄电量 {metric(point.kwh, " kWh")}</span>
+        <span>缺抄 {metric(point.missing, " 箱")}</span>
+      </div>
+      <DailyChart days={days} selected={index} onSelect={(i) => setDay(days[i].day)} city />
+      <div className="space-y-1 rounded-lg bg-muted/50 p-2 text-[11px] leading-relaxed">
+        {prev && <p>较前一日，亮灯率 {delta("open_pct", " 个百分点")}，上线率 {delta("online_pct", " 个百分点")}，电量 {delta("kwh", " kWh")}。</p>}
+        <p>近 7 日均值较前 7 日，亮灯率 {change(week.open_pct, " 个百分点")}，上线率 {change(week.online_pct, " 个百分点")}，电量 {change(week.kwh, " kWh")}，缺抄 {change(week.missing, " 箱")}。</p>
+        {data.days.some((d) => d.open_pct === undefined || d.online_pct === undefined) &&
+          <p className="text-muted-foreground">部分日期尚缺考核数据，曲线留空，均值只计已出报日期。</p>}
+        {!!point.missing && <p className="text-muted-foreground">当日有缺抄，电量仅统计已回传的箱表，下降不一定代表节能。</p>}
+      </div>
+    </section>
+  );
+}

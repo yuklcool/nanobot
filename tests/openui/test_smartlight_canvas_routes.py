@@ -967,6 +967,13 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
         alarms = await _rpc(gw, "smartlight.canvas.alarms", {"filter": "all"})
         assert alarms["ok"] is True
 
+        trends = await _rpc(gw, "smartlight.canvas.trends", {})
+        assert trends["ok"] and len(trends["result"]["days"]) == 14
+        box = await _rpc(gw, "smartlight.canvas.trends", {"cabinet_code": "CAB-05"})
+        assert box["ok"] and len(box["result"]["hours"]) == 48
+        assert sum(day["kwh"] is None for day in box["result"]["days"]) == 2
+        invalid = await _rpc(gw, "smartlight.canvas.trends", {"cabinet_code": " "})
+        assert not invalid["ok"]
         audit = await _rpc(gw, "smartlight.canvas.audit", {"chart_mode": "rate"})
         assert audit["ok"] is True
 

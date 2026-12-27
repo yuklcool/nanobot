@@ -12,6 +12,7 @@ import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
 import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
 import { BriefingView } from "../../smartlight/BriefingView";
+import { CabinetHistoryDrawer } from "../../smartlight/CabinetHistoryDrawer";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import {
@@ -27,7 +28,7 @@ import {
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
-import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, type CanvasTopologyResponse } from "../../smartlight/types";
+import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, type CanvasTopologyResponse } from "../../smartlight/types";
 
 class MockCanvasSocket {
   static instances: MockCanvasSocket[] = [];
@@ -420,6 +421,20 @@ function createFixtureRpcResponder() {
         singleClusterDisposed = true;
         return { disposed_count: 1, raw_archived: 53, alarms: buildAlarms() };
 
+      case "smartlight.canvas.trends": {
+        const days = Array.from({ length: 14 }, (_, i) => ({
+          day: "2026-12-" + (i + 10), open_pct: 98, online_pct: 90 + i / 2, missing: 1,
+          kwh: i === 12 ? null : i === 13 ? 0 : 12,
+        }));
+        return payload.cabinet_code ? {
+          name: "前进路1#箱", rtu_code: payload.cabinet_code, days: days.slice(-7), baseline_kwh: 12, baseline_days: 7,
+          hours: Array.from({ length: 48 }, (_, i) => ({
+            hour: "2026-12-" + (21 + Math.floor(i / 24)) + " " + String(i % 24).padStart(2, "0") + ":00",
+            a: i === 1 ? null : i, b: 2, c: 1, leak_ma: i === 0 ? null : 0, over_limit: i === 2,
+          })),
+          notes: ["A 相峰值 47 A"],
+        } : { days, week_change: { open_pct: -0.5 } };
+      }
       case "smartlight.canvas.audit":
         return {
           rate_ranking: [
@@ -829,6 +844,27 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       expect(screen.getByTestId("energy-badge-07740117")).toHaveTextContent("抄表未回传/待补抄");
       expect(screen.getByTestId("energy-badge-07740117")).not.toHaveTextContent("-100.0%");
 
+      const trend = within(await screen.findByRole("region", { name: "全城运行趋势" }));
+      expect(trend.queryByRole("button", { name: /2026-12-10/ })).toBeNull();
+      fireEvent.click(trend.getByRole("button", { name: "14日" }));
+      fireEvent.mouseEnter(trend.getByRole("button", { name: /2026-12-10/ }));
+      expect(trend.getByText("上线率 90%")).toBeVisible();
+      fireEvent.click(trend.getByRole("button", { name: /2026-12-11/ }));
+      expect(trend.getByText("上线率 90.5%")).toBeVisible();
+      expect(socket.sent.filter((f) => f.action === "smartlight.canvas.trends")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: /07740046 前进路1#箱/ }));
+      const drawer = within(await screen.findByRole("dialog", { name: "单箱历史电参洞察" }));
+      await drawer.findByText("A 相峰值 47 A");
+      expect(drawer.getByRole("button", { name: "2026-12-23 0 kWh" })).toBeVisible();
+      fireEvent.click(drawer.getByRole("button", { name: "2026-12-22 缺抄表" }));
+      expect(drawer.getByText("2026-12-22 / 缺抄表")).toBeVisible();
+      fireEvent.change(drawer.getByLabelText("选择电流时段"), { target: { value: "1" } });
+      expect(drawer.getByText("A 相 暂无")).toBeVisible();
+      fireEvent.change(drawer.getByLabelText("选择漏电时段"), { target: { value: "2" } });
+      expect(drawer.getByText(/此时段有支路漏电超限/)).toBeVisible();
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByText("单箱历史电参洞察")).toBeNull());
+
       const healthCard = await screen.findByTestId("health-card-power_deviation");
       fireEvent.click(healthCard);
       const detailPanel = await screen.findByTestId("health-detail-panel");
@@ -1010,10 +1046,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     const onQuery = vi.fn();
     const send = vi.fn();
     const navigate = vi.fn();
-    const view = render(<TopologySpatialView data={normalizeTopology(fixture)} loading={false}
+    const history = vi.fn();
+    const view = render(<TopologySpatialView onHistory={history} data={normalizeTopology(fixture)} loading={false}
       focus={null} focusSeq={0} onQuery={onQuery} onNavigateTab={navigate} onSendPrompt={send} />);
     try {
       const diagram = within(screen.getByRole("region", { name: "配电箱模拟接线图" }));
+      fireEvent.click(screen.getByRole("button", { name: "历史电流与用电曲线" }));
+      expect(history).toHaveBeenCalledWith(fixture.cabinets[0].rtu_code);
       expect(diagram.getByText(/不平衡度/)).toHaveTextContent("20.0% / 偏高");
       expect(diagram.getByText("24h 外接电保护")).toBeVisible();
       const button = diagram.getByRole("button", { name: /A 相 回路 1/ });
@@ -2102,6 +2141,28 @@ describe("SmartLight shift operations", () => {
     fireEvent.click(screen.getByRole("button", { name: /批量标记已处置/ }));
     await waitFor(() => expect(dispose).toHaveBeenCalledWith({ event_ids: ["CAB-07740084", "LAMP-AL001"] }));
     expect(dispose).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+});
+
+describe("Cabinet trend analysis", () => {
+  it("carries measured zeroes, gaps and peaks into the analysis prompt", () => {
+    const send = vi.fn();
+    const close = vi.fn();
+    const data = normalizeTrends(createFixtureRpcResponder()("smartlight.canvas.trends", { cabinet_code: "07740046" }));
+    const view = render(<CabinetHistoryDrawer data={data} code="07740046" onClose={close} onSendPrompt={send} />);
+    fireEvent.click(screen.getByRole("button", { name: "让小羲分析该箱近期波动" }));
+    expect(send).toHaveBeenCalledWith(expect.stringMatching(/07740046.*2026-12-22 缺抄表.*2026-12-23 0 kWh.*A 相峰值 47 A/));
+    expect(close).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
+  it("shows an empty patrol window without plotting fabricated current", () => {
+    const data = normalizeTrends({ days: [{ day: "2026-12-22", kwh: null }], hours: [{ hour: "2026-12-23 10:00" }] });
+    const view = render(<CabinetHistoryDrawer data={data} code="0013" onClose={vi.fn()} onSendPrompt={vi.fn()} />);
+    expect(screen.getByText("近 48 小时暂无有效巡测记录")).toBeVisible();
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.queryByText(/0 kWh/)).toBeNull();
     view.unmount();
   });
 });

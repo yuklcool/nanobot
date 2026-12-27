@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import type { SmartLightCapability } from "../../../packages/client-events/openui";
 import { AlarmsFunnelView } from "./AlarmsFunnelView";
 import { BriefingView } from "./BriefingView";
+import { CabinetHistoryDrawer } from "./CabinetHistoryDrawer";
 import { ControlSimulatorView } from "./ControlSimulatorView";
 import { EnergyAuditView } from "./EnergyAuditView";
 import { TopologySpatialView } from "./TopologySpatialView";
@@ -24,6 +25,8 @@ import {
   normalizeControlSim,
   normalizeExportXlsx,
   normalizeTopology,
+  normalizeTrends,
+  type CanvasTrends,
   type CanvasAlarmFilter,
   type CanvasAlarmsDisposeResponse,
   type CanvasAlarmsResponse,
@@ -152,6 +155,10 @@ export function SmartLightCanvasPane({
   const [topology, setTopology] = useState<CanvasTopologyResponse | null>(null);
   const [controlSim, setControlSim] = useState<CanvasControlSimResponse | null>(null);
   const [alarms, setAlarms] = useState<CanvasAlarmsResponse | null>(null);
+  const [city, setCity] = useState<CanvasTrends | null>(null);
+  const [historyCode, setHistoryCode] = useState("");
+  const [history, setHistory] = useState<CanvasTrends | null>(null);
+  const citySeq = useRef(0);
   const [audit, setAudit] = useState<CanvasAuditResponse | null>(null);
 
   const [alarmFilter, setAlarmFilter] = useState<CanvasAlarmFilter>("all");
@@ -209,6 +216,39 @@ export function SmartLightCanvasPane({
     },
     [beginAttempt],
   );
+
+  const fetchCity = useCallback(async () => {
+    if (client.status !== "open") return;
+    const seq = ++citySeq.current;
+    try {
+      const raw = await client.requestMutation("smartlight.canvas.trends", {});
+      if (mountedRef.current && seq === citySeq.current) setCity(normalizeTrends(raw));
+    } catch (err) {
+      if (seq === citySeq.current) reportRpcError("audit", err);
+    }
+  }, [client, reportRpcError]);
+
+  useEffect(() => {
+    if (open && activeTab === "audit" && !city) void fetchCity();
+  }, [activeTab, city, fetchCity, open]);
+
+  useEffect(() => {
+    if (!historyCode) return;
+    let current = true;
+    void client.requestMutation("smartlight.canvas.trends", { cabinet_code: historyCode }).then((raw) => {
+      if (current) setHistory(normalizeTrends(raw));
+    }).catch((err: unknown) => {
+      if (!current) return;
+      setHistoryCode("");
+      reportRpcError("audit", err);
+    });
+    return () => { current = false; };
+  }, [client, historyCode, reportRpcError]);
+
+  function openHistory(code: string) {
+    setHistory(null);
+    setHistoryCode(code);
+  }
 
   const fetchBriefing = useCallback(async () => {
     if (typeof client.requestMutation !== "function" || client.status !== "open") return;
@@ -478,6 +518,7 @@ export function SmartLightCanvasPane({
     } else if (activeTab === "alarms") {
       void fetchAlarms();
     } else if (activeTab === "audit") {
+      void fetchCity();
       void fetchAudit(auditChartMode, auditHealthNode);
     }
   }, [
@@ -488,6 +529,7 @@ export function SmartLightCanvasPane({
     fetchAudit,
     fetchBriefing,
     fetchControlSim,
+    fetchCity,
     fetchTopology,
     topology,
   ]);
@@ -704,6 +746,9 @@ export function SmartLightCanvasPane({
         ) : null}
       </div>
 
+      {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
+        onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
+
       {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}
       <div className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeTab === "briefing" ? (
@@ -720,6 +765,7 @@ export function SmartLightCanvasPane({
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
               data={topology}
+              onHistory={openHistory}
               loading={loadingMap.topology}
               isActive={activeTab === "topology"}
               focus={focus}
@@ -762,6 +808,8 @@ export function SmartLightCanvasPane({
         {activeTab === "audit" ? (
           <EnergyAuditView
             data={audit}
+            trends={city}
+            onHistory={openHistory}
             loading={loadingMap.audit}
             chartMode={auditChartMode}
             selectedHealthNode={auditHealthNode}

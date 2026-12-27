@@ -1637,6 +1637,10 @@ class LiveSmartLightService:
         return {"disposed_count": count, "raw_archived": count, "rehearsal": rehearsal,
                 "alarms": await self.get_canvas_alarms()}
 
+    async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
+        # The legacy endpoint only returns a partial page of meters and no hourly patrols.
+        return {"days": [], "hours": [], "unavailable": "当前数据源未提供完整历史，暂无法展示趋势。"}
+
     async def get_canvas_audit(
         self,
         *,

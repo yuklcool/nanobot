@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 import httpx
@@ -1949,6 +1950,69 @@ WHERE COALESCE(sp.pole_count, 0) > 0
 ORDER BY COALESCE(o.abnormal_close_count, 0) DESC, open_delta_pct ASC, s.street_name
 LIMIT 150;
 """
+
+def build_trend_days_sql(cabinet_code: str | None) -> str:
+    """Fourteen completed local dates. Keep reported zeroes and leave absent readings null."""
+    where = ""
+    if cabinet_code:
+        key = sql_quote(cabinet_code)
+        where = f"WHERE r.rtu_code = {key} OR c.control_cabinet_code = {key}"
+    return f"""
+WITH targets AS MATERIALIZED (
+    SELECT r.rtu_id, r.rtu_code, c.control_cabinet_name
+    FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    {where}
+), daily AS (
+    SELECT e.rtu_id, e.read_date_time, MAX(e.all_electric_energy) AS kwh
+    FROM sl.r_energy_report e JOIN targets t ON t.rtu_id = e.rtu_id
+    WHERE e.report_type = 'D' AND LENGTH(e.read_date_time) = 10
+      AND e.read_date_time >= TO_CHAR(CURRENT_DATE - 14, 'YYYY-MM-DD')
+      AND e.read_date_time < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD')
+    GROUP BY e.rtu_id, e.read_date_time
+), calendar AS (
+    SELECT CURRENT_DATE - i AS dt FROM GENERATE_SERIES(1, 14) i
+)
+SELECT dt::text AS day, TO_CHAR(LOCALTIMESTAMP, 'YYYY-MM-DD HH24:00') AS end_hour,
+       COUNT(*) AS cabinet_count, MIN(t.rtu_id) AS rtu_id, MIN(t.control_cabinet_name) AS name,
+       MIN(t.rtu_code) AS rtu_code, COUNT(*) - COUNT(d.kwh) AS missing,
+       SUM(d.kwh)::float8 AS kwh,
+       (SELECT ROUND(MAX(o.open_rate) * 100, 2)::float8 FROM sl.open_rate o
+        WHERE o.report_date = dt AND o.report_type = 'total' AND o.date_type = 'D' AND o.calc_mode = 2) AS open_pct,
+       (SELECT ROUND(MAX(l.online_rate) * 100, 2)::float8 FROM sl.l_lamp_online_rate l
+        WHERE l.report_date = dt AND l.report_type = 'total' AND l.date_type = 'D') AS online_pct
+FROM calendar CROSS JOIN targets t
+LEFT JOIN daily d ON d.rtu_id = t.rtu_id AND d.read_date_time = TO_CHAR(dt, 'YYYY-MM-DD')
+GROUP BY dt ORDER BY dt
+"""
+
+
+def build_hourly_current_sql(rtu_id: str, end: datetime) -> str:
+    """Literal local timestamps let PostgreSQL exclude old inherited monthly tables."""
+    key = sql_quote(rtu_id)
+    start = end - timedelta(hours=48)
+    return f"""
+WITH patrol AS MATERIALIZED (
+    SELECT cop_date, rtu_scale_isp1, rtu_scale_isp2, rtu_scale_isp3, phase_current_sum,
+           relay_leak_currents, relay_leak_ids
+    FROM sl.r_his_coplog_phase
+    WHERE rtu_id = {key} AND is_succeeded = 1
+      AND cop_date >= TIMESTAMP '{start:%Y-%m-%d %H:00:00}'
+      AND cop_date < TIMESTAMP '{end:%Y-%m-%d %H:00:00}'
+), samples AS (
+    SELECT p.*, CASE WHEN TRIM(ch.val) ~ '^[0-9]+([.][0-9]+)?$' THEN TRIM(ch.val)::float8 END AS leak,
+           TRIM((STRING_TO_ARRAY(p.relay_leak_ids, ','))[ch.pos]) AS relay_no
+    FROM patrol p
+    LEFT JOIN LATERAL UNNEST(STRING_TO_ARRAY(p.relay_leak_currents, ',')) WITH ORDINALITY ch(val, pos) ON TRUE
+)
+SELECT TO_CHAR(DATE_TRUNC('hour', s.cop_date), 'YYYY-MM-DD HH24:00') AS hour,
+       MAX(s.rtu_scale_isp1)::float8 AS a, MAX(s.rtu_scale_isp2)::float8 AS b,
+       MAX(s.rtu_scale_isp3)::float8 AS c, MAX(s.phase_current_sum)::float8 AS total,
+       MAX(s.leak) AS leak_ma, BOOL_OR(s.leak > r.leakalarm_current) AS over_limit
+FROM samples s LEFT JOIN sl.r_rturelay r ON r.rtu_id = {key} AND r.leakalarm_enabled = 1
+    AND r.leakalarm_current > 0 AND r.rturelay_number::text = s.relay_no
+GROUP BY 1 ORDER BY 1
+"""
+
 
 Q5_2_DEDUP_ENERGY_ANOMALIES = """
 WITH latest_d AS MATERIALIZED (

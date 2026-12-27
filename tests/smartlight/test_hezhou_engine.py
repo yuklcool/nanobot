@@ -2887,3 +2887,35 @@ async def test_topology_batches_wiring_and_keeps_patrol_readings_per_arm() -> No
     assert arm["alarm_names"] == "进缆无电故障" and arm["energized"] is False
     assert sum(c["request_id"] == "canvas-topo-wiring" for c in calls) == 1
     assert len(calls) == 6
+
+
+async def test_history_preserves_gaps_zeroes_and_separate_week_baselines() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sql = json.loads(request.content)["sql"]
+        calls.append(sql)
+        if "sl.r_his_coplog_phase" in sql:
+            assert "rtu_id = '120'" in sql and "is_succeeded = 1" in sql
+            assert "cop_date >= TIMESTAMP '2026-12-30 03:00:00'" in sql
+            assert "cop_date < TIMESTAMP '2027-01-01 03:00:00'" in sql
+            rows = [{"hour": "2027-01-01 02:00", "a": 10, "b": 0, "leak_ma": 3.2, "over_limit": True}]
+        else:
+            assert "MAX(e.all_electric_energy)" in sql and "o.calc_mode = 2" in sql
+            rows = [
+                {"day": f"2026-12-{i + 18}", "end_hour": "2027-01-01 03:00", "rtu_id": "120",
+                 "name": "一号箱", "rtu_code": "07740001", "cabinet_count": 1,
+                 "kwh": kwh, "missing": int(kwh is None), "online_pct": None, "open_pct": 98 if i < 7 else 97}
+                for i, kwh in enumerate([None, 10, 10, 10, 10, 10, 10, 0, None, 10, 10, 10, 10, 20])
+            ]
+        return httpx.Response(200, json={"ok": True, "rows": rows, "rowcount": len(rows)})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(handler))
+    city = await svc.get_canvas_trends()
+    assert len(calls) == 1 and len(city["days"]) == 14
+    assert city["week_change"]["open_pct"] == -1 and city["week_change"]["online_pct"] is None
+    box = await svc.get_canvas_trends(cabinet_code="0001")
+    assert len(calls) == 3 and box["baseline_kwh"] == 10 and box["baseline_days"] == 6
+    assert len(box["days"]) == 7 and box["days"][0]["kwh"] == 0 and box["days"][1]["kwh"] is None
+    assert len(box["hours"]) == 48 and box["hours"][0]["a"] is None and box["hours"][-1]["b"] == 0
+    assert "漏电超限" in box["notes"][0] and "骤降" in box["notes"][1] and "上升" in box["notes"][2]

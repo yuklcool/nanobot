@@ -49,6 +49,7 @@ export function TopologySpatialView({
   focus,
   focusSeq,
   onQuery,
+  onHistory,
   onNavigateTab,
   onSendPrompt,
 }: {
@@ -57,6 +58,7 @@ export function TopologySpatialView({
   isActive?: boolean;
   focus: SmartLightCanvasFocusTarget | null;
   focusSeq: number;
+  onHistory?: (code: string) => void;
   onQuery: (params: {
     road?: string;
     cabinet_code?: string;
@@ -629,6 +631,7 @@ export function TopologySpatialView({
                 pole_code: pole.pole_code,
               })
             }
+            onHistory={onHistory}
             onAskAi={onSendPrompt}
           />
         </div>

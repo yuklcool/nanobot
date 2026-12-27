@@ -1,0 +1,109 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { DailyChart, metric, Trace } from "./TrendChartsPanel";
+import type { CanvasTrends, CurrentHour } from "./types";
+
+const lines = [
+  ["a", "A 相", "text-yellow-700 dark:text-yellow-300"],
+  ["b", "B 相", "text-emerald-700 dark:text-emerald-300"],
+  ["c", "C 相", "text-rose-600 dark:text-rose-300"],
+  ["total", "总电流", "text-blue-600 dark:text-blue-300"],
+  ["leak_ma", "漏电", "text-violet-600 dark:text-violet-300"],
+] as const;
+
+function HourPlot({ hours, leakage, selected, onSelect }: {
+  hours: CurrentHour[]; leakage: boolean; selected: number; onSelect: (index: number) => void;
+}) {
+  const series = lines.filter(([key]) => leakage === (key === "leak_ma") && hours.some((h) => h[key] !== undefined));
+  const peak = Math.max(0.1, ...series.flatMap(([key]) => hours.map((h) => h[key] ?? 0)));
+  const unit = leakage ? " mA" : " A";
+  const x = (i: number) => (i + 0.5) * 700 / hours.length;
+  if (!series.length) return leakage ? null : <p>暂无三相巡测数据</p>;
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-medium">
+        {series.map(([k, label, color]) => <span key={k} className={color}>{label} {metric(hours[selected][k], unit)}</span>)}
+        <span className="ml-auto text-[11px] text-muted-foreground">量程 0 至 {metric(peak, unit)}</span>
+      </div>
+      <div className="relative">
+        <svg className={leakage ? "h-20 w-full" : "h-32 w-full"} viewBox="0 0 700 144" preserveAspectRatio="none" aria-hidden="true">
+          {[6, 72, 138].map((y) => <path key={y} d={"M0 " + y + "H700"} stroke="currentColor" opacity=".14" />)}
+          {series.map(([k, , color]) => <Trace key={k} values={hours.map((h) => h[k])} high={peak} color={color} />)}
+          {leakage && hours.map((h, i) => h.over_limit && <rect key={i} x={x(i) - 5} width="10" height="144" fill="currentColor" className="text-destructive/30" />)}
+          <path d={"M" + x(selected) + " 0V144"} stroke="currentColor" strokeDasharray="5 4" />
+        </svg>
+        <input type="range" min={0} max={hours.length - 1} value={selected}
+          aria-label={leakage ? "选择漏电时段" : "选择电流时段"} aria-valuetext={hours[selected].hour}
+          className="absolute inset-0 h-full w-full cursor-crosshair opacity-0 focus-visible:opacity-30"
+          onMouseMove={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            if (box.width) onSelect(Math.max(0, Math.min(hours.length - 1, Math.floor((e.clientX - box.left) / box.width * hours.length))));
+          }}
+          onChange={(e) => onSelect(Number(e.currentTarget.value))} />
+      </div>
+      <div className="flex justify-between text-[10px] text-muted-foreground">
+        {[0, Math.floor(hours.length / 2), hours.length - 1].map((i) => <span key={i}>{hours[i].hour.slice(5)}</span>)}
+      </div>
+    </div>
+  );
+}
+
+export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
+  code: string; data: CanvasTrends | null; onClose: () => void; onSendPrompt: (prompt: string) => void;
+}) {
+  const [dayIndex, setDayIndex] = useState<number>();
+  const [hourIndex, setHourIndex] = useState<number>();
+  const dayPos = dayIndex ?? (data?.days.length ?? 0) - 1;
+  const hourPos = hourIndex ?? (data?.hours.length ?? 0) - 1;
+  const day = data?.days[dayPos];
+  const hour = data?.hours[hourPos];
+  const hasPatrol = data?.hours.some((h) => lines.some(([key]) => h[key] !== undefined));
+  const kwh = (v?: number) => v === undefined ? "缺抄表" : metric(v, " kWh");
+  function analyze() {
+    if (!data) return;
+    const daily = data.days.map((d) => d.day + " " + kwh(d.kwh)).join("，");
+    const current = hour && hasPatrol ? hour.hour + " " + lines.map(([k, label]) =>
+      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") : "未取得分时巡测";
+    onClose();
+    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动，区分缺抄、回传零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。前 7 日有效均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时巡测：${data.notes.join("，")}。选中时段：${current}。`);
+  }
+  return (
+    <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[620px]">
+        <SheetTitle className="pr-8 text-base">单箱历史电参洞察</SheetTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SheetDescription>{code} {data?.name}</SheetDescription>
+          {day && <Button size="sm" onClick={analyze}>让小羲分析该箱近期波动</Button>}
+        </div>
+        {!data ? <p role="status">正在读取日结和巡测数据…</p> : !day ? <p>{data.unavailable || "暂无日结记录"}</p> : (
+          <>
+            <section className="space-y-2 rounded-xl border border-border/70 p-3">
+              <h3 className="flex flex-wrap justify-between gap-1 font-semibold">
+                <span>近 7 日用电量</span><span>{day.day} / {kwh(day.kwh)}</span>
+              </h3>
+              <p className="text-violet-700 dark:text-violet-300">前 7 日均线 {metric(data.baseline_kwh, " kWh")}（已抄 {data.baseline_days} 天）</p>
+              <DailyChart days={data.days} selected={dayPos} onSelect={setDayIndex} baseline={data.baseline_kwh} />
+              <p className="text-muted-foreground">虚线框表示缺抄，均线只计已抄日期。回传零值需结合巡测核实。</p>
+            </section>
+            <section className="space-y-3 rounded-xl border border-border/70 p-3">
+              <h3 className="flex flex-wrap justify-between gap-1 font-semibold">
+                <span>近 48 小时巡测峰值</span>
+                {hour && hasPatrol && <span>{hour.hour}（北京时间）</span>}
+              </h3>
+              {hour && hasPatrol ? <>
+                <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage={false} />
+                <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage />
+                {hour.over_limit && <p className="text-destructive">此时段有支路漏电超限</p>}
+                <p className="text-muted-foreground">各曲线按整小时独立取峰值，断线为缺测。漏电取各通道最大值，仅在能匹配支路阈值时判断超限。</p>
+              </> : <p className="text-muted-foreground">近 48 小时暂无有效巡测记录</p>}
+            </section>
+            {!!data.notes.length && <ul className="grid gap-1 rounded-lg bg-muted/50 p-3">
+              {data.notes.map((note) => <li key={note}>{note}</li>)}
+            </ul>}
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}

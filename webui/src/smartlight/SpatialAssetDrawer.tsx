@@ -69,6 +69,7 @@ export function SpatialAssetDrawer({
   selectedEntity,
   onSelectCabinet,
   onSelectPole,
+  onHistory,
   onSwitchToCabinetScope,
   onSendCabinetToControl,
   onSendPoleToControl,
@@ -85,6 +86,7 @@ export function SpatialAssetDrawer({
   selectedEntity: SelectedSpatialEntity | null;
   onSelectCabinet: (cabinet: CanvasCabinetNode, options?: { flyTo?: boolean }) => void;
   onSelectPole: (pole: CanvasPoleNode, options?: { flyTo?: boolean }) => void;
+  onHistory?: (code: string) => void;
   onSwitchToCabinetScope: (cabinet: CanvasCabinetNode) => void;
   onSendCabinetToControl: (cabinet: CanvasCabinetNode) => void;
   onSendPoleToControl: (pole: CanvasPoleNode) => void;
@@ -541,6 +543,7 @@ export function SpatialAssetDrawer({
             poles={coveragePoles}
             activeRoadName={activeRoadName}
             scopeMode={scopeMode}
+            onHistory={onHistory}
             onSwitchToCabinetScope={() => onSwitchToCabinetScope(selectedEntity.item)}
             onSendToControl={() => onSendCabinetToControl(selectedEntity.item)}
             onAskAi={() =>
@@ -610,6 +613,7 @@ function PinnedCabinetInspector({
   poles,
   activeRoadName,
   scopeMode,
+  onHistory,
   onSwitchToCabinetScope,
   onSendToControl,
   onAskAi,
@@ -618,6 +622,7 @@ function PinnedCabinetInspector({
   poles: readonly CanvasPoleNode[];
   activeRoadName: string;
   scopeMode: CanvasTopologyScopeMode;
+  onHistory?: (code: string) => void;
   onSwitchToCabinetScope: () => void;
   onSendToControl: () => void;
   onAskAi: () => void;
@@ -663,6 +668,8 @@ function PinnedCabinetInspector({
           {statusBadge.text}
         </span>
       </div>
+      {onHistory && <Button type="button" variant="outline" size="sm" className="h-7 w-full text-xs"
+        onClick={() => onHistory(cabinet.rtu_code || cabinet.cabinet_code)}>历史电流与用电曲线</Button>}
 
       <div className="font-mono text-[11px] text-muted-foreground">
         箱号 {cabinet.cabinet_code} | RTU {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}

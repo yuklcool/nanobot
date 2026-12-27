@@ -42,6 +42,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_alarm_summary_sql,
     build_daily_energy_sql,
     build_energy_period_sql,
+    build_hourly_current_sql,
     build_q1_1_cockpit_summary_sql,
     build_q2_1_cabinets_sql,
     build_q2_2_poles_sql,
@@ -54,6 +55,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_raw_alarms_sql,
     build_resolve_lamps_sql,
     build_resolve_rtu_relays_sql,
+    build_trend_days_sql,
     build_wiring_sql,
 )
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
@@ -71,6 +73,7 @@ from nanobot.smartlight.operations import (
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
 from nanobot.smartlight.shift_handover import export_shift_handover
+from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 _TARIFF_CNY_PER_KWH = 0.78
@@ -3588,6 +3591,18 @@ class HezhouSmartLightService:
             "rehearsal": is_rehearsal,
             "alarms": fresh,
         }
+
+    async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
+        days = await self._sql.query(build_trend_days_sql(cabinet_code), max_rows=14, request_id="canvas-trend-days")
+        if not cabinet_code:
+            return city_trends(days)
+        if not days or days[0]["cabinet_count"] != 1:
+            raise SmartLightNotFoundError("未能唯一定位配电箱，请核对编号。")
+        end = datetime.fromisoformat(days[0]["end_hour"])
+        patrol = await self._sql.query(
+            build_hourly_current_sql(str(days[0]["rtu_id"]), end), max_rows=48, request_id="canvas-trend-hours",
+        )
+        return cabinet_history(days, patrol, end)
 
     async def get_canvas_audit(
         self,

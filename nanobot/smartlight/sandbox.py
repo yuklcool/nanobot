@@ -31,6 +31,7 @@ from nanobot.smartlight.operations import (
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
 from nanobot.smartlight.shift_handover import export_shift_handover
+from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
 
 # Lighting window for local-time daytime vs nighttime semantics.
@@ -2365,6 +2366,31 @@ class DemoSmartLightService:
             disposed_at=self._fmt_time(self._now()),
         )
         return {"disposed_count": cnt, "raw_archived": raw, "alarms": await self.get_canvas_alarms(filter="all")}
+
+    async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
+        end = self._now().replace(minute=0, second=0, microsecond=0)
+        targets = [c for c in self._cabinets.values() if not cabinet_code or cabinet_code in {c.cabinet_code, c.rtu_code}]
+        if not targets:
+            raise SmartLightNotFoundError("未找到该配电箱。")
+        daily = [self._daily_energy_rows_for_cabinet(c, 14, end.date()) for c in targets]
+        days: list[dict[str, Any]] = []
+        for i, records in enumerate(zip(*daily, strict=True)):
+            values = [v for _, v, _ in records if v is not None]
+            days.append({
+                "day": records[0][0].isoformat(), "kwh": round(sum(values), 2) if values else None,
+                "missing": len(records) - len(values), "open_pct": 97 + i % 5 * 0.5, "online_pct": 94 + i % 4,
+            })
+        if not cabinet_code:
+            return city_trends(days)
+        cab = targets[0]
+        days[0].update(name=cab.cabinet_name, rtu_code=cab.rtu_code)
+        patrol: list[dict[str, Any]] = []
+        for i in range(48):
+            stamp = end - timedelta(hours=i + 1)
+            current = 0 if _is_daytime(stamp) else 8 + i % 4
+            patrol.append({"hour": stamp.strftime("%Y-%m-%d %H:00"), "a": current, "b": current * 0.75,
+                           "c": current * 0.5, "total": current * 2.25, "leak_ma": 0.1 * (i % 6)})
+        return cabinet_history(days, patrol, end)
 
     async def get_canvas_audit(
         self,
