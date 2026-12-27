@@ -483,21 +483,43 @@ class SmartLightDataHealthTool(_SmartLightTool):
 @tool_parameters(
     tool_parameters_schema(
         road=StringSchema("按道路名称过滤（可选）。", nullable=True),
+        view=StringSchema("全城临期续期清单用 expiring，未覆盖节能方案的高耗能道路用 gaps。与道路筛选互斥。",
+                          enum=["expiring", "gaps"], nullable=True),
     )
 )
 class SmartLightScheduleTool(_SmartLightTool):
     _plugin_discoverable = True
     name = "smartlight_schedule"  # pyright: ignore[reportAssignmentType]
     description = (  # pyright: ignore[reportAssignmentType]
-        "查询今日开关灯时间表、各道路节能调光方案、24小时外接电保护支路及当前执行状态。只读查询。"
+        "查询今日开关灯时间表、各道路节能调光方案、24小时外接电保护支路及当前执行状态，或查询全城临期方案与节能空白道路。只读查询。"
     )
 
     @property
     def read_only(self) -> bool:
         return True
 
-    async def execute(self, road: str | None = None) -> str:
+    async def execute(self, road: str | None = None, view: str | None = None) -> str:
         try:
+            if view:
+                if road or view not in {"expiring", "gaps"}:
+                    return ToolResult.error("请选择全城临期、节能空白道路或单条道路中的一项。")
+                city = await self._service.get_canvas_plans_overview()
+                if view == "expiring":
+                    rows = [
+                        {"方案": p["name"], "截止日期": p["end_date"], "覆盖道路": "、".join(p["roads"]),
+                         "未匹配灯具的道路": "、".join(p["unmatched_roads"])}
+                        for p in city["plans"] if p.get("expiring")
+                    ]
+                    summary = f"7 天内有 {len(rows)} 套在运行节能方案到期，仅供续期核查。"
+                else:
+                    rows = [
+                        {"道路": g["road"], "额定功率(kW)": g["kw"], "辅道灯数": g["aux_lamps"],
+                         "月节电潜力(kWh)": g["monthly_kwh"], "已选道路但未匹配灯具": g["unmatched"]}
+                        for g in city["gaps"]
+                    ]
+                    summary = f"共 {len(rows)} 条节能空白道路。节电量按辅道灯 22:30 至日出调至 50% 与满亮对比估算。"
+                return _json_dumps({"records": rows, "summary": summary,
+                                    "source_mode": self._service.source_mode, "truncated": False})
             res = await self._service.schedule(road=road)
             return _json_dumps(res.to_payload())
         except SmartLightError as exc:

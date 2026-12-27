@@ -338,6 +338,7 @@ export function SmartLightCanvasPane({
 
   const [matrixRevision, setMatrixRevision] = useState(0);
   const [plansRevision, setPlansRevision] = useState(0);
+  const isPlanFocus = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
   const loadPlans = useCallback(() => client.requestMutation("smartlight.canvas.plans_overview", {}), [client]);
   const lastControlQuery = useRef<SmartLightCanvasFocusTarget>({});
   const fetchControlSim = useCallback(
@@ -412,7 +413,9 @@ export function SmartLightCanvasPane({
         if (nodeVal) payload.health_node = nodeVal;
         const raw = await client.requestMutation("smartlight.canvas.audit", payload);
         if (!mountedRef.current || reqId !== reqSeqRef.current.audit) return;
-        setAudit(normalizeAudit(raw));
+        const result = normalizeAudit(raw);
+        setAudit(result);
+        setBriefing((prev) => prev && result.health_summary ? { ...prev, health_summary: result.health_summary } : prev);
         loadedTabsRef.current.add("audit");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.audit) return;
@@ -429,9 +432,7 @@ export function SmartLightCanvasPane({
   // Load briefing whenever canvas opens or socket becomes open.
   useEffect(() => {
     if (!open) return;
-    if (!loadedTabsRef.current.has("briefing")) {
-      void fetchBriefing();
-    }
+    // onStatus immediately replays the current connection state.
     const unstatus = client.onStatus((st) => {
       if (st === "open" && open && !loadedTabsRef.current.has("briefing")) {
         void fetchBriefing();
@@ -449,7 +450,7 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "briefing") {
-      if (!loadedTabsRef.current.has("briefing") || hasUnconsumedFocus) {
+      if (hasUnconsumedFocus && loadedTabsRef.current.has("briefing")) {
         void fetchBriefing();
       }
       return;
@@ -475,6 +476,10 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "control") {
+      if (isPlanFocus) {
+        if (!loadedTabsRef.current.has("control")) void fetchControlSim(lastControlQuery.current);
+        return;
+      }
       if (hasUnconsumedFocus && focus) {
         const inferredType: CanvasControlTargetType | undefined =
           focus.target_type
@@ -502,7 +507,8 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "alarms") {
-      if (hasUnconsumedFocus && focus?.category === "alarm.dispose") setAlarmFilter("all");
+      if (hasUnconsumedFocus && focus?.category === "cabinet") setAlarmFilter("cabinet");
+      if (hasUnconsumedFocus && (focus?.category === "alarm.dispose" || focus?.event_id)) setAlarmFilter("all");
       if (!loadedTabsRef.current.has("alarms") || hasUnconsumedFocus) {
         void fetchAlarms();
       }
@@ -512,13 +518,11 @@ export function SmartLightCanvasPane({
     if (activeTab === "audit") {
       if (hasUnconsumedFocus && focus) {
         const nextMode = focus.chart_mode ?? auditChartMode;
-        const nextNode = focus.health_node ?? auditHealthNode;
+        const nextNode = focus.health_node ?? null;
         if (nextMode !== auditChartMode) {
           setAuditChartMode(nextMode);
         }
-        if (focus.health_node && focus.health_node !== auditHealthNode) {
-          setAuditHealthNode(focus.health_node);
-        }
+        setAuditHealthNode(nextNode);
         void fetchAudit(nextMode, nextNode);
       } else if (!loadedTabsRef.current.has("audit")) {
         void fetchAudit(auditChartMode, auditHealthNode);
@@ -536,12 +540,13 @@ export function SmartLightCanvasPane({
     fetchTopology,
     focus,
     focusSeq,
+    isPlanFocus,
     open,
   ]);
 
   const handleRefresh = useCallback(() => {
     void refreshWork();
-    void fetchBriefing();
+    if (activeTab !== "audit") void fetchBriefing();
     if (activeTab === "topology") {
       setMatrixRevision((v) => v + 1);
       void fetchTopology({
@@ -656,9 +661,9 @@ export function SmartLightCanvasPane({
   };
 
   const workspaceBody = (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-testid="smartlight-canvas-surface">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden [container:lighting/inline-size]" data-testid="smartlight-canvas-surface">
       {/* Top Workspace Header Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3.5 py-2.5">
+      <div className="sl-header flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
             羲
@@ -751,7 +756,7 @@ export function SmartLightCanvasPane({
       </div>
 
       {/* 5-Tab Navigation Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/60 bg-background/60 px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="sl-navigation flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/60 bg-background/60 px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div role="tablist" aria-label="智慧照明工作台视图" className="flex items-center gap-1.5">
           {TAB_ITEMS.map((tab) => {
             const selected = activeTab === tab.id;
@@ -760,6 +765,7 @@ export function SmartLightCanvasPane({
                 key={tab.id}
                 type="button"
                 role="tab"
+                aria-label={tab.label}
                 aria-selected={selected}
                 data-testid={`smartlight-tab-${tab.id}`}
                 onClick={() => onSelectTab(tab.id)}
@@ -770,7 +776,8 @@ export function SmartLightCanvasPane({
                     : "border border-border/70 bg-card text-foreground hover:bg-accent",
                 )}
               >
-                <span>{tab.label}</span>
+                <span className="sl-tab-label">{tab.label}</span>
+                <span aria-hidden className="sl-tab-short hidden">{tab.shortLabel}</span>
                 {tab.id === "alarms" && activeAlarmCount > 0 ? (
                   <span
                     data-testid="smartlight-alarms-badge"
@@ -818,10 +825,15 @@ export function SmartLightCanvasPane({
           <BriefingView
             notes={{ board: work.board, busy: work.busy, changeNote: work.changeNote, highlight: focus?.category === "shift_notes" }}
             data={briefing}
+            onOrders={() => { work.setDrawer({ query: "" }); void refreshWork(); }}
             onMatrix={() => setDirectory("matrix")}
             loading={loadingMap.briefing}
             onExportHandover={() => handleExportXlsx("shift_handover")}
-            onNavigateTab={onSelectTab}
+            onNavigateTab={(tab, next) => {
+              if (contentRef.current) contentRef.current.scrollTop = 0;
+              if (tab === "alarms") setAlarmFilter("all");
+              onSelectTab(tab, next);
+            }}
             onSendPrompt={onSendPrompt}
           />
         ) : null}
@@ -853,7 +865,7 @@ export function SmartLightCanvasPane({
             loadPlans={loadPlans}
             plansRevision={plansRevision}
             loading={loadingMap.control}
-            focus={focus ?? lastControlQuery.current}
+            focus={isPlanFocus ? { ...lastControlQuery.current, category: focus.category } : focus ?? lastControlQuery.current}
             focusSeq={focusSeq}
             onSimulate={(params) => { void fetchControlSim(params); }}
             onControlAct={handleControlAct}
@@ -893,6 +905,7 @@ export function SmartLightCanvasPane({
             onHistory={openHistory}
             loading={loadingMap.audit}
             chartMode={auditChartMode}
+            focusHealth={focus?.category === "health_summary"}
             selectedHealthNode={auditHealthNode}
             onSelectChartMode={(nextMode) => {
               setAuditChartMode(nextMode);

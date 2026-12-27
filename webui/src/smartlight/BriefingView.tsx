@@ -39,6 +39,7 @@ export function BriefingView({
   loading,
   notes,
   onMatrix,
+  onOrders,
   onExportHandover,
   onNavigateTab,
   onSendPrompt,
@@ -47,6 +48,7 @@ export function BriefingView({
   loading: boolean;
   notes?: Parameters<typeof ShiftNotesCard>[0];
   onMatrix?: () => void;
+  onOrders?: () => void;
   onExportHandover: () => Promise<CanvasExportXlsxResponse>;
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
@@ -74,7 +76,7 @@ export function BriefingView({
       <div className="space-y-3 p-4 text-xs text-muted-foreground">
         <div className="h-20 animate-pulse rounded-xl border border-border/60 bg-muted/40" />
         <div className="sl-kpi-grid">
-          {Array.from({ length: 6 }).map((_, idx) => (
+          {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="h-20 animate-pulse rounded-xl border border-border/60 bg-muted/40" />
           ))}
         </div>
@@ -90,7 +92,15 @@ export function BriefingView({
     );
   }
 
-  const { clock, scale, kpis, insights } = data;
+  const { clock, scale, kpis, insights, health_summary: health } = data;
+  const expiring = scale.expiring_plans;
+  const questions: [string, SmartLightCanvasTab, SmartLightCanvasFocusTarget][] = [
+    ["昨晚全城哪些路最不亮？", "audit", { chart_mode: "rate" }],
+    ["帮我汇总今天待抢修配电箱根因与备件", "alarms", { category: "cabinet" }],
+    ["哪些高耗能道路还没配节能方案？", "control", { category: "plan_gaps" }],
+    [expiring ? `列出 ${expiring} 套临期节能方案续期清单` : "核查未来 7 天节能方案续期清单",
+      "control", { category: "plans_overview" }],
+  ];
   const rtuOnlineRate = scale.rtus_total > 0
     ? ((scale.rtus_online / Math.max(1, scale.rtus_total - scale.rtus_disabled)) * 100).toFixed(1)
     : "0.0";
@@ -100,14 +110,13 @@ export function BriefingView({
     <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-briefing">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">昨晚至今晨 | 贺州全城照明 AI 态势简报</h2>
+          <h2 className="text-sm font-semibold text-foreground">贺州全城照明值班简报</h2>
           <p className="text-xs text-muted-foreground">
-            直连贺州实测运行数据、夜间亮灯监测与 28 项硬件亚健康诊断
+            实时告警、夜间亮灯监测与硬件体检
           </p>
         </div>
         <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 font-mono text-xs text-muted-foreground">
           巡检窗口 {clock.sunset} ~ {clock.sunrise}
-          {kpis.report_date ? ` (${kpis.report_date})` : ""}
         </span>
       </div>
 
@@ -130,7 +139,6 @@ export function BriefingView({
         </Button>
       </div>
 
-      {/* 6 Live Hezhou KPI Cards (Container-Responsive) */}
       <div className="sl-kpi-grid">
         <button
           type="button"
@@ -138,13 +146,13 @@ export function BriefingView({
           onClick={onMatrix ?? (() => onNavigateTab("topology"))}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">配电箱在线 / 查看健康矩阵</div>
+          <div className="text-xs text-muted-foreground">配电箱在线 / 健康矩阵</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
             {scale.rtus_online.toLocaleString()}{" "}
             <span className="text-xs font-normal text-muted-foreground">/ {scale.rtus_total.toLocaleString()} 台</span>
           </div>
-          <div className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">
-            ● 投运在线率 {rttuClamp(rtuOnlineRate)}%（{scale.rtus_disabled}停用 / {scale.rtus_offline}离线）
+          <div className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">
+            投运在线率 {rttuClamp(rtuOnlineRate)}%<br />停用 {scale.rtus_disabled} 台 / 离线 {scale.rtus_offline} 台
           </div>
         </button>
 
@@ -154,12 +162,12 @@ export function BriefingView({
           onClick={() => onNavigateTab("audit", { chart_mode: "rate" })}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">{kpis.report_date ? "昨晚夜间单灯亮灯率" : "单灯亮灯率"}</div>
+          <div className="text-xs text-muted-foreground">单灯亮灯率 {kpis.report_date?.slice(5)}</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
             {kpis.open_rate_pct === null ? "暂无数据" : kpis.open_rate_pct.toFixed(2) + "%"}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            控制器上线 {kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(1) + "%"}（共 {scale.lamps.toLocaleString()} 盏灯）
+            上线率 {kpis.online_report_date && kpis.online_report_date !== kpis.report_date && kpis.online_report_date + " "}{kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(1) + "%"}<br />共 {scale.lamps.toLocaleString()} 盏灯
           </div>
         </button>
 
@@ -171,9 +179,9 @@ export function BriefingView({
         >
           <div className="text-xs text-muted-foreground">AI 告警因果降噪</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums">
-            <span className="text-destructive">待处置 {actionableEvents} 项</span>{" "}
+            <span className="block text-destructive">待处置 {actionableEvents} 项</span>
             <span className="text-xs font-normal text-muted-foreground">
-              &lt;- {kpis.raw_alarms.toLocaleString()} 条
+              原始 {kpis.raw_alarms.toLocaleString()} 条
             </span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
@@ -187,15 +195,17 @@ export function BriefingView({
         <button
           type="button"
           data-testid="briefing-kpi-plans"
-          onClick={() => onNavigateTab("control")}
+          onClick={() => onNavigateTab("control", { category: "plans_overview" })}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">在运行单灯节能方案</div>
+          <div className="text-xs text-muted-foreground">节能方案 / 查看时间轴</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {scale.active_plans ?? "暂无"} 套
+            {scale.active_plans == null ? "暂无数据" : scale.active_plans + " 套"}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            全城额定总功率 {scale.rated_kw?.toLocaleString() ?? "暂无"} kW
+            {expiring === undefined ? "临期情况待核实" : expiring > 0 ? (
+              <strong className="text-orange-800 dark:text-orange-300">7 天内到期 {expiring} 套</strong>
+            ) : "7 天内无到期方案"}
           </div>
         </button>
 
@@ -205,7 +215,7 @@ export function BriefingView({
           onClick={() => onNavigateTab("control")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">AI 识别节能可挖潜</div>
+          <div className="text-xs text-muted-foreground">全城辅道节电潜力</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-primary">
             {kpis.saving_potential_kwh_month === null ? "暂无数据" : (
               <>~{Math.round(kpis.saving_potential_kwh_month).toLocaleString()} <span className="text-xs font-normal">kWh/月</span></>
@@ -219,18 +229,57 @@ export function BriefingView({
         <button
           type="button"
           data-testid="briefing-kpi-scale"
-          onClick={() => onNavigateTab("audit", { health_node: "power_deviation" })}
+          onClick={() => onNavigateTab("topology", { category: "city_map" })}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">全城设施台账规模</div>
+          <div className="text-xs text-muted-foreground">全城鸟瞰地图</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
-            {scale.roads ?? "暂无"} 路 / {scale.cabinets ?? "暂无"} 箱
+            {scale.cabinets ?? "暂无"} 座配电箱
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            纳管 {scale.poles.toLocaleString()} 根灯杆（点击体检台账）
+            {scale.roads ?? "暂无"} 路 / {scale.poles.toLocaleString()} 杆<br />额定 {scale.rated_kw?.toLocaleString() ?? "暂无"} kW
+          </div>
+        </button>
+        <button
+          type="button" data-testid="briefing-kpi-orders"
+          onClick={onOrders ?? (() => onNavigateTab("alarms", { category: "work_orders" }))}
+          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left hover:bg-accent/50"
+        >
+          <div className="text-xs text-muted-foreground">待办抢修 / 工单看板</div>
+          <div className="mt-0.5 text-lg font-bold tabular-nums">{notes?.board ? notes.board.pending + " 单" : "待核实"}</div>
+          <div className="mt-1 text-xs text-muted-foreground">待派单与抢修中</div>
+        </button>
+        <button
+          type="button" data-testid="briefing-kpi-health"
+          onClick={() => onNavigateTab("audit", { category: "health_summary" })}
+          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left hover:bg-accent/50"
+        >
+          <div className="text-xs text-muted-foreground">全城综合健康分</div>
+          <div className={cn("mt-0.5 text-lg font-bold tabular-nums", health?.grade === "高风险" && "text-destructive")}>
+            {health?.score === undefined ? "待评" : `${health.score} 分`}
+            <span className="ml-1 text-xs">{health?.grade}</span>
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {health && (health.checked < health.total ? `暂评 ${health.checked}/${health.total} 项 / ` : `${health.total} 项 / `)}
+            查看四维体检
           </div>
         </button>
       </div>
+
+      <section aria-label="小羲 AI 一键问诊" className="space-y-2">
+        <h3 className="flex items-center gap-1.5 text-xs font-semibold">
+          <Sparkles aria-hidden className="size-3.5 text-primary" />小羲 AI 一键问诊
+        </h3>
+        <div className="flex flex-wrap gap-1.5">
+          {questions.map(([question, tab, focus]) => (
+            <button key={question} type="button"
+              className="rounded-2xl border border-primary/30 bg-primary/5 px-3 py-2 text-left text-xs hover:bg-primary/10"
+              onClick={() => { onNavigateTab(tab, focus); onSendPrompt(question); }}>
+              {question}
+            </button>
+          ))}
+        </div>
+      </section>
 
       {notes && <ShiftNotesCard {...notes} />}
 
@@ -239,7 +288,7 @@ export function BriefingView({
         <div className="flex items-center justify-between text-xs font-semibold">
           <span className="flex items-center gap-1.5 text-foreground">
             <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden />
-            <span>小羲 AI 主动巡航研判（开机即推结论与一键处置入口）</span>
+            <span>小羲 AI 巡航研判</span>
           </span>
           <span className="font-normal text-muted-foreground">按紧急度排序</span>
         </div>

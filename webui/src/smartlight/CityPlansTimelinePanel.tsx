@@ -70,14 +70,15 @@ function Timeline({ plan, sunset, sunrise }: { plan: CityPlans["plans"][number];
   );
 }
 
-export function CityPlansTimelinePanel({ load, onImport, onSendPrompt }: {
+export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, onSendPrompt }: {
+  initialGaps?: boolean;
   load: () => Promise<unknown>;
   onImport: (road: string) => void;
   onSendPrompt: (prompt: string) => void;
 }) {
   const [data, setData] = useState<CityPlans | null>(null);
   const [keyword, setKeyword] = useState("");
-  const [gaps, setGaps] = useState(false);
+  const [gaps, setGaps] = useState(initialGaps);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const begin = useToastAttempt("city-plans");

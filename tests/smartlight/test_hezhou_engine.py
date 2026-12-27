@@ -2337,6 +2337,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
                             "total_rated_kw": 1227.05,
                             "aux_road_kw": 380.0,
                             "active_plans": 26,
+                            "expiring_plans": 13,
                             "open_rate_pct": 98.52,
                             "online_rate_pct": 91.1,
                             "open_rate_date": "2026-12-25",
@@ -2467,6 +2468,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
 
     # 4) Alarm badge invariance across Briefing & all Tab 4 filters (excluding 20 SELF_RECOVERED items!)
     briefing = await svc.get_canvas_briefing()
+    assert briefing["scale"]["expiring_plans"] == 13
     alm_all = await svc.get_canvas_alarms(filter="all")
     alm_cab = await svc.get_canvas_alarms(filter="cabinet")
     alm_lamp = await svc.get_canvas_alarms(filter="lamp")
@@ -2507,6 +2509,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
 
     # 6) Audit MISSING_METER_UPLOAD (0116/0117/0119 not -100% drop), :5100 paged_total == detail total_count, & lossless XLSX!
     audit = await svc.get_canvas_audit(chart_mode="energy", health_node="power_deviation")
+    assert briefing["health_summary"] == audit["health_summary"]
     assert len(audit["energy_anomalies"]) == 131
     by_rtu = {r["rtu_code"]: r for r in audit["energy_anomalies"]}
     for code in ("07740116", "07740117", "07740119"):
@@ -2997,7 +3000,10 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
                 "effects": ["aux"], "numbers": None, "start_time": "22:00"}
         data = {
             "sunset": "18:00", "sunrise": "6:00", "effects": {"aux": "辅道灯"}, "sides": {"n": "北侧"},
-            "expired": 1, "disabled": 2, "plans": [{"plan_id": "p", "name": "跨路"}, {"plan_id": "q", "name": "单杆"}],
+            "expired": 1, "disabled": 2, "plans": [
+                {"plan_id": "p", "name": "跨路", "expiring": True, "end_date": "2026-12-31"},
+                {"plan_id": "q", "name": "单杆"},
+            ],
             "inventory": [group, dict(group, street_id="b", road="乙", poles=[2]), dict(group, side="s", poles=[3]),
                           dict(group, street_id="c", road="丙", side="s", poles=[4]), dict(group, number="4", poles=[5])],
             "steps": [dict(step, on_off_model=3, start_time="02:00", dimming_pct=100, action_label="全亮"),
@@ -3008,6 +3014,17 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
         return httpx.Response(200, json={"ok": True, "rows": [data]})
 
     svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(handler))
+    from nanobot.agent.tools.smartlight import SmartLightScheduleTool
+
+    tool = SmartLightScheduleTool(svc, _hezhou_config())
+    for view, key, expected, category in [
+        ("expiring", "方案", "跨路", "plans_overview"), ("gaps", "道路", "丙", "plan_gaps"),
+    ]:
+        payload = await tool.execute(view=view)
+        records = json.loads(payload)["records"]
+        assert len(records) == 1 and records[0][key] == expected
+        focus = canvas_focus_from_tool_call(tool.name, {"view": view}, payload)
+        assert focus and focus[0] == "control" and focus[1]["category"] == category
     result = await svc.get_canvas_plans_overview()
     plan, single = result["plans"]
     assert result["covered_roads"] == 2 and result["covered_lamps"] == 3

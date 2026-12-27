@@ -633,7 +633,7 @@ class HezhouSmartLightService(LocalMaintenance):
         sunset = _fmt_hhmm(row.get("sunset_time"), "17:53")
         is_daytime = bool(row.get("is_daytime_cut"))
         period_note = (
-            f"当前为白天断电静默期（{sunrise}–{sunset}），常规回路正常断电，亮灯率/在线率按昨晚带电窗口（{report_date}）评估"
+            f"当前为白天断电静默期（{sunrise}–{sunset}），常规回路正常断电，亮灯率/在线率按最新日报（{report_date}）评估"
             if is_daytime
             else f"当前为夜间带电运行期（{sunset}–次日{sunrise}）"
         )
@@ -838,7 +838,9 @@ class HezhouSmartLightService(LocalMaintenance):
         records = matched[:MAX_RECORDS]
         low_roads = [str(rec["道路"]) for rec in records if _to_float(rec["单灯亮灯率(%)"]) < 85.0][:5]
         low_note = f"其中重点偏低道路：{'、'.join(low_roads)}。" if low_roads else ""
-        summary = f"查询到{len(matched)}条贺州道路亮灯率与在线率（展示前{len(records)}条）。{low_note}"
+        report_date = next((r["report_date"] for r in rows if r.get("report_date")), None)
+        period = f"最新日报日期为{report_date}。" if report_date else "日报日期待核实。"
+        summary = f"{period}查询到{len(matched)}条贺州道路亮灯率与在线率（展示前{len(records)}条）。{low_note}"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1117,7 +1119,7 @@ class HezhouSmartLightService(LocalMaintenance):
             f"{node['layer']}：{node['subtitle']}" for node in chain["nodes"] if node["status"] != "ok"
         )
         records = [make_record("smartlight_diagnose_dark_area", {
-            "诊断项": f"{area} · 异常灯杆",
+            "诊断项": f"{area} / 异常灯杆",
             "结论": "；".join(filter(None, [chain["verdict_title"], evidence])),
             "涉及数量": chain["fault_poles"] if topology["poles"] else None,
             "建议": " ".join(filter(None, [chain["verdict_detail"], chain.get("cross_street_note")])),
@@ -1773,7 +1775,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     "event_id": event_id,
                     "kind": "cabinet",
                     "severity": sev,
-                    "title": f"{cname}（{rcode}）· {rtu_types}",
+                    "title": f"{cname}（{rcode}） / {rtu_types}",
                     "road": valid_road or cname,
                     "focus_road": valid_road,
                     "rtu_code": rcode,
@@ -1826,7 +1828,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     "event_id": event_id,
                     "kind": "recovered" if is_rec else "lamp",
                     "severity": sev_item,
-                    "title": f"{pcode or rname} {eff} · {hname}".strip(),
+                    "title": f"{pcode or rname} {eff} / {hname}".strip(),
                     "road": road_display,
                     "focus_road": valid_road,
                     "rtu_code": rtu_code_val,
@@ -1902,16 +1904,16 @@ class HezhouSmartLightService(LocalMaintenance):
             street_rates,
             catalog_rows,
             alarms_snap,
-            energy_rows,
-            power_dev_page,
+            (energy_rows, cab_rows, live_pages),
         ) = await asyncio.gather(
             self._sql.query_one(build_q1_1_cockpit_summary_sql(disposed_raw), request_id="canvas-brief-q11"),
             self._sql.query(Q1_2_STREET_RATES, max_rows=20, request_id="canvas-brief-q12"),
             self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-brief-streets"),
             self._load_full_alarms_snapshot(),
-            self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id="canvas-brief-q52"),
-            self._diag.get_paged("/api/v0/light/power/deviation", page_num=1, page_size=1),
+            self._health_inputs(disposed_raw, source="brief"),
         )
+        cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy_rows], cab_rows, live_pages)
+        power_dev_page = live_pages.get("power_deviation")
 
         funnel = cast(dict[str, Any], alarms_snap["funnel"])
         all_clusters = cast(list[dict[str, Any]], alarms_snap["all_clusters"])
@@ -2002,8 +2004,8 @@ class HezhouSmartLightService(LocalMaintenance):
             insight_crit = {
                 "id": "insight-critical-outage",
                 "level": "critical",
-                "badge": "紧急 · 连片灭灯根因",
-                "title": f"{crit_road}异常灭灯 {crit_unlit} 盏（昨夜考核亮灯率 {crit_open}% / 在线率 {crit_online}）",
+                "badge": "紧急 / 连片灭灯根因",
+                "title": f"{crit_road}异常灭灯 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
                 "detail": detail_txt,
                 "target_tab": "topology",
                 "focus": crit_focus,
@@ -2014,14 +2016,14 @@ class HezhouSmartLightService(LocalMaintenance):
             tc_road = str(top_cluster.get("focus_road") or "")
             tc_title = str(top_cluster.get("title") or tc_rtu)
             rec_prefix = (
-                f"（注：{crit_road}昨夜报表灭灯 {crit_unlit} 盏，今晚实时巡测已恢复 {live_lit}/{live_poles} 杆亮灯）"
+                f"（注：{crit_road}最新日报灭灯 {crit_unlit} 盏，今晚实时巡测已恢复 {live_lit}/{live_poles} 杆亮灯）"
                 if (crit_road and crit_unlit >= 20 and recovered_tonight)
                 else ""
             )
             insight_crit = {
                 "id": "insight-critical-cluster",
                 "level": "critical",
-                "badge": "紧急 · 配电箱级根因",
+                "badge": "紧急 / 配电箱级根因",
                 "title": f"待处置根因：{tc_title}",
                 "detail": f"{top_cluster.get('evidence') or ''} {rec_prefix}".strip(),
                 "target_tab": "topology",
@@ -2042,7 +2044,7 @@ class HezhouSmartLightService(LocalMaintenance):
             insight_crit = {
                 "id": "insight-critical-healthy",
                 "level": "critical",
-                "badge": "状态 · 重点路段复核",
+                "badge": "状态 / 重点路段复核",
                 "title": f"{fallback_road}供电复核（报表灭灯 {crit_unlit} 盏）" if crit_road else "暂无道路考核数据",
                 "detail": rec_note,
                 "target_tab": "topology",
@@ -2117,11 +2119,14 @@ class HezhouSmartLightService(LocalMaintenance):
                 "relays": _to_int(cockpit.get("relay_total")),
                 "rated_kw": round(_to_float(cockpit.get("total_rated_kw")), 2) if cockpit.get("total_rated_kw") is not None else None,
                 "active_plans": active_plans,
+                "expiring_plans": cockpit.get("expiring_plans"),
             },
+            "health_summary": health_summary(cards),
             "kpis": {
                 "open_rate_pct": round(_to_float(cockpit.get("open_rate_pct")), 2) if cockpit.get("open_rate_pct") is not None else None,
                 "online_rate_pct": round(_to_float(cockpit.get("online_rate_pct")), 2) if cockpit.get("online_rate_pct") is not None else None,
                 "report_date": str(cockpit.get("open_rate_date") or ""),
+                "online_report_date": str(cockpit.get("online_rate_date") or ""),
                 "raw_alarms": raw_alarms,
                 "root_cause_clusters": root_clusters,
                 "isolated_faults": isolated_faults,
@@ -2776,7 +2781,7 @@ class HezhouSmartLightService(LocalMaintenance):
         cab_name_str = str(primary_cab.get("name") or cab_code_str)
         cab_short = cab_name_str if cab_name_str.startswith(cab_code_str) else f"{cab_code_str} {cab_name_str}".strip()
         if scoped_to_cabinet and scope_mode == "road" and primary_cab.get("is_cross_street") and road_name:
-            cab_scope_title = f"{cab_short} · 当前{road_name}段"
+            cab_scope_title = f"{cab_short} / 当前{road_name}段"
         else:
             cab_scope_title = cab_short
         cab_label = cab_scope_title if single_cab_mode else f"{cab_name_str}（共{len(cabinets)}箱）"
@@ -2895,7 +2900,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 l7_parts.append(f"带告警亮灯 {lit_alarm_only} 杆")
             if unmonitored_poles > 0:
                 l7_parts.append(f"无远传/待回传 {unmonitored_poles} 杆")
-            layer7_sub = " · ".join(l7_parts)
+            layer7_sub = " / ".join(l7_parts)
 
         if total_poles == 0:
             layer8_title = "单灯控制器 0 台"
@@ -2909,7 +2914,7 @@ class HezhouSmartLightService(LocalMaintenance):
             layer8_sub = "白天断电静默期保留昨晚末次电参"
         elif patrol_pending_poles > 0:
             layer8_title = f"单灯控制器 {monitored_poles} 台"
-            layer8_sub = f"在线回传 {online_ctrls}/{monitored_poles} 台 · 首轮巡测回传中 {patrol_pending_poles} 台"
+            layer8_sub = f"在线回传 {online_ctrls}/{monitored_poles} 台 / 首轮巡测回传中 {patrol_pending_poles} 台"
         else:
             layer8_title = f"单灯控制器 {monitored_poles} 台"
             layer8_sub = f"实时在线回传 {online_ctrls}/{monitored_poles} 台" + (
@@ -2954,9 +2959,9 @@ class HezhouSmartLightService(LocalMaintenance):
                     f"离线/停用 {len(offline_cabs)} 台"
                     if offline_cabs
                     else (
-                        f"在线 · 三相 {primary_cab.get('u_a', 0)}/{primary_cab.get('u_b', 0)}/{primary_cab.get('u_c', 0)}V"
+                        f"在线 / 三相 {primary_cab.get('u_a', 0)}/{primary_cab.get('u_b', 0)}/{primary_cab.get('u_c', 0)}V"
                         if single_cab_mode
-                        else f"在线 · A相 {primary_cab.get('u_a', 0)}V"
+                        else f"在线 / A相 {primary_cab.get('u_a', 0)}V"
                     )
                 ),
                 "status": "fault" if offline_cabs else ("warn" if (rtu_alarm_names or alarm_cabs) else "ok"),
@@ -3220,7 +3225,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     "registered_road": reg_road,
                     "is_cross_street": is_cross,
                     "value": rcode or ccode,
-                    "label": f"{ccode or rcode[-4:]} {cname}（{road_tag + ' · ' if road_tag else ''}{c_poles}杆 / {c_lamps}灯）",
+                    "label": f"{ccode or rcode[-4:]} {cname}（{road_tag + ' / ' if road_tag else ''}{c_poles}杆 / {c_lamps}灯）",
                     "poles": c_poles,
                     "lamps": c_lamps,
                 }
@@ -3642,6 +3647,17 @@ class HezhouSmartLightService(LocalMaintenance):
         )
         return cabinet_history(days, patrol, end)
 
+    async def _health_inputs(
+        self, disposed_raw: set[str], selected: str | None = None, *, source: str = "audit",
+    ) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[list[dict[str, Any]], int] | None],
+    ]:
+        return await asyncio.gather(
+            self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id=f"canvas-{source}-q52"),
+            self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id=f"canvas-{source}-cabs"),
+            self._diag.get_live_node_pages(audit=True, selected=selected),
+        )
+
     async def get_canvas_audit(
         self,
         *,
@@ -3652,11 +3668,9 @@ class HezhouSmartLightService(LocalMaintenance):
         active_node = (health_node or "").strip() or None
         selected_spec: DiagnosisNodeSpec | None = DIAGNOSIS_NODE_BY_KEY.get(active_node) if active_node else None
 
-        rate_rows, energy_rows, cab_rows, live_pages = await asyncio.gather(
+        rate_rows, (energy_rows, cab_rows, live_pages) = await asyncio.gather(
             self._sql.query(Q5_1_MULTI_DAY_RATES, max_rows=150, request_id="canvas-audit-q51"),
-            self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id="canvas-audit-q52"),
-            self._sql.query(build_q2_1_cabinets_sql(self._disposed_raw_ids()), max_rows=150, request_id="canvas-audit-cabs"),
-            self._diag.get_live_node_pages(audit=True, selected=active_node),
+            self._health_inputs(self._disposed_raw_ids(), active_node),
         )
 
         rate_ranking: list[dict[str, Any]] = []
@@ -3674,6 +3688,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 {
                     "road": str(r.get("street_name") or ""),
                     "poles": _to_int(r.get("pole_count"), _to_int(r.get("lamp_count"))),
+                    "report_date": str(r.get("report_date") or ""),
                     "open_rate_pct": open_pct,
                     "online_rate_pct": online_pct,
                     "unlit_count": unlit,
@@ -3682,50 +3697,7 @@ class HezhouSmartLightService(LocalMaintenance):
             )
 
         energy_anomalies = [_format_energy_anomaly_row(r) for r in energy_rows]
-        local_rows: dict[str, list[dict[str, Any]]] = {
-            "rtu_energy": [], "missing_upload": [], "cabinet_alarm": [], "cabinet_offline": [],
-        }
-        for x in energy_anomalies:
-            if x["flag"] == "normal":
-                continue
-            missing = x["flag"] == "missing_upload"
-            local_rows["missing_upload" if missing else "rtu_energy"].append({
-                "RTU编号": x["rtu_code"], "控制箱名称": x["name"], "所属道路": x["road"],
-                "抄表日期": x["target_date"], "前7日均电量(kWh)": x["prev_avg_kwh"],
-                "最新日电量(kWh)": "待补抄" if missing else x["latest_kwh"],
-                "变化率(%)": "无法比较" if missing else x["delta_pct"], "状态说明": x["status_label"],
-            })
-        roads: dict[str, str] = {}
-        for c in cab_rows:
-            road = str(c.get("street_name") or "")
-            for key in ("rtu_code", "control_cabinet_code"):
-                if c.get(key):
-                    roads[str(c[key])] = road
-            if c.get("online_state") == "disabled":
-                continue
-            item = {"RTU编号": c.get("rtu_code"), "所属道路": road, "控制箱名称": c.get("control_cabinet_name")}
-            if c.get("online_state") == "offline":
-                local_rows["cabinet_offline"].append({**item, "末次巡测": c.get("last_patrol_time")})
-            if _to_int(c.get("active_rtu_alarms")):
-                local_rows["cabinet_alarm"].append({**item, "告警条数": c["active_rtu_alarms"],
-                                                    "告警类型": c.get("rtu_alarm_names")})
-
-        for key, rows in local_rows.items():
-            has_source = energy_rows if key in {"rtu_energy", "missing_upload"} else cab_rows
-            live_pages[key] = (rows, len(rows)) if has_source else None
-
-        health_cards: list[dict[str, Any]] = []
-        for spec in FAST_DIAGNOSIS_NODES:
-            page = live_pages.get(spec.node)
-            summary = ""
-            if spec.node == "power_deviation" and page and page[0]:
-                p0 = page[0][0]
-                summary = f"{p0.get('灯杆编号')}额定{p0.get('额定功率(W)')}W，实测{p0.get('实测功率(W)')}W"
-            health_cards.append({
-                "node": spec.node, "title": spec.title, "count": page[1] if page else 0,
-                "available": page is not None, "category": spec.category, "advice": spec.advice,
-                "severity": spec.severity, "summary": summary or spec.advice,
-            })
+        health_cards, roads = _health_checks(energy_anomalies, cab_rows, live_pages)
 
         health_detail: dict[str, Any] | None = None
         if selected_spec is not None:
@@ -3958,6 +3930,60 @@ def _extract_midnight_schedule_baseline(plan_rows: list[dict[str, Any]]) -> tupl
             main_pct = min(main_pct, pct)
             aux_pct = min(aux_pct, pct)
     return main_pct, aux_pct
+
+
+def _health_checks(
+    energy_anomalies: list[dict[str, Any]],
+    cab_rows: list[dict[str, Any]],
+    live_pages: dict[str, tuple[list[dict[str, Any]], int] | None],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Add local readings to the diagnosis pages and build the same checks for both views."""
+    local_rows: dict[str, list[dict[str, Any]]] = {
+        "rtu_energy": [], "missing_upload": [], "cabinet_alarm": [], "cabinet_offline": [],
+    }
+    for x in energy_anomalies:
+        if x["flag"] == "normal":
+            continue
+        missing = x["flag"] == "missing_upload"
+        local_rows["missing_upload" if missing else "rtu_energy"].append({
+            "RTU编号": x["rtu_code"], "控制箱名称": x["name"], "所属道路": x["road"],
+            "抄表日期": x["target_date"], "前7日均电量(kWh)": x["prev_avg_kwh"],
+            "最新日电量(kWh)": "待补抄" if missing else x["latest_kwh"],
+            "变化率(%)": "无法比较" if missing else x["delta_pct"], "状态说明": x["status_label"],
+        })
+    roads: dict[str, str] = {}
+    for c in cab_rows:
+        road = str(c.get("street_name") or "")
+        for key in ("rtu_code", "control_cabinet_code"):
+            if c.get(key):
+                roads[str(c[key])] = road
+        if c.get("online_state") == "disabled":
+            continue
+        item = {"RTU编号": c.get("rtu_code"), "所属道路": road, "控制箱名称": c.get("control_cabinet_name")}
+        if c.get("online_state") == "offline":
+            local_rows["cabinet_offline"].append({**item, "末次巡测": c.get("last_patrol_time")})
+        if _to_int(c.get("active_rtu_alarms")):
+            local_rows["cabinet_alarm"].append({**item, "告警条数": c["active_rtu_alarms"],
+                                                "告警类型": c.get("rtu_alarm_names")})
+
+    for key, rows in local_rows.items():
+        has_source = energy_anomalies if key in {"rtu_energy", "missing_upload"} else cab_rows
+        live_pages[key] = (rows, len(rows)) if has_source else None
+
+    health_cards: list[dict[str, Any]] = []
+    for spec in FAST_DIAGNOSIS_NODES:
+        page = live_pages.get(spec.node)
+        summary = ""
+        if spec.node == "power_deviation" and page and page[0]:
+            p0 = page[0][0]
+            summary = f"{p0.get('灯杆编号')}额定{p0.get('额定功率(W)')}W，实测{p0.get('实测功率(W)')}W"
+        health_cards.append({
+            "node": spec.node, "title": spec.title, "count": page[1] if page else 0,
+            "available": page is not None, "category": spec.category, "advice": spec.advice,
+            "severity": spec.severity, "summary": summary or spec.advice,
+        })
+
+    return health_cards, roads
 
 
 def _format_energy_anomaly_row(r: dict[str, Any]) -> dict[str, Any]:

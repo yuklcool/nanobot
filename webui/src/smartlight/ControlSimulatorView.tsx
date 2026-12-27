@@ -85,7 +85,8 @@ export function ControlSimulatorView({
   }) => Promise<CanvasControlActResponse>;
   onSendPrompt: (prompt: string) => void;
 }) {
-  const [plansOpen, setPlansOpen] = useState(false);
+  const showPlans = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
+  const [plansOpen, setPlansOpen] = useState(showPlans);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [targetType, setTargetType] = useState<CanvasControlTargetType>("street");
   const [targetValue, setTargetValue] = useState<string>("");
@@ -133,8 +134,8 @@ export function ControlSimulatorView({
           : "street");
     const nextTarget =
       focus.target ?? focus.pole_code ?? focus.cabinet_code ?? focus.rtu_code ?? focus.road ?? "";
+    if (showPlans || nextTarget) setPlansOpen(showPlans);
     if (nextTarget) {
-      setPlansOpen(false);
       setTargetType(nextType);
       setTargetValue(nextTarget);
       setContextRoad(focus.road ?? "");
@@ -144,7 +145,7 @@ export function ControlSimulatorView({
       setAuxDimming(focus.aux_dimming ?? 50);
       setStage({ kind: "draft" });
     }
-  }, [focus, focusSeq]);
+  }, [focus, focusSeq, showPlans]);
 
   useEffect(
     () => () => {
@@ -410,7 +411,7 @@ export function ControlSimulatorView({
   if (plansOpen) return (
     <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
-      <CityPlansTimelinePanel key={plansRevision} load={loadPlans} onSendPrompt={onSendPrompt}
+      <CityPlansTimelinePanel key={plansRevision + ":" + focus?.category} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
         onImport={(road) => applyPreset(100, 50, road)} />
     </div>
   );

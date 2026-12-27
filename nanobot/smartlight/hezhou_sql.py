@@ -638,9 +638,12 @@ latest_online AS (
 plans AS (
     SELECT COUNT(*) AS total_plans,
            COUNT(*) FILTER (
-               WHERE COALESCE(is_enable, 1) = 1
+               WHERE is_enable = 1
                  AND (end_date IS NULL OR end_date >= CURRENT_DATE)
-           ) AS active_plans
+           ) AS active_plans,
+           COUNT(*) FILTER (
+               WHERE is_enable = 1 AND end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7
+           ) AS expiring_plans
     FROM sl.l_onoff_plan
 ),
 alarms AS (

@@ -35,14 +35,14 @@ function formatRoadDropdownOption(st: CanvasStreetOption): string {
   const reportRate = (st.report_open_rate_pct ?? st.open_rate_pct).toFixed(1);
   if (typeof st.live_fault_poles === "number") {
     if (st.live_fault_poles > 0) {
-      return `${st.street_name} (${st.pole_count}杆 / 实时异常${st.live_fault_poles}杆 / 昨夜考核${reportRate}%)`;
+      return `${st.street_name} (${st.pole_count}杆 / 实时异常${st.live_fault_poles}杆 / 最新日报${reportRate}%)`;
     }
     if (st.open_rate_pct < 50 && (st.live_lit_poles ?? 0) > st.pole_count * 0.8) {
-      return `${st.street_name} (${st.pole_count}杆 / 今晚已亮${st.live_lit_poles}杆 / 昨夜考核${reportRate}%)`;
+      return `${st.street_name} (${st.pole_count}杆 / 今晚已亮${st.live_lit_poles}杆 / 最新日报${reportRate}%)`;
     }
-    return `${st.street_name} (${st.pole_count}杆 / 实时异常0杆 / 昨夜考核${reportRate}%)`;
+    return `${st.street_name} (${st.pole_count}杆 / 实时异常0杆 / 最新日报${reportRate}%)`;
   }
-  return `${st.street_name} (${st.pole_count}杆 / 昨夜考核${reportRate}%)`;
+  return `${st.street_name} (${st.pole_count}杆 / 最新日报${reportRate}%)`;
 }
 
 export function TopologySpatialView({
@@ -127,10 +127,11 @@ export function TopologySpatialView({
 
   // Consume external cross-tab focus exactly once per focusSeq
   useEffect(() => {
-    if (!focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
+    if (!isActive || !focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
     consumedLocalFocusSeqRef.current = focusSeq;
-    setCity(false);
+    setCity(focus.category === "city_map");
     setFlyTarget(null);
+    if (focus.category === "city_map") return;
     setSelection(null);
     setSelectedKey("");
     setDrawerFilter("");
@@ -153,7 +154,7 @@ export function TopologySpatialView({
     } else {
       setSearchInput("");
     }
-  }, [focus, focusSeq]);
+  }, [focus, focusSeq, isActive]);
 
   const allCabinets = data?.cabinets ?? [];
   const allPoles = data?.poles ?? [];

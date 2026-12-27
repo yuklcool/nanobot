@@ -37,12 +37,14 @@ export interface CanvasScale {
   relays?: number;
   rated_kw: number | null;
   active_plans: number | null;
+  expiring_plans?: number;
 }
 
 export interface CanvasKpis {
   open_rate_pct: number | null;
   online_rate_pct: number | null;
   report_date: string;
+  online_report_date?: string;
   raw_alarms: number;
   root_cause_clusters: number;
   isolated_faults: number;
@@ -69,6 +71,7 @@ export interface CanvasBriefingResponse {
   scale: CanvasScale;
   kpis: CanvasKpis;
   insights: CanvasInsight[];
+  health_summary?: HealthSummary;
 }
 
 export interface CanvasStreetOption {
@@ -396,6 +399,7 @@ export interface CanvasAlarmsDisposeResponse {
 }
 
 export interface CanvasRateRankRow {
+  report_date?: string;
   road: string;
   poles: number;
   open_rate_pct: number;
@@ -562,6 +566,19 @@ function parseControlTargetType(val: unknown, fallback: CanvasControlTargetType 
   return fallback;
 }
 
+function normalizeHealthSummary(value: unknown): HealthSummary | undefined {
+  const report = asRecord(value);
+  const dimensions = asArray(report.dimensions).map((d) => {
+    const row = asRecord(d);
+    return { category: asStr(row.category), title: asStr(row.title), score: asOptNum(row.score),
+      checked: asNum(row.checked), total: asNum(row.total) };
+  });
+  return dimensions.length ? {
+    dimensions, score: asOptNum(report.score), grade: asStr(report.grade), rule: asStr(report.rule),
+    checked: asNum(report.checked), total: asNum(report.total),
+  } : undefined;
+}
+
 export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
   const data = asRecord(raw);
   const clock = asRecord(data.clock);
@@ -615,6 +632,7 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
   return {
     source_mode: data.source_mode === "demo" ? "demo" : "live",
     live_control: asBool(data.live_control, false),
+    health_summary: normalizeHealthSummary(data.health_summary),
     clock: {
       date: asStr(clock.date, ""),
       sunrise: asStr(clock.sunrise, "07:15"),
@@ -634,11 +652,13 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       ...(relays !== undefined ? { relays } : {}),
       rated_kw: asOptNum(scale.rated_kw) ?? null,
       active_plans: asOptNum(scale.active_plans) ?? null,
+      expiring_plans: asOptNum(scale.expiring_plans),
     },
     kpis: {
       open_rate_pct: asOptNum(kpis.open_rate_pct) ?? null,
       online_rate_pct: asOptNum(kpis.online_rate_pct) ?? null,
       report_date: asStr(kpis.report_date, ""),
+      online_report_date: asStr(kpis.online_report_date),
       raw_alarms: asNum(kpis.raw_alarms, 0),
       root_cause_clusters: rootCauseClusters,
       isolated_faults: isolatedFaults,
@@ -1217,6 +1237,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
       road: asStr(rec.road),
       poles: asNum(rec.poles, 0),
       open_rate_pct: asNum(rec.open_rate_pct, 0),
+      report_date: asStr(rec.report_date),
       online_rate_pct: asNum(rec.online_rate_pct, 0),
       unlit_count: asNum(rec.unlit_count, 0),
       ...(liveFaultPoles !== undefined ? { live_fault_poles: liveFaultPoles } : {}),
@@ -1262,12 +1283,6 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
     };
   });
 
-  const report = asRecord(data.health_summary);
-  const dimensions = asArray(report.dimensions).map((d) => {
-    const row = asRecord(d);
-    return { category: asStr(row.category), title: asStr(row.title), score: asOptNum(row.score),
-      checked: asNum(row.checked), total: asNum(row.total) };
-  });
   const healthCards = asArray(data.health_cards).map((item, idx): CanvasHealthCard => {
     const rec = asRecord(item);
     return {
@@ -1305,10 +1320,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
   return {
     rate_ranking: rateRanking,
     energy_anomalies: energyAnomalies,
-    health_summary: dimensions.length ? {
-      dimensions, score: asOptNum(report.score), grade: asStr(report.grade), rule: asStr(report.rule),
-      checked: asNum(report.checked), total: asNum(report.total),
-    } : undefined,
+    health_summary: normalizeHealthSummary(data.health_summary),
     health_cards: healthCards,
     health_detail: healthDetail,
   };

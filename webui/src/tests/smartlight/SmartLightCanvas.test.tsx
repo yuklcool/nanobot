@@ -174,6 +174,7 @@ function createFixtureRpcResponder() {
             lamps: 11454,
             rated_kw: 1227.05,
             active_plans: 26,
+            expiring_plans: 3,
           },
           kpis: {
             open_rate_pct: 98.52,
@@ -186,6 +187,8 @@ function createFixtureRpcResponder() {
             noise_reduction_pct: 86.3,
             saving_potential_kwh_month: 4860,
           },
+          health_summary: { score: 78, checked: 27, total: 28, grade: "良好",
+            dimensions: [{ category: "safety", score: 78, checked: 6, total: 7 }] },
           insights: [
             {
               id: "ins-1",
@@ -746,7 +749,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
 
       // S-02: User manually selects 景观大道 in Tab 2, switches to Tab 1, then clicks top Tab 2 button -> MUST NOT re-fire stale 桃源路 focus!
       const roadSelect = screen.getByLabelText("选择道路");
-      expect(roadSelect).toHaveTextContent("星光路 (76杆 / 实时异常7杆 / 昨夜考核100.0%)");
+      expect(roadSelect).toHaveTextContent("星光路 (76杆 / 实时异常7杆 / 最新日报100.0%)");
       fireEvent.change(roadSelect, { target: { value: "景观大道" } });
       await waitFor(() =>
         expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("景观大道 0084箱支路1-2未吸合"),
@@ -2171,6 +2174,25 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
 
 
 describe("SmartLight shift operations", () => {
+  it("links four morning questions to the matching views and sends each once", () => {
+    const send = vi.fn();
+    const navigate = vi.fn();
+    const rpc = createFixtureRpcResponder();
+    const data = normalizeBriefing(rpc("smartlight.canvas.briefing", {}));
+    const view = render(<ToastProvider><BriefingView data={data} loading={false}
+      onSendPrompt={send} onNavigateTab={navigate} onExportHandover={vi.fn()} /></ToastProvider>);
+    const chips = within(screen.getByRole("region", { name: "小羲 AI 一键问诊" })).getAllByRole("button");
+    expect(chips).toHaveLength(4);
+    for (const chip of chips) fireEvent.click(chip);
+    expect(send.mock.calls).toEqual(chips.map((chip) => [chip.textContent]));
+    expect(send).toHaveBeenLastCalledWith("列出 3 套临期节能方案续期清单");
+    expect(navigate.mock.calls).toEqual([
+      ["audit", { chart_mode: "rate" }], ["alarms", { category: "cabinet" }],
+      ["control", { category: "plan_gaps" }], ["control", { category: "plans_overview" }],
+    ]);
+    view.unmount();
+  });
+
   it("requests a handover report and uses operator-facing copy", () => {
     const send = vi.fn();
     const rpc = createFixtureRpcResponder();
@@ -2181,6 +2203,8 @@ describe("SmartLight shift operations", () => {
       </ToastProvider>,
     );
     expect(view.container).not.toHaveTextContent(/sl\.|:5100/);
+    expect(screen.getByTestId("briefing-kpi-rate")).toHaveTextContent("12-25");
+    expect(screen.getByTestId("briefing-kpi-rate")).not.toHaveTextContent("昨夜");
     fireEvent.click(screen.getByRole("button", { name: "让小羲生成早班交接汇报" }));
     expect(send).toHaveBeenCalledWith(expect.stringContaining("早班交接汇报"));
     view.unmount();
@@ -2289,6 +2313,27 @@ describe("Lighting asset shortcuts", () => {
     </ClientProvider>);
     return { socket, close: () => { view.unmount(); client.close(); } };
   }
+
+  it("opens the city map, timeline, orders and four-dimensional assessment from one briefing", async () => {
+    const { socket, close } = workspace();
+    try {
+      expect(await screen.findByTestId("briefing-kpi-health")).toHaveTextContent("暂评 27/28");
+      expect(screen.getByTestId("briefing-kpi-plans")).toHaveTextContent("7 天内到期 3 套");
+      expect(socket.sent.filter((x) => x.action === "smartlight.canvas.briefing")).toHaveLength(1);
+      fireEvent.click(screen.getByTestId("briefing-kpi-orders"));
+      await screen.findByRole("dialog", { name: "抢修工单看板" });
+      fireEvent.keyDown(document, { key: "Escape" });
+      fireEvent.click(screen.getByTestId("briefing-kpi-scale"));
+      await waitFor(() => expect(socket.sent.some((x) => x.action === "smartlight.canvas.cabinet_matrix")).toBe(true));
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      fireEvent.click(screen.getByTestId("briefing-kpi-plans"));
+      await screen.findByText("双臂优化");
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      fireEvent.click(screen.getByTestId("briefing-kpi-health"));
+      await screen.findByRole("region", { name: "全城照明健康综合评分" });
+      expect(socket.sent.some((x) => x.action === "smartlight.canvas.control_act")).toBe(false);
+    } finally { close(); }
+  });
 
   it("debounces global search, handles keyboard navigation and locates the exact alarm", async () => {
     const { socket, close } = workspace();

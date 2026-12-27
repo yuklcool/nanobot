@@ -84,6 +84,7 @@ export function EnergyAuditView({
   loading,
   chartMode,
   selectedHealthNode,
+  focusHealth,
   onSelectChartMode,
   onSelectHealthNode,
   onExportXlsx,
@@ -99,6 +100,7 @@ export function EnergyAuditView({
   loading: boolean;
   chartMode: "rate" | "energy";
   selectedHealthNode: string | null;
+  focusHealth?: boolean;
   onSelectChartMode: (mode: "rate" | "energy") => void;
   onSelectHealthNode: (node: string | null) => void;
   onExportXlsx: (kind: "subhealth_sheet" | "energy_audit", node?: string) => Promise<CanvasExportXlsxResponse>;
@@ -123,6 +125,13 @@ export function EnergyAuditView({
       </button>
     );
   }
+  const healthRef = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focusHealth || !data || focused.current) return;
+    focused.current = true;
+    healthRef.current?.scrollIntoView?.({ block: "start" });
+  }, [focusHealth, data]);
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,10 +139,10 @@ export function EnergyAuditView({
   }, [chartMode]);
 
   useEffect(() => {
-    if (selectedHealthNode && detailPanelRef.current?.scrollIntoView) {
-      detailPanelRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (selectedHealthNode && data?.health_detail?.node === selectedHealthNode && detailPanelRef.current?.scrollIntoView) {
+      detailPanelRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [selectedHealthNode]);
+  }, [selectedHealthNode, data?.health_detail?.node]);
 
   async function handleExport(kind: "subhealth_sheet" | "energy_audit", node?: string) {
     if (exportingKey) return;
@@ -231,7 +240,7 @@ export function EnergyAuditView({
       {/* Header & Chart Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">真实能耗精算稽核 &amp; 28项硬件亚健康体检台</h2>
+          <h2 className="text-sm font-semibold text-foreground">能耗稽核与硬件亚健康体检</h2>
           <p className="text-xs text-muted-foreground">
             直连贺州日结电表台账与硬件亚健康实时诊断
           </p>
@@ -331,7 +340,7 @@ export function EnergyAuditView({
                           {row.road}（{row.poles}杆）
                         </span>
                       </button>
-                      <div className="flex items-center gap-2 font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
                         <span
                           className={cn(
                             isBad
@@ -341,7 +350,7 @@ export function EnergyAuditView({
                                 : "text-foreground",
                           )}
                         >
-                          昨夜考核 {row.open_rate_pct.toFixed(1)}%
+                          {row.report_date?.slice(5) || "最新日报"} 亮灯 {row.open_rate_pct.toFixed(1)}%
                         </span>
                         <span className="text-muted-foreground">上线 {row.online_rate_pct.toFixed(1)}%</span>
                         {row.unlit_count > 0 ? (
@@ -397,8 +406,8 @@ export function EnergyAuditView({
           <div className="space-y-2 pt-1">
             {visibleEnergyRows.map((item) => {
               const isMissingUpload = item.flag === "missing_upload";
-              const isDrop = !isMissingUpload && (item.flag === "drop" || item.delta_pct <= -40);
-              const isSpike = !isMissingUpload && (item.flag === "spike" || item.delta_pct >= 40);
+              const isDrop = item.flag === "drop";
+              const isSpike = item.flag === "spike";
               const prevWidth = Math.min(100, Math.max(3, (item.prev_avg_kwh / maxKwh) * 100));
               const currWidth = isMissingUpload
                 ? 0
@@ -435,7 +444,7 @@ export function EnergyAuditView({
                         </span>
                       ) : (
                         <span className="text-muted-foreground">
-                          前均 {item.prev_avg_kwh.toFixed(1)} -&gt; 昨日{" "}
+                          前均 {item.prev_avg_kwh.toFixed(1)} 至 {item.target_date || "最新日结"}{" "}
                           <strong className="text-foreground">{item.latest_kwh.toFixed(1)} kWh</strong>
                         </span>
                       )}
@@ -530,10 +539,10 @@ export function EnergyAuditView({
       </div>
 
       {/* Sub-health cards */}
-      <div className="space-y-2.5">
+      <div ref={healthRef} className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-          <span className="text-foreground">🩺 AI 数据与设备亚健康体检（点击任意卡片展开实时明细并导出全量整改台账）</span>
-          <span className="font-normal text-muted-foreground">按最新巡测结果统计</span>
+          <span className="text-foreground">硬件亚健康体检</span>
+          <span className="font-normal text-muted-foreground">点击体检项查看明细或导出整改台账</span>
         </div>
 
         {data?.health_summary && (
@@ -583,7 +592,7 @@ export function EnergyAuditView({
             className="flex items-center gap-2 rounded-xl border border-primary/40 bg-card p-4 text-xs text-muted-foreground"
           >
             <RefreshCw className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden />
-            <span data-testid="health-detail-loading">正在实时拉取该项硬件亚健康体检明细...</span>
+            <span data-testid="health-detail-loading">正在读取体检明细...</span>
           </div>
         ) : currentDetail ? (
           <div

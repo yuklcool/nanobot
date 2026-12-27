@@ -1910,6 +1910,7 @@ class DemoSmartLightService(LocalMaintenance):
         return {
             "source_mode": self.source_mode,
             "live_control": False,
+            "health_summary": (await self.get_canvas_audit())["health_summary"],
             "clock": {
                 "date": now.date().isoformat(),
                 "sunrise": "06:30",
@@ -1926,7 +1927,8 @@ class DemoSmartLightService(LocalMaintenance):
                 "poles": total_poles,
                 "lamps": total_lamps,
                 "rated_kw": rated_kw,
-                "active_plans": len(self._roads),
+                "active_plans": len((await self.get_canvas_plans_overview())["plans"]),
+                "expiring_plans": 0,
             },
             "kpis": {
                 "open_rate_pct": float(by_m.get("单灯亮灯率") or 0.0),
