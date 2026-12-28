@@ -174,6 +174,8 @@ export interface CanvasPoleArm {
   power_factor?: number;
   power_deviation_pct?: number;
   restored?: boolean;
+  scheduled_off?: boolean;
+  dimming_measured?: boolean;
   has_power_reading?: boolean;
   energized?: boolean;
   alarm_names?: string;
@@ -206,6 +208,7 @@ export interface CanvasPoleNode {
   last_night_status?: string;
   has_coplog?: boolean;
   last_report_at?: string;
+  historical_reading?: boolean;
   recent_controllers?: number;
   alarm_count?: number;
   alarm_names?: string[];
@@ -874,6 +877,8 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         power_deviation_pct: asOptNum(a.power_deviation_pct),
         energized: typeof a.energized === "boolean" ? a.energized : undefined,
         restored: a.restored === true,
+        scheduled_off: a.scheduled_off === true,
+        dimming_measured: a.dimming_measured !== false && typeof a.dimming === "number",
         has_power_reading: asBool(a.has_power_reading, asOptNum(a.active_w) !== undefined),
         alarm_names: asStr(a.alarm_names),
         last_energized_at: asStr(a.last_energized_at),
@@ -907,6 +912,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       ...(lastNightStatus ? { last_night_status: lastNightStatus } : {}),
       ...(typeof rec.has_coplog === "boolean" ? { has_coplog: rec.has_coplog } : {}),
       last_report_at: asStr(rec.last_report_at),
+      historical_reading: rec.historical_reading === true,
       recent_controllers: asOptNum(rec.recent_controllers),
       ...(alarmCount !== undefined ? { alarm_count: alarmCount } : {}),
       ...(alarmNames.length > 0 ? { alarm_names: alarmNames } : {}),

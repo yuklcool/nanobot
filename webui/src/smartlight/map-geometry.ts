@@ -148,6 +148,7 @@ export function isPoleFaultStatus(status: CanvasPoleStatus): boolean {
 }
 
 export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): string {
+  if (status === "unlit" && (subStatus === "box_offline" || subStatus === "upstream_deenergized")) return "#d97706";
   if (status === "unlit" || status === "alarm") return "#ef4444";
   if (status === "lit_alarm") return "#f59e0b";
   if (status === "unmonitored") {
@@ -163,13 +164,20 @@ export function isUnmonitoredPole(pole: Pick<CanvasPoleNode, "status" | "last_ni
 }
 
 export function poleStatusLabel(pole: Pick<CanvasPoleNode,
-  "status" | "sub_status" | "last_night_status" | "is_lit" | "has_coplog" | "recent_controllers" | "alarm_count"
+  "status" | "sub_status" | "last_night_status" | "is_lit" | "has_coplog" | "recent_controllers" | "alarm_count" | "historical_reading"
 >): string {
-  if (pole.status === "lit_alarm") return "带告警亮灯";
+  if (pole.status === "lit_alarm") {
+    if (pole.sub_status === "partial_arm_dark") return "部分灯臂关灯";
+    return pole.historical_reading ? "上次亮灯，有告警" : "带告警亮灯";
+  }
   if (pole.status === "unlit") {
+    if (pole.sub_status === "no_coplog_alarm") return "仅告警待核";
+    if (pole.sub_status === "box_offline") return "上游箱离线待核";
+    if (pole.sub_status === "upstream_deenergized") return "上游供电待核";
     if (pole.has_coplog === false) return pole.alarm_count ? "仅告警待核" : "供电待核";
-    if (pole.recent_controllers === 0) return "旧记录待核";
-    return pole.sub_status === "coplog_off" ? "回报关灯" : "未亮待核";
+    if (pole.historical_reading || pole.recent_controllers === 0) return "旧记录待核";
+    if (pole.sub_status === "coplog_off") return "实测关灯";
+    return pole.sub_status === "dark_alarm" ? "灭灯告警待核" : "亮灭待核";
   }
   if (pole.status === "alarm") {
     return pole.is_lit ? "带告警亮灯" : "异常未亮/故障";
@@ -178,7 +186,7 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
     return pole.sub_status === "patrol_pending" ? "巡测回传中" : "无远传/待回传";
   }
   if (pole.status === "daytime_off") return "白天静默";
-  return "正常点亮";
+  return pole.historical_reading ? "上次亮灯" : "正常点亮";
 }
 
 export function cabinetFillColor(status: CanvasCabinetNode["status"]): string {

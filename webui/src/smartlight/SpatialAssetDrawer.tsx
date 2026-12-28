@@ -34,7 +34,12 @@ function poleSeverityRank(pole: CanvasPoleNode): number {
   return 4;
 }
 
+function upstreamUncertain(pole: CanvasPoleNode) {
+  return pole.sub_status === "box_offline" || pole.sub_status === "upstream_deenergized";
+}
+
 function poleDotColorClass(pole: CanvasPoleNode): string {
+  if (upstreamUncertain(pole)) return "bg-orange-500";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
   if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-amber-500";
   if (isUnmonitoredPole(pole)) {
@@ -45,6 +50,8 @@ function poleDotColorClass(pole: CanvasPoleNode): string {
 }
 
 function poleBadgeClass(pole: CanvasPoleNode): string {
+  if (upstreamUncertain(pole)) return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
+  if (pole.sub_status === "patrol_pending") return "bg-cyan-500/15 text-cyan-800 dark:text-cyan-200";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) {
     return "bg-destructive text-destructive-foreground";
   }
@@ -501,8 +508,9 @@ export function SpatialAssetDrawer({
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 font-mono text-[11px] tabular-nums">
                     <span className="text-muted-foreground">
+                      {pole.historical_reading && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
                     </span>
                     <span className={cn("rounded px-1.5 py-0.2 text-[10px] font-sans font-medium", poleBadgeClass(pole))}>
@@ -784,7 +792,7 @@ function armDetail(arm: CanvasPoleArm) {
 
 function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
   const delta = arm.power_deviation_pct;
-  const low = arm.energized && arm.switch_on && arm.dimming === 100 && delta !== undefined && delta < -30;
+  const low = arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
   return (
     <div className="space-y-1 rounded-lg border border-border/60 bg-background p-2 text-[11px] tabular-nums">
       <div className="flex flex-wrap justify-between gap-x-1 font-medium">
@@ -801,6 +809,7 @@ function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
         </span>
       </div>
       <p>{armDetail(arm)}</p>
+      {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
       <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
       {arm.alarm_names && <p className="font-medium text-destructive">告警 {arm.alarm_names}</p>}
       {low && <p className="text-destructive">满亮功率偏低，建议核查光源衰减或驱动异常。</p>}
@@ -831,7 +840,7 @@ function PinnedPoleInspector({
       <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
         <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
         <span>{pole.has_coplog === false ? "暂无巡测" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
-        {pole.last_report_at && <span>末次回传 {pole.last_report_at}</span>}
+        {pole.last_report_at && <span>{pole.historical_reading ? "历史读数" : "末次回传"} {pole.last_report_at}</span>}
       </div>
       <div className="flex flex-wrap gap-1.5 pt-1">
         <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">

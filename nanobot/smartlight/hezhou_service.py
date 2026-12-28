@@ -171,6 +171,7 @@ def classify_pole_state(
     has_dark_alarm: bool = False,
     has_daytime_fault: bool = False,
     upstream_energized: bool = True,
+    box_offline: bool = False,
     is_daytime_cut: bool = False,
     fresh_tonight: bool = False,
     in_patrol_window: bool = False,
@@ -180,9 +181,15 @@ def classify_pole_state(
 
     Returns ``(status, is_lit, is_fault, sub_status, last_night_status)``.
     """
-    if lit_arms > 0 and (upstream_energized or fresh_tonight):
+    if (
+        in_patrol_window and not is_daytime_cut and not fresh_tonight and has_coplog
+        and not active_hw_alarms and not has_dark_alarm and (lit_arms > 0 or upstream_energized)
+    ):
+        last_night: NightPoleStatus = "unmonitored"
+        base_sub = "patrol_pending"
+    elif lit_arms > 0 and (upstream_energized or fresh_tonight):
         if active_hw_alarms > 0:
-            last_night: NightPoleStatus = "lit_alarm"
+            last_night = "lit_alarm"
             base_sub = "hw_alarm"
         elif partial_arm_dark:
             last_night = "lit_alarm"
@@ -190,22 +197,21 @@ def classify_pole_state(
         else:
             last_night = "lit"
             base_sub = "normal"
+    elif not has_coplog and active_hw_alarms > 0:
+        last_night = "unlit"
+        base_sub = "no_coplog_alarm"
+    elif fresh_tonight and has_coplog and lit_arms == 0:
+        last_night = "unlit"
+        base_sub = "coplog_off"
     elif not upstream_energized:
         last_night = "unlit"
-        base_sub = "upstream_deenergized"
+        base_sub = "box_offline" if box_offline else "upstream_deenergized"
     elif has_dark_alarm:
         last_night = "unlit"
         base_sub = "dark_alarm"
     elif has_coplog and lit_arms == 0:
-        if in_patrol_window and active_hw_alarms == 0:
-            last_night = "unmonitored"
-            base_sub = "patrol_pending"
-        else:
-            last_night = "unlit"
-            base_sub = "coplog_off"
-    elif not has_coplog and active_hw_alarms > 0:
         last_night = "unlit"
-        base_sub = "no_coplog_alarm"
+        base_sub = "coplog_off"
     else:
         last_night = "unmonitored"
         base_sub = "no_controller"
@@ -291,7 +297,7 @@ def _convert_pole_row(
     raw_arms = _parse_arms(p.get("arms"))
     arm_count = max(_to_int(p.get("arm_count")), len(raw_arms))
     last_lit = _to_int(p.get("last_lit_arms"))
-    if last_lit == 0 and raw_arms:
+    if "last_lit_arms" not in p and raw_arms:
         last_lit = sum(1 for a in raw_arms if _to_int(a.get("is_switch_on")) > 0)
     live_online = _to_int(p.get("live_online_arms"))
     if live_online == 0 and raw_arms:
@@ -335,10 +341,13 @@ def _convert_pole_row(
         cop_ts = _parse_timestamp(p.get("last_telemetry_time"))
         if cop_ts is not None and cop_ts >= sunset_dt:
             fresh_tonight = True
-        if sunset_dt <= now_dt <= sunset_dt + timedelta(minutes=45) and has_coplog and not fresh_tonight:
+        if (
+            sunset_dt <= now_dt <= sunset_dt + timedelta(minutes=45) and has_coplog
+            and cop_ts is not None and now_dt - timedelta(hours=24) <= cop_ts < sunset_dt
+        ):
             in_patrol_window = True
         cur_min = now_dt.hour * 60 + now_dt.minute
-        if sunset_min <= cur_min < 22 * 60 and arm_count >= 2 and 0 < last_lit < arm_count:
+        if fresh_tonight and sunset_min <= cur_min < 22 * 60 and 0 < last_lit < arm_count:
             partial_arm_dark = True
 
     p_status, is_lit, is_fault, sub_status, last_night_status = classify_pole_state(
@@ -350,6 +359,7 @@ def _convert_pole_row(
         has_dark_alarm=has_dark_alarm,
         has_daytime_fault=has_daytime_fault,
         upstream_energized=upstream_energized,
+        box_offline=bool(p.get("box_offline")),
         is_daytime_cut=is_daytime,
         fresh_tonight=fresh_tonight,
         in_patrol_window=in_patrol_window,
@@ -372,6 +382,8 @@ def _convert_pole_row(
                 "active_w": round(_to_float(arm.get("active_power_w")), 1),
                 "switch_on": _to_int(arm.get("is_switch_on")) > 0,
                 "restored": bool(arm.get("restored")),
+                "scheduled_off": bool(arm.get("scheduled_off")),
+                "dimming_measured": arm.get("measured_dimming", arm.get("dimming_value")) is not None,
                 "dimming": _to_int(arm.get("dimming_value")),
             }
         )
@@ -393,7 +405,8 @@ def _convert_pole_row(
         "sub_status": sub_status,
         "last_night_status": last_night_status,
         "has_coplog": has_coplog,
-        "last_report_at": str(p.get("last_report_at") or "")[:19],
+        "historical_reading": has_coplog and not fresh_tonight,
+        "last_report_at": str(p.get("last_report_at") or p.get("last_telemetry_time") or "")[:19],
         "registered_controllers": p.get("registered_controllers"),
         "reporting_controllers": p.get("reporting_controllers"),
         "recent_controllers": p.get("recent_controllers"),
@@ -984,9 +997,11 @@ class HezhouSmartLightService(LocalMaintenance):
                 dim = _to_int(arm.get("dimming_value"))
                 power_w = round(_to_float(arm.get("active_power_w")), 1)
                 rated_w = _to_float(arm.get("rated_w"))
-                power_dev = was_lit and rated_w >= 40.0 and 0.0 < power_w < rated_w * 0.45
-
-                is_abn = pole_is_fault or (has_coplog and not was_lit and converted["sub_status"] != "patrol_pending") or power_dev
+                # A reduced setpoint is not a full-power test. Never suppress a pole alarm.
+                full_power = arm.get("measured_dimming", dim) == 100
+                power_dev = full_power and was_lit and rated_w >= 40.0 and 0.0 < power_w < rated_w * 0.45
+                unexpected_off = has_coplog and not was_lit and not arm.get("scheduled_off")
+                is_abn = pole_is_fault or (converted["sub_status"] != "patrol_pending" and (unexpected_off or power_dev))
                 if only_abnormal and not is_abn:
                     continue
 
@@ -1006,6 +1021,10 @@ class HezhouSmartLightService(LocalMaintenance):
                     online_str = "离线"
                     switch_str = "开" if was_lit else "关"
 
+                if arm.get("scheduled_off"):
+                    switch_str = "关（与方案一致）"
+                if converted["sub_status"] == "patrol_pending":
+                    switch_str += "（历史读数，巡测回传中）"
                 total_matching += 1
                 if len(records) < cap:
                     records.append(
@@ -2777,7 +2796,10 @@ class HezhouSmartLightService(LocalMaintenance):
         circuit_alarms = sum(q["alarm"] for q in circuits)
         unbound_lamps = 0
         disabled_relays: set[str] = set()
-        switches_seen: set[str] = set()
+        # Count even switches without a circuit. Three phases can share one switch.
+        switches_seen = {sid for relay in relays for sid in relay.get("road_switch_ids", [])}
+        loaded_ids = {q["road_switch_id"] for q in circuits if q.get("road_switch_id") and q["has_lamps"]}
+        wired_boxes = {c.get("rtu_code") for c in cabinets if c.get("wiring", {}).get("relays")}
         rtu_alarm_names: set[str] = set()
         verdicts: set[str] = set()
         outage_rtu_codes: set[str] = set()
@@ -2789,8 +2811,10 @@ class HezhouSmartLightService(LocalMaintenance):
                 unbound_lamps += _to_int(r.get("downstream_lamps"))
                 continue
             swid = str(r.get("road_switch_id") or "")
-            if swid:
+            if swid and rcode not in wired_boxes:
                 switches_seen.add(swid)
+                if _to_int(r.get("downstream_lamps")) > 0:
+                    loaded_ids.add(swid)
             if rcode and rcode not in eligible_rtu_codes:
                 continue
             if r.get("rturelay_id") and _to_int(r.get("relay_enabled"), 1) == 0 and _to_int(r.get("downstream_lamps")):
@@ -2892,6 +2916,8 @@ class HezhouSmartLightService(LocalMaintenance):
                 verdict_detail = f"下游 {fault_poles} 杆异常，请核对供电回路和故障时间。"
             else:
                 verdict_detail = "未发现下游异常灯杆。" if total_poles else "未挂载单灯杆。"
+            if any(c["status"] == "offline" for c in offline_cabs):
+                verdict_detail = "终端离线不代表停电，灯杆亮灭以单灯巡测为准。" + verdict_detail
         elif fault_poles > 0:
             verdict_level = "isolated_lamp"
             if single_cab_mode:
@@ -2958,7 +2984,8 @@ class HezhouSmartLightService(LocalMaintenance):
         box_count = len(cabinets)
         codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)
         box_list = " / ".join(codes) if box_count <= 5 else " / ".join(codes[:4]) + " 等"
-        equipment_scope = "本箱" if single_cab_mode else f"{box_count} 箱共"
+        equipment_scope = "共" if single_cab_mode else f"{box_count} 箱共"
+        total_switches, loaded_switches = len(switches_seen), len(loaded_ids)
         # Connectivity describes every box, even if it cannot explain this road's faults.
         offline = sum(c["status"] == "offline" for c in cabinets)
         disabled = sum(c["status"] == "disabled" for c in cabinets)
@@ -3040,10 +3067,10 @@ class HezhouSmartLightService(LocalMaintenance):
                 "status": "fault" if relay_alarms or disabled_relays else "ok",
             },
             {
-                "layer": "5. 路灯开关组",
-                "title": f"开关组 {len(switches_seen)} 组",
-                "subtitle": "配电箱出线开关映射" if switches_seen else "缺少开关映射",
-                "status": "ok",
+                "layer": "5. 出线开关",
+                "title": f"{equipment_scope} {total_switches} 组出线开关" if total_switches else "暂无出线开关记录",
+                "subtitle": f"{loaded_switches} 组挂灯 / 接三相出线回路" if total_switches else "请核对出线开关台账",
+                "status": "ok" if total_switches else "warn",
             },
             {
                 "layer": "6. 供电回路",

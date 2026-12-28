@@ -40,6 +40,7 @@ from nanobot.smartlight.electrical import (
 )
 from nanobot.smartlight.errors import SmartLightError, SmartLightOutcomeUnknownError
 from nanobot.smartlight.hezhou_service import (
+    _convert_pole_row,
     _extract_midnight_schedule_baseline,
     _filter_rows_by_exact_or_fuzzy_road,
     _resolve_coord,
@@ -54,6 +55,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_q2_3_causal_topology_sql,
     build_q3_1_target_effects_sql,
     build_q3_3_street_plans_sql,
+    build_wiring_sql,
 )
 
 NOW_HEZHOU = datetime(2026, 12, 26, 13, 30, 0)
@@ -2895,7 +2897,11 @@ def test_multi_box_scope_uses_all_boxes_even_if_only_one_is_selected_for_wiring(
     service = HezhouSmartLightService(_hezhou_config())
     boxes: list[dict[str, Any]] = []
     for code, count in [("0004", 6), ("0005", 6), ("0059", 3)]:
-        rows = [{"relay_no": i // 3 + 1, "circuit_no": i + 1} for i in range(count * 3)]
+        rows = [
+            {"relay_no": i // 3 + 1, "circuit_no": i + 1, "road_switch_id": f"{code}-{i // 3}",
+             "has_lamps": i < (1 if code == "0059" else 2)}
+            for i in range(count * 3)
+        ]
         boxes.append({"cabinet_code": code, "rtu_code": "0774" + code, "name": "光明大道", "status": "online",
                       "wiring": cabinet_wiring({}, rows)})
 
@@ -2905,6 +2911,10 @@ def test_multi_box_scope_uses_all_boxes_even_if_only_one_is_selected_for_wiring(
         )["nodes"]
 
     full = nodes()
+    assert "rs.road_switch_id" in build_wiring_sql(["07740005"]).split("FROM sl.r_rturelay")[0]
+    assert full[4]["layer"] == "5. 出线开关"
+    assert full[4]["title"] == "3 箱共 15 组出线开关"
+    assert [n["subtitle"] for n in full[3:6]] == ["3 路挂灯", "3 组挂灯 / 接三相出线回路", "5 条挂灯"]
     assert [full[i]["title"] for i in [1, 2, 3, 5]] == [
         "共 3 座配电箱", "共 3 台 RTU", "3 箱共 15 路支路", "3 箱共 45 条回路",
     ]
@@ -2915,9 +2925,74 @@ def test_multi_box_scope_uses_all_boxes_even_if_only_one_is_selected_for_wiring(
     assert nodes()[2]["subtitle"] == "1 在线 / 1 离线 / 1 停用，其中 1 台有告警"
     boxes[:] = boxes[1:2]
     single = nodes()
+    assert single[4]["title"] == "共 6 组出线开关"
+    assert [n["subtitle"] for n in single[3:6]] == ["1 路挂灯", "1 组挂灯 / 接三相出线回路", "2 条挂灯"]
     assert [single[i]["title"] for i in [1, 2, 3, 5]] == [
-        "0005 光明大道", "RTU 07740005", "本箱 6 路支路", "本箱 18 条回路",
+        "0005 光明大道", "RTU 07740005", "共 6 路支路", "共 18 条回路",
     ]
+
+
+def test_switches_include_empty_outlets_and_fallback_only_for_unwired_boxes() -> None:
+    svc = HezhouSmartLightService(_hezhou_config())
+
+    def outlet(rows: list[dict[str, Any]], fallback: list[dict[str, Any]]) -> dict[str, str]:
+        cab = {"rtu_code": "R", "status": "online", "wiring": cabinet_wiring({}, rows)}
+        return svc._build_9_layer_causal_chain(
+            road_name="测试路", cabinets=[cab], poles=[], is_daytime_cut=False, causal_rows=fallback,
+        )["nodes"][4]
+
+    fallback = [{"rtu_code": "R", "road_switch_id": "S1", "downstream_lamps": 2}] * 2
+    empty = outlet([], [])
+    assert (empty["title"], empty["subtitle"]) == ("暂无出线开关记录", "请核对出线开关台账")
+    assert outlet([], fallback)["subtitle"] == "1 组挂灯 / 接三相出线回路"
+    two = outlet([{"relay_no": 1, "road_switch_id": sid} for sid in ("A", "B", None)], fallback)
+    assert two["title"] == "共 2 组出线开关" and two["subtitle"].startswith("0 组挂灯")
+
+
+def test_offline_box_is_not_an_outage_during_evening_patrol() -> None:
+    def observe(at: str, **fields: Any) -> dict[str, Any]:
+        row = dict(lamp_post_code="建设路245", arm_count=2, last_lit_arms=2, box_offline=True,
+                   upstream_energized=False, last_telemetry_time="2026-12-28 07:00:08",
+                   last_energized_w=110.94, last_energized_v=218.9)
+        row.update(fields)
+        return _convert_pole_row(row, is_daytime=False, fallback_road="建设路",
+                                 now_dt=datetime.fromisoformat(at), sunset_hhmm="17:55")
+
+    early = "2026-12-28 18:03"
+    pending = observe(early)
+    assert pending["status"] == "unmonitored" and pending["sub_status"] == "patrol_pending"
+    assert pending["historical_reading"] and not pending["is_fault"] and not pending["is_lit"]
+    assert observe(early, active_hw_alarms=1)["is_fault"]
+    assert observe(early, has_dark_alarm=True)["is_fault"]
+    assert observe(early, last_telemetry_time="2026-12-27 17:00")["sub_status"] == "box_offline"
+    assert observe("2026-12-28 18:41")["sub_status"] == "box_offline"
+    assert observe(early, last_telemetry_time=early, last_lit_arms=0)["sub_status"] == "coplog_off"
+    assert observe(early, last_telemetry_time=early, last_lit_arms=1)["sub_status"] == "partial_arm_dark"
+    for at in ("2026-12-28 23:05", "2026-12-29 00:10"):
+        fresh = observe(at, last_telemetry_time="2026-12-28 23:00:49", last_lit_arms=1)
+        assert fresh["status"] == "lit" and not fresh["historical_reading"]
+        assert observe(at, last_telemetry_time="2026-12-28 23:00:49", active_hw_alarms=1)["status"] == "lit_alarm"
+
+
+async def test_dimmed_power_and_confirmed_scheduled_off_are_not_arm_faults() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["request_id"] == "tool-poles-sun":
+            return httpx.Response(200, json={"ok": True, "rows": [{"is_daytime_cut": False}]})
+        rows = [
+            {"lamp_post_code": code, "last_lit_arms": 1, "fresh_tonight": True, "has_coplog": True,
+             "active_hw_alarms": alarms, "arms": [
+                 {"rated_w": 100, "active_power_w": 28, "is_switch_on": 1, "dimming_value": dim},
+                 {"is_switch_on": 0, "scheduled_off": planned},
+             ]}
+            for code, dim, planned, alarms in [
+                ("节能", 30, True, 0), ("满亮偏低", 100, True, 0), ("非计划", 30, False, 0), ("硬件告警", 30, True, 1),
+            ]
+        ]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    service = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(answer))
+    result = await service.query_poles(only_abnormal=True)
+    assert [r["灯杆编号"] for r in result.records] == ["满亮偏低", "非计划", "硬件告警", "硬件告警"]
 
 
 def test_chain_counts_wired_equipment_not_inferred_outages_or_unbound_lamps() -> None:
@@ -2939,8 +3014,8 @@ def test_chain_counts_wired_equipment_not_inferred_outages_or_unbound_lamps() ->
         ],
     )
     relay, circuit = chain["nodes"][3], chain["nodes"][5]
-    assert relay["title"] == "本箱 3 路支路" and relay["subtitle"] == "1 路挂灯" and relay["status"] == "ok"
-    assert circuit["title"] == "本箱 9 条回路" and circuit["subtitle"] == "3 条挂灯 / 44 盏未绑回路"
+    assert relay["title"] == "共 3 路支路" and relay["subtitle"] == "1 路挂灯" and relay["status"] == "ok"
+    assert circuit["title"] == "共 9 条回路" and circuit["subtitle"] == "3 条挂灯 / 44 盏未绑回路"
     assert "3 条回路告警" in chain["verdict_title"]
 
 

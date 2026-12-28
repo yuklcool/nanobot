@@ -27,6 +27,7 @@ import {
   worldPxToLat,
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
+import { poleStatusLabel } from "../../smartlight/map-geometry";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
 import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, type CanvasTopologyResponse } from "../../smartlight/types";
 
@@ -1156,6 +1157,37 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     } finally {
       view.unmount();
     }
+  });
+
+  it("distinguishes old, pending, offline and measured pole readings in the nine-layer view", () => {
+    const fixture = makeCorridorTopology();
+    const pole = fixture.poles[0]!;
+    Object.assign(pole, { sub_status: "box_offline", historical_reading: true, voltage: 219, power_w: 111,
+      has_coplog: true, last_report_at: "2026-12-28 07:00:08" });
+    expect(poleStatusLabel({ ...pole, sub_status: "coplog_off" })).toBe("旧记录待核");
+    expect(poleStatusLabel({ ...pole, sub_status: "coplog_off", historical_reading: false })).toBe("实测关灯");
+    expect(poleStatusLabel({ ...pole, sub_status: "no_coplog_alarm" })).toBe("仅告警待核");
+    expect(poleStatusLabel({ ...pole, status: "unmonitored", sub_status: "patrol_pending" })).toBe("巡测回传中");
+    expect(poleFillColor(pole.status, pole.sub_status)).not.toBe(poleFillColor("unlit"));
+    pole.arms = [
+      { effect: "主道灯", rated_w: 120, active_w: 35, dimming: 30, switch_on: true, energized: true, power_deviation_pct: -71 },
+      { effect: "辅道灯", rated_w: 60, active_w: 0, dimming: 0, switch_on: false, scheduled_off: true },
+    ];
+    const view = render(<TopologySpatialView data={normalizeTopology(fixture)} loading={false}
+      focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    try {
+      expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent(
+        "AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> RTU -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）",
+      );
+      const row = screen.getByTestId("drawer-pole-row-爱莲西路001");
+      expect(row).toHaveTextContent("历史 219V/111W");
+      expect(row).toHaveTextContent("上游箱离线待核");
+      fireEvent.click(row);
+      const inspector = screen.getByTestId("drawer-pinned-inspector");
+      expect(inspector).toHaveTextContent("历史读数 2026-12-28 07:00:08");
+      expect(inspector).toHaveTextContent("关灯与节能方案一致");
+      expect(inspector).not.toHaveTextContent("满亮功率偏低");
+    } finally { view.unmount(); }
   });
 
   it("computes exact Web Mercator EPSG:3857 tile coordinates and 5-state pole colors", () => {

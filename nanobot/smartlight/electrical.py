@@ -131,12 +131,15 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         if key not in relays:
             relays[key] = {
                 "relay_no": key, "name": row.get("relay_name") or key,
-                "state": relay_position(cab, key),
+                "state": relay_position(cab, key), "road_switch_ids": [],
                 "enabled": row.get("is_enabled") != 0, "protected_24h": row.get("external_power_flag") == 1,
                 "current_a": reading(loads.get(key)), "leak_ma": None, "circuits": [],
                 "alarm": bool(relay_faults.get(key)), "alarm_labels": relay_faults.get(key, []),
             }
         relay = relays[key]
+        switch_id = str(row.get("road_switch_id") or "").strip()
+        if switch_id and switch_id not in relay["road_switch_ids"]:
+            relay["road_switch_ids"].append(switch_id)
         if row.get("circuit_no") is None:
             continue
         number = str(row["circuit_no"])
@@ -153,7 +156,7 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
             "circuit_no": number, "name": row.get("circuit_name") or number, "relay_no": key,
             "phase": phase, "current_a": reading(row.get("current_a")), "rated_a": reading(row.get("rated_a")),
             "alarm": bool(labels), "alarm_labels": labels, "pole_codes": codes, "pole_count": len(codes),
-            "has_lamps": bool(row.get("has_lamps", codes)),
+            "has_lamps": bool(row.get("has_lamps", codes)), "road_switch_id": switch_id,
         })
     return {
         **phase_readings(cab, phases), "relays": list(relays.values()),
