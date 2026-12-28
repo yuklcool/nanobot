@@ -435,7 +435,7 @@ cab_live_supply AS (
     LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
 ),
 pole_coplog_agg AS (
-    SELECT al.lamp_post_id,
+    SELECT al.lamp_post_id COLLATE "C" AS lamp_post_id,
            COUNT(al.alone_lamp_id) AS arm_count,
            COUNT(lc.alone_lamp_id) > 0 AS has_coplog,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lc.is_online, 0) = 1) AS live_online_arms,
@@ -444,7 +444,7 @@ pole_coplog_agg AS (
     FROM sl.l_alonelamp al
     {"JOIN target_poles tp ON tp.lamp_post_id = al.lamp_post_id" if scoped else ""}
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
-    GROUP BY al.lamp_post_id
+    GROUP BY al.lamp_post_id COLLATE "C"
 ),
 pole_obs_base AS (
     SELECT lp.lamp_post_id, lp.lamp_post_code,
@@ -1322,16 +1322,20 @@ rtu_alarms AS (
     GROUP BY a.rtu_id
 ),
 merged_lamp_hw AS (
-    SELECT al.alone_lamp_id, la.hitch_dic_id
+    SELECT la.alone_lamp_id, la.hitch_dic_id
     FROM sl.l_hitch_alarm la
-    JOIN sl.l_alonelamp al ON (
-        al.alone_lamp_id = la.alone_lamp_id
-        OR (la.alone_lamp_id IS NULL AND al.lamp_post_id = la.lamp_post_id AND (la.lamp_effect_id IS NULL OR al.lamp_effect_id = la.lamp_effect_id))
-    )
-    WHERE la.alarm_state = 1
+    WHERE la.alone_lamp_id IS NOT NULL AND la.alarm_state = 1
       AND COALESCE(la.hitch_dic_id, '') NOT IN ('htch028', 'htch045')
       {la_disp}
-    UNION
+    UNION ALL
+    SELECT al.alone_lamp_id, la.hitch_dic_id
+    FROM sl.l_hitch_alarm la
+    JOIN sl.l_alonelamp al ON al.lamp_post_id = la.lamp_post_id
+        AND (la.lamp_effect_id IS NULL OR al.lamp_effect_id = la.lamp_effect_id)
+    WHERE la.alone_lamp_id IS NULL AND la.alarm_state = 1
+      AND COALESCE(la.hitch_dic_id, '') NOT IN ('htch028', 'htch045')
+      {la_disp}
+    UNION ALL
     SELECT al.alone_lamp_id, lr.hitch_dic_id
     FROM sl.l_hitch_alarm_report lr
     JOIN sl.l_lamppost lp ON lp.lamp_post_code = lr.lamp_post_code
