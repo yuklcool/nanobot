@@ -129,6 +129,8 @@ export interface WiringRelay {
 
 export interface CabinetWiring {
   time_based_rating?: boolean;
+  outgoing_a?: number;
+  rating_periods?: { label: string; matched: boolean; ratings: Record<string, number> }[];
   phases: { name: string; voltage_v?: number; current_a?: number; power_factor?: number }[];
   imbalance_pct?: number;
   status: string;
@@ -137,6 +139,7 @@ export interface CabinetWiring {
 
 export interface CanvasCabinetNode {
   wiring?: CabinetWiring;
+  total_current_a?: number;
   cabinet_id: string;
   cabinet_code: string;
   rtu_id: string;
@@ -699,6 +702,16 @@ function normalizeWiring(raw: unknown): CabinetWiring | undefined {
   return {
     status: asStr(data.status, "数据不足"),
     time_based_rating: asBool(data.time_based_rating),
+    outgoing_a: asOptNum(data.outgoing_a),
+    rating_periods: asArray(data.rating_periods).map((item) => {
+      const period = asRecord(item);
+      const ratings: Record<string, number> = {};
+      for (const [circuit, value] of Object.entries(asRecord(period.ratings))) {
+        const amps = asOptNum(value);
+        if (/^\d+$/.test(circuit) && amps !== undefined) ratings[circuit] = amps;
+      }
+      return { label: asStr(period.label), matched: asBool(period.matched), ratings };
+    }),
     imbalance_pct: asOptNum(data.imbalance_pct),
     phases: asArray(data.phases).map((item) => {
       const p = asRecord(item);
@@ -814,6 +827,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
     return {
       cabinet_id: asStr(rec.cabinet_id, `cab-${idx}`),
       wiring: normalizeWiring(rec.wiring),
+      total_current_a: asOptNum(rec.total_current_a),
       cabinet_code: asStr(rec.cabinet_code, asStr(rec.rtu_code)),
       rtu_id: asStr(rec.rtu_id),
       rtu_code: asStr(rec.rtu_code, asStr(rec.cabinet_code)),
@@ -1384,11 +1398,11 @@ export function normalizeExportXlsx(raw: unknown): CanvasExportXlsxResponse {
 }
 
 export const healthLabels = {
-  alarm: "箱体告警", offline: "离线", downstream_warn: "箱体正常·下游异常", healthy: "箱与下游均正常", disabled: "停用",
+  alarm: "箱体告警", offline: "离线", downstream_warn: "箱无告警·下游异常", healthy: "箱与下游无告警", disabled: "停用",
 } as const;
 export type CabinetStatus = keyof typeof healthLabels;
 // A box without registered poles has no downstream health to report.
-export const cabinetLabels = { ...healthLabels, unmounted: "箱体正常（未挂载单灯杆）" } as const;
+export const cabinetLabels = { ...healthLabels, unmounted: "箱无告警（未挂杆）" } as const;
 export function cabinetGroup(c: Pick<CabinetHealth, "status" | "downstream_poles">) {
   return c.status === "healthy" && c.downstream_poles === 0 ? "unmounted" : c.status;
 }
@@ -1413,12 +1427,33 @@ export interface CabinetHealth {
   u_b?: number;
   u_c?: number;
   total_current_a?: number;
+  outgoing_a?: number;
   imbalance_status: string;
   imbalance_pct?: number;
   downstream_poles: number;
   downstream_faults: number;
   alarm_count: number;
   cop_date: string;
+}
+
+export function currentText(incoming?: number, outgoing?: number) {
+  const amps = (value?: number) => value === undefined ? "暂无" : value + " A";
+  return "进线 " + amps(incoming) + (outgoing === undefined ? "" : " / 出线 " + amps(outgoing));
+}
+
+export function balanceText(status: string, pct?: number) {
+  if (pct !== undefined) return "三相电流不平衡度 " + pct.toFixed(1) + "% / " + status;
+  return status === "非实时" ? "历史读数" : status || "电参待回传";
+}
+
+export function cabinetReadings(c: CabinetHealth) {
+  const historical = c.status === "offline" || c.status === "disabled";
+  const volts = [c.u_a, c.u_b, c.u_c].map((v) => v?.toFixed(1) ?? "暂无");
+  return [
+    (historical ? "历史 " : "") + currentText(c.total_current_a, c.outgoing_a),
+    "A/B/C 相 " + volts.join(" / ") + " V",
+    historical ? "" : balanceText(c.imbalance_status, c.imbalance_pct),
+  ].filter(Boolean);
 }
 
 export function normalizeCabinets(raw: unknown): CabinetHealth[] {
@@ -1433,7 +1468,7 @@ export function normalizeCabinets(raw: unknown): CabinetHealth[] {
       rtu_code: asStr(c.rtu_code), cabinet_code: asStr(c.cabinet_code), name: asStr(c.name),
       registered_road: asStr(c.registered_road), roads: asArray(c.roads).map((v) => asStr(v)),
       status: status as CabinetStatus, u_a: asOptNum(c.u_a), u_b: asOptNum(c.u_b), u_c: asOptNum(c.u_c),
-      total_current_a: asOptNum(c.total_current_a), imbalance_status: asStr(c.imbalance_status),
+      total_current_a: asOptNum(c.total_current_a), outgoing_a: asOptNum(c.outgoing_a), imbalance_status: asStr(c.imbalance_status),
       imbalance_pct: asOptNum(c.imbalance_pct), downstream_poles: asNum(c.downstream_poles, 0),
       downstream_faults: asNum(c.downstream_faults, 0), alarm_count: asNum(c.alarm_count, 0), cop_date: asStr(c.cop_date),
     };

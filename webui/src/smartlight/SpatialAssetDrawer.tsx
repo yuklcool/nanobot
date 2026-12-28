@@ -1,5 +1,5 @@
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
-import { cabinetLabels, type CreateRepair } from "./types";
+import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
 import { useEffect, useMemo, useState } from "react";
 import { ListFilter, MessageSquare, Search, ShieldCheck, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -418,14 +418,16 @@ export function SpatialAssetDrawer({
                       <span
                         className={cn(
                           "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold",
-                          cab.status === "offline" || cab.status === "alarm" || cab.alarm_count > 0
+                          cab.status === "disabled" ? "bg-muted text-muted-foreground"
+                            : cab.status === "offline" || cab.status === "alarm" || cab.alarm_count > 0
                             ? "bg-destructive text-destructive-foreground"
                             : totalFaultsCount > 0 || cab.status === "downstream_warn"
                               ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
                               : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
                       >
-                        {scopeMode === "road" && hasCrossStreetMore && roadFaults !== totalFaultsCount
+                        {cab.status === "disabled" ? cabinetLabels.disabled
+                          : scopeMode === "road" && hasCrossStreetMore && roadFaults !== totalFaultsCount
                           ? (cab.status === "offline" ? "离线 / " : cab.alarm_count > 0 ? "告警" + cab.alarm_count + " / " : "")
                             + "本路异" + roadFaults + " / 全箱异" + totalFaultsCount
                           : cab.status === "offline"
@@ -434,8 +436,7 @@ export function SpatialAssetDrawer({
                             ? `告警${cab.alarm_count}`
                             : totalFaultsCount > 0
                               ? `下游异常${totalFaultsCount}`
-                              : cab.status === "disabled" ? cabinetLabels.disabled
-                                : totalPolesCount === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy}
+                              : totalPolesCount === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy}
                       </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-muted-foreground">
@@ -673,18 +674,18 @@ function PinnedCabinetInspector({
     && totalPoles > roadPoles;
 
   const statusBadge =
-    cabinet.status === "offline"
-      ? { text: "通信离线", cls: "bg-destructive text-destructive-foreground" }
+    cabinet.status === "disabled"
+      ? { text: "停用", cls: "bg-muted text-muted-foreground" }
+      : cabinet.status === "offline"
+      ? { text: "离线", cls: "bg-destructive text-destructive-foreground" }
       : cabinet.status === "alarm" || cabinet.alarm_count > 0
-        ? { text: `告警 ${cabinet.alarm_count} 项`, cls: "bg-destructive text-destructive-foreground" }
+        ? { text: `箱体告警 ${cabinet.alarm_count} 条`, cls: "bg-destructive text-destructive-foreground" }
         : cabinet.status === "downstream_warn" || totalFaults > 0
           ? {
-              text: `箱体正常 / 下游异常 ${totalFaults} 杆`,
+              text: cabinetLabels.downstream_warn,
               cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200",
             }
-          : cabinet.status === "disabled"
-            ? { text: "停用归档", cls: "bg-muted text-muted-foreground" }
-            : { text: totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy, cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+          : { text: totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy, cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
 
   return (
     <div className="space-y-1.5">
@@ -701,19 +702,13 @@ function PinnedCabinetInspector({
         箱号 {cabinet.cabinet_code} | RTU {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
       </div>
 
-      <div className="grid grid-cols-2 gap-1 rounded border border-border/60 bg-background/70 px-2 py-1 font-mono text-[11px]">
-        <div>
-          <span className="text-muted-foreground">U: </span>
-          <span className="text-foreground">
-            {cabinet.u_a.toFixed(0)}/{cabinet.u_b.toFixed(0)}/{cabinet.u_c.toFixed(0)}V
-          </span>
-        </div>
-        <div>
-          <span className="text-muted-foreground">I: </span>
-          <span className="text-foreground">
-            {cabinet.i_a.toFixed(1)}/{cabinet.i_b.toFixed(1)}/{cabinet.i_c.toFixed(1)}A
-          </span>
-        </div>
+      <div className="space-y-0.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-[11px] tabular-nums">
+        <p>{cabinet.status === "offline" || cabinet.status === "disabled" ? "历史巡测 " : "巡测 "}{cabinet.cop_date || "暂无"}</p>
+        <p>{currentText(cabinet.total_current_a, cabinet.wiring?.outgoing_a)}</p>
+        <p>A/B/C 相 {[cabinet.u_a, cabinet.u_b, cabinet.u_c].map((v) => v.toFixed(1)).join(" / ")} V</p>
+        <p>相电流 {[cabinet.i_a, cabinet.i_b, cabinet.i_c].map((v) => v.toFixed(2)).join(" / ")} A</p>
+        {cabinet.wiring && cabinet.wiring.status !== "非实时" &&
+          <p>{balanceText(cabinet.wiring.status, cabinet.wiring.imbalance_pct)}</p>}
       </div>
 
       {typeof totalPoles === "number" ? (

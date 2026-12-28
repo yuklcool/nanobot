@@ -27,7 +27,13 @@ from nanobot.smartlight.diagnosis_client import (
 from nanobot.smartlight.directory import cabinet_matrix, cabinet_state, search_results
 from nanobot.smartlight.directory import resolve_coord as _resolve_coord
 from nanobot.smartlight.directory import valid_hezhou_coord as _valid_hezhou_coord
-from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, relay_label, relay_position
+from nanobot.smartlight.electrical import (
+    arm_readings,
+    cabinet_wiring,
+    relay_current,
+    relay_label,
+    relay_position,
+)
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
     SmartLightConflictError,
@@ -2551,7 +2557,8 @@ class HezhouSmartLightService(LocalMaintenance):
                     "i_a": round(_to_float(c.get("i_a")), 2),
                     "i_b": round(_to_float(c.get("i_b")), 2),
                     "i_c": round(_to_float(c.get("i_c")), 2),
-                    "total_current_a": round(_to_float(c.get("total_current_a")), 2),
+                    "total_current_a": c.get("total_current_a"),
+                    "outgoing_a": c.get("outgoing_a"),
                     "alarm_count": rtu_alarms,
                     "cop_date": str(c.get("last_patrol_time") or "")[:19],
                     "downstream_poles": downstream_poles,
@@ -2666,6 +2673,7 @@ class HezhouSmartLightService(LocalMaintenance):
             )
             by_rtu = {r["rtu_id"]: _parse_json_list(r.get("wiring_rows")) for r in wiring_rows}
             for node, raw in zip(cabinets_out, matched_cabs, strict=True):
+                raw["rating_periods"] = _parse_json_list(raw.get("rating_periods"))
                 node["wiring"] = cabinet_wiring(raw, by_rtu.get(raw.get("rtu_id"), []))
         else:
             causal_rows = await diagnosis
@@ -2938,7 +2946,8 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_title = f"{scope} 检出 {fault_poles} 杆异常（{fault_breakdown_txt}）"
             verdict_detail = "未发现对应的上游告警，请核对单灯巡测和现场供电。"
         elif total_poles and unmonitored_poles == total_poles and not any(
-            _to_float(c.get("total_current_a")) > 0.5 for c in cabinets
+            max(_to_float(c.get("total_current_a")), _to_float(c.get("outgoing_a"))) > 0.5
+            for c in cabinets
         ):
             verdict_level = "unknown"
             verdict_title = "缺少带电巡测数据"
@@ -2946,26 +2955,17 @@ class HezhouSmartLightService(LocalMaintenance):
         elif single_cab_mode:
             verdict_level = "healthy"
             if total_poles == 0:
-                verdict_title = f"该配电箱运行正常：{cab_short} RTU 在线、三相电压正常、0 告警"
-                verdict_detail = "该配电箱运行正常：RTU 在线、三相电压正常、0 告警（台账未挂载单灯控制器灯杆）"
-            elif 0 < unmonitored_poles < total_poles:
-                verdict_title = f"该配电箱运行正常，{unmonitored_poles} 杆待回传"
-                verdict_detail = f"正常亮灯记录 {lit_poles} 杆，其余灯杆亮灭待核实。"
-            elif unmonitored_poles == total_poles:
+                verdict_title = f"{cab_short} 在线，无箱体告警"
+                verdict_detail = "未挂载单灯杆，无法统计下游亮灭。"
+            elif unmonitored_poles:
+                verdict_title = f"{cab_scope_title}，{unmonitored_poles} 杆待回传"
                 tot_i = _to_float(primary_cab.get("total_current_a"))
-                i_txt = f"，总电流 {tot_i:.1f}A 正常带载" if tot_i > 0.5 else ""
-                verdict_title = f"该配电箱运行正常，下游 {total_poles} 杆亮灭待核实（{cab_scope_title}）"
-                verdict_detail = (
-                    f"配电箱（RTU {cab_rtu_str}）三相进线正常、0 告警{i_txt}；"
-                    f"下辖 {total_poles} 杆暂无可用的亮灭记录，不能仅凭箱体电流确认亮灯。"
-                )
+                verdict_detail = f"正常亮灯记录 {lit_poles} 杆。"
+                if tot_i > 0.5:
+                    verdict_detail += f"进线 {tot_i:.1f}A，不能仅凭电流确认亮灯。"
             else:
-                verdict_title = f"该配电箱及下游 {total_poles} 杆供电全部正常（{cab_scope_title}）"
-                verdict_detail = (
-                    f"配电箱（RTU {cab_rtu_str}）三相进线、接触器支路与回路均 0 告警，下游 {total_poles} 杆运行正常（当前为白天常规分闸静默期）。"
-                    if is_daytime_cut
-                    else f"从配电箱（RTU {cab_rtu_str}）三相进线、接触器支路、回路到下游 {total_poles} 杆双臂灯具供电全部正常。"
-                )
+                verdict_title = f"{cab_scope_title}，下游 {total_poles} 杆有正常亮灯记录"
+                verdict_detail = "白天显示末次巡测记录。" if is_daytime_cut else "未发现箱体和下游灯杆告警。"
         elif unmonitored_poles and unmonitored_poles < total_poles:
             verdict_level = "daytime_cut" if is_daytime_cut else "healthy"
             verdict_title = f"{road_name or '当前路段'}正常亮灯记录 {lit_poles} 杆，{unmonitored_poles} 杆待回传"
@@ -2976,12 +2976,12 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_detail = "当前处于日出至日落常规分闸断电时段，离线灯具的末次读数不代表当前供电。"
         elif total_poles > 0 and unmonitored_poles == total_poles:
             verdict_level = "healthy"
-            verdict_title = f"下游亮灭待核实：{road_name or '当前路段'} {total_poles} 杆上游配电箱带电正常"
-            verdict_detail = "上游配电箱带载正常，下游灯杆亮灭待巡测确认。"
+            verdict_title = f"{road_name or '当前路段'} {total_poles} 杆亮灭待核实"
+            verdict_detail = "不能仅凭箱体电流确认亮灯。"
         else:
             verdict_level = "healthy"
-            verdict_title = f"全链路供电健康：{road_name or '当前路段'} {lit_poles}/{total_poles} 杆正常运行"
-            verdict_detail = "从配电箱三相进线、接触器支路、回路到双臂灯具全链路电参正常。"
+            verdict_title = f"{road_name or '当前路段'}，正常亮灯记录 {lit_poles}/{total_poles} 杆"
+            verdict_detail = "未发现本路灯杆告警。"
 
         if invalid or conflict:
             issues = [f"{n} 杆{label}" for n, label in ((invalid, "巡测无效"), (conflict, "关灯位有功率")) if n]
@@ -3258,6 +3258,8 @@ class HezhouSmartLightService(LocalMaintenance):
             number = _to_int(r.get("rturelay_number"))
             position = relay_position(cab, str(number))
             state = "状态待回传" if position == "未知" else f"当前{position}"
+            if position == "分闸" and (relay_current(cab, str(number)) or 0) > 0:
+                state = "分闸反馈待核"
             relays_out.append({
                 "rtu_code": str(r.get("rtu_code") or ""),
                 "cabinet_code": str(r.get("control_cabinet_code") or ""),

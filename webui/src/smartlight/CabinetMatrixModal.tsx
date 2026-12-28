@@ -3,7 +3,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { useCabinetMatrix } from "./useCabinetMatrix";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
-import { cabinetGroup, cabinetLabels, type DirectoryActions } from "./types";
+import { cabinetGroup, cabinetLabels, cabinetReadings, type DirectoryActions } from "./types";
 
 type MatrixGroup = keyof typeof cabinetLabels;
 const states = Object.keys(cabinetLabels) as MatrixGroup[];
@@ -37,7 +37,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs tabular-nums sm:max-w-[800px] sm:p-4">
         <SheetTitle className="pr-8 text-base">全城配电箱健康矩阵</SheetTitle>
-        <SheetDescription className="text-xs">末次巡测按北京时间显示，离线和停用设备仅展示最后记录。</SheetDescription>
+        <SheetDescription className="text-xs">按告警和下游异常分组，巡测时间为北京时间。</SheetDescription>
         {data && <div className="flex flex-wrap gap-1">
           {(["all", ...states, "missing"] as const).map((s) => (
             <button type="button" key={s} aria-pressed={filter === s} onClick={() => setFilter(s)}
@@ -51,7 +51,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
             placeholder="箱号、终端号、名称或道路" className="h-9 min-w-0 flex-1 basis-40 rounded-lg border bg-background px-2" />
           <select aria-label="配电箱排序" value={sort} onChange={(e) => setSort(e.target.value)}
             className="h-9 rounded-lg border bg-background px-2">
-            <option value="risk">异常优先</option><option value="current">总电流降序</option><option value="code">箱号升序</option>
+            <option value="risk">异常优先</option><option value="current">进线电流降序</option><option value="code">箱号升序</option>
           </select>
         </div>
         <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2 overflow-y-auto overscroll-contain">
@@ -66,12 +66,10 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
                 终端 {c.rtu_code} / 登记 {c.registered_road || "未登记"} / 供电 {c.roads.length} 条道路
               </p>
               <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-lg bg-muted/50 p-2">
-                <strong>总电流 {c.total_current_a === undefined ? "暂无" : c.total_current_a + " A"}</strong>
-                <span>A/B/C 相电压 {[c.u_a, c.u_b, c.u_c].map((v) => v ?? "暂无").join(" / ")} V</span>
-                <span>不平衡度 {c.imbalance_pct !== undefined && c.imbalance_pct + "% "}{c.imbalance_status}</span>
+                {cabinetReadings(c).map((line) => <span key={line} className="font-medium">{line}</span>)}
               </div>
               <div className="flex flex-wrap justify-between gap-1">
-                <span>箱体告警 {c.alarm_count} 条 / 下游 {c.downstream_poles} 杆，异常 {c.downstream_faults} 杆</span>
+                <span>{c.alarm_count > 0 && "箱体告警 " + c.alarm_count + " 条 / "}下游 {c.downstream_poles} 杆，异常 {c.downstream_faults} 杆</span>
                 <span className="text-muted-foreground">巡测 {c.cop_date || "暂无"}</span>
               </div>
               <div className="flex flex-wrap gap-1.5">

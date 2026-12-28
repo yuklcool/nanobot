@@ -40,7 +40,7 @@ def cabinet_row(row: dict[str, Any]) -> dict[str, Any]:
         "roads": roads, "road_count": len(roads), "alarm_count": alarms, "downstream_faults": faults,
         "downstream_poles": int(row.get("downstream_poles") or 0),
         "status": cabinet_state(str(row.get("online_state")), alarms, faults),
-        "imbalance_status": health["status"], "imbalance_pct": health["imbalance_pct"],
+        "outgoing_a": health["outgoing_a"], "imbalance_status": health["status"], "imbalance_pct": health["imbalance_pct"],
         **{key: reading(row.get(key)) for key in ("u_a", "u_b", "u_c", "total_current_a")},
     }
 

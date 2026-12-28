@@ -335,6 +335,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "total_current_a": 0.0,
                             "a_power_factor": "0.96",
                             "time_based_rating": True,
+                            "road_ids": " 6", "road_rating_isps": " 7.71", "road_isps": "4.69",
                             "alarm_details": "回路欠电流(2-C-6|4.69/7.71)",
                             "relay_patrol_fresh": True,
                             "relay_ids": " 1,2", "relay_isps": " 10.0,4.69", "off_relay_ids": "2,2",
@@ -1712,7 +1713,7 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
     assert chain_0120["focus_cabinet_code"] == "07740120"
     assert chain_0120["verdict_level"] == "healthy"
     assert "0120" in chain_0120["verdict_title"]
-    assert "台账未挂载单灯控制器灯杆" in chain_0120["verdict_detail"]
+    assert "未挂载单灯杆" in chain_0120["verdict_detail"]
     assert "0085" not in chain_0120["verdict_title"]
     assert "0085" not in chain_0120["verdict_detail"]
     assert len(chain_0120["nodes"]) == 9
@@ -1775,7 +1776,7 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
         scoped_to_cabinet=True,
     )
     assert healthy_with_poles["verdict_level"] == "healthy"
-    assert "该配电箱及下游 1 杆供电全部正常" in healthy_with_poles["verdict_title"]
+    assert "下游 1 杆有正常亮灯记录" in healthy_with_poles["verdict_title"]
     assert all(node["status"] == "ok" for node in healthy_with_poles["nodes"])
 
 
@@ -3039,8 +3040,9 @@ def test_wiring_phase_loss_no_load_and_arm_reading_quality() -> None:
     assert phase_readings(sample, set())["imbalance_pct"] == 20
     assert phase_readings(sample, set())["status"] == "偏高"
     assert phase_readings(dict(sample, i_a=10, i_b=10), set())["status"] == "正常"
-    assert phase_readings(dict(sample, u_c=0), set())["status"] == "缺相"
-    assert phase_readings(dict(sample, u_c=0, u_b=0), {"A"})["status"] == "单相供电"
+    assert phase_readings(dict(sample, u_c=0), set())["status"] == "电压与电流待核"
+    assert phase_readings(dict(sample, u_c=0, i_c=0), set("ABC"))["status"] == "疑似缺相"
+    assert phase_readings(dict(sample, u_c=0, u_b=0, i_b=0, i_c=0), {"A"})["status"] == "单相供电"
     assert phase_readings(dict(sample, i_a=0, i_b=0, i_c=0), set())["status"] == "空载"
     assert phase_readings(dict(sample, i_c=None), set())["imbalance_pct"] is None
     relay = cabinet_wiring({"on_relay_ids": "1", "off_relay_ids": "1"}, [{"relay_no": 1}])["relays"][0]
@@ -3049,6 +3051,39 @@ def test_wiring_phase_loss_no_load_and_arm_reading_quality() -> None:
     assert arm["power_deviation_pct"] == -20 and arm["energized"] is True
     arm = arm_readings(rated=0, power=None, voltage=None, current=None, factor=None, last_at=None, alarms="")
     assert arm["power_deviation_pct"] is None and arm["energized"] is None and not arm["has_power_reading"]
+
+
+def test_load_phases_and_same_patrol_ratings() -> None:
+    two = dict(u_a=241.5, u_b=0, u_c=228, i_a=8.9, i_b=0, i_c=7.37,
+               road_power_types=" A,B,C", road_rating_isps=" 24.86,0,15.95", road_isps="8.8,0,7.3")
+    assert phase_readings(two, set("ABC"))["status"] == "两相供电"
+    assert phase_readings(dict(two, u_b=230), set("ABC"))["status"] == "两相负载"
+    for case in (dict(two, i_a=0), dict(two, i_a=0, i_c=0)):
+        result = phase_readings(case, set("ABC"))
+        assert result["status"] == "进出电流待核" and result["imbalance_pct"] is None
+    assert phase_readings(dict(two, online_state="offline"), set("ABC"))["status"] == "非实时"
+    switched = dict(two, u_b=230, i_c=0, road_isps="8.8,0,0", road_rating_isps="9,3,4",
+                    road_realy_ids="1,2,2", on_relay_ids="1", off_relay_ids=" 2, 2 ", relay_patrol_fresh=True)
+    assert phase_readings(switched, set("ABC"))["status"] == "单相负载"
+    assert phase_readings(dict(switched, on_relay_ids="1,2"), set("ABC"))["status"] == "偏高"
+    cab = dict(two, road_ids=" 1, 3, 9", relay_ids=" 1, 2", relay_isps=" 8.8, 7.3",
+               on_relay_ids=" 1,1,1 ", off_relay_ids=" 2,2, 2", relay_patrol_fresh=True,
+               time_based_rating=True, rating_periods=[
+                   {"start_type": 2, "start": "15", "end_type": 1, "end": "00:00", "roads": json.dumps([
+                       {"roadNumber": 9, "roadIps": 15.95}, {"roadNumber": 1, "roadIps": 24.86},
+                       {"roadNumber": 3, "roadIps": 0},
+                   ])},
+                   {"start_type": 1, "start": "00:00", "end_type": 3, "end": "15", "roads": "invalid"},
+               ])
+    wiring = cabinet_wiring(cab, [{"relay_no": 2, "circuit_no": 9, "rated_a": 42, "current_a": 13}])
+    assert wiring["status"] == "两相供电"
+    assert [p["matched"] for p in wiring["rating_periods"]] == [True, False]
+    assert wiring["rating_periods"][0]["label"] == "开灯后15分 至 00:00"
+    relay, = wiring["relays"]
+    assert relay["state"] == "分闸" and relay["current_a"] == 7.3
+    assert relay["circuits"][0]["rated_a"] == 15.95 and relay["circuits"][0]["current_a"] == 7.3
+    missing = cabinet_wiring(dict(cab, road_rating_isps="1,2"), [{"relay_no": 1, "circuit_no": 1, "rated_a": 42}])
+    assert missing["relays"][0]["circuits"][0]["rated_a"] is None
 
 
 def test_relay_position_requires_recent_unambiguous_patrol() -> None:

@@ -933,7 +933,10 @@ poles AS MATERIALIZED (
            cs.cab_state AS online_state, p.rtu_scale_u1::float8 AS u_a, p.rtu_scale_u2::float8 AS u_b,
            p.rtu_scale_u3::float8 AS u_c, p.rtu_scale_isp1::float8 AS i_a, p.rtu_scale_isp2::float8 AS i_b,
            p.rtu_scale_isp3::float8 AS i_c, p.phase_current_sum::float8 AS total_current_a,
-           p.road_power_types, TO_CHAR(p.cop_date, 'YYYY-MM-DD HH24:MI:SS') AS cop_date
+           p.road_power_types, p.road_rating_isps, p.road_isps, p.relay_current_sum::float8 AS outgoing_a,
+           p.road_realy_ids, p.on_relay_ids, p.off_relay_ids,
+           (p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()) IS TRUE AS relay_patrol_fresh,
+           TO_CHAR(p.cop_date, 'YYYY-MM-DD HH24:MI:SS') AS cop_date
     FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
     JOIN cab_live_supply cs ON cs.control_cabinet_id = c.control_cabinet_id
     LEFT JOIN sl.b_street s ON s.street_id = c.street_id LEFT JOIN coverage cp ON cp.control_cabinet_id = c.control_cabinet_id
@@ -1074,8 +1077,9 @@ SELECT c.control_cabinet_id,
        p.rtu_scale_isp1::float8 AS i_a,
        p.rtu_scale_isp2::float8 AS i_b,
        p.rtu_scale_isp3::float8 AS i_c,
-       COALESCE(p.phase_current_sum, 0)::float8 AS total_current_a,
-       EXISTS (SELECT 1 FROM sl.r_road_rating_set rating WHERE rating.rtu_id = r.rtu_id) AS time_based_rating,
+       p.phase_current_sum::float8 AS total_current_a, p.relay_current_sum::float8 AS outgoing_a,
+       p.road_ids, p.road_power_types, p.road_rating_isps, p.road_isps, p.road_realy_ids,
+       ratings.periods IS NOT NULL AS time_based_rating, ratings.periods AS rating_periods,
        ra.alarm_details, p.relay_ids, p.relay_isps, p.a_power_factor, p.b_power_factor, p.c_power_factor,
        p.on_relay_ids,
        p.off_relay_ids,
@@ -1104,6 +1108,13 @@ LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
 LEFT JOIN rtu_al ra ON ra.rtu_id = r.rtu_id
 LEFT JOIN cab_poles cp ON cp.control_cabinet_id = c.control_cabinet_id
 LEFT JOIN rel_agg rg ON rg.rtu_id = r.rtu_id
+LEFT JOIN (
+    SELECT rtu_id, JSON_AGG(JSON_BUILD_OBJECT(
+        'start_type', start_time_type, 'start', start_time, 'end_type', end_time_type, 'end', end_time,
+        'roads', road_isp
+    ) ORDER BY data_sort) AS periods
+    FROM sl.r_road_rating_set GROUP BY rtu_id
+) ratings ON ratings.rtu_id = r.rtu_id
 ORDER BY r.rtu_code;
 """
 

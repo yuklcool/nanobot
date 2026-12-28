@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { LeafletMapCanvas, type CityPoint } from "./LeafletMapCanvas";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { type GisBasemapLayer } from "./map-geometry";
-import { cabinetGroup, cabinetLabels, hasHezhouCoord } from "./types";
+import { cabinetGroup, cabinetLabels, cabinetReadings, hasHezhouCoord } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 
 const filters = ["显示全部", "只看箱体告警", "只看异常箱"] as const;
@@ -57,14 +57,15 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
           selectedKind={box ? "cabinet" : null} selectedId={selected} cityPoints={points}
           onCitySelect={(c) => setSelected(c.rtu_code || c.cabinet_code)} />
         {box && (
-          <aside data-testid="city-summary" className="absolute bottom-10 left-2 z-[1101] w-[min(22rem,calc(100%-3.5rem))] space-y-1.5 rounded-xl border bg-card/95 p-2.5 shadow-lg backdrop-blur">
+          <aside data-testid="city-summary" className="absolute bottom-10 left-2 z-[1101] max-h-[calc(100%-3rem)] w-[min(22rem,calc(100%-3.5rem))] space-y-1 overflow-y-auto rounded-xl border bg-card/95 p-2.5 shadow-lg backdrop-blur">
             <div className="flex items-start gap-1.5">
               <strong className="min-w-0 flex-1 break-words">{box.cabinet_code} {box.name}</strong>
               <button aria-label="关闭配电箱摘要" type="button" className="px-1" onClick={() => setSelected("")}>×</button>
             </div>
             <p className="font-medium">{cabinetLabels[cabinetGroup(box)]}</p>
-            <p>三相电压 {[box.u_a, box.u_b, box.u_c].map((v) => v ?? "未知").join(" / ")} V</p>
-            <p>总电流 {box.total_current_a ?? "未知"} A，异常 {box.downstream_faults} / {box.downstream_poles} 杆</p>
+            {cabinetReadings(box).map((line) => <p key={line}>{line}</p>)}
+            <p>下游 {box.downstream_poles} 杆，异常 {box.downstream_faults} 杆</p>
+            <p className="text-muted-foreground">巡测 {box.cop_date || "暂无"}</p>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="rounded-md bg-primary px-2 py-1.5 text-primary-foreground"
                 onClick={() => onDrill(selected)}>下钻该箱拓扑与接线图</button>

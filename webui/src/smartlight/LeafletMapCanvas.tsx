@@ -31,7 +31,7 @@ import {
   type DistantCabinetAssociation,
   type GisBasemapLayer,
 } from "./map-geometry";
-import { cabinetGroup, cabinetLabels, type CabinetHealth, type CanvasCabinetNode, type CanvasPoleNode } from "./types";
+import { cabinetGroup, cabinetLabels, currentText, type CabinetHealth, type CanvasCabinetNode, type CanvasPoleNode } from "./types";
 
 export type CityPoint = CabinetHealth & { lng: number; lat: number };
 
@@ -139,7 +139,8 @@ function buildCabinetTooltipHtml(cab: CanvasCabinetNode): string {
   return [
     `<div style="font-weight:700">⚡ ${escapeHtml(cab.cabinet_code || cab.rtu_code)} ${escapeHtml(cab.name)}</div>`,
     `<div style="opacity:0.9">RTU ${escapeHtml(cab.rtu_code)} | ${escapeHtml(statusText)}</div>`,
-    `<div style="font-family:monospace">U: ${cab.u_a.toFixed(0)}/${cab.u_b.toFixed(0)}/${cab.u_c.toFixed(0)}V | I: ${cab.i_a.toFixed(1)}/${cab.i_b.toFixed(1)}/${cab.i_c.toFixed(1)}A</div>`,
+    `<div>${cab.status === "offline" || cab.status === "disabled" ? "历史 " : ""}${currentText(cab.total_current_a, cab.wiring?.outgoing_a)}</div>`,
+    `<div>A/B/C 相 ${[cab.u_a, cab.u_b, cab.u_c].map((v) => v.toFixed(1)).join(" / ")} V</div>`,
     breakdownLine,
   ].join("");
 }
@@ -826,7 +827,7 @@ export function LeafletMapCanvas({
       const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
       const roadFaults = roadScope && cab.is_cross_street ? cab.road_fault_poles : undefined;
       const faultSuffix =
-        cab.status === "offline"
+        cab.status === "disabled" ? " | 停用" : cab.status === "offline"
           ? " | 离线"
           : cab.alarm_count > 0
             ? ` | 警${cab.alarm_count}`
@@ -834,7 +835,7 @@ export function LeafletMapCanvas({
               ? ` | 异${totalFaults}`
               : "";
       const suffix = roadFaults !== undefined && roadFaults !== totalFaults
-        ? (cab.alarm_count || cab.status === "offline" ? faultSuffix : "") + " | 本路异" + roadFaults + " / 全箱异" + totalFaults
+        ? (cab.alarm_count || cab.status === "offline" || cab.status === "disabled" ? faultSuffix : "") + " | 本路异" + roadFaults + " / 全箱异" + totalFaults
         : faultSuffix;
       const testCode = cab.rtu_code || cab.cabinet_code;
 

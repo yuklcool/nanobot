@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, timedelta, timezone
@@ -49,30 +50,104 @@ def phase_readings(cab: dict[str, Any], used_phases: set[str]) -> dict[str, Any]
     } for key in "abc"]
     currents = [v for p in phases if (v := reading(p["current_a"])) is not None]
     volts = [v for p in phases if (v := reading(p["voltage_v"])) is not None]
+    # A spare circuit is not evidence of a connected phase. Prefer the patrol's load
+    # and rating vectors over the mere presence of an A/B/C terminal in the ledger.
+    assigned = _csv(cab.get("road_power_types"))
+    rated = _csv(cab.get("road_rating_isps"))
+    measured = _csv(cab.get("road_isps"))
+    outputs: set[str] = set()
+    relays = _csv(cab.get("road_realy_ids"))
+    if len(assigned) == len(rated) == len(measured) and set(assigned) <= {"A", "B", "C"}:
+        used_phases = set()
+        for i, (phase, rated_a, actual) in enumerate(zip(assigned, rated, measured, strict=True)):
+            amps = reading(actual)
+            if amps is not None and amps > 0:
+                outputs.add(phase)
+                used_phases.add(phase)
+            elif (reading(rated_a) or 0) > 0:
+                # Keep an unexpectedly idle live phase in the comparison. Only an
+                # unambiguous open contact with measured zero can exclude it.
+                opened = len(relays) == len(assigned) and relay_position(cab, relays[i]) == "分闸"
+                if not opened or amps != 0:
+                    used_phases.add(phase)
+    inputs = {str(p["name"]) for p in phases if (reading(p["current_a"]) or 0) > 0}
+    powered = {str(p["name"]) for p in phases if (reading(p["voltage_v"]) or 0) > 0}
+    used_phases = used_phases | inputs
+    outgoing = reading(cab.get("outgoing_a"))
     imbalance = None
     if cab.get("online_state") in {"offline", "disabled"}:
         status = "非实时"
-    elif len(volts) < 3:
+    elif len(volts) < 3 or min(volts + currents) < 0:
         status = "数据不足"
-    elif max(volts) <= 0:
+    elif (inputs | outputs) - powered:
+        status = "电压与电流待核"
+    elif not powered:
         status = "未带电"
-    elif len(used_phases) == 1 and {p["name"] for p in phases if p["voltage_v"]} == used_phases:
-        status = "单相供电"
-    elif min(volts) <= 0:
-        status = "缺相"
-    elif len(currents) < 3:
+    elif len(currents) < 3 and not (powered == used_phases and len(powered) < 3):
         status = "数据不足"
-    elif sum(currents) <= 0:
+    # The same 0.5 A load threshold as the supply check. Never substitute
+    # branch totals for missing or contradictory incoming phase samples.
+    elif outputs - inputs or (not inputs and (outgoing or 0) > 0) or (sum(currents) <= 0.5 < (outgoing or 0)):
+        status = "进出电流待核"
+    elif used_phases - powered:
+        status = "疑似缺相"
+    elif len(powered) < 3:
+        status = "单相供电" if len(powered) == 1 else "两相供电"
+    elif not inputs:
         status = "空载"
+    elif len(used_phases) < 3:
+        status = "单相负载" if len(used_phases) == 1 else "两相负载"
     else:
         mean = sum(currents) / 3
         imbalance = round(max(abs(v - mean) for v in currents) / mean * 100, 1)
         status = "偏高" if imbalance > 15 else "正常"
-    return {"phases": phases, "imbalance_pct": imbalance, "status": status}
+    return {"phases": phases, "imbalance_pct": imbalance, "status": status, "outgoing_a": outgoing}
 
 
 def _csv(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(",")]
+
+
+def _numbered(keys: Any, measurements: Any) -> dict[str, float | None]:
+    ids, values = _csv(keys), _csv(measurements)
+    if len(ids) != len(values):
+        return {}
+    result: dict[str, float | None] = {}
+    for key, raw in zip(ids, values, strict=True):
+        if key:
+            value = reading(raw)
+            result[key] = value if key not in result or result[key] == value else None
+    return result
+
+
+def _rating_time(kind: int, value: str) -> str:
+    if kind == 1 and re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", value):
+        return value.zfill(5)
+    if kind in (2, 3) and value.isdecimal():
+        label = "开灯" if kind == 2 else "关灯"
+        return label if int(value) == 0 else label + ("后" if kind == 2 else "前") + value + "分"
+    return "时间待核"
+
+
+def _rating_periods(periods: list[dict[str, Any]], snapshot: dict[str, float | None]) -> list[dict[str, Any]]:
+    """Match the entire returned vector, including zeroes, not a guessed switching time."""
+    result: list[dict[str, Any]] = []
+    for p in periods:
+        start = _rating_time(p["start_type"], str(p["start"]))
+        end = _rating_time(p["end_type"], str(p["end"]))
+        try:
+            roads = json.loads(p["roads"] or "[]")
+            values = {str(r["roadNumber"]): reading(r["roadIps"]) for r in roads}
+            if len(values) != len(roads) or any(v is None or v < 0 for v in values.values()):
+                values = {}
+        except (ValueError, KeyError, TypeError):
+            values = {}
+        result.append({"label": f"{start} 至 {end}", "ratings": values, "matched": bool(values) and values == snapshot})
+    return result
+
+
+def relay_current(cab: dict[str, Any], number: str) -> float | None:
+    return _numbered(cab.get("relay_ids"), cab.get("relay_isps")).get(number)
 
 
 def relay_position(cab: dict[str, Any], number: str) -> str:
@@ -122,7 +197,9 @@ def _wiring_alarms(details: str) -> tuple[dict[tuple[str, str, str], list[str]],
 
 
 def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    loads = dict(zip(_csv(cab.get("relay_ids")), _csv(cab.get("relay_isps")), strict=False))
+    currents = _numbered(cab.get("road_ids"), cab.get("road_isps"))
+    ratings = _numbered(cab.get("road_ids"), cab.get("road_rating_isps"))
+    timed = bool(cab.get("time_based_rating"))
     faults, relay_faults = _wiring_alarms(str(cab.get("alarm_details") or ""))
     relays: dict[str, dict[str, Any]] = {}
     phases: set[str] = set()
@@ -133,7 +210,7 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
                 "relay_no": key, "name": row.get("relay_name") or key,
                 "state": relay_position(cab, key), "road_switch_ids": [],
                 "enabled": row.get("is_enabled") != 0, "protected_24h": row.get("external_power_flag") == 1,
-                "current_a": reading(loads.get(key)), "leak_ma": None, "circuits": [],
+                "current_a": relay_current(cab, key), "leak_ma": None, "circuits": [],
                 "alarm": bool(relay_faults.get(key)), "alarm_labels": relay_faults.get(key, []),
             }
         relay = relays[key]
@@ -154,11 +231,12 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
             relay["leak_ma"] = max(leak, relay["leak_ma"] or 0)
         relay["circuits"].append({
             "circuit_no": number, "name": row.get("circuit_name") or number, "relay_no": key,
-            "phase": phase, "current_a": reading(row.get("current_a")), "rated_a": reading(row.get("rated_a")),
+            "phase": phase, "current_a": currents.get(number, reading(row.get("current_a"))),
+            "rated_a": ratings.get(number) if timed else reading(row.get("rated_a")),
             "alarm": bool(labels), "alarm_labels": labels, "pole_codes": codes, "pole_count": len(codes),
             "has_lamps": bool(row.get("has_lamps", codes)), "road_switch_id": switch_id,
         })
     return {
         **phase_readings(cab, phases), "relays": list(relays.values()),
-        "time_based_rating": bool(cab.get("time_based_rating")),
+        "time_based_rating": timed, "rating_periods": _rating_periods(cab.get("rating_periods") or [], ratings),
     }

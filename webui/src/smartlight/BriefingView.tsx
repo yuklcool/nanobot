@@ -101,9 +101,8 @@ export function BriefingView({
     [expiring ? `列出 ${expiring} 套临期节能方案续期清单` : "核查未来 7 天节能方案续期清单",
       "control", { category: "plans_overview" }],
   ];
-  const rtuOnlineRate = scale.rtus_total > 0
-    ? ((scale.rtus_online / Math.max(1, scale.rtus_total - scale.rtus_disabled)) * 100).toFixed(1)
-    : "0.0";
+  const activeCabinets = scale.rtus_total - scale.rtus_disabled;
+  const rtuOnlineRate = activeCabinets > 0 ? (scale.rtus_online / activeCabinets * 100).toFixed(1) + "%" : "暂无";
   const actionableEvents = kpis.actionable_events ?? kpis.root_cause_clusters + kpis.isolated_faults;
 
   return (
@@ -116,7 +115,7 @@ export function BriefingView({
           </p>
         </div>
         <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 font-mono text-xs text-muted-foreground">
-          巡检窗口 {clock.sunset} ~ {clock.sunrise}
+          日落 {clock.sunset} / 日出 {clock.sunrise}
         </span>
       </div>
 
@@ -146,13 +145,13 @@ export function BriefingView({
           onClick={onMatrix ?? (() => onNavigateTab("topology"))}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">配电箱在线 / 健康矩阵</div>
+          <div className="text-xs text-muted-foreground">在用配电箱在线 / 健康矩阵</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
             {scale.rtus_online.toLocaleString()}{" "}
-            <span className="text-xs font-normal text-muted-foreground">/ {scale.rtus_total.toLocaleString()} 台</span>
+            <span className="text-xs font-normal text-muted-foreground">/ {activeCabinets.toLocaleString()} 台</span>
           </div>
           <div className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">
-            投运在线率 {rttuClamp(rtuOnlineRate)}%<br />停用 {scale.rtus_disabled} 台 / 离线 {scale.rtus_offline} 台
+            在线率 {rtuOnlineRate}，离线 {scale.rtus_offline} 台<br />共 {scale.rtus_total} 台，停用 {scale.rtus_disabled} 台
           </div>
         </button>
 
@@ -295,7 +294,7 @@ export function BriefingView({
 
         {insights.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
-            当前全城路灯运行平稳，暂无需紧急干预的异常集群。
+            本次暂无重点提示。
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -352,10 +351,4 @@ export function BriefingView({
       </div>
     </div>
   );
-}
-
-function rttuClamp(rateText: string): string {
-  const num = Number(rateText);
-  if (!Number.isFinite(num)) return "0.0";
-  return Math.min(100, Math.max(0, num)).toFixed(1);
 }

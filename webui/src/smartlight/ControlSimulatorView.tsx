@@ -49,10 +49,11 @@ function decodeTargetKey(encoded: string): { targetType: CanvasControlTargetType
   return { targetType: "street", value: encoded };
 }
 
-const RELAY_STATES = ["当前合闸", "当前分闸", "台账停用", "状态待回传"] as const;
+const RELAY_STATES = ["当前合闸", "当前分闸", "分闸反馈待核", "台账停用", "状态待回传"] as const;
 
 function relayState(value: string) {
   if (value === "合闸" || value === "当前合闸") return "当前合闸";
+  if (value === "分闸反馈待核") return value;
   if (value === "分闸" || value === "当前分闸") return "当前分闸";
   if (value === "台账停用" || value === "停用分闸") return "台账停用";
   return "状态待回传";
@@ -100,7 +101,7 @@ function RelaySafetyPanel({ relays, loading }: { relays: CanvasControlRelay[]; l
               </button>
             )}
           </div>
-          <p className="text-[11px] leading-4 text-muted-foreground">合分闸按最近 2 小时巡测显示。缺报、超时或回传冲突时，状态待回传。</p>
+          <p className="text-[11px] leading-4 text-muted-foreground">显示近 2 小时巡测。反馈分闸仍测得电流时，需核对现场。</p>
           {Array.from(groups, ([code, rows]) => {
             const first = rows[0]!;
             const shown = expanded ? rows : rows.filter((r) => visible.has(r));

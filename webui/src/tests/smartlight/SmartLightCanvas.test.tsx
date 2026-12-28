@@ -459,10 +459,16 @@ function createFixtureRpcResponder() {
         return {
           streets: [{ road: "桃源路", fault_poles: 3, pole_count: 110, open_rate_pct: 98 }],
           cabinets: [
-            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", lng: 111.552, lat: 24.413, coord_valid: true, roads: ["宝泉巷"], total_current_a: 0 },
+            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", lng: 111.552, lat: 24.413, coord_valid: true, roads: ["宝泉巷"],
+              total_current_a: 0, outgoing_a: 35.56, imbalance_status: "进出电流待核" },
             { cabinet_code: "0031", rtu_code: "07740031", name: "城南箱", status: "healthy", total_current_a: 45 },
           ],
-          poles: [{ pole_code: "爱莲西路001", road: "爱莲西路", status: "lit_alarm" }],
+          poles: [
+            { pole_code: "爱莲西路001", road: "爱莲西路", status: "lit_alarm" },
+            { pole_code: "建设路009", road: "建设路", status: "unlit", sub_status: "off_with_power" },
+            { pole_code: "光明大道030", road: "光明大道", status: "unlit", sub_status: "invalid_reading" },
+            { pole_code: "永丰路001", road: "永丰路", status: "unmonitored" },
+          ],
           alarms: buildAlarms().clusters.slice(0, 1),
         };
       case "smartlight.canvas.trends": {
@@ -1093,10 +1099,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
         voltage_v: 221, current_a: 0.14, power_factor: 0.96, energized: true, alarm_names: "通信异常" },
     ];
     fixture.cabinets[0].wiring = {
-      status: "偏高", imbalance_pct: 20, time_based_rating: true, phases: ["A", "B", "C"].map((name) => ({
+      status: "偏高", imbalance_pct: 20, time_based_rating: true, outgoing_a: 5,
+      rating_periods: [{ label: "20:56 至 00:00", matched: true, ratings: { "1": 4, "2": 4 } },
+        { label: "00:00 至 关灯", matched: false, ratings: { "1": 2.75, "2": 0 } }],
+      phases: ["A", "B", "C"].map((name) => ({
         name, voltage_v: 228, current_a: 10, power_factor: 0.95,
       })),
-      relays: [{ relay_no: "1", name: "全夜", state: "合闸", protected_24h: true, enabled: true,
+      relays: [{ relay_no: "1", name: "全夜", state: "分闸", protected_24h: true, enabled: true,
         current_a: 5, leak_ma: 0.15, alarm: true, alarm_labels: ["回路欠电流", "回路断路", "支路漏电报警"],
         circuits: [first, second].map((pole, i) => ({
           circuit_no: String(i + 1), name: "照明", relay_no: "1", phase: i ? "B" : "A", alarm: true,
@@ -1127,8 +1136,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       const relay = diagram.getByRole("button", { name: /支路 1/ });
       expect(relay).toHaveTextContent("支路漏电报警");
       expect(relay).not.toHaveTextContent(/回路|欠流/);
-      fireEvent.click(diagram.getByText("分时段额定"));
-      expect(diagram.getByText("不同时间段的电流基准可能不同。")).toBeVisible();
+      fireEvent.click(diagram.getByText("分时段额定").closest("summary")!);
+      expect(diagram.getByText("本次巡测 20:56 至 00:00")).toBeVisible();
+      expect(diagram.getByText("00:00 至 关灯")).toBeVisible();
+      expect(diagram.getByText("2.75A")).toBeVisible();
+      expect(relay).toHaveTextContent("反馈分闸");
+      expect(relay).toHaveTextContent("有电流，核对开关反馈");
+      expect(relay).not.toHaveTextContent("读数不符");
       expect(diagram.getByRole("button", { name: /B 相 回路 2/ })).toHaveTextContent("回路告警");
       fireEvent.click(diagram.getByRole("button", { name: /支路 1/ }));
       expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(2);
@@ -1262,7 +1276,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       status: ["downstream_warn", "alarm", "offline", "disabled"][i] ?? "healthy",
       downstream_poles: i === 4 ? 0 : 10,
       lng: i === 128 ? 0 : i === 129 ? 121.5 : 111.52 + i * 0.0001,
-      lat: i === 128 ? 0 : 24.41, coord_valid: i !== 130, u_a: 221, total_current_a: 13.2,
+      lat: i === 128 ? 0 : 24.41, coord_valid: i !== 130, u_a: 221, total_current_a: 13.2, outgoing_a: 13,
     }));
     const requestMutation = vi.fn().mockResolvedValue({ cabinets });
     const navigate = vi.fn();
@@ -1275,10 +1289,10 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     await screen.findByTestId("city-box-R0");
     expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(128);
     expect(screen.queryByTestId("city-box-R128")).toBeNull();
-    expect(screen.getByText("箱与下游均正常 123")).toBeVisible();
-    expect(screen.getByText("箱体正常（未挂载单灯杆） 1")).toBeVisible();
-    expect(screen.getByTestId("city-box-R4")).toHaveAccessibleName(/未挂载单灯杆/);
-    expect(screen.getByTestId("city-box-R5")).toHaveAccessibleName(/箱与下游均正常/);
+    expect(screen.getByText("箱与下游无告警 123")).toBeVisible();
+    expect(screen.getByText("箱无告警（未挂杆） 1")).toBeVisible();
+    expect(screen.getByTestId("city-box-R4")).toHaveAccessibleName(/未挂杆/);
+    expect(screen.getByTestId("city-box-R5")).toHaveAccessibleName(/箱与下游无告警/);
     fireEvent.click(screen.getByText("缺坐标 3 箱"));
     expect(matrix).toHaveBeenCalledWith(true);
     fireEvent.click(screen.getByText("只看箱体告警"));
@@ -1293,7 +1307,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(screen.getByTestId("patrol-position")).toHaveTextContent("3/3");
     expect(screen.getByTestId("city-summary")).toHaveTextContent("配电箱0");
     fireEvent.click(screen.getByTestId("city-box-R2"));
-    expect(screen.getByTestId("city-summary")).toHaveTextContent("13.2 A");
+    expect(screen.getByTestId("city-summary")).toHaveTextContent("历史 进线 13.2 A / 出线 13 A");
     fireEvent.click(screen.getByText("下钻该箱拓扑与接线图"));
     expect(navigate).toHaveBeenCalledWith("topology", { scope_mode: "cabinet", cabinet_code: "R2" });
     expect(screen.getByTestId("topology-causal-chain")).toBeInTheDocument();
@@ -2529,6 +2543,8 @@ describe("Lighting asset shortcuts", () => {
     const { socket, close } = workspace();
     try {
       const workspaceButton = await screen.findByTestId("briefing-kpi-rtu");
+      expect(workspaceButton).toHaveTextContent("128 / 129 台");
+      expect(workspaceButton).toHaveTextContent("99.2%");
       const composer = document.createElement("textarea");
       document.body.append(composer);
       fireEvent.keyDown(composer, { key: "k", ctrlKey: true });
@@ -2540,6 +2556,10 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.change(field, { target: { value: "欠" } });
       fireEvent.change(field, { target: { value: "欠流" } });
       await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/53 条告警/);
+      const palette = screen.getByRole("dialog", { name: "全域搜索" });
+      for (const label of ["进线 0 A / 出线 35.56 A", "进出电流待核", "关灯位有功率", "巡测无效待核", "无远传/待回传"]) {
+        expect(palette).toHaveTextContent(label);
+      }
       expect(socket.sent.filter((f) => f.action === "smartlight.canvas.global_search")).toHaveLength(1);
       fireEvent.keyDown(field, { key: "ArrowUp" });
       fireEvent.keyDown(field, { key: "Enter" });
@@ -2760,11 +2780,13 @@ describe("Lighting asset shortcuts", () => {
       const modal = within(await screen.findByRole("dialog", { name: "全城配电箱健康矩阵" }));
       await modal.findByText("0084 桃源路箱");
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0084");
+      expect(modal.getAllByRole("article")[0]).toHaveTextContent("进线 0 A / 出线 35.56 A");
+      expect(modal.getAllByRole("article")[0]).toHaveTextContent("进出电流待核");
       fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
-      fireEvent.click(modal.getByRole("button", { name: "箱体正常（未挂载单灯杆） (1)" }));
+      fireEvent.click(modal.getByRole("button", { name: "箱无告警（未挂杆） (1)" }));
       expect(modal.getAllByRole("article")).toHaveLength(1);
-      expect(modal.getByText("箱与下游均正常 (0)")).toBeVisible();
+      expect(modal.getByText("箱与下游无告警 (0)")).toBeVisible();
       fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "宝泉巷" } });
       fireEvent.click(modal.getByRole("button", { name: "箱体告警 (1)" }));
       expect(modal.getAllByRole("article")).toHaveLength(1);

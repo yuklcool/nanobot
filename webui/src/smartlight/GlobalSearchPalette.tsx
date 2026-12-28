@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
-import { cabinetGroup, cabinetLabels, normalizeSearch, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
+import { cabinetGroup, cabinetLabels, cabinetReadings, normalizeSearch, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
 import { poleStatusLabel } from "./map-geometry";
 
 interface Hit {
@@ -24,11 +24,12 @@ function hits(raw: unknown): Hit[] {
     ...data.cabinets.map((c) => ({
       group: "配电箱", title: c.cabinet_code + " " + c.name, code: c.rtu_code,
       focus: { cabinet_code: c.rtu_code, scope_mode: "cabinet" as const },
-      detail: `${c.rtu_code} / ${cabinetLabels[cabinetGroup(c)]} / ${c.total_current_a ?? "暂无"} A / 下游异常 ${c.downstream_faults} 杆`,
+      detail: [c.rtu_code, cabinetLabels[cabinetGroup(c)], "下游异常 " + c.downstream_faults + " 杆",
+        ...cabinetReadings(c), c.cop_date && "巡测 " + c.cop_date].filter(Boolean).join(" / "),
     })),
     ...data.poles.map((p) => ({
       group: "灯杆", title: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
-      detail: [p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, p.status === "lit" || p.status === "lit_alarm"
+      detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, p.status === "lit" || p.status === "lit_alarm"
         || p.status === "unlit" || p.status === "unmonitored" || p.status === "daytime_off"
         ? poleStatusLabel({ ...p, status: p.status }) : "未知", p.alarms].filter(Boolean).join(" / "),
     })),

@@ -185,7 +185,7 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
     if (pole.sub_status === "off_with_power") return "关灯位有功率";
     if (pole.sub_status === "no_voltage") return "未测到电压";
     if (pole.sub_status === "coplog_off") return "实测关灯";
-    return pole.sub_status === "dark_alarm" ? "灭灯告警待核" : "亮灭待核";
+    return pole.sub_status === "dark_alarm" ? "灭灯告警待核" : "未亮或待核";
   }
   if (pole.status === "alarm") {
     return pole.is_lit ? "带告警亮灯" : "异常未亮/故障";
@@ -205,10 +205,10 @@ export function cabinetFillColor(status: CanvasCabinetNode["status"]): string {
 }
 
 export function cabinetStatusTooltip(cab: CanvasCabinetNode): string {
-  if (cab.status === "offline") return "通信离线";
-  if (cab.status === "disabled") return "停用归档";
+  if (cab.status === "offline") return "离线";
+  if (cab.status === "disabled") return "停用";
   if (cab.status === "alarm" || cab.alarm_count > 0) {
-    return `配电箱自身告警 ${cab.alarm_count} 项`;
+    return `箱体告警 ${cab.alarm_count} 项`;
   }
   const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
   if (cab.status === "downstream_warn" || totalFaults > 0) {
