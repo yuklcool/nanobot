@@ -2850,6 +2850,28 @@ async def test_previous_simulator_receipts_recover_only_verified_rehearsals(tmp_
     svc.ledger.close()
 
 
+def test_wiring_alarms_match_full_address_and_preserve_each_reading() -> None:
+    cab = {"alarm_details": (
+        "回路欠电流(1-A-1| 14.21/ 24.68,1-B-2|0.51/8.12);回路断路(1-B-2,2-C-6);"
+        "回路欠电流（1-A-1 | 14.21/24.68）；相欠电流(A|14.36/30.14);柜门报警;"
+        "回路过电流(2-A-1| 23.97/18.20);支路漏电报警(2|0.83/0.5,3|0.80/0.5);(3-C-5)"
+    )}
+    rows = [{"relay_no": relay, "phase": phase, "circuit_no": circuit}
+            for relay, phase, circuit in [(1, "A", 1), (1, "B", 2), (1, "C", 1), (2, "C", 6),
+                                           (2, "A", 1), (3, "C", 5), (3, "A", 4), (4, "A", 1)]]
+    first, second, third, fourth = cabinet_wiring(cab, rows)["relays"]
+    assert first["alarm_labels"] == ["回路欠电流", "回路断路"]
+    assert [c["alarm_labels"] for c in first["circuits"]] == [
+        ["回路欠电流（14.21 / 24.68A）"], ["回路欠电流（0.51 / 8.12A）", "回路断路"], [],
+    ]
+    assert not first["circuits"][2]["alarm"]
+    assert second["alarm_labels"] == ["支路漏电报警", "回路断路", "回路过电流"]
+    assert second["circuits"][1]["alarm_labels"] == ["回路过电流（23.97 / 18.20A）"]
+    assert third["circuits"][0]["alarm_labels"] == ["回路告警"]
+    assert not third["circuits"][1]["alarm"]
+    assert not fourth["alarm"] and not fourth["alarm_labels"]
+
+
 def test_wiring_phase_loss_no_load_and_arm_reading_quality() -> None:
     sample = {"u_a": 225, "u_b": 222, "u_c": 219, "i_a": 12, "i_b": 8, "i_c": 10}
     assert phase_readings(sample, set())["imbalance_pct"] == 20
@@ -2910,6 +2932,8 @@ async def test_topology_batches_wiring_and_keeps_patrol_readings_per_arm() -> No
     assert relay["protected_24h"] and relay["alarm"] and relay["state"] == "分闸"
     assert relay["current_a"] == 4.69 and relay["leak_ma"] == 0.55
     circuit, = relay["circuits"]
+    assert relay["alarm_labels"] == ["回路欠电流"]
+    assert circuit["alarm"] and circuit["alarm_labels"] == ["回路欠电流（4.69 / 7.71A）"]
     assert circuit["rated_a"] == 7.71 and circuit["pole_codes"] == ["桃源路001"] and circuit["pole_count"] == 1
     arm = topo["poles"][0]["arms"][0]
     assert arm["last_energized_at"] == "2026-12-25 23:40:00"

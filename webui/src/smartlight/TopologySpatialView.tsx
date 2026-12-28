@@ -450,9 +450,9 @@ export function TopologySpatialView({
 
   const relay = activeCabinet && selection?.cabinet === activeCabinet.rtu_code
     ? activeCabinet.wiring?.relays.find((r) => r.relay_no === selection.relay) : undefined;
-  const circuit = relay?.circuits.find((c) => c.circuit_no === selection?.circuit);
+  const circuit = relay?.circuits.find((c) => c.circuit_no === selection?.circuit && c.phase === selection.phase);
   const filtered = !!relay && (!selection?.circuit || !!circuit);
-  const wiringKey = filtered ? [selection?.cabinet, selection?.relay, selection?.circuit].join(":") : "";
+  const wiringKey = filtered ? [selection?.cabinet, selection?.relay, selection?.phase, selection?.circuit].join(":") : "";
   const visiblePoles = useMemo(() => {
     if (!filtered || !relay || !activeCabinet) return allPoles;
     const codes = new Set(circuit?.pole_codes ?? relay.circuits.flatMap((c) => c.pole_codes));
@@ -466,7 +466,7 @@ export function TopologySpatialView({
     setSelectedKey(`cab:${activeCabinet.cabinet_id || activeCabinet.rtu_code}`);
     const local = new Set(allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet)).map((p) => p.pole_code));
     const feeders = activeCabinet.wiring?.relays.find((r) => r.relay_no === next.relay)?.circuits ?? [];
-    if (feeders.some((c) => (!next.circuit || next.circuit === c.circuit_no) && c.pole_codes.some((code) => !local.has(code)))) {
+    if (feeders.some((c) => (!next.circuit || (next.circuit === c.circuit_no && next.phase === c.phase)) && c.pole_codes.some((code) => !local.has(code)))) {
       handleSwitchToCabinetScope(activeCabinet);
     }
     mapPanel.current?.scrollIntoView?.({ block: "nearest" });

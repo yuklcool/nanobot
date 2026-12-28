@@ -108,6 +108,7 @@ export interface WiringCircuit {
   rated_a?: number;
   current_a?: number;
   alarm: boolean;
+  alarm_labels?: string[];
   pole_count: number;
   pole_codes: string[];
 }
@@ -119,6 +120,7 @@ export interface WiringRelay {
   enabled: boolean;
   protected_24h: boolean;
   alarm: boolean;
+  alarm_labels?: string[];
   current_a?: number;
   leak_ma?: number;
   circuits: WiringCircuit[];
@@ -681,6 +683,10 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
   };
 }
 
+function alarmLabels(raw: unknown): string[] {
+  return [...new Set(asArray(raw).map((v) => typeof v === "string" ? v.trim() : "").filter(Boolean))];
+}
+
 function normalizeWiring(raw: unknown): CabinetWiring | undefined {
   const data = asRecord(raw);
   if (!Array.isArray(data.phases)) return undefined;
@@ -697,13 +703,15 @@ function normalizeWiring(raw: unknown): CabinetWiring | undefined {
       return {
         relay_no: asStr(r.relay_no), name: asStr(r.name), state: asStr(r.state, "未知"),
         enabled: asBool(r.enabled, true), protected_24h: asBool(r.protected_24h),
-        alarm: asBool(r.alarm), current_a: asOptNum(r.current_a), leak_ma: asOptNum(r.leak_ma),
+        alarm: asBool(r.alarm), alarm_labels: alarmLabels(r.alarm_labels),
+        current_a: asOptNum(r.current_a), leak_ma: asOptNum(r.leak_ma),
         circuits: asArray(r.circuits).map((entry) => {
           const c = asRecord(entry);
           const codes = [...new Set(asArray(c.pole_codes).map((v) => asStr(v)).filter(Boolean))];
           return {
             circuit_no: asStr(c.circuit_no), relay_no: asStr(r.relay_no), name: asStr(c.name), phase: asStr(c.phase),
             current_a: asOptNum(c.current_a), rated_a: asOptNum(c.rated_a), alarm: asBool(c.alarm),
+            alarm_labels: alarmLabels(c.alarm_labels),
             pole_codes: codes, pole_count: codes.length,
           };
         }),
@@ -1366,9 +1374,15 @@ export function normalizeExportXlsx(raw: unknown): CanvasExportXlsxResponse {
 }
 
 export const healthLabels = {
-  alarm: "箱体告警", offline: "离线", downstream_warn: "下游异常", healthy: "运行正常", disabled: "停用",
+  alarm: "箱体告警", offline: "离线", downstream_warn: "箱体正常·下游异常", healthy: "箱与下游均正常", disabled: "停用",
 } as const;
 export type CabinetStatus = keyof typeof healthLabels;
+// A box without registered poles has no downstream health to report.
+export const cabinetLabels = { ...healthLabels, unmounted: "箱体正常（未挂载单灯杆）" } as const;
+export function cabinetGroup(c: Pick<CabinetHealth, "status" | "downstream_poles">) {
+  return c.status === "healthy" && c.downstream_poles === 0 ? "unmounted" : c.status;
+}
+
 export function hasHezhouCoord(point: { lng?: number; lat?: number }): point is { lng: number; lat: number } {
   const { lng, lat } = point;
   return typeof lng === "number" && lng >= 110.4 && lng <= 112.6

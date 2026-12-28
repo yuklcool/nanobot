@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
-import { healthLabels, normalizeSearch, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
+import { cabinetGroup, cabinetLabels, normalizeSearch, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
 
 const poleLabels: Record<string, string> = {
   lit: "正常点亮", lit_alarm: "带告警亮灯", unlit: "未亮", unmonitored: "暂无监测", daytime_off: "日间关灯",
@@ -27,7 +27,7 @@ function hits(raw: unknown): Hit[] {
     ...data.cabinets.map((c) => ({
       group: "配电箱", title: c.cabinet_code + " " + c.name, code: c.rtu_code,
       focus: { cabinet_code: c.rtu_code, scope_mode: "cabinet" as const },
-      detail: `${c.rtu_code} / ${healthLabels[c.status]} / ${c.total_current_a ?? "暂无"} A / 下游异常 ${c.downstream_faults} 杆`,
+      detail: `${c.rtu_code} / ${cabinetLabels[cabinetGroup(c)]} / ${c.total_current_a ?? "暂无"} A / 下游异常 ${c.downstream_faults} 杆`,
     })),
     ...data.poles.map((p) => ({
       group: "灯杆", title: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },

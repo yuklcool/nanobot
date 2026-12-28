@@ -1,5 +1,5 @@
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
-import type { CreateRepair } from "./types";
+import { cabinetLabels, type CreateRepair } from "./types";
 import { useEffect, useMemo, useState } from "react";
 import { ListFilter, MessageSquare, Search, ShieldCheck, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -427,8 +427,8 @@ export function SpatialAssetDrawer({
                         : "border-border/70 bg-card hover:border-primary/40",
                     )}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate font-semibold text-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="break-words font-semibold text-foreground">
                         ⚡ {cab.cabinet_code || cab.rtu_code} {cab.name}
                       </span>
                       <span
@@ -447,7 +447,8 @@ export function SpatialAssetDrawer({
                             ? `告警${cab.alarm_count}`
                             : totalFaultsCount > 0
                               ? `下游异常${totalFaultsCount}`
-                              : "正常"}
+                              : cab.status === "disabled" ? cabinetLabels.disabled
+                                : totalPolesCount === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy}
                       </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-muted-foreground">
@@ -695,12 +696,12 @@ function PinnedCabinetInspector({
             }
           : cabinet.status === "disabled"
             ? { text: "停用归档", cls: "bg-muted text-muted-foreground" }
-            : { text: "在线正常", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+            : { text: totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy, cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-1.5">
-        <span className="truncate font-bold text-foreground">{cabinet.name}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <span className="break-words font-bold text-foreground">{cabinet.name}</span>
         <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
           {statusBadge.text}
         </span>

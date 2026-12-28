@@ -1,4 +1,4 @@
-import type { CanvasCabinetNode, CanvasPoleNode, CanvasPoleStatus } from "./types";
+import { cabinetLabels, type CanvasCabinetNode, type CanvasPoleNode, type CanvasPoleStatus } from "./types";
 
 export type GisBasemapLayer = "street" | "satellite" | "patrol";
 /** Backward-compatible alias for legacy imports/tests. */
@@ -196,10 +196,10 @@ export function cabinetStatusTooltip(cab: CanvasCabinetNode): string {
   }
   const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
   if (cab.status === "downstream_warn" || totalFaults > 0) {
-    return `箱体正常 / 下游单灯异常 ${totalFaults} 杆`;
+    return `${cabinetLabels.downstream_warn} ${totalFaults} 杆`;
   }
   const totalPoles = cab.total_poles ?? cab.downstream_poles;
-  return totalPoles === 0 ? "配电箱运行正常（未挂载单灯杆）" : "配电箱及下游正常";
+  return totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy;
 }
 
 export function buildSequentialCableRoutes(

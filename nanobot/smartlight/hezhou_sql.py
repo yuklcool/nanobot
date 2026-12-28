@@ -962,7 +962,8 @@ def build_q2_1_cabinets_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
 WITH {pole_cte},
 rtu_al AS (
     SELECT a.rtu_id,
-           STRING_AGG(a.hitch_intro, ';') FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS alarm_details,
+           STRING_AGG(DISTINCT a.hitch_intro, ';' ORDER BY a.hitch_intro)
+               FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS alarm_details,
            COUNT(*) FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS active_rtu_alarms,
            STRING_AGG(DISTINCT d.hitch_name, '、') FILTER (WHERE a.conduct_statue = 1 {ra_disp_filter}) AS rtu_alarm_names
     FROM sl.r_hitch_alarm a

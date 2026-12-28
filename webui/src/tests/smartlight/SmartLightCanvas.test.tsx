@@ -1095,8 +1095,10 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
         name, voltage_v: 228, current_a: 10, power_factor: 0.95,
       })),
       relays: [{ relay_no: "1", name: "全夜", state: "合闸", protected_24h: true, enabled: true,
-        current_a: 5, leak_ma: 0.15, alarm: true, circuits: [first, second].map((pole, i) => ({
-          circuit_no: String(i + 1), name: "照明", relay_no: "1", phase: i ? "B" : "A", alarm: !i,
+        current_a: 5, leak_ma: 0.15, alarm: true, alarm_labels: ["回路欠电流", "回路断路"],
+        circuits: [first, second].map((pole, i) => ({
+          circuit_no: String(i + 1), name: "照明", relay_no: "1", phase: i ? "B" : "A", alarm: true,
+          alarm_labels: i ? undefined : ["回路欠电流（14.21 / 24.68A）", "回路断路", "回路断路"],
           current_a: 2.5, rated_a: 4, pole_codes: [pole.pole_code, pole.pole_code], pole_count: 1,
         })) }],
     };
@@ -1113,6 +1115,10 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(diagram.getByText(/不平衡度/)).toHaveTextContent("20.0% / 偏高");
       expect(diagram.getByText("24h 外接电保护")).toBeVisible();
       const button = diagram.getByRole("button", { name: /A 相 回路 1/ });
+      expect(button).toHaveTextContent("回路欠电流（14.21 / 24.68A）");
+      expect(within(button).getByText("回路断路")).toBeVisible();
+      expect(diagram.getByText("支路告警：回路欠电流、回路断路")).toBeVisible();
+      expect(diagram.getByRole("button", { name: /B 相 回路 2/ })).toHaveTextContent("回路告警");
       fireEvent.click(diagram.getByRole("button", { name: /支路 1/ }));
       expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(2);
       expect(screen.queryByTestId("map-pole-" + other.pole_code)).toBeNull();
@@ -1166,6 +1172,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     const cabinets = Array.from({ length: 131 }, (_, i) => ({
       rtu_code: "R" + i, cabinet_code: "C" + i, name: "配电箱" + i, registered_road: "桃源路",
       status: ["downstream_warn", "alarm", "offline", "disabled"][i] ?? "healthy",
+      downstream_poles: i === 4 ? 0 : 10,
       lng: i === 128 ? 0 : i === 129 ? 121.5 : 111.52 + i * 0.0001,
       lat: i === 128 ? 0 : 24.41, coord_valid: i !== 130, u_a: 221, total_current_a: 13.2,
     }));
@@ -1180,6 +1187,10 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     await screen.findByTestId("city-box-R0");
     expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(128);
     expect(screen.queryByTestId("city-box-R128")).toBeNull();
+    expect(screen.getByText("箱与下游均正常 123")).toBeVisible();
+    expect(screen.getByText("箱体正常（未挂载单灯杆） 1")).toBeVisible();
+    expect(screen.getByTestId("city-box-R4")).toHaveAccessibleName(/未挂载单灯杆/);
+    expect(screen.getByTestId("city-box-R5")).toHaveAccessibleName(/箱与下游均正常/);
     fireEvent.click(screen.getByText("缺坐标 3 箱"));
     expect(matrix).toHaveBeenCalledWith(true);
     fireEvent.click(screen.getByText("只看箱体告警"));
@@ -2601,6 +2612,9 @@ describe("Lighting asset shortcuts", () => {
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0084");
       fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
+      fireEvent.click(modal.getByRole("button", { name: "箱体正常（未挂载单灯杆） (1)" }));
+      expect(modal.getAllByRole("article")).toHaveLength(1);
+      expect(modal.getByText("箱与下游均正常 (0)")).toBeVisible();
       fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "宝泉巷" } });
       fireEvent.click(modal.getByRole("button", { name: "箱体告警 (1)" }));
       expect(modal.getAllByRole("article")).toHaveLength(1);

@@ -38,7 +38,7 @@ function Contactor({ relay }: { relay: WiringRelay }) {
   );
 }
 
-export type WiringSelection = { cabinet: string; relay: string; circuit?: string };
+export type WiringSelection = { cabinet: string; relay: string; circuit?: string; phase?: string };
 
 export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelect, loading }: {
   cabinet: CanvasCabinetNode;
@@ -81,6 +81,9 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
           </div>
         ))}
       </div>
+      {wiring.relays.some((r) => r.circuits.some((c) => c.alarm_labels?.some((label) => label.includes(" / ")))) && (
+        <p className="text-muted-foreground">告警括号内为告警发生时的实测电流 / 额定电流，可能与本次巡测不同。</p>
+      )}
       {wiring.relays.length === 0 && <p className="text-muted-foreground">暂无支路接线记录</p>}
       <div className="overflow-x-auto pb-1">
         <div className="flex min-w-full">
@@ -117,22 +120,27 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
                       </svg>24h 外接电保护
                     </span>}
                     {!r.enabled && <span className="block">已停用</span>}
-                    {r.alarm && <span className="block font-medium text-destructive">支路关联告警</span>}
+                    {r.alarm && (
+                      <span className="mt-1 block break-words font-medium text-destructive">
+                        支路告警{r.alarm_labels?.length ? "：" + r.alarm_labels.join("、") : ""}
+                      </span>
+                    )}
                     {mismatch && <span className="block text-destructive">分闸仍有电流，请核查</span>}
                   </button>
                   {r.circuits.map((c, index) => {
-                    const pressed = isSelected && selection?.circuit === c.circuit_no;
+                    const pressed = isSelected && selection?.circuit === c.circuit_no && selection.phase === c.phase;
                     const linked = containsPole(c.pole_codes);
                     return (
-                      <div key={c.circuit_no} className="relative pl-4 pt-2">
+                      <div key={c.phase + ":" + c.circuit_no} className="relative pl-4 pt-2">
                         <svg className="absolute inset-y-0 left-0 h-full w-4 text-muted-foreground" viewBox="0 0 16 60" preserveAspectRatio="none" aria-hidden="true">
                           <path d={index === r.circuits.length - 1 ? "M7 0V34H16" : "M7 0V60M7 34H16"} fill="none" stroke="currentColor" />
                         </svg>
                         <button type="button" disabled={loading || !c.pole_count} aria-pressed={pressed}
                           aria-current={linked ? "true" : undefined}
-                          className={cn("w-full rounded-md border border-border/70 p-2 text-left disabled:opacity-70 enabled:hover:border-primary",
+                          className={cn("w-full rounded-md border border-border/70 p-2 text-left enabled:hover:border-primary",
+                            !c.alarm && "disabled:opacity-70",
                             (pressed || linked) && "border-primary bg-primary/10")}
-                          onClick={() => onSelect(pressed ? null : { ...key, circuit: c.circuit_no })}
+                          onClick={() => onSelect(pressed ? null : { ...key, circuit: c.circuit_no, phase: c.phase })}
                         >
                           <span className="flex flex-wrap items-center justify-between gap-1 font-medium">
                             <span>{c.phase && c.phase + " 相 "}回路 {c.circuit_no}</span>
@@ -142,7 +150,13 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
                           <span className="mt-1 block text-[11px] text-muted-foreground">
                             实测 {value(c.current_a, " A")} / 额定 {value(c.rated_a, " A")}
                           </span>
-                          {c.alarm && <span className="block text-destructive">回路告警</span>}
+                          {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
+                            <span key={label} className="mt-1 block break-words font-medium text-destructive">
+                              {label.split(/(?=（)/).map((part) => (
+                                <span className="inline-block max-w-full" key={part}>{part}</span>
+                              ))}
+                            </span>
+                          ))}
                           {linked && <span className="block font-medium text-primary">当前灯杆</span>}
                         </button>
                       </div>

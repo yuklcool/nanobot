@@ -91,10 +91,38 @@ def relay_label(number: int, name: Any) -> str:
     return label if not text or re.fullmatch(r"(?:支路\s*)?\d+", text) else f"{label}（{text}）"
 
 
+def _wiring_alarms(details: str) -> tuple[dict[tuple[str, str, str], list[str]], dict[str, list[str]]]:
+    """Each alarm can list several separate relay-phase-circuit addresses and readings."""
+    circuits: dict[tuple[str, str, str], list[str]] = {}
+    relays: dict[str, list[str]] = {}
+    for entry in re.split(r"[;；]", details):
+        name, _, body = entry.strip().replace("（", "(").partition("(")
+        name = name.strip()
+        for item in re.split(r"[,，]", (body or entry).rstrip(")）")):
+            address, _, values = item.partition("|")
+            address = address.strip()
+            if name.startswith("支路") and address.isdecimal():
+                labels = relays.setdefault(address, [])
+                if name not in labels:
+                    labels.append(name)
+                continue
+            match = re.fullmatch(r"(\d+)\s*-\s*([ABC])\s*-\s*(\d+)", address, re.I)
+            if not match:
+                continue
+            key = (match[1], match[2].upper(), match[3])
+            label = name if re.fullmatch(r"回路[\u4e00-\u9fff]+", name) else "回路告警"
+            pair = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*", values)
+            if pair and "电流" in label:
+                label += f"（{pair[1]} / {pair[2]}A）"
+            labels = circuits.setdefault(key, [])
+            if label not in labels:
+                labels.append(label)
+    return circuits, relays
+
+
 def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     loads = dict(zip(_csv(cab.get("relay_ids")), _csv(cab.get("relay_isps")), strict=False))
-    # Only attribute an alarm when the patrol identifies a specific relay, phase and road.
-    faults = set(re.findall(r"(?a)\b(\d+)-[ABC]-(\d+)\b", str(cab.get("alarm_details") or "")))
+    faults, relay_faults = _wiring_alarms(str(cab.get("alarm_details") or ""))
     relays: dict[str, dict[str, Any]] = {}
     phases: set[str] = set()
     for row in rows:
@@ -104,7 +132,8 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
                 "relay_no": key, "name": row.get("relay_name") or key,
                 "state": relay_position(cab, key),
                 "enabled": row.get("is_enabled") != 0, "protected_24h": row.get("external_power_flag") == 1,
-                "current_a": reading(loads.get(key)), "leak_ma": None, "alarm": False, "circuits": [],
+                "current_a": reading(loads.get(key)), "leak_ma": None, "circuits": [],
+                "alarm": bool(relay_faults.get(key)), "alarm_labels": relay_faults.get(key, []),
             }
         relay = relays[key]
         if row.get("circuit_no") is None:
@@ -114,8 +143,12 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         if phase in {"A", "B", "C"}:
             phases.add(phase)
         codes = sorted(set(row.get("pole_codes") or []))
-        alarm = (key, number) in faults
-        relay["alarm"] |= alarm
+        labels = faults.get((key, phase, number), [])
+        for label in labels:
+            kind = label.partition("（")[0]
+            if kind not in relay["alarm_labels"]:
+                relay["alarm_labels"].append(kind)
+        relay["alarm"] = bool(relay["alarm_labels"])
         # A relay's leakage reading is repeated on its phases. Never sum those samples.
         leak = reading(row.get("leak_ma"))
         if leak is not None:
@@ -123,6 +156,6 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         relay["circuits"].append({
             "circuit_no": number, "name": row.get("circuit_name") or number, "relay_no": key,
             "phase": phase, "current_a": reading(row.get("current_a")), "rated_a": reading(row.get("rated_a")),
-            "alarm": alarm, "pole_codes": codes, "pole_count": len(codes),
+            "alarm": bool(labels), "alarm_labels": labels, "pole_codes": codes, "pole_count": len(codes),
         })
     return {**phase_readings(cab, phases), "relays": list(relays.values())}

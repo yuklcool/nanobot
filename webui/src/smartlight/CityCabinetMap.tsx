@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { LeafletMapCanvas, type CityPoint } from "./LeafletMapCanvas";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { type GisBasemapLayer } from "./map-geometry";
-import { hasHezhouCoord, healthLabels } from "./types";
+import { cabinetGroup, cabinetLabels, hasHezhouCoord } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 
 const filters = ["显示全部", "只看箱体告警", "只看异常箱"] as const;
@@ -42,11 +42,11 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
         </button>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
-        {(["alarm", "offline", "downstream_warn", "healthy", "disabled"] as const).map((status) => (
+        {(["alarm", "offline", "downstream_warn", "healthy", "unmounted", "disabled"] as const).map((status) => (
           <span key={status} className="inline-flex items-center gap-1">
-            <span className={cn("size-2 rounded-full", status === "healthy" ? "bg-blue-600"
+            <span className={cn("size-2 rounded-full", status === "healthy" || status === "unmounted" ? "bg-blue-600"
               : status === "disabled" ? "bg-slate-500" : status === "downstream_warn" ? "bg-amber-600" : "bg-red-600")} />
-            {healthLabels[status]} {mapped.filter((c) => c.status === status).length}
+            {cabinetLabels[status]} {mapped.filter((c) => cabinetGroup(c) === status).length}
           </span>
         ))}
       </div>
@@ -60,9 +60,9 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
           <aside data-testid="city-summary" className="absolute bottom-10 left-2 z-[1101] w-[min(22rem,calc(100%-3.5rem))] space-y-1.5 rounded-xl border bg-card/95 p-2.5 shadow-lg backdrop-blur">
             <div className="flex items-start gap-1.5">
               <strong className="min-w-0 flex-1 break-words">{box.cabinet_code} {box.name}</strong>
-              <span className="font-medium">{healthLabels[box.status]}</span>
               <button aria-label="关闭配电箱摘要" type="button" className="px-1" onClick={() => setSelected("")}>×</button>
             </div>
+            <p className="font-medium">{cabinetLabels[cabinetGroup(box)]}</p>
             <p>三相电压 {[box.u_a, box.u_b, box.u_c].map((v) => v ?? "未知").join(" / ")} V</p>
             <p>总电流 {box.total_current_a ?? "未知"} A，异常 {box.downstream_faults} / {box.downstream_poles} 杆</p>
             <div className="flex flex-wrap gap-1.5">

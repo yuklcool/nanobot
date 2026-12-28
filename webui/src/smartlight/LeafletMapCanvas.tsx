@@ -31,7 +31,7 @@ import {
   type DistantCabinetAssociation,
   type GisBasemapLayer,
 } from "./map-geometry";
-import { healthLabels, type CabinetHealth, type CanvasCabinetNode, type CanvasPoleNode } from "./types";
+import { cabinetGroup, cabinetLabels, type CabinetHealth, type CanvasCabinetNode, type CanvasPoleNode } from "./types";
 
 export type CityPoint = CabinetHealth & { lng: number; lat: number };
 
@@ -794,7 +794,7 @@ export function LeafletMapCanvas({
       const code = c.rtu_code || c.cabinet_code;
       const selected = selectedId === code;
       const fill = cabinetFillColor(c.status === "healthy" ? "online" : c.status);
-      const label = escapeHtml([c.cabinet_code, c.name, healthLabels[c.status]].join(" "));
+      const label = escapeHtml([c.cabinet_code, c.name, cabinetLabels[cabinetGroup(c)]].join(" "));
       const size = selected ? 22 : cityPriority[c.status] === 4 ? 17 : 13;
       const marker = L.marker([c.lat, c.lng], {
         pane: "cabinetPane", keyboard: false,
@@ -1180,15 +1180,15 @@ export function LeafletMapCanvas({
         <div
           data-testid="map-legend-popover"
           onPointerDown={(ev) => ev.stopPropagation()}
-          className="pointer-events-auto absolute bottom-9 left-2.5 z-[1100] flex max-w-xs flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/95 p-2 text-[10.5px] text-slate-100 shadow-lg backdrop-blur-sm"
+          className="pointer-events-auto absolute bottom-9 left-2.5 z-[1100] flex max-w-[min(20rem,calc(100%-1.25rem))] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/95 p-2 text-[10.5px] text-slate-100 shadow-lg backdrop-blur-sm"
         >
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2.5 rounded-sm bg-blue-600" />
-            <span>配电箱及下游正常</span>
+            <span>{cabinetLabels.healthy} / {cabinetLabels.unmounted}</span>
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2.5 rounded-sm bg-amber-600" />
-            <span>箱体正常/下游单灯异常</span>
+            <span>{cabinetLabels.downstream_warn}</span>
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2.5 rounded-sm bg-red-600" />

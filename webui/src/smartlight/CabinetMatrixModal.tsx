@@ -3,9 +3,10 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { useCabinetMatrix } from "./useCabinetMatrix";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
-import { healthLabels, type CabinetStatus, type DirectoryActions } from "./types";
+import { cabinetGroup, cabinetLabels, type DirectoryActions } from "./types";
 
-const states = Object.keys(healthLabels) as CabinetStatus[];
+type MatrixGroup = keyof typeof cabinetLabels;
+const states = Object.keys(cabinetLabels) as MatrixGroup[];
 const tone = {
   alarm: "bg-destructive/10 text-destructive", offline: "bg-orange-500/15 text-orange-800 dark:text-orange-300",
   downstream_warn: "bg-sky-500/10 text-sky-800 dark:text-sky-300",
@@ -16,12 +17,12 @@ const action = "rounded-md border border-border bg-background px-2 py-1.5 hover:
 export function CabinetMatrixModal({ client, missing = false, onClose, onHistory, onNavigate }:
   DirectoryActions & { client: NanobotClient; missing?: boolean }) {
   const data = useCabinetMatrix(client);
-  const [filter, setFilter] = useState<CabinetStatus | "all" | "missing">(missing ? "missing" : "all");
+  const [filter, setFilter] = useState<MatrixGroup | "all" | "missing">(missing ? "missing" : "all");
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState("risk");
   const rows = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    return (data ?? []).filter((c) => (filter === "all" || (filter === "missing" ? !c.coord_valid : c.status === filter))
+    return (data ?? []).filter((c) => (filter === "all" || (filter === "missing" ? !c.coord_valid : cabinetGroup(c) === filter))
       && (!q || [c.cabinet_code, c.rtu_code, c.name, c.registered_road, ...c.roads].some((v) => v.toLowerCase().includes(q))))
       .sort((a, b) => {
         const order = a.cabinet_code.localeCompare(b.cabinet_code, "zh-CN", { numeric: true });
@@ -41,7 +42,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
           {(["all", ...states, "missing"] as const).map((s) => (
             <button type="button" key={s} aria-pressed={filter === s} onClick={() => setFilter(s)}
               className={cn("rounded-full px-2.5 py-1.5", filter === s ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}>
-              {s === "all" ? "全部" : s === "missing" ? "缺坐标" : healthLabels[s]} ({s === "all" ? data.length : data.filter((c) => s === "missing" ? !c.coord_valid : c.status === s).length})
+              {s === "all" ? "全部" : s === "missing" ? "缺坐标" : cabinetLabels[s]} ({s === "all" ? data.length : data.filter((c) => s === "missing" ? !c.coord_valid : cabinetGroup(c) === s).length})
             </button>
           ))}
         </div>}
@@ -59,7 +60,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
             <article key={c.rtu_code} className="space-y-2 rounded-xl border border-border/70 p-3">
               <header className="flex flex-wrap items-center justify-between gap-1">
                 <strong className="min-w-0 break-words text-sm">{c.cabinet_code} {c.name}</strong>
-                <span className={cn("rounded-md px-2 py-1 font-medium", tone[c.status])}>{healthLabels[c.status]}</span>
+                <span className={cn("rounded-md px-2 py-1 font-medium", tone[c.status])}>{cabinetLabels[cabinetGroup(c)]}</span>
               </header>
               <p className="break-words text-muted-foreground">
                 终端 {c.rtu_code} / 登记 {c.registered_road || "未登记"} / 供电 {c.roads.length} 条道路
