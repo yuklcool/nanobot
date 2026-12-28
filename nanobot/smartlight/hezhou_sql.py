@@ -17,6 +17,7 @@ All SQL statements strictly adhere to ``hezhou_verified_queries.md`` and V3 inva
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterable
 from datetime import datetime, timedelta
@@ -114,6 +115,8 @@ class HezhouSqlClient:
         self._api_token = api_token.strip()
         self._timeout = timeout_seconds
         self._transport = transport
+        # A single refresh fans out into several panels sharing the same SQL gateway.
+        self._slots = asyncio.Semaphore(5)
         # Reuse the verified trust store instead of loading CA certificates for each keystroke.
         self._tls = httpx.create_ssl_context(trust_env=False) if transport is None else True
 
@@ -145,7 +148,7 @@ class HezhouSqlClient:
         body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         try:
-            async with httpx.AsyncClient(
+            async with self._slots, httpx.AsyncClient(
                 timeout=httpx.Timeout(self._timeout),
                 trust_env=False,
                 transport=self._transport,
@@ -1264,7 +1267,7 @@ SELECT tp.*,
        ROUND(MAX(COALESCE(lc.voltage, 0)), 1)::float8 AS last_energized_v,
        ROUND(SUM(COALESCE(lc.lamp_isp, 0)), 2)::float8 AS last_energized_i,
        ROUND(SUM(COALESCE(lc.active_power, 0)), 1)::float8 AS last_energized_w,
-       MAX(COALESCE(lc.cop_date, le.cop_date))::text AS last_telemetry_time,
+       MAX(lc.cop_date)::text AS last_telemetry_time,
        COALESCE(pc.active_hw_alarms, 0) AS active_alarm_count,
        COALESCE(pc.active_hw_alarms, 0) AS active_hw_alarms,
        COALESCE(pc.active_alarm_names, '') AS active_alarm_names,
@@ -1304,7 +1307,7 @@ SELECT tp.*,
                    'alarm_names', af.names,
                    'last_energized_at', (CASE WHEN lc.voltage > 0 THEN lc.cop_date
                                               WHEN le.voltage > 0 THEN le.cop_date END)::text,
-                   'cop_date', COALESCE(lc.cop_date, le.cop_date)::text,
+                   'cop_date', lc.cop_date::text,
                    'controller_no', ctrl.product_number,
                    'protocol', ctrl.networking_way,
                    'power_curb', COALESCE(ctrl.power_curb, '0')
@@ -2124,8 +2127,11 @@ def build_trend_days_sql(cabinet_code: str | None) -> str:
         where = f"WHERE r.rtu_code = {key} OR c.control_cabinet_code = {key}"
     return f"""
 WITH targets AS MATERIALIZED (
-    SELECT r.rtu_id, r.rtu_code, c.control_cabinet_name
+    SELECT r.rtu_id, r.rtu_code, c.control_cabinet_name,
+           CASE WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 THEN 'disabled'
+                WHEN p.cop_date >= NOW() - INTERVAL '2 hours' THEN 'online' ELSE 'offline' END AS state
     FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
     {where}
 ), period AS (
     SELECT (NOW() AT TIME ZONE 'Asia/Shanghai')::date - 1 AS last_day
@@ -2134,7 +2140,7 @@ WITH targets AS MATERIALIZED (
 )
 SELECT day::text AS day, TO_CHAR(NOW() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:00') AS end_hour,
        COUNT(*) AS cabinet_count, MIN(t.rtu_id) AS rtu_id, MIN(t.control_cabinet_name) AS name,
-       MIN(t.rtu_code) AS rtu_code, COUNT(*) FILTER (WHERE d.dt IS NULL) AS missing,
+       MIN(t.rtu_code) AS rtu_code, MIN(t.state) AS cabinet_state, COUNT(*) FILTER (WHERE d.dt IS NULL) AS missing,
        COUNT(*) FILTER (WHERE d.dt IS NOT NULL AND d.kwh IS NULL) AS invalid,
        SUM(d.kwh)::float8 AS kwh,
        (SELECT ROUND(MAX(o.open_rate) * 100, 2)::float8 FROM sl.open_rate o

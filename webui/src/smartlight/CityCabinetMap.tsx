@@ -19,7 +19,7 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
   onMissing: () => void;
   onDrill: (code: string) => void;
 }) {
-  const rows = useCabinetMatrix(client, revision);
+  const { data: rows, failed, retry } = useCabinetMatrix(client, revision);
   const [filter, setFilter] = useState<typeof filters[number]>("显示全部");
   const [selected, setSelected] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -27,6 +27,7 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
   const points = useMemo(() => mapped.filter((c) => filter === "显示全部" || c.status === "alarm"
     || (filter === "只看异常箱" && (c.status === "offline" || c.status === "downstream_warn"))), [mapped, filter]);
   const box = points.find((c) => (c.rtu_code || c.cabinet_code) === selected);
+  if (failed) return <button type="button" onClick={retry} className="p-3 text-sm text-primary">鸟瞰数据暂不可用，点击重试</button>;
   if (!rows) return <p role="status" className="py-6 text-center text-sm">正在加载全城配电箱位置…</p>;
   return (
     <section aria-label="全城配电箱分布" className="space-y-2 text-xs tabular-nums">

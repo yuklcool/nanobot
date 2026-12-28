@@ -60,21 +60,24 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   const day = data?.days[dayPos];
   const hour = data?.hours[hourPos];
   const hasPatrol = data?.hours.some((h) => lines.some(([key]) => h[key] !== undefined));
-  const kwh = (v?: number) => v === undefined ? "缺抄表" : metric(v, " kWh");
+  const inactive = data?.cabinet_state === "disabled";
+  const status = inactive ? "台账停用，历史数据不参与当前稽核。" : data?.cabinet_state === "offline" ? "终端离线，缺测不代表停电。" : "";
+  const missing = inactive ? "无记录" : "缺抄表";
+  const kwh = (v?: number) => v === undefined ? missing : metric(v, " kWh");
   function analyze() {
     if (!data) return;
     const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数待核" : kwh(d.kwh))).join("，");
     const current = hour && lines.some(([key]) => hour[key] !== undefined) ? hour.hour + " " + lines.map(([k, label]) =>
       label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、出线有流" : "") : "本时段缺测";
     onClose();
-    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动，区分缺抄、回传零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最新日结日前 7 日有效均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);
+    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动。${status}区分缺测、回传零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最新日结日前 7 日有效均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);
   }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[620px]">
         <SheetTitle className="pr-8 text-base">单箱历史电参洞察</SheetTitle>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <SheetDescription>{code} {data?.name}</SheetDescription>
+          <SheetDescription>{code} {data?.name} {status}</SheetDescription>
           {day && <Button size="sm" onClick={analyze}>让小羲分析该箱近期波动</Button>}
         </div>
         {!data ? <p role="status">正在读取日结和巡测数据…</p> : !day ? <p>{data.unavailable || "暂无日结记录"}</p> : (
@@ -84,8 +87,8 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
                 <span>近 7 日用电量</span><span>{day.day} / {day.invalid ? "读数待核" : kwh(day.kwh)}</span>
               </h3>
               <p className="text-violet-700 dark:text-violet-300">最近一天的前 7 日均值 {metric(data.baseline_kwh, " kWh")}（已抄 {data.baseline_days} 天）</p>
-              <DailyChart days={data.days} selected={dayPos} onSelect={setDayIndex} baseline={data.baseline_kwh} />
-              <p className="text-muted-foreground">虚线框为缺抄或读数待核。每日变化与各自前 7 天有效均值比较。</p>
+              <DailyChart days={data.days} selected={dayPos} onSelect={setDayIndex} baseline={data.baseline_kwh} missingLabel={missing} />
+              <p className="text-muted-foreground">虚线框表示无记录或读数待核。</p>
             </section>
             <section className="space-y-3 rounded-xl border border-border/70 p-3">
               <h3 className="flex flex-wrap justify-between gap-1 font-semibold">

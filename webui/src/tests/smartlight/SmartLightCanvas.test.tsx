@@ -2563,9 +2563,12 @@ describe("Cabinet trend analysis", () => {
   });
 
   it("shows an empty patrol window without plotting fabricated current", () => {
-    const data = normalizeTrends({ days: [{ day: "2026-12-22", kwh: null }], hours: [{ hour: "2026-12-23 10:00" }] });
+    const data = normalizeTrends({ cabinet_state: "disabled", days: [{ day: "2026-12-22", kwh: null }], hours: [{ hour: "2026-12-23 10:00" }] });
     const view = render(<CabinetHistoryDrawer data={data} code="0013" onClose={vi.fn()} onSendPrompt={vi.fn()} />);
     expect(screen.getByText(/近 48 小时暂无有效巡测记录/)).toBeVisible();
+    expect(screen.getByText(/台账停用/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "2026-12-22 无记录" })).toBeVisible();
+    expect(screen.queryByText(/缺抄/)).toBeNull();
     expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.queryByText(/0 kWh/)).toBeNull();
     view.unmount();
@@ -2614,6 +2617,25 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
       expect(screen.getByLabelText("搜索告警")).toHaveValue("07740084 欠电流");
       expect(screen.getByTestId("alarm-cluster-CAB-07740084")).toBeVisible();
+    } finally { close(); }
+  });
+
+  it("distinguishes failed city reads from zero cabinets and retries the same map", async () => {
+    const { socket, close } = workspace();
+    try {
+      await screen.findByTestId("briefing-kpi-scale");
+      const send = socket.send.bind(socket);
+      socket.send = (raw) => {
+        const frame = JSON.parse(raw);
+        if (frame.action !== "smartlight.canvas.cabinet_matrix") return send(raw);
+        queueMicrotask(() => socket.push({ event: "webui_response", request_id: frame.request_id, ok: false, error: "busy" }));
+      };
+      fireEvent.click(screen.getByTestId("briefing-kpi-scale"));
+      const retry = await screen.findByText("鸟瞰数据暂不可用，点击重试");
+      expect(screen.queryByText("缺坐标 0 箱")).toBeNull();
+      socket.send = send;
+      fireEvent.click(retry);
+      expect(await screen.findByRole("region", { name: "全城配电箱分布" })).toBeVisible();
     } finally { close(); }
   });
 

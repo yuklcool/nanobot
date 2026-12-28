@@ -420,7 +420,7 @@ def _convert_pole_row(
         "last_night_status": last_night_status,
         "has_coplog": has_coplog,
         "historical_reading": has_coplog and not fresh_tonight,
-        "last_report_at": str(p.get("last_report_at") or p.get("last_telemetry_time") or "")[:19],
+        "last_report_at": str(p.get("last_report_at") or p.get("last_telemetry_time") or "")[:19] if has_coplog else "",
         "registered_controllers": p.get("registered_controllers"),
         "reporting_controllers": p.get("reporting_controllers"),
         "recent_controllers": p.get("recent_controllers"),
@@ -1010,6 +1010,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 eff_name = str(arm.get("lamp_effect_name") or "未分类")
                 if eff_filter and eff_filter not in eff_name:
                     continue
+                reported = has_coplog and ("cop_date" not in arm or bool(arm["cop_date"]))
                 live_online = _to_int(arm.get("is_online")) == 1
                 was_lit = _to_int(arm.get("is_switch_on")) > 0
                 dim = _to_int(arm.get("dimming_value"))
@@ -1018,12 +1019,12 @@ class HezhouSmartLightService(LocalMaintenance):
                 # A reduced setpoint is not a full-power test. Never suppress a pole alarm.
                 full_power = arm.get("measured_dimming", dim) == 100
                 power_dev = full_power and was_lit and rated_w >= 40.0 and 0.0 < power_w < rated_w * 0.45
-                unexpected_off = has_coplog and not was_lit and not arm.get("scheduled_off")
+                unexpected_off = reported and not was_lit and not arm.get("scheduled_off")
                 is_abn = pole_is_fault or (converted["sub_status"] != "patrol_pending" and (unexpected_off or power_dev))
                 if only_abnormal and not is_abn:
                     continue
 
-                if not has_coplog:
+                if not reported:
                     online_str = "暂无巡测"
                     switch_str = "亮灭待核"
                 elif live_online:
@@ -1039,7 +1040,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     online_str = "离线"
                     switch_str = "开" if was_lit else "关"
 
-                if not has_coplog or arm.get("has_power") is False:
+                if not reported or arm.get("has_power") is False:
                     switch_str = "功率缺失，亮灭待核"
                 elif not was_lit and power_w > 0:
                     switch_str = "关灯位有功率，待核"
@@ -1058,9 +1059,9 @@ class HezhouSmartLightService(LocalMaintenance):
                                 "灯具": eff_name,
                                 "在线状态": online_str,
                                 "开关状态": switch_str,
-                                "调光值(%)": arm.get("measured_dimming", dim) if has_coplog else None,
-                                "功率(W)": power_w if has_coplog and arm.get("has_power", True) else None,
-                                "末次上报时间": str(arm.get("cop_date") or pole.get("last_telemetry_time") or "")[:19],
+                                "调光值(%)": arm.get("measured_dimming", dim) if reported else None,
+                                "功率(W)": power_w if reported and arm.get("has_power", True) else None,
+                                "末次上报时间": str(arm.get("cop_date") or converted["last_report_at"])[:19] if reported else "",
                             },
                         )
                     )

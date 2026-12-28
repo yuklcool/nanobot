@@ -503,6 +503,7 @@ export interface CurrentHour {
 }
 
 export interface CanvasTrends {
+  cabinet_state?: string;
   name: string;
   rtu_code: string;
   days: TrendDay[];
@@ -523,7 +524,7 @@ function trendValues(value: unknown) {
 export function normalizeTrends(value: unknown): CanvasTrends {
   const raw = asRecord(value);
   return {
-    name: asStr(raw.name), rtu_code: asStr(raw.rtu_code),
+    name: asStr(raw.name), rtu_code: asStr(raw.rtu_code), cabinet_state: asStr(raw.cabinet_state),
     days: asArray(raw.days).map((v) => ({ day: asStr(asRecord(v).day), ...trendValues(v) })),
     week_change: trendValues(raw.week_change),
     baseline_kwh: asOptNum(raw.baseline_kwh), baseline_days: asNum(raw.baseline_days, 0),

@@ -5,18 +5,20 @@ import { normalizeCabinets, type CabinetHealth } from "./types";
 
 export function useCabinetMatrix(client: NanobotClient, revision = 0) {
   const [data, setData] = useState<CabinetHealth[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const begin = useToastAttempt("cabinet-matrix");
   useEffect(() => {
     let current = true;
     void client.requestMutation("smartlight.canvas.cabinet_matrix", {}).then((raw) => {
-      if (current) setData(normalizeCabinets(raw));
+      if (current) { setData(normalizeCabinets(raw)); setFailed(false); }
     }).catch(() => {
       if (!current) return;
-      setData([]);
+      setFailed(true);
       begin().show?.({ tone: "error", message: "无法加载配电箱健康矩阵，请稍后重试" });
     });
     return () => { current = false; };
-  }, [client, begin, revision]);
+  }, [client, begin, revision, attempt]);
 
-  return data;
+  return { data, failed, retry: () => { setFailed(false); setAttempt((n) => n + 1); } };
 }

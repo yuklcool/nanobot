@@ -26,6 +26,7 @@ def city_trends(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def cabinet_history(
     rows: list[dict[str, Any]], patrol: list[dict[str, Any]], end: datetime,
 ) -> dict[str, Any]:
+    state = rows[0].get("cabinet_state")
     prior = rows[-8:-1]
     baseline = _mean(prior, "kwh")
     days: list[dict[str, Any]] = []
@@ -36,7 +37,8 @@ def cabinet_history(
         avg = _mean(history, "kwh")
         kwh = reading(day.get("kwh"))
         days.append({"day": day["day"], "kwh": kwh, "invalid": day.get("invalid", 0)})
-        if kwh is not None and avg is not None and avg >= 5 and sum((reading(r.get("kwh")) or 0) > 0 for r in history) >= 4:
+        if (state != "disabled" and kwh is not None and avg is not None and avg >= 5
+                and sum((reading(r.get("kwh")) or 0) > 0 for r in history) >= 4):
             if kwh <= avg * 0.5 or kwh >= avg * 1.5:
                 pct = round(100 * (kwh / avg - 1), 1)
                 notes.append(f"{day['day'][5:]} 用电{'骤降' if pct < 0 else '上升'} {abs(pct):g}%")
@@ -61,7 +63,7 @@ def cabinet_history(
     if exceeded:
         notes.insert(0, f"有 {len(exceeded)} 个时段漏电超限，最近一次 {exceeded[-1]['hour']}")
     return {
-        "name": rows[0]["name"], "rtu_code": rows[0]["rtu_code"], "days": days,
+        "name": rows[0]["name"], "rtu_code": rows[0]["rtu_code"], "days": days, "cabinet_state": state,
         "baseline_kwh": baseline, "baseline_days": sum(r.get("kwh") is not None for r in prior),
         "hours": hours, "notes": notes,
     }

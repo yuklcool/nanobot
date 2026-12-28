@@ -49,6 +49,7 @@ from nanobot.smartlight.hezhou_sql import (
     Q2_1_ALL_CABINETS,
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     Q_STREETS_CATALOG,
+    HezhouSqlClient,
     build_directory_sql,
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
@@ -3503,3 +3504,30 @@ def test_inactive_or_unmetered_cabinet_does_not_infer_lamp_failure() -> None:
             assert not any(n["status"] == "fault" for n in chain["nodes"])
         else:
             assert "未挂载" in chain["verdict_detail"]
+
+
+async def test_shared_query_budget_for_simultaneous_dashboard_refreshes() -> None:
+    active = peak = 0
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return httpx.Response(200, json={"ok": True, "rows": [{"n": 1}]})
+
+    client = HezhouSqlClient(query_url="https://local.invalid", transport=httpx.MockTransport(handle))
+    results = await asyncio.gather(*(client.query("SELECT 1 AS n") for _ in range(16)))
+    assert 1 < peak <= 5 and results == [[{"n": 1}]] * 16
+
+
+def test_archive_timestamp_is_not_a_patrol_report() -> None:
+    pole = _convert_pole_row(
+        {"has_coplog": False, "last_telemetry_time": "2025-08-13 21:38:31", "lamp_post_code": "光明大道001"},
+        fallback_road="光明大道", is_daytime=False,
+    )
+    assert not pole["last_report_at"] and not pole["is_fault"]
+    sql = build_q2_2_poles_sql()
+    assert "MAX(lc.cop_date)::text AS last_telemetry_time" in sql
+    assert "'cop_date', lc.cop_date::text" in sql

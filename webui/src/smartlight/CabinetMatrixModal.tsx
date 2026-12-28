@@ -16,7 +16,7 @@ const action = "rounded-md border border-border bg-background px-2 py-1.5 hover:
 
 export function CabinetMatrixModal({ client, missing = false, onClose, onHistory, onNavigate }:
   DirectoryActions & { client: NanobotClient; missing?: boolean }) {
-  const data = useCabinetMatrix(client);
+  const { data, failed, retry } = useCabinetMatrix(client);
   const [filter, setFilter] = useState<MatrixGroup | "all" | "missing">(missing ? "missing" : "all");
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState("risk");
@@ -55,7 +55,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
           </select>
         </div>
         <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2 overflow-y-auto overscroll-contain">
-          <p role="status" className="text-muted-foreground">{!data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}</p>
+          <p role="status" className="text-muted-foreground">{failed ? <button type="button" onClick={retry}>矩阵数据暂不可用，点击重试</button> : !data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}</p>
           {rows.map((c) => (
             <article key={c.rtu_code} className="space-y-2 rounded-xl border border-border/70 p-3">
               <header className="flex flex-wrap items-center justify-between gap-1">
