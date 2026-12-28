@@ -35,12 +35,12 @@ function formatRoadDropdownOption(st: CanvasStreetOption): string {
   const reportRate = (st.report_open_rate_pct ?? st.open_rate_pct).toFixed(1);
   if (typeof st.live_fault_poles === "number") {
     if (st.live_fault_poles > 0) {
-      return `${st.street_name} (${st.pole_count}杆 / 实时异常${st.live_fault_poles}杆 / 最新日报${reportRate}%)`;
+      return `${st.street_name} (${st.pole_count}杆 / 巡测异常${st.live_fault_poles}杆 / 最新日报${reportRate}%)`;
     }
     if (st.open_rate_pct < 50 && (st.live_lit_poles ?? 0) > st.pole_count * 0.8) {
-      return `${st.street_name} (${st.pole_count}杆 / 今晚已亮${st.live_lit_poles}杆 / 最新日报${reportRate}%)`;
+      return `${st.street_name} (${st.pole_count}杆 / 末次巡测亮灯${st.live_lit_poles}杆 / 最新日报${reportRate}%)`;
     }
-    return `${st.street_name} (${st.pole_count}杆 / 实时异常0杆 / 最新日报${reportRate}%)`;
+    return `${st.street_name} (${st.pole_count}杆 / 巡测异常0杆 / 最新日报${reportRate}%)`;
   }
   return `${st.street_name} (${st.pole_count}杆 / 最新日报${reportRate}%)`;
 }
@@ -516,7 +516,7 @@ export function TopologySpatialView({
         <div>
           <h2 className="py-0.5 text-sm leading-6 font-semibold text-foreground">供电拓扑因果图谱与空间点位联动台</h2>
           <p className="text-xs text-muted-foreground">
-            选择配电箱查看接线图，点击回路定位灯杆，逐臂核对巡测数据
+            日报考核按盏统计。末次巡测未亮或待核、带告警亮灯按杆统计，离线时仅显示历史读数。
           </p>
         </div>
 

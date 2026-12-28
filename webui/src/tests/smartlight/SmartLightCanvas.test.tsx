@@ -299,7 +299,7 @@ function createFixtureRpcResponder() {
               current_a: 0.04,
               power_w: 8.59,
               arms: [
-                { effect: "主道灯", rated_w: 220, active_w: 8.59, switch_on: true, dimming: 100 },
+                { effect: "主道灯", rated_w: 220, active_w: 8.59, restored: true, energized: true, switch_on: true, dimming: 100 },
                 { effect: "辅道灯", rated_w: 90, active_w: 88.2, switch_on: true, dimming: 100 },
               ],
             },
@@ -752,7 +752,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
 
       // S-02: User manually selects 景观大道 in Tab 2, switches to Tab 1, then clicks top Tab 2 button -> MUST NOT re-fire stale 桃源路 focus!
       const roadSelect = screen.getByLabelText("选择道路");
-      expect(roadSelect).toHaveTextContent("星光路 (76杆 / 实时异常7杆 / 最新日报100.0%)");
+      expect(roadSelect).toHaveTextContent("星光路 (76杆 / 巡测异常7杆 / 最新日报100.0%)");
       fireEvent.change(roadSelect, { target: { value: "景观大道" } });
       await waitFor(() =>
         expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("景观大道 0084箱支路1-2未吸合"),
@@ -777,6 +777,8 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       expect(inspector).toHaveTextContent("带告警亮灯");
       expect(inspector).toHaveTextContent("主道灯（额定 220W）");
       expect(inspector).toHaveTextContent("实测 8.6W");
+      expect(inspector).toHaveTextContent("当前离线，末次巡测（同秒历史）带电");
+      expect(screen.getByText(/日报考核按盏统计/)).toBeVisible();
 
       // Jump from Pole Inspector -> TAB 3: ControlSimulatorView (zero duplicate control_sim mount RPC!)
       const ctrlReqBefore = socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim").length;

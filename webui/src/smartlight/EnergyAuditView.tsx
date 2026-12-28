@@ -354,13 +354,13 @@ export function EnergyAuditView({
                         </span>
                         <span className="text-muted-foreground">上线 {row.online_rate_pct.toFixed(1)}%</span>
                         {row.unlit_count > 0 ? (
-                          <span className="text-destructive">未亮 {row.unlit_count}盏</span>
+                          <span className="text-destructive">日报考核未亮 {row.unlit_count} 盏</span>
                         ) : null}
                         <button
                           type="button"
                           onClick={() =>
                             onSendPrompt(
-                              `帮我排查 ${row.road} 亮灯率 ${row.open_rate_pct.toFixed(1)}%（未亮 ${row.unlit_count} 盏）的具体异常配电箱与灯杆`,
+                              `帮我排查 ${row.road} 亮灯率 ${row.open_rate_pct.toFixed(1)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
                             )
                           }
                           className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"

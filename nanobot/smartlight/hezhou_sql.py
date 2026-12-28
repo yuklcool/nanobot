@@ -295,13 +295,63 @@ merged_active_lamp_alarms AS (
 )"""
 
 
+def _lamp_readings(*, scope: str = "") -> str:
+    """Restore only cleared snapshots. Batch equal timestamps for partition/index lookups.
+
+    The parent has a date index, not a composite lamp/date index. OFFSET 0 keeps the
+    lookup parameterized. Never choose between conflicting samples for the same key.
+    """
+    return f"""
+cleared_times AS MATERIALIZED (
+    SELECT lc.cop_date, ARRAY_AGG(lc.alone_lamp_id) AS lamps
+    FROM sl.l_coplog lc
+    {scope}
+    WHERE lc.is_online = 0 AND COALESCE(lc.voltage, 0) = 0
+      AND COALESCE(lc.active_power, 0) = 0 AND COALESCE(lc.is_switch_on, 0) = 0
+      AND lc.cop_date IS NOT NULL
+    GROUP BY lc.cop_date
+),
+history_match AS MATERIALIZED (
+    SELECT h.alone_lamp_id, h.cop_date,
+           MAX(h.voltage) AS voltage, MAX(h.lamp_isp) AS lamp_isp, MAX(h.active_power) AS active_power,
+           MAX(h.power_factor) AS power_factor, MAX(h.is_switch_on) AS is_switch_on,
+           MAX(h.dimming_value) AS dimming_value
+    FROM cleared_times t
+    LEFT JOIN LATERAL (
+        SELECT alone_lamp_id, cop_date, voltage, lamp_isp, active_power, power_factor, is_switch_on, dimming_value
+        FROM sl.l_his_coplog h
+        WHERE h.cop_date = t.cop_date AND h.alone_lamp_id = ANY(t.lamps)
+        OFFSET 0
+    ) h ON TRUE
+    WHERE h.alone_lamp_id IS NOT NULL
+    GROUP BY h.alone_lamp_id, h.cop_date
+    HAVING COUNT(*) = 1 AND BOOL_OR(h.voltage <> 0 OR h.lamp_isp <> 0 OR h.active_power <> 0
+                                    OR h.power_factor <> 0 OR h.is_switch_on <> 0)
+),
+lamp_readings AS NOT MATERIALIZED (
+    SELECT lc.alone_lamp_id, lc.cop_date, lc.is_online, h.alone_lamp_id IS NOT NULL AS restored,
+           COALESCE(h.voltage, lc.voltage) AS voltage, COALESCE(h.lamp_isp, lc.lamp_isp) AS lamp_isp,
+           COALESCE(h.active_power, lc.active_power) AS active_power,
+           COALESCE(h.power_factor, lc.power_factor) AS power_factor,
+           COALESCE(h.is_switch_on, lc.is_switch_on) AS is_switch_on,
+           COALESCE(h.dimming_value, lc.dimming_value) AS dimming_value
+    FROM sl.l_coplog lc
+    LEFT JOIN history_match h ON h.alone_lamp_id = lc.alone_lamp_id AND h.cop_date = lc.cop_date
+)"""
+
+
 def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, scoped: bool = False) -> str:
     """Canonical 5-state orthogonal pole classification CTE shared across Q_STREETS_CATALOG, Q2.1, and Q2.2."""
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     lr_disp_filter = f"AND lr.lamp_hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     la_disp_filter = f"AND la.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     ra_disp_filter = f"AND ra.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
+    scope = (
+        "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
+        "JOIN target_poles tp ON tp.lamp_post_id = head.lamp_post_id"
+    ) if scoped else ""
     return f"""
+{_lamp_readings(scope=scope)},
 sun_window AS (
     SELECT COALESCE(
                (SELECT sunrise_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
@@ -393,7 +443,7 @@ pole_coplog_agg AS (
            MAX(lc.cop_date) AS max_cop_date
     FROM sl.l_alonelamp al
     {"JOIN target_poles tp ON tp.lamp_post_id = al.lamp_post_id" if scoped else ""}
-    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     GROUP BY al.lamp_post_id
 ),
 pole_obs_base AS (
@@ -1130,8 +1180,8 @@ SELECT tp.*,
        COALESCE(pc.live_online_arms, COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lc.is_online, 0) = 1)) AS live_online_arms,
        COALESCE(pc.lit_arms, COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lc.is_switch_on, 0) > 0)) AS last_lit_arms,
        COALESCE(SUM(al.lamp_power), 0)::float8 AS total_rated_w,
-       ROUND(MAX(COALESCE(NULLIF(lc.voltage, 0), le.voltage, 0)), 1)::float8 AS last_energized_v,
-       ROUND(SUM(COALESCE(NULLIF(lc.lamp_isp, 0), le.lamp_isp, 0)), 2)::float8 AS last_energized_i,
+       ROUND(MAX(COALESCE(lc.voltage, 0)), 1)::float8 AS last_energized_v,
+       ROUND(SUM(COALESCE(lc.lamp_isp, 0)), 2)::float8 AS last_energized_i,
        ROUND(SUM(COALESCE(lc.active_power, 0)), 1)::float8 AS last_energized_w,
        MAX(COALESCE(lc.cop_date, le.cop_date))::text AS last_telemetry_time,
        COALESCE(pc.active_hw_alarms, 0) AS active_alarm_count,
@@ -1157,18 +1207,19 @@ SELECT tp.*,
                    'rated_w', COALESCE(al.lamp_power, 0)::float8,
                    'rtu_road_id', al.rtu_road_id,
                    'is_online', COALESCE(lc.is_online, 0),
+                   'restored', lc.restored,
                    'is_switch_on', COALESCE(lc.is_switch_on, 0),
                    'dimming_value', COALESCE(lc.dimming_value, al.dimming_value, 0),
-                   'voltage_v', COALESCE(NULLIF(lc.voltage, 0), le.voltage, 0)::float8,
-                   'current_a', COALESCE(NULLIF(lc.lamp_isp, 0), le.lamp_isp, 0)::float8,
+                   'voltage_v', COALESCE(lc.voltage, 0)::float8,
+                   'current_a', COALESCE(lc.lamp_isp, 0)::float8,
                    'active_power_w', COALESCE(lc.active_power, 0)::float8,
                    'measured_v', lc.voltage::float8,
                    'measured_a', lc.lamp_isp::float8,
                    'power_factor', lc.power_factor::float8,
                    'has_power', lc.active_power IS NOT NULL,
                    'alarm_names', af.names,
-                   'last_energized_at', GREATEST(CASE WHEN lc.voltage > 0 THEN lc.cop_date END,
-                                                 CASE WHEN le.voltage > 0 THEN le.cop_date END)::text,
+                   'last_energized_at', (CASE WHEN lc.voltage > 0 THEN lc.cop_date
+                                              WHEN le.voltage > 0 THEN le.cop_date END)::text,
                    'cop_date', COALESCE(lc.cop_date, le.cop_date)::text,
                    'controller_no', ctrl.product_number,
                    'protocol', ctrl.networking_way,
@@ -1184,7 +1235,7 @@ LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
 LEFT JOIN arm_faults af ON af.lamp_post_id = al.lamp_post_id AND af.eff_key = al.lamp_effect_id
 LEFT JOIN sl.l_alonelamp_control ctrl ON ctrl.alone_lamp_control_id = al.alone_lamp_control_id
-LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
 LEFT JOIN sl.l_alonelamp_last_elecparam le ON le.alone_lamp_id = al.alone_lamp_id
 GROUP BY tp.lamp_post_id, tp.lamp_post_code, tp.lamp_post_number, tp.street_id, tp.street_name,
          tp.control_cabinet_id, tp.control_cabinet_code, tp.control_cabinet_name, tp.rtu_id, tp.rtu_code,
@@ -1234,6 +1285,11 @@ def build_q2_3_causal_topology_sql(
     la_disp = f"AND la.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     lr_disp = f"AND lr.lamp_hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
 
+    scope = (
+        "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
+        "JOIN sl.l_lamppost p ON p.lamp_post_id = head.lamp_post_id "
+        "JOIN target_cabs c ON c.control_cabinet_id = p.transformer_id"
+    )
     return f"""
 WITH target_cabs AS (
     SELECT c.control_cabinet_id, c.control_cabinet_code, c.control_cabinet_name,
@@ -1255,6 +1311,7 @@ WITH target_cabs AS (
     {where_sql}
     {limit_tail}
 ),
+{_lamp_readings(scope=scope)},
 rtu_alarms AS (
     SELECT a.rtu_id,
            STRING_AGG(DISTINCT d.hitch_name, '、') FILTER (WHERE a.conduct_statue = 1 {ra_disp}) AS active_rtu_alarms,
@@ -1307,7 +1364,7 @@ mapped_loop_lamps AS (
     JOIN sl.r_rturoad rd ON rd.rturoad_id = al.rtu_road_id
     JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id
     JOIN target_cabs tc ON tc.control_cabinet_id = rs.control_cabinet_id {pole_filter}
-    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     LEFT JOIN lamp_hw_by_head lhh ON lhh.alone_lamp_id = al.alone_lamp_id
     GROUP BY al.rtu_road_id
 ),
@@ -1327,7 +1384,7 @@ orphan_cab_lamps AS (
     JOIN sl.l_alonelamp al ON al.lamp_post_id = lp.lamp_post_id
     LEFT JOIN sl.r_rturoad rd ON rd.rturoad_id = al.rtu_road_id
     LEFT JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id AND rs.control_cabinet_id = tc.control_cabinet_id
-    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     LEFT JOIN lamp_hw_by_head lhh ON lhh.alone_lamp_id = al.alone_lamp_id
     WHERE (rd.rturoad_id IS NULL OR rs.road_switch_id IS NULL) {pole_filter}
     GROUP BY tc.control_cabinet_id
@@ -1456,7 +1513,8 @@ def build_q3_1_target_effects_sql(*, target_type: str, target: str) -> str:
         where_clause = f"WHERE s.street_name = {code}"
 
     return f"""
-WITH target_lamps AS (
+WITH {_lamp_readings()},
+target_lamps AS (
     SELECT lp.lamp_post_id,
            COALESCE(s.street_id, '') AS street_id,
            COALESCE(s.street_name, '') AS street_name,
@@ -1475,7 +1533,7 @@ WITH target_lamps AS (
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = cc.control_cabinet_id
     JOIN sl.l_alonelamp al ON al.lamp_post_id = lp.lamp_post_id
     LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
-    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     {where_clause}
 ),
 tot AS (
@@ -1733,6 +1791,11 @@ LIMIT 200;
 
 
 # One SQL statement keeps the ledger, eligibility evidence and counts on one database snapshot.
+_CIRCUIT_SCOPE = (
+    "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
+    "AND head.rtu_road_id IN (SELECT rturoad_id FROM circuits)"
+)
+
 Q4_ALARM_SNAPSHOT = f"""
 WITH {build_dedup_active_lamp_alarms_ctes_sql()},
 cabinet_alarms AS MATERIALIZED (
@@ -1777,6 +1840,7 @@ recent_samples AS MATERIALIZED (
     JOIN sl.l_alonelamp al ON al.alone_lamp_id=h.alone_lamp_id
     JOIN circuits cl ON cl.rturoad_id=al.rtu_road_id AND cl.occur_date=t.occur_date
 ),
+{_lamp_readings(scope=_CIRCUIT_SCOPE)},
 observations AS (
     SELECT c.alarm_id, c.rturoad_id, c.branch, c.phase, c.circuit, al.alone_lamp_id,
            BOOL_OR(h.cop_date < c.occur_date AND h.voltage > 0 AND h.active_power > 0) AS before_on,
@@ -1787,7 +1851,7 @@ observations AS (
            BOOL_OR(h.cop_date >= c.occur_date AND h.voltage > 0 AND h.active_power > 0) AS powered
     FROM circuits c
     LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = c.rturoad_id
-    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id=al.alone_lamp_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id=al.alone_lamp_id
     LEFT JOIN recent_samples h ON h.alone_lamp_id=al.alone_lamp_id AND h.occur_date = c.occur_date
        AND h.cop_date BETWEEN c.occur_date - INTERVAL '30 minutes' AND c.occur_date + INTERVAL '30 minutes'
     GROUP BY c.alarm_id, c.rturoad_id, c.branch, c.phase, c.circuit, al.alone_lamp_id
@@ -2525,6 +2589,7 @@ def build_resolve_lamps_sql(
     offset_sql = f"OFFSET {off}" if off > 0 else ""
 
     return f"""
+WITH {_lamp_readings()}
 SELECT al.alone_lamp_id AS lamp_id,
        lp.lamp_post_id AS post_id,
        lp.lamp_post_code AS post_code,
@@ -2547,7 +2612,7 @@ LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = cc.control_cabinet_id
 JOIN sl.l_alonelamp al ON al.lamp_post_id = lp.lamp_post_id
 LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
 LEFT JOIN sl.l_alonelamp_control ctrl ON ctrl.alone_lamp_control_id = al.alone_lamp_control_id
-LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
 {where_sql}
 ORDER BY lp.lamp_post_number NULLS LAST, lp.lamp_post_code, al.alone_lamp_number NULLS LAST, al.alone_lamp_id
 LIMIT {cap} {offset_sql};

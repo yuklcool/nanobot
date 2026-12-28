@@ -371,6 +371,7 @@ def _convert_pole_row(
                 "rated_w": round(_to_float(arm.get("rated_w")), 1),
                 "active_w": round(_to_float(arm.get("active_power_w")), 1),
                 "switch_on": _to_int(arm.get("is_switch_on")) > 0,
+                "restored": bool(arm.get("restored")),
                 "dimming": _to_int(arm.get("dimming_value")),
             }
         )
@@ -958,6 +959,7 @@ class HezhouSmartLightService(LocalMaintenance):
         sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
         records: list[dict[str, Any]] = []
         total_matching = 0
+        fault_poles = 0
 
         for pole in pole_rows:
             converted = _convert_pole_row(
@@ -970,6 +972,7 @@ class HezhouSmartLightService(LocalMaintenance):
             pcode = converted["pole_code"]
             sname = converted["road"]
             pole_is_fault = bool(converted["is_fault"])
+            fault_poles += int(pole_is_fault)
             has_coplog = bool(converted["has_coplog"])
             arms = _parse_arms(pole.get("arms"))
             for arm in arms:
@@ -993,9 +996,12 @@ class HezhouSmartLightService(LocalMaintenance):
                 elif live_online:
                     online_str = "在线"
                     switch_str = "开" if was_lit else "关"
+                elif arm.get("restored"):
+                    online_str = "离线"
+                    switch_str = ("开" if was_lit else "关") + "（同秒历史巡测）"
                 elif is_daytime and was_lit:
                     online_str = "离线(白天断电)"
-                    switch_str = "开(昨晚点亮)"
+                    switch_str = "开（末次巡测）"
                 else:
                     online_str = "离线"
                     switch_str = "开" if was_lit else "关"
@@ -1018,8 +1024,11 @@ class HezhouSmartLightService(LocalMaintenance):
                         )
                     )
 
-        day_hint = "（当前为白天断电时段，功率与开关反映昨晚末次带电巡测）" if is_daytime else ""
-        summary = f"查询到{total_matching}条贺州单灯运行记录，展示前{len(records)}条{day_hint}。"
+        day_hint = "（白天断电时段，开关与功率取末次巡测，离线读数不代表当前供电）" if is_daytime else ""
+        summary = (
+            f"巡测范围共{len(pole_rows)}杆，其中异常{fault_poles}杆。"
+            f"匹配{total_matching}条单灯记录，展示前{len(records)}条{day_hint}。"
+        )
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -2013,7 +2022,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "id": "insight-critical-outage",
                 "level": "critical",
                 "badge": "重点 / 异常灭灯",
-                "title": f"{crit_road}异常灭灯 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
+                "title": f"{crit_road}日报考核未亮 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
                 "detail": detail_txt,
                 "target_tab": "topology",
                 "focus": crit_focus,
@@ -2158,20 +2167,38 @@ class HezhouSmartLightService(LocalMaintenance):
     ) -> dict[str, Any]:
         """Tab 2: ``smartlight.canvas.topology`` (Dual-scope cross-street GIS + 9-layer causal chain)."""
         disposed_raw = self._disposed_raw_ids()
-        sun_row, street_rows, all_cab_rows = await asyncio.gather(
-            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="canvas-topo-sun"),
-            self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-topo-streets"),
-            self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id="canvas-topo-cabs"),
-        )
-        is_daytime = bool(sun_row.get("is_daytime_cut"))
-        sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
-        now_dt = self._now()
-
         sel_road = (road or "").strip()
         sel_cab = (cabinet_code or "").strip()
         sel_pole = (pole_code or "").strip()
         sel_search = (search or "").strip()
         origin_road = sel_road
+
+        # Explicit road and box lookups don't need to wait for city-wide classification.
+        async def scoped_rows() -> list[dict[str, Any]] | None:
+            if sel_search:
+                return None
+            if sel_cab and (scope_mode == "cabinet" or not sel_road):
+                if sel_cab.isdigit() and len(sel_cab) in (4, 8):
+                    return await self._query_all_poles_q2_2(
+                        cabinet_code=sel_cab, pole_code=sel_pole or None,
+                        disposed_alarm_ids=disposed_raw, request_prefix="canvas-topo-cab-poles",
+                    )
+            elif sel_road and scope_mode != "cabinet":
+                return await self._query_all_poles_q2_2(
+                    road=sel_road, pole_code=sel_pole or None,
+                    disposed_alarm_ids=disposed_raw, request_prefix="canvas-topo-road-poles",
+                )
+            return None
+
+        sun_row, street_rows, all_cab_rows, prefetched = await asyncio.gather(
+            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="canvas-topo-sun"),
+            self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-topo-streets"),
+            self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id="canvas-topo-cabs"),
+            scoped_rows(),
+        )
+        is_daytime = bool(sun_row.get("is_daytime_cut"))
+        sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
+        now_dt = self._now()
 
         # Default to highest-impact live fault street when nothing is selected.
         if not sel_road and not sel_cab and not sel_pole and not sel_search:
@@ -2216,7 +2243,11 @@ class HezhouSmartLightService(LocalMaintenance):
                 if focused_raw is not None
                 else sel_cab
             )
-            if q_cab:
+            if prefetched is not None and all(p.get("rtu_code") == q_cab for p in prefetched) and (
+                prefetched or q_cab == sel_cab
+            ):
+                pole_rows = prefetched
+            elif q_cab:
                 pole_rows = await self._query_all_poles_q2_2(
                     cabinet_code=q_cab,
                     pole_code=sel_pole or None,
@@ -2231,7 +2262,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     request_prefix="canvas-topo-search-poles",
                 )
         else:
-            pole_rows = await self._query_all_poles_q2_2(
+            pole_rows = prefetched if prefetched is not None else await self._query_all_poles_q2_2(
                 road=sel_road or None,
                 pole_code=sel_pole or None,
                 search=sel_search or None,
@@ -2900,8 +2931,8 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_detail = "待回传灯杆亮灭待核实，不计入异常。"
         elif is_daytime_cut and not unmonitored_poles:
             verdict_level = "daytime_cut"
-            verdict_title = f"白天断电静默期：{road_name or '当前路段'}昨晚 {lit_poles}/{total_poles} 杆正常点亮"
-            verdict_detail = "当前处于日出至日落常规分闸断电时段，昨晚带电窗口单灯运行健康。"
+            verdict_title = f"白天断电静默期：{road_name or '当前路段'}末次巡测 {lit_poles}/{total_poles} 杆有亮灯记录"
+            verdict_detail = "当前处于日出至日落常规分闸断电时段，离线灯具的末次读数不代表当前供电。"
         elif total_poles > 0 and unmonitored_poles == total_poles:
             verdict_level = "healthy"
             verdict_title = f"下游亮灭待核实：{road_name or '当前路段'} {total_poles} 杆上游配电箱带电正常"

@@ -794,7 +794,8 @@ function armDetail(arm: CanvasPoleArm) {
   const supply = arm.energized === undefined ? "供电未知" : arm.energized ? "带电" : "未带电";
   const volts = arm.voltage_v === undefined ? "电压暂无" : arm.voltage_v.toFixed(1) + " V";
   const amps = arm.current_a === undefined ? "电流暂无" : arm.current_a.toFixed(3) + " A";
-  return `${supply} / ${arm.switch_on ? "亮度 " + arm.dimming + "%" : "关灯"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
+  const source = arm.restored ? "当前离线，末次巡测（同秒历史）" : "末次巡测";
+  return `${source}${supply} / ${arm.switch_on ? "亮度 " + arm.dimming + "%" : "关灯"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
 }
 
 function ArmReadings({ arm }: { arm: CanvasPoleArm }) {

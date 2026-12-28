@@ -169,6 +169,7 @@ export interface CanvasPoleArm {
   current_a?: number;
   power_factor?: number;
   power_deviation_pct?: number;
+  restored?: boolean;
   has_power_reading?: boolean;
   energized?: boolean;
   alarm_names?: string;
@@ -857,6 +858,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         power_factor: asOptNum(a.power_factor),
         power_deviation_pct: asOptNum(a.power_deviation_pct),
         energized: typeof a.energized === "boolean" ? a.energized : undefined,
+        restored: a.restored === true,
         has_power_reading: asBool(a.has_power_reading, asOptNum(a.active_w) !== undefined),
         alarm_names: asStr(a.alarm_names),
         last_energized_at: asStr(a.last_energized_at),

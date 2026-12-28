@@ -42,6 +42,8 @@ from nanobot.smartlight.hezhou_sql import (
     Q1_1_COCKPIT_SUMMARY,
     Q2_1_ALL_CABINETS,
     Q5_2_DEDUP_ENERGY_ANOMALIES,
+    Q_STREETS_CATALOG,
+    build_directory_sql,
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
     build_q3_1_target_effects_sql,
@@ -464,6 +466,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "arms": [
                                 {
                                     "alone_lamp_id": "al-pa-1",
+                                    "restored": True,
                                     "arm_no": 1,
                                     "lamp_effect_id": "le934271148199780353",
                                     "lamp_effect_name": "主道灯",
@@ -2900,6 +2903,40 @@ async def test_history_preserves_gaps_zeroes_and_separate_week_baselines() -> No
     assert len(box["days"]) == 7 and box["days"][0]["kwh"] == 0 and box["days"][1]["kwh"] is None
     assert len(box["hours"]) == 48 and box["hours"][0]["a"] is None and box["hours"][-1]["b"] == 0
     assert "漏电超限" in box["notes"][0] and "骤降" in box["notes"][1] and "上升" in box["notes"][2]
+
+
+def test_offline_snapshot_exact_history_scope() -> None:
+    for sql in (
+        Q_STREETS_CATALOG, Q2_1_ALL_CABINETS, build_directory_sql([]), build_directory_sql([], "向阳路"),
+        build_q2_2_poles_sql(road="向阳路"), build_q2_3_causal_topology_sql(cabinet_codes=["0085"]),
+        build_q3_1_target_effects_sql(target_type="street", target="向阳路"),
+    ):
+        assert sql.count("FROM sl.l_his_coplog h") == 1 and "LEFT JOIN LATERAL" in sql
+        assert "lc.is_online = 0" in sql and "lc.cop_date IS NOT NULL" in sql
+        for col in ("voltage", "active_power", "is_switch_on"):
+            assert f"COALESCE(lc.{col}, 0) = 0" in sql
+        assert "h.cop_date = t.cop_date AND h.alone_lamp_id = ANY(t.lamps)" in sql
+        assert "h.alone_lamp_id = lc.alone_lamp_id AND h.cop_date = lc.cop_date" in sql
+        assert "HAVING COUNT(*) = 1 AND BOOL_OR(" in sql and "h.is_online" not in sql
+        assert "LEFT JOIN lamp_readings lc" in sql
+        for col in ("voltage", "lamp_isp", "active_power", "power_factor", "is_switch_on", "dimming_value"):
+            assert f"COALESCE(h.{col}, lc.{col})" in sql
+    assert "NULLIF(lc.voltage, 0)" not in build_q2_2_poles_sql(road="向阳路")
+
+
+async def test_same_second_history_is_not_live_or_an_outage() -> None:
+    sql, _ = _make_sql_mock()
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=sql, clock=lambda: NOW_HEZHOU)
+    topology = await svc.get_canvas_topology(road="平安西路")
+    lit = next(p for p in topology["poles"] if p["pole_code"] == "平安西路002")
+    assert lit["arms"][0]["restored"] and lit["arms"][0]["active_w"] == 89.2
+    assert lit["arms"][0]["switch_on"] and not lit["live_online"]
+    assert lit["last_night_status"] == "lit" and not lit["is_fault"]
+    result = await svc.query_poles(road="平安西路")
+    restored = next(r for r in result.records if r["灯杆编号"] == "平安西路002")
+    assert restored["在线状态"] == "离线" and restored["开关状态"] == "开（同秒历史巡测）"
+    assert restored["功率(W)"] == 89.2 and "末次巡测" in result.summary
+    assert any(r["功率(W)"] == 0 and r["开关状态"] == "关" for r in result.records)
 
 
 async def test_directory_shares_alarm_identity_and_scoped_pole_classification() -> None:
