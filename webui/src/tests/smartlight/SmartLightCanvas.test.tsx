@@ -1955,7 +1955,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       relay_no: idx + 1,
       cabinet_code: idx < 6 ? "0088" : "0089",
       cabinet_name: idx < 6 ? "星光路东" : "星光路西",
-      name: ["1", "支路2", "步道", "4", "5", "6", "7", "支路8（监控）"][idx]!,
+      name: ["1", "支路2", "步道", "5", "5", "6", "7", "支路8（监控）"][idx]!,
       state: ["当前合闸", "当前分闸", "台账停用", "合闸启用"][idx] ?? "当前分闸",
       protected_24h: idx === 7,
     }));
@@ -2019,6 +2019,7 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       expect(panel).not.toHaveTextContent(/excludeExtPower|合闸启用|支路1 1|支路2 支路2/);
       expect(within(panel).getByText("支路1")).toBeVisible();
       expect(within(panel).getByText("支路2")).toBeVisible();
+      expect(within(panel).getByText("支路4")).toBeVisible();
       expect(within(panel).getByText("支路3（步道）")).toBeVisible();
       expect(within(panel).getByText("台账停用")).toBeVisible();
       expect(within(panel).getByText("状态待回传")).toBeVisible();

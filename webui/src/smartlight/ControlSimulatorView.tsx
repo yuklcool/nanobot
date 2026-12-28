@@ -61,7 +61,7 @@ function relayState(value: string) {
 function relayLabel(relay: CanvasControlRelay) {
   const label = "支路" + relay.relay_no;
   const name = relay.name.trim();
-  if (!name || name === label || name === String(relay.relay_no)) return label;
+  if (!name || /^(?:支路\s*)?\d+$/.test(name)) return label;
   if (name.startsWith(label + "（") && name.endsWith("）")) return name;
   return label + "（" + name + "）";
 }

@@ -2875,7 +2875,7 @@ def test_relay_position_requires_recent_unambiguous_patrol() -> None:
     cab["relay_patrol_fresh"] = True
     assert [relay_position(cab, str(i)) for i in range(1, 5)] == ["合闸", "分闸", "未知", "未知"]
     assert "p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()" in Q2_1_ALL_CABINETS
-    for raw in ("1", " 01 ", "支路1", "支路 1", "", None):
+    for raw in ("1", " 01 ", "支路1", "支路 1", "2", "支路2", "", None):
         assert relay_label(1, raw) == "支路1"
     assert relay_label(1, "支路1（人行道）") == "支路1（人行道）"
 

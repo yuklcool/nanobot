@@ -88,7 +88,7 @@ def relay_label(number: int, name: Any) -> str:
     label = f"支路{number}"
     text = str(name or "").strip()
     text = re.sub(rf"^支路\s*0*{number}(?!\d)", "", text).strip(" ：:()-（）")
-    return label if not text or re.fullmatch(rf"0*{number}", text) else f"{label}（{text}）"
+    return label if not text or re.fullmatch(r"(?:支路\s*)?\d+", text) else f"{label}（{text}）"
 
 
 def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
