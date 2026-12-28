@@ -7,10 +7,11 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { CabinetWiringDiagram, type WiringSelection } from "./CabinetWiringDiagram";
 import { LeafletMapCanvas, type MapFlyTarget } from "./LeafletMapCanvas";
-import { SpatialAssetDrawer, type SelectedSpatialEntity } from "./SpatialAssetDrawer";
+import { SpatialAssetDrawer, type PoleStatusFilter, type SelectedSpatialEntity } from "./SpatialAssetDrawer";
 import {
   hasValidCoord,
   isPoleFaultStatus,
+  isUnmonitoredPole,
   poleBelongsToCabinet,
   type GisBasemapLayer,
 } from "./map-geometry";
@@ -88,7 +89,14 @@ export function TopologySpatialView({
   const [searchInput, setSearchInput] = useState<string>("");
   const [selection, setSelection] = useState<WiringSelection | null>(null);
   const mapPanel = useRef<HTMLDivElement>(null);
-  const [drawerFilter, setDrawerFilter] = useState<string>("");
+  const [drawerFilter, setDrawerFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<PoleStatusFilter>("all");
+  const [roadFilter, setRoadFilter] = useState("all");
+  const resetFilters = useCallback(() => {
+    setStatusFilter("all");
+    setRoadFilter("all");
+    setDrawerFilter("");
+  }, []);
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [mapLayer, setMapLayer] = useState<GisBasemapLayer>("street");
   const [showCables, setShowCables] = useState<boolean>(true);
@@ -97,7 +105,6 @@ export function TopologySpatialView({
 
   const flySeqRef = useRef<number>(0);
   const consumedLocalFocusSeqRef = useRef<number>(0);
-  const preserveFitCounterRef = useRef<number>(0);
   const [fitGeneration, setFitGeneration] = useState<number>(1);
   const prevDatasetSigRef = useRef<string>("");
 
@@ -107,28 +114,12 @@ export function TopologySpatialView({
     setFlyTarget({ lng, lat, zoom, seq: flySeqRef.current });
   }, []);
 
-  // Sync scopeMode & initial road from backend response without clobbering originRoad in cabinet mode
   useEffect(() => {
     if (!data || loading) return;
-    const serverScope = data.scope_mode ?? data.selected.scope_mode;
-    if (serverScope === "cabinet" || serverScope === "road") {
-      setScopeMode(serverScope);
-    }
-    if (serverScope === "cabinet" && data.selected.search) {
-      setRoadInput(data.selected.road);
-      setOriginRoad(data.selected.road);
-      return;
-    }
-    if (data.selected.origin_road) {
-      setOriginRoad(data.selected.origin_road);
-    }
-    if (data.selected.road && !roadInput && serverScope !== "cabinet") {
-      setRoadInput(data.selected.road);
-      if (!originRoad) setOriginRoad(data.selected.road);
-    } else if (data.selected.road && !roadInput && !originRoad) {
-      setRoadInput(data.selected.road);
-    }
-  }, [data, loading, originRoad, roadInput]);
+    setScopeMode(data.scope_mode ?? data.selected.scope_mode ?? "road");
+    setRoadInput(data.selected.road || data.selected.origin_road || "");
+    setOriginRoad(data.selected.origin_road || data.selected.road || "");
+  }, [data, loading]);
 
   // Consume external cross-tab focus exactly once per focusSeq
   useEffect(() => {
@@ -136,22 +127,15 @@ export function TopologySpatialView({
     consumedLocalFocusSeqRef.current = focusSeq;
     setCity(focus.category === "city_map");
     setFlyTarget(null);
-    if (focus.category === "city_map") return;
     setSelection(null);
     setSelectedKey("");
-    setDrawerFilter("");
+    resetFilters();
+    if (focus.category === "city_map") return;
     prevDatasetSigRef.current = "";
-    preserveFitCounterRef.current = 0;
     const nextScope = focus.scope_mode ?? ((focus.cabinet_code || focus.rtu_code) && !focus.road ? "cabinet" : "road");
     setScopeMode(nextScope);
-    if (nextScope === "cabinet" && !focus.road) {
-      setOriginRoad("");
-      setRoadInput("");
-    }
-    if (focus.road !== undefined) {
-      setRoadInput(focus.road);
-      if (focus.road) setOriginRoad(focus.road);
-    }
+    setOriginRoad(focus.road ?? "");
+    setRoadInput(focus.road ?? "");
     if (focus.pole_code) {
       setSearchInput(focus.pole_code);
     } else if ((focus.cabinet_code || focus.rtu_code) && !focus.road) {
@@ -159,7 +143,7 @@ export function TopologySpatialView({
     } else {
       setSearchInput("");
     }
-  }, [focus, focusSeq, isActive]);
+  }, [focus, focusSeq, isActive, resetFilters]);
 
   const allCabinets = data?.cabinets ?? [];
   const allPoles = data?.poles ?? [];
@@ -175,12 +159,8 @@ export function TopologySpatialView({
     if (!data) return;
     if (datasetSignature === prevDatasetSigRef.current) return;
     prevDatasetSigRef.current = datasetSignature;
-    if (preserveFitCounterRef.current > 0) {
-      preserveFitCounterRef.current -= 1;
-      return;
-    }
     // If specific pole search matched 1 pole, fly directly to it at Z17.5
-    const q = (data.selected.search || "").trim().toLowerCase();
+    const q = (data.selected.pole_code || data.selected.search || "").trim().toLowerCase();
     if (q) {
       const matchedPole = allPoles.find(
         (p) => p.pole_code.toLowerCase() === q || (allPoles.length === 1 && p.pole_code.toLowerCase().includes(q)),
@@ -225,9 +205,9 @@ export function TopologySpatialView({
       const found = allPoles.find((p) => (p.pole_id || p.pole_code) === id || p.pole_code === id);
       if (found) return { kind: "pole", item: found };
     }
-    if (focus?.pole_code) {
-      const fp = allPoles.find((p) => p.pole_code === focus.pole_code)
-        ?? allPoles.find((p) => p.pole_code.includes(focus.pole_code!));
+    const poleCode = data.selected.pole_code || data.selected.search;
+    if (poleCode) {
+      const fp = allPoles.find((p) => p.pole_code === poleCode);
       if (fp) return { kind: "pole", item: fp };
     }
     if (scopedCabinet) {
@@ -252,7 +232,7 @@ export function TopologySpatialView({
     if (allCabinets[0]) return { kind: "cabinet", item: allCabinets[0] };
     if (allPoles[0]) return { kind: "pole", item: allPoles[0] };
     return null;
-  }, [allCabinets, allPoles, data, focus?.pole_code, scopedCabinet, selectedKey]);
+  }, [allCabinets, allPoles, data, scopedCabinet, selectedKey]);
 
   const activeCabinet = useMemo<CanvasCabinetNode | null>(() => {
     if (selectedEntity?.kind === "cabinet") return selectedEntity.item;
@@ -262,7 +242,11 @@ export function TopologySpatialView({
     return scopedCabinet ?? allCabinets[0] ?? null;
   }, [allCabinets, scopedCabinet, selectedEntity]);
 
-  const activeRoadName = roadInput || originRoad || data?.selected.origin_road || data?.selected.road || "";
+  const activeRoadName = (scopeMode === "cabinet" && originRoad) || roadInput || data?.selected.road || "";
+  const singlePole = allPoles.length === 1 && Boolean(data?.selected.pole_code
+    || (data?.selected.search && allPoles[0]?.pole_code === data.selected.search));
+  const singleBox = Boolean(scopedCabinet || scopeMode === "cabinet" || allCabinets.length === 1);
+  const diagnosticScope = singlePole ? "单杆" : singleBox ? "单箱" : "整路";
 
   // Road vs Full-Cabinet Scope Switcher Metadata
   const scopeBannerMeta = useMemo(() => {
@@ -294,7 +278,7 @@ export function TopologySpatialView({
       || totalPoles > localCabPoles.length
       || scopeMode === "cabinet";
 
-    if (!isCrossStreet && !scopedCabinet) return null;
+    if (!isCrossStreet || singlePole) return null;
 
     const shortCode = (activeCabinet.cabinet_code || activeCabinet.rtu_code).slice(-4);
     return {
@@ -308,17 +292,24 @@ export function TopologySpatialView({
       roadPoles,
       roadFaults,
     };
-  }, [activeCabinet, activeRoadName, allPoles, data?.streets, scopeMode, scopedCabinet]);
+  }, [activeCabinet, activeRoadName, allPoles, data?.streets, scopeMode, singlePole]);
 
   const handleSelectPole = useCallback(
     (pole: CanvasPoleNode, opts?: { flyTo?: boolean }) => {
-      // 0ms pure local selection — ZERO network reload!
+      if (scopedCabinet && !poleBelongsToCabinet(pole, scopedCabinet)) {
+        const next = allCabinets.find((cab) => poleBelongsToCabinet(pole, cab));
+        if (next) {
+          resetFilters();
+          setSelection(null);
+          onQuery({ road: activeRoadName || undefined, cabinet_code: next.rtu_code || next.cabinet_code, scope_mode: scopeMode });
+        }
+      }
       setSelectedKey(`pole:${pole.pole_id || pole.pole_code}`);
       if (opts?.flyTo && hasValidCoord(pole.lng, pole.lat)) {
         triggerFlyTo(pole.lng, pole.lat, 18);
       }
     },
-    [triggerFlyTo],
+    [activeRoadName, allCabinets, onQuery, resetFilters, scopeMode, scopedCabinet, triggerFlyTo],
   );
 
   const handleSelectCabinet = useCallback(
@@ -332,7 +323,7 @@ export function TopologySpatialView({
 
       const cabCode = cab.rtu_code || cab.cabinet_code;
       // If already in cabinet scope for this cabinet, or single-cabinet road with all poles already loaded and matching causal chain, skip redundant RPC!
-      if (scopeMode === "cabinet" && data?.selected.cabinet_code === cabCode) {
+      if (!singlePole && scopedCabinet === cab) {
         return;
       }
       const localCabPoles = allPoles.filter((p) => poleBelongsToCabinet(p, cab));
@@ -348,14 +339,14 @@ export function TopologySpatialView({
         return;
       }
 
-      preserveFitCounterRef.current += 1;
+      resetFilters();
       onQuery({
         road: activeRoadName || cab.road || undefined,
         cabinet_code: cabCode,
         ...(scopeMode === "cabinet" ? { scope_mode: "cabinet" } : {}),
       });
     },
-    [activeRoadName, allCabinets.length, allPoles, data, onQuery, scopeMode, triggerFlyTo],
+    [activeRoadName, allCabinets.length, allPoles, data, onQuery, resetFilters, scopeMode, scopedCabinet, singlePole, triggerFlyTo],
   );
 
   const handleSwitchToCabinetScope = useCallback(
@@ -364,41 +355,43 @@ export function TopologySpatialView({
       if (remRoad) setOriginRoad(remRoad);
       setScopeMode("cabinet");
       setSelectedKey(`cab:${cab.cabinet_id || cab.rtu_code}`);
-      setDrawerFilter("");
+      resetFilters();
       onQuery({
         ...(remRoad ? { road: remRoad } : {}),
         cabinet_code: cab.rtu_code || cab.cabinet_code,
         scope_mode: "cabinet",
       });
     },
-    [activeRoadName, data?.selected.road, onQuery],
+    [activeRoadName, data?.selected.road, onQuery, resetFilters],
   );
 
   const handleSwitchToRoadScope = useCallback(
     (targetRoad?: string) => {
       const nextRoad = targetRoad ?? (originRoad || roadInput || data?.selected.road || "");
       setScopeMode("road");
+      setFlyTarget(null);
       setRoadInput(nextRoad);
       setSearchInput("");
       setSelection(null);
       setSelectedKey("");
-      setDrawerFilter("");
+      resetFilters();
       onQuery({
         road: nextRoad || undefined,
         scope_mode: "road",
       });
     },
-    [data?.selected.road, onQuery, originRoad, roadInput],
+    [data?.selected.road, onQuery, originRoad, resetFilters, roadInput],
   );
 
   function handleRoadChange(nextRoad: string) {
+    setFlyTarget(null);
     setRoadInput(nextRoad);
     setOriginRoad(nextRoad);
     setSearchInput("");
     setScopeMode("road");
     setSelection(null);
     setSelectedKey("");
-    setDrawerFilter("");
+    resetFilters();
     onQuery({
       road: nextRoad || undefined,
       scope_mode: "road",
@@ -410,15 +403,12 @@ export function TopologySpatialView({
       const q = rawQuery.trim();
       setSelection(null);
       setSearchInput(q);
-      setDrawerFilter("");
+      resetFilters();
       setSelectedKey("");
       if (q) {
         const localPole = allPoles.find((p) => p.pole_code.toLowerCase() === q.toLowerCase());
         if (localPole) {
-          setSelectedKey(`pole:${localPole.pole_id || localPole.pole_code}`);
-          if (hasValidCoord(localPole.lng, localPole.lat)) {
-            triggerFlyTo(localPole.lng, localPole.lat, 18);
-          }
+          handleSelectPole(localPole, { flyTo: true });
           return;
         }
       }
@@ -427,24 +417,23 @@ export function TopologySpatialView({
         search: q || undefined,
       });
     },
-    [allPoles, onQuery, roadInput, triggerFlyTo],
+    [allPoles, handleSelectPole, onQuery, resetFilters, roadInput],
   );
 
   function handleSearchSubmit(ev: FormEvent) {
     ev.preventDefault();
     setSelection(null);
     const q = searchInput.trim();
-    setDrawerFilter("");
+    resetFilters();
     setSelectedKey("");
     setFlyTarget(null);
     onQuery({
-      road: roadInput || undefined,
+      road: q ? undefined : roadInput || undefined,
       search: q || undefined,
     });
   }
 
   function handleShowFullRoadSummary() {
-    preserveFitCounterRef.current += 1;
     handleSwitchToRoadScope(activeRoadName);
   }
 
@@ -453,15 +442,50 @@ export function TopologySpatialView({
   const circuit = relay?.circuits.find((c) => c.circuit_no === selection?.circuit && c.phase === selection.phase);
   const filtered = !!relay && (!selection?.circuit || !!circuit);
   const wiringKey = filtered ? [selection?.cabinet, selection?.relay, selection?.phase, selection?.circuit].join(":") : "";
-  const visiblePoles = useMemo(() => {
+  const wiredPoles = useMemo(() => {
     if (!filtered || !relay || !activeCabinet) return allPoles;
     const codes = new Set(circuit?.pole_codes ?? relay.circuits.flatMap((c) => c.pole_codes));
     return allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet) && codes.has(p.pole_code));
   }, [activeCabinet, allPoles, circuit, filtered, relay]);
 
+  const visiblePoles = useMemo(() => {
+    const normalizedQuery = drawerFilter.trim().toLowerCase();
+    return wiredPoles.filter((p) => {
+      if (roadFilter !== "all" && (p.road.trim() || "未标注路段") !== roadFilter) {
+        return false;
+      }
+      if (statusFilter === "fault" && !isPoleFaultStatus(p.status)) return false;
+      if (statusFilter === "unlit" && !(p.status === "unlit" || (p.status === "alarm" && !p.is_lit))) {
+        return false;
+      }
+      if (statusFilter === "lit_alarm" && !(p.status === "lit_alarm" || (p.status === "alarm" && Boolean(p.is_lit)))) {
+        return false;
+      }
+      if (statusFilter === "unmonitored" && !isUnmonitoredPole(p)) return false;
+      if (statusFilter === "unmapped" && hasValidCoord(p.lng, p.lat)) return false;
+      if (statusFilter === "normal" && (isPoleFaultStatus(p.status) || isUnmonitoredPole(p))) return false;
+      if (normalizedQuery) {
+        return (
+          p.pole_code.toLowerCase().includes(normalizedQuery)
+          || p.road.toLowerCase().includes(normalizedQuery)
+          || p.cabinet_code.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      return true;
+    });
+  }, [drawerFilter, roadFilter, statusFilter, wiredPoles]);
+
+  const mappedBoxes = useMemo(() => {
+    if (filtered && activeCabinet) return [activeCabinet];
+    if (!drawerFilter.trim() && roadFilter === "all" && statusFilter === "all") return allCabinets;
+    const query = drawerFilter.trim().toLowerCase();
+    return allCabinets.filter((cab) => visiblePoles.some((pole) => poleBelongsToCabinet(pole, cab))
+      || (query && [cab.name, cab.cabinet_code, cab.rtu_code].some((v) => v.toLowerCase().includes(query))));
+  }, [activeCabinet, allCabinets, drawerFilter, filtered, roadFilter, statusFilter, visiblePoles]);
+
   function selectWiring(next: WiringSelection | null) {
     setSelection(next);
-    setDrawerFilter("");
+    resetFilters();
     if (!next || !activeCabinet) return;
     setSelectedKey(`cab:${activeCabinet.cabinet_id || activeCabinet.rtu_code}`);
     const local = new Set(allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet)).map((p) => p.pole_code));
@@ -554,6 +578,15 @@ export function TopologySpatialView({
         </form>
       </div>
 
+      {singlePole && activeRoadName && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 p-2 text-xs">
+          <span>单杆检索，当前仅显示 {allPoles[0]?.pole_code}</span>
+          <Button size="sm" variant="outline" onClick={() => handleSwitchToRoadScope(activeRoadName)}>
+            查看整条路（{activeRoadName}）全部灯杆
+          </Button>
+        </div>
+      )}
+
       {/* Prominent Dual-Scope Switcher Bar (Road View <-> Full Cross-Street Cabinet Jurisdiction View) */}
       {scopeBannerMeta ? (
         <div
@@ -583,7 +616,7 @@ export function TopologySpatialView({
               type="button"
               data-testid="scope-btn-cabinet"
               aria-pressed={scopeMode === "cabinet"}
-              onClick={() => handleSwitchToCabinetScope(scopeBannerMeta.cabinet)}
+              onClick={() => { setSelection(null); handleSwitchToCabinetScope(scopeBannerMeta.cabinet); }}
               className={cn(
                 "rounded-lg px-2.5 py-1 font-medium transition-colors",
                 scopeMode === "cabinet"
@@ -611,7 +644,7 @@ export function TopologySpatialView({
       {filtered && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
           <span role="status">
-            支路 {relay?.relay_no}{circuit ? " / 回路 " + circuit.circuit_no : ""}，当前范围 {visiblePoles.length} 杆
+            当前按 {activeCabinet?.cabinet_code} 支路 {relay?.relay_no}{circuit ? " / 回路 " + circuit.circuit_no : ""} 筛选（{visiblePoles.length} 杆），下方 9 层仍为{diagnosticScope}诊断
           </span>
           <Button size="sm" variant="outline" onClick={() => selectWiring(null)}>显示全部灯杆</Button>
         </div>
@@ -631,10 +664,13 @@ export function TopologySpatialView({
             isActive={isActive}
             showCables={showCables}
             includeAllCabinetsInFit={!activeRoadName && scopeMode !== "cabinet"}
-            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + visiblePoles.length}
+            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + statusFilter + ":" + roadFilter + ":" + drawerFilter + ":" + visiblePoles.length}
             wiringFocused={filtered}
+            faultOnly={statusFilter === "fault"}
+            onFaultOnlyChange={(next) => setStatusFilter(next ? "fault" : "all")}
+            roadScope={scopeMode === "road" && !singlePole}
             flyTarget={flyTarget}
-            cabinets={filtered && activeCabinet ? [activeCabinet] : allCabinets}
+            cabinets={mappedBoxes}
             poles={visiblePoles}
             selectedKind={selectedKind}
             selectedId={selectedId}
@@ -643,7 +679,10 @@ export function TopologySpatialView({
             onToggleExpand={() => setExpanded((v) => !v)}
             onSelectPole={(pole) => handleSelectPole(pole)}
             onSelectCabinet={(cab) => handleSelectCabinet(cab)}
-            onPatrolCabinet={(cab) => setSelectedKey("cab:" + (cab.cabinet_id || cab.rtu_code))}
+            onPatrolCabinet={(cab) => {
+              if (scopedCabinet && scopedCabinet !== cab) handleSelectCabinet(cab);
+              else setSelectedKey("cab:" + (cab.cabinet_id || cab.rtu_code));
+            }}
           />
         </div>
 
@@ -651,7 +690,12 @@ export function TopologySpatialView({
           <SpatialAssetDrawer
             key={datasetSignature + ":" + wiringKey}
             cabinets={allCabinets}
-            poles={visiblePoles}
+            poles={wiredPoles}
+            matchedPoles={visiblePoles}
+            statusFilter={statusFilter}
+            setStatusFilter={setStatusFilter}
+            roadFilter={roadFilter}
+            setRoadFilter={setRoadFilter}
             coveragePoles={allPoles}
             activeRoadName={activeRoadName}
             scopeMode={scopeMode}
@@ -707,12 +751,29 @@ export function TopologySpatialView({
           <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
             <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
             <span>供电诊断（9 层）</span>
-            {data ? (
+            {allCabinets.length >= 2 && activeCabinet && !singlePole && (
+              <>
+                <Button size="sm" variant={singleBox ? "outline" : "default"} disabled={loading}
+                  aria-pressed={!singleBox} onClick={handleShowFullRoadSummary}>
+                  整条路汇总（{allCabinets.length} 箱）
+                </Button>
+                <Button size="sm" variant={singleBox ? "default" : "outline"} disabled={loading}
+                  className="h-auto max-w-full whitespace-normal" aria-pressed={singleBox}
+                  onClick={() => handleSelectCabinet(activeCabinet)}>
+                  仅看当前箱（{activeCabinet.cabinet_code} {activeCabinet.name}）
+                </Button>
+              </>
+            )}
+            {scopedCabinet && allCabinets.length > 1 && !loading && !filtered && (
+              <span className="text-muted-foreground">地图和列表保留整路范围，选其他箱或灯杆可切换诊断</span>
+            )}
+            {data && !loading ? (
               <span
                 data-testid="topology-causal-scope-pill"
                 className="rounded-md border border-border/70 bg-background px-2 py-0.5 text-[11px] font-medium text-foreground"
               >
-                {scopeMode === "cabinet" && activeCabinet
+                {singlePole ? "当前诊断范围：单杆 " + allPoles[0]?.pole_code
+                  : scopeMode === "cabinet" && activeCabinet
                   ? `当前诊断范围：${activeCabinet.cabinet_code || activeCabinet.rtu_code} ${activeCabinet.name}（配电箱全辖 ${allPoles.length}杆）`
                   : scopedCabinet
                     ? `当前诊断范围：${
@@ -723,7 +784,7 @@ export function TopologySpatialView({
                     : `当前诊断范围：${activeRoadName || "当前路段"}（全段汇总 ${allCabinets.length}箱）`}
               </span>
             ) : null}
-            {(scopedCabinet || scopeMode === "cabinet") && activeRoadName ? (
+            {!singlePole && allCabinets.length === 1 && (scopedCabinet || scopeMode === "cabinet") && activeRoadName ? (
               <button
                 type="button"
                 data-testid="topology-scope-reset-road"

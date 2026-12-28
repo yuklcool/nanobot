@@ -213,9 +213,7 @@ export function ControlSimulatorView({
     if (!targetValue && data.selected_target.target && data.selected_target.target_type === targetType) {
       setTargetType(data.selected_target.target_type);
       setTargetValue(data.selected_target.target);
-      if (data.selected_target.road) {
-        setContextRoad(data.selected_target.road);
-      }
+      setContextRoad(data.selected_target.road ?? "");
     }
   }, [data, targetType, targetValue]);
 
@@ -342,6 +340,7 @@ export function ControlSimulatorView({
 
   function handleSwitchTargetType(nextType: CanvasControlTargetType) {
     setTargetType(nextType);
+    setContextRoad("");
     setStage({ kind: "draft" });
     const nextDefault =
       nextType === "cabinet"
@@ -606,6 +605,7 @@ export function ControlSimulatorView({
               value={encodeTargetKey(targetType, effectiveTarget)}
               onChange={(ev) => {
                 const decoded = decodeTargetKey(ev.target.value);
+                setContextRoad("");
                 setTargetType(decoded.targetType);
                 setTargetValue(decoded.value);
                 setStage({ kind: "draft" });

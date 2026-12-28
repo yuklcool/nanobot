@@ -49,12 +49,15 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
 }) {
   const wiring = cabinet.wiring;
   if (!wiring) return null;
+  const code = cabinet.cabinet_code || cabinet.rtu_code;
+  const name = cabinet.name.startsWith(code) ? cabinet.name : code + " " + cabinet.name;
+  const count = wiring.relays.reduce((n, r) => n + r.circuits.length, 0);
   const warning = wiring.status === "偏高" || wiring.status === "缺相";
   return (
     <section aria-label="配电箱模拟接线图" className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="break-words text-sm font-semibold">{cabinet.name} / 模拟接线图</h3>
+          <h3 className="break-words text-sm font-semibold">{name} / 单箱接线图（{wiring.relays.length} 支路，{count} 回路）</h3>
           <p className="mt-1 text-muted-foreground">巡测 {cabinet.cop_date || "时间未知"}，点击支路或回路定位灯杆</p>
         </div>
         {wiring.time_based_rating && (
@@ -95,6 +98,7 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
           {wiring.relays.map((r) => {
             const isSelected = selection?.relay === r.relay_no;
             const containsPole = (codes: string[]) => !!selectedPole && codes.includes(selectedPole);
+            const hasPoles = r.circuits.some((c) => c.pole_count > 0);
             const connected = r.circuits.some((c) => containsPole(c.pole_codes));
             const mismatch = r.state === "分闸" && (r.current_a ?? 0) > 0;
             const key = { cabinet: cabinet.rtu_code, relay: r.relay_no };
@@ -105,10 +109,10 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
                 </div>
                 <div className="px-1">
                   <button
-                    type="button" disabled={loading}
+                    type="button" disabled={loading || !hasPoles}
                     aria-pressed={isSelected && !selection?.circuit}
                     onClick={() => onSelect(isSelected && !selection?.circuit ? null : key)}
-                    className={cn("w-full rounded-lg border bg-background p-2 text-left hover:border-primary",
+                    className={cn("w-full rounded-lg border bg-background p-2 text-left enabled:hover:border-primary disabled:cursor-not-allowed disabled:bg-muted/50 disabled:text-muted-foreground",
                       (isSelected || connected) && "border-primary bg-primary/5 ring-1 ring-inset ring-primary/30")}
                   >
                     <span className="flex flex-wrap items-center justify-between gap-1 font-semibold">

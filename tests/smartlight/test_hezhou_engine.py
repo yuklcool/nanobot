@@ -2873,6 +2873,46 @@ def test_wiring_alarms_match_full_address_and_preserve_each_reading() -> None:
     assert not fourth["alarm"] and not fourth["alarm_labels"]
 
 
+async def test_topology_search_resolves_street_before_cabinet_and_pole_before_partial_matches() -> None:
+    transport, _ = _make_sql_mock()
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=transport)
+    road = await svc.get_canvas_topology(search="桃源路")
+    assert road["scope_mode"] == "road" and road["selected"]["road"] == "桃源路"
+    pole = await svc.get_canvas_topology(search="平安西路002")
+    assert "单杆检索 平安西路002" in pole["causal_chain"]["nodes"][0]["subtitle"]
+    assert pole["selected"]["road"] == "平安西路" and pole["selected"]["pole_code"] == "平安西路002"
+    assert [p["pole_code"] for p in pole["poles"]] == ["平安西路002"]
+
+
+def test_multi_box_scope_uses_all_boxes_even_if_only_one_is_selected_for_wiring() -> None:
+    service = HezhouSmartLightService(_hezhou_config())
+    boxes: list[dict[str, Any]] = []
+    for code, count in [("0004", 6), ("0005", 6), ("0059", 3)]:
+        rows = [{"relay_no": i // 3 + 1, "circuit_no": i + 1} for i in range(count * 3)]
+        boxes.append({"cabinet_code": code, "rtu_code": "0774" + code, "name": "光明大道", "status": "online",
+                      "wiring": cabinet_wiring({}, rows)})
+
+    def nodes() -> list[dict[str, Any]]:
+        return service._build_9_layer_causal_chain(
+            road_name="光明大道", cabinets=boxes, poles=[], is_daytime_cut=False, causal_rows=[],
+        )["nodes"]
+
+    full = nodes()
+    assert [full[i]["title"] for i in [1, 2, 3, 5]] == [
+        "共 3 座配电箱", "共 3 台 RTU", "3 箱共 15 路支路", "3 箱共 45 条回路",
+    ]
+    assert full[1]["subtitle"] == "0004 / 0005 / 0059" and full[2]["subtitle"] == "3 台均在线"
+    boxes[0]["status"] = "offline"
+    boxes[1]["status"] = "disabled"
+    boxes[2]["status"] = "alarm"
+    assert nodes()[2]["subtitle"] == "1 在线 / 1 离线 / 1 停用，其中 1 台有告警"
+    boxes[:] = boxes[1:2]
+    single = nodes()
+    assert [single[i]["title"] for i in [1, 2, 3, 5]] == [
+        "0005 光明大道", "RTU 07740005", "本箱 6 路支路", "本箱 18 条回路",
+    ]
+
+
 def test_chain_counts_wired_equipment_not_inferred_outages_or_unbound_lamps() -> None:
     service = HezhouSmartLightService(_hezhou_config())
     rows = [
@@ -2892,8 +2932,8 @@ def test_chain_counts_wired_equipment_not_inferred_outages_or_unbound_lamps() ->
         ],
     )
     relay, circuit = chain["nodes"][3], chain["nodes"][5]
-    assert relay["title"] == "共 3 路支路" and relay["subtitle"] == "1 路挂灯" and relay["status"] == "ok"
-    assert circuit["title"] == "共 9 条回路" and circuit["subtitle"] == "3 条挂灯 / 44 盏未绑回路"
+    assert relay["title"] == "本箱 3 路支路" and relay["subtitle"] == "1 路挂灯" and relay["status"] == "ok"
+    assert circuit["title"] == "本箱 9 条回路" and circuit["subtitle"] == "3 条挂灯 / 44 盏未绑回路"
     assert "3 条回路告警" in chain["verdict_title"]
 
 

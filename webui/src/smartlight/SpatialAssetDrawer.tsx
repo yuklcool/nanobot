@@ -20,7 +20,7 @@ import type {
 } from "./types";
 
 type DrawerTab = "cabinets" | "poles";
-type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored" | "unmapped" | "normal";
+export type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored" | "unmapped" | "normal";
 
 export type SelectedSpatialEntity =
   | { kind: "cabinet"; item: CanvasCabinetNode }
@@ -64,6 +64,11 @@ export function SpatialAssetDrawer({
   cabinets,
   poles,
   coveragePoles = poles,
+  matchedPoles,
+  statusFilter,
+  setStatusFilter,
+  roadFilter,
+  setRoadFilter,
   activeRoadName,
   scopeMode,
   filterQuery,
@@ -81,6 +86,11 @@ export function SpatialAssetDrawer({
 }: {
   cabinets: readonly CanvasCabinetNode[];
   coveragePoles?: readonly CanvasPoleNode[];
+  matchedPoles: readonly CanvasPoleNode[];
+  statusFilter: PoleStatusFilter;
+  setStatusFilter: (status: PoleStatusFilter) => void;
+  roadFilter: string;
+  setRoadFilter: (road: string) => void;
   poles: readonly CanvasPoleNode[];
   activeRoadName: string;
   scopeMode: CanvasTopologyScopeMode;
@@ -98,8 +108,6 @@ export function SpatialAssetDrawer({
   onAskAi: (prompt: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<DrawerTab>("poles");
-  const [statusFilter, setStatusFilter] = useState<PoleStatusFilter>("all");
-  const [roadFilter, setRoadFilter] = useState<string>("all");
   const [faultFirstSort, setFaultFirstSort] = useState<boolean>(true);
   const [poleRenderLimit, setPoleRenderLimit] = useState<number>(80);
 
@@ -115,12 +123,6 @@ export function SpatialAssetDrawer({
     }
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.road.localeCompare(b.road, "zh-CN"));
   }, [poles]);
-
-  useEffect(() => {
-    if (roadFilter !== "all" && !streetBuckets.some((b) => b.road === roadFilter)) {
-      setRoadFilter("all");
-    }
-  }, [roadFilter, streetBuckets]);
 
   useEffect(() => {
     setPoleRenderLimit(80);
@@ -171,31 +173,7 @@ export function SpatialAssetDrawer({
   }, [cabinets, normalizedQuery]);
 
   const filteredPoles = useMemo(() => {
-    const matched = poles.filter((p) => {
-      if (roadFilter !== "all" && (p.road.trim() || "未标注路段") !== roadFilter) {
-        return false;
-      }
-      if (statusFilter === "fault" && !isPoleFaultStatus(p.status)) return false;
-      if (statusFilter === "unlit" && !(p.status === "unlit" || (p.status === "alarm" && !p.is_lit))) {
-        return false;
-      }
-      if (statusFilter === "lit_alarm" && !(p.status === "lit_alarm" || (p.status === "alarm" && Boolean(p.is_lit)))) {
-        return false;
-      }
-      if (statusFilter === "unmonitored" && !isUnmonitoredPole(p)) return false;
-      if (statusFilter === "unmapped" && hasValidCoord(p.lng, p.lat)) return false;
-      if (statusFilter === "normal" && (isPoleFaultStatus(p.status) || isUnmonitoredPole(p))) return false;
-      if (normalizedQuery) {
-        return (
-          p.pole_code.toLowerCase().includes(normalizedQuery)
-          || p.road.toLowerCase().includes(normalizedQuery)
-          || p.cabinet_code.toLowerCase().includes(normalizedQuery)
-        );
-      }
-      return true;
-    });
-
-    return [...matched].sort((a, b) => {
+    return [...matchedPoles].sort((a, b) => {
       if (faultFirstSort) {
         const sevDiff = poleSeverityRank(a) - poleSeverityRank(b);
         if (sevDiff !== 0) return sevDiff;
@@ -205,8 +183,9 @@ export function SpatialAssetDrawer({
       const orderDiff = extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code);
       return orderDiff !== 0 ? orderDiff : a.pole_code.localeCompare(b.pole_code, "zh-CN");
     });
-  }, [faultFirstSort, normalizedQuery, poles, roadFilter, statusFilter, streetBuckets.length]);
+  }, [faultFirstSort, matchedPoles, streetBuckets.length]);
 
+  const visibleFaults = matchedPoles.filter((p) => isPoleFaultStatus(p.status)).length;
   const displayedPoles = useMemo(
     () => filteredPoles.slice(0, poleRenderLimit),
     [filteredPoles, poleRenderLimit],
@@ -247,8 +226,8 @@ export function SpatialAssetDrawer({
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <span>单灯杆 ({poles.length})</span>
-            {poleCounts.fault > 0 ? (
+            <span>单灯杆 ({matchedPoles.length})</span>
+            {visibleFaults > 0 ? (
               <span
                 className={cn(
                   "rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold",
@@ -257,7 +236,7 @@ export function SpatialAssetDrawer({
                     : "bg-destructive/15 text-destructive",
                 )}
               >
-                异常{poleCounts.fault}
+                异常{visibleFaults}
               </span>
             ) : null}
           </button>
@@ -405,13 +384,14 @@ export function SpatialAssetDrawer({
                 const isSelected =
                   selectedEntity?.kind === "cabinet"
                   && (selectedEntity.item.cabinet_id || selectedEntity.item.rtu_code) === key;
-                const localPoles = poles.filter((p) => poleBelongsToCabinet(p, cab));
+                const localPoles = coveragePoles.filter((p) => poleBelongsToCabinet(p, cab));
                 const roadPolesCount = cab.road_poles ?? localPoles.length;
                 const totalPolesCount = cab.total_poles ?? cab.downstream_poles ?? localPoles.length;
                 const totalFaultsCount =
                   cab.total_fault_poles
                   ?? cab.downstream_faults
                   ?? localPoles.filter((p) => isPoleFaultStatus(p.status)).length;
+                const roadFaults = cab.road_fault_poles ?? localPoles.filter((p) => isPoleFaultStatus(p.status)).length;
                 const hasCrossStreetMore =
                   scopeMode === "road" && totalPolesCount > roadPolesCount;
 
@@ -441,7 +421,10 @@ export function SpatialAssetDrawer({
                               : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
                       >
-                        {cab.status === "offline"
+                        {scopeMode === "road" && hasCrossStreetMore && roadFaults !== totalFaultsCount
+                          ? (cab.status === "offline" ? "离线 / " : cab.alarm_count > 0 ? "告警" + cab.alarm_count + " / " : "")
+                            + "本路异" + roadFaults + " / 全箱异" + totalFaultsCount
+                          : cab.status === "offline"
                           ? "离线"
                           : cab.alarm_count > 0
                             ? `告警${cab.alarm_count}`

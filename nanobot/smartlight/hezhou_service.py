@@ -2213,6 +2213,14 @@ class HezhouSmartLightService(LocalMaintenance):
             sel_road = str(worst[0].get("street_name") or "") if worst else ""
             origin_road = sel_road
 
+        # Resolve full street names before a partial match against a cabinet name.
+        if sel_search and not sel_cab and not sel_pole:
+            street = next((s["street_name"] for s in street_rows if s.get("street_name") == sel_search), None)
+            if street:
+                sel_road = origin_road = street
+                sel_search = ""
+                scope_mode = "road"
+
         # A unique box/RTU code takes precedence over the previously selected road.
         if sel_search and not sel_cab and not sel_pole:
             exact = [
@@ -2303,6 +2311,15 @@ class HezhouSmartLightService(LocalMaintenance):
                     )
                     effective_scope = "cabinet"
 
+        if sel_search and not sel_cab:
+            exact_poles = [p for p in pole_rows if str(p.get("lamp_post_code")).casefold() == sel_search.casefold()]
+            if exact_poles:
+                pole_rows = exact_poles
+                sel_pole = sel_search
+        if len(pole_rows) == 1 and (sel_pole or (sel_search and not sel_cab)):
+            sel_pole = str(pole_rows[0].get("lamp_post_code") or sel_pole)
+            sel_road = origin_road = str(pole_rows[0].get("street_name") or sel_road)
+
         # Resolve matched_cabs strictly without 0-pole intersection name substring pollution!
         pole_cab_ids = {str(p.get("control_cabinet_id") or "") for p in pole_rows if p.get("control_cabinet_id")}
         pole_rtu_codes = {str(p.get("rtu_code") or "") for p in pole_rows if p.get("rtu_code")}
@@ -2322,12 +2339,12 @@ class HezhouSmartLightService(LocalMaintenance):
                 feeds_road = (
                     cid in pole_cab_ids
                     or rcode in pole_rtu_codes
-                    or (bool(sel_road) and any(str(item.get("road") or "") == sel_road and _to_int(item.get("poles")) > 0 for item in sb))
+                    or (not sel_pole and bool(sel_road) and any(str(item.get("road") or "") == sel_road and _to_int(item.get("poles")) > 0 for item in sb))
                 )
                 tot_p = _to_int(cab["downstream_pole_count"] if "downstream_pole_count" in cab else cab.get("pole_count"))
                 if feeds_road:
                     fed_cabs.append(cab)
-                elif sel_road and sname == sel_road:
+                elif not sel_pole and sel_road and sname == sel_road:
                     registered_cabs.append(cab)
                     if tot_p == 0:
                         zero_pole_registered_cabs.append(cab)
@@ -2650,6 +2667,7 @@ class HezhouSmartLightService(LocalMaintenance):
             causal_rows=causal_rows,
             is_daytime_cut=is_daytime,
             scoped_to_cabinet=scoped_to_cabinet,
+            selected_pole=sel_pole if len(causal_poles) == 1 else "",
             scope_mode=effective_scope,
             cross_street_note=cross_street_note,
         )
@@ -2685,6 +2703,7 @@ class HezhouSmartLightService(LocalMaintenance):
         causal_rows: list[dict[str, Any]],
         is_daytime_cut: bool,
         scoped_to_cabinet: bool = False,
+        selected_pole: str = "",
         scope_mode: Literal["road", "cabinet"] = "road",
         cross_street_note: str = "",
     ) -> dict[str, Any]:
@@ -2931,6 +2950,28 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_title = f"全链路供电健康：{road_name or '当前路段'} {lit_poles}/{total_poles} 杆正常运行"
             verdict_detail = "从配电箱三相进线、接触器支路、回路到双臂灯具全链路电参正常。"
 
+        box_count = len(cabinets)
+        codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)
+        box_list = " / ".join(codes) if box_count <= 5 else " / ".join(codes[:4]) + " 等"
+        equipment_scope = "本箱" if single_cab_mode else f"{box_count} 箱共"
+        # Connectivity describes every box, even if it cannot explain this road's faults.
+        offline = sum(c["status"] == "offline" for c in cabinets)
+        disabled = sum(c["status"] == "disabled" for c in cabinets)
+        online = box_count - offline - disabled
+        alarming = sum(c["status"] == "alarm" or _to_int(c.get("alarm_count")) > 0 for c in cabinets)
+        if single_cab_mode:
+            if disabled or offline:
+                terminal_summary = "停用" if disabled else "离线"
+            else:
+                volts = "/".join(str(primary_cab.get(k, 0)) for k in ("u_a", "u_b", "u_c"))
+                terminal_summary = f"在线 / 三相 {volts}V"
+        else:
+            states = [(online, "在线"), (offline, "离线"), (disabled, "停用")]
+            terminal_summary = (f"{box_count} 台均在线" if online == box_count else
+                                " / ".join(f"{n} {name}" for n, name in states if n))
+        if alarming:
+            terminal_summary += f"，其中 {alarming} 台有告警"
+
         active_alarm_count = sum(_to_int(p.get("alarm_count")) for p in poles)
         layer7_sub = f"正常亮灯记录 {lit_poles} 杆 / 异常 {fault_poles} 杆"
         if no_report or stale:
@@ -2958,48 +2999,38 @@ class HezhouSmartLightService(LocalMaintenance):
             else (road_name or str(primary_cab.get("road") or "贺州选定路段"))
         )
 
+        if selected_pole:
+            coverage = f"单杆检索 {selected_pole} / {total_arms} 盏灯具"
+        elif single_cab_mode and not total_poles:
+            coverage = "单箱聚焦诊断（未挂载单灯杆台账）"
+        else:
+            scope = "纳管"
+            if single_cab_mode:
+                scope = "本箱在本路" if scope_mode == "road" and primary_cab.get("is_cross_street") else "单箱下辖"
+            coverage = f"{scope} {total_poles} 杆 / {total_arms} 盏灯具"
+
         nodes: list[dict[str, str]] = [
             {
                 "layer": "1. 道路走廊",
                 "title": layer1_title,
-                "subtitle": (
-                    "单箱聚焦诊断（未挂载单灯杆台账）"
-                    if (single_cab_mode and total_poles == 0)
-                    else (
-                        f"单箱下辖 {total_poles} 杆 / {total_arms} 盏灯具"
-                        if single_cab_mode
-                        else f"纳管 {total_poles} 杆 / {total_arms} 盏灯具"
-                    )
-                ),
+                "subtitle": coverage,
                 "status": "fault" if has_cab_root else ("warn" if fault_poles > 0 else "ok"),
             },
             {
                 "layer": "2. 配电控制箱",
-                "title": cab_name_str,
-                "subtitle": (
-                    f"单箱聚焦（编码 {cab_code_str}）"
-                    if single_cab_mode
-                    else f"本路供电 {len(cabinets)} 台控制箱（主责箱号 {cab_code_str}）"
-                ),
-                "status": "fault" if offline_cabs else ("warn" if alarm_cabs else "ok"),
+                "title": cab_short if single_cab_mode else f"共 {box_count} 座配电箱",
+                "subtitle": "单箱诊断" if single_cab_mode else box_list,
+                "status": "fault" if offline or disabled else ("warn" if alarming else "ok"),
             },
             {
                 "layer": "3. 智能终端 RTU",
-                "title": f"RTU {cab_rtu_str}",
-                "subtitle": (
-                    f"离线/停用 {len(offline_cabs)} 台"
-                    if offline_cabs
-                    else (
-                        f"在线 / 三相 {primary_cab.get('u_a', 0)}/{primary_cab.get('u_b', 0)}/{primary_cab.get('u_c', 0)}V"
-                        if single_cab_mode
-                        else f"在线 / A相 {primary_cab.get('u_a', 0)}V"
-                    )
-                ),
-                "status": "fault" if offline_cabs else ("warn" if (rtu_alarm_names or alarm_cabs) else "ok"),
+                "title": f"RTU {cab_rtu_str}" if single_cab_mode else f"共 {box_count} 台 RTU",
+                "subtitle": terminal_summary,
+                "status": "fault" if offline or disabled else ("warn" if alarming else "ok"),
             },
             {
                 "layer": "4. 接触器支路",
-                "title": f"共 {len(relays)} 路支路" if relays else "暂无支路记录",
+                "title": f"{equipment_scope} {len(relays)} 路支路" if relays else "暂无支路记录",
                 "subtitle": " / ".join(relay_summary) if relays else "请核对接线台账",
                 "status": "fault" if relay_alarms or disabled_relays else "ok",
             },
@@ -3011,7 +3042,7 @@ class HezhouSmartLightService(LocalMaintenance):
             },
             {
                 "layer": "6. 供电回路",
-                "title": f"共 {len(circuits)} 条回路" if circuits else "暂无回路记录",
+                "title": f"{equipment_scope} {len(circuits)} 条回路" if circuits else "暂无回路记录",
                 "subtitle": " / ".join(circuit_summary) if circuits or unbound_lamps else "请核对接线台账",
                 "status": "fault" if circuit_alarms else ("warn" if unbound_lamps else "ok"),
             },

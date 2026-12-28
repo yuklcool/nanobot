@@ -425,6 +425,13 @@ export function AlarmsFunnelView({
         </span>
       </div>
 
+      {focusedEvent && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
+          <span>当前仅查看指定告警</span>
+          <button type="button" className="font-medium text-primary underline underline-offset-2"
+            onClick={() => handleSelectFilterPill("all")}>显示全部待办</button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <input
           type="search"

@@ -342,6 +342,7 @@ export function SmartLightCanvasPane({
 
   const [matrixRevision, setMatrixRevision] = useState(0);
   const [plansRevision, setPlansRevision] = useState(0);
+  const [lastOtherTabSeq, setLastOtherTabSeq] = useState(-1);
   const isPlanFocus = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
   const loadPlans = useCallback(() => client.requestMutation("smartlight.canvas.plans_overview", {}), [client]);
   const lastControlQuery = useRef<SmartLightCanvasFocusTarget>({});
@@ -453,6 +454,8 @@ export function SmartLightCanvasPane({
       consumedFocusSeqRef.current = focusSeq;
     }
 
+    if (activeTab !== "control") setLastOtherTabSeq(focusSeq);
+
     if (activeTab === "briefing") {
       if (hasUnconsumedFocus && loadedTabsRef.current.has("briefing")) {
         void fetchBriefing();
@@ -467,10 +470,9 @@ export function SmartLightCanvasPane({
         && (focus.road || focus.cabinet_code || focus.rtu_code || focus.pole_code || focus.scope_mode)
       ) {
         const cabCode = focus.cabinet_code ?? focus.rtu_code;
-        void fetchTopology({
+        void fetchTopology(focus.pole_code ? { search: focus.pole_code } : {
           road: focus.road,
           cabinet_code: cabCode,
-          search: focus.pole_code,
           scope_mode: focus.scope_mode ?? (cabCode && !focus.road ? "cabinet" : undefined),
         });
       } else if (!loadedTabsRef.current.has("topology")) {
@@ -480,7 +482,7 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "control") {
-      if (isPlanFocus) {
+      if (hasUnconsumedFocus && isPlanFocus) {
         if (!loadedTabsRef.current.has("control")) void fetchControlSim(lastControlQuery.current);
         return;
       }
@@ -553,12 +555,7 @@ export function SmartLightCanvasPane({
     if (activeTab !== "audit") void fetchBriefing();
     if (activeTab === "topology") {
       setMatrixRevision((v) => v + 1);
-      void fetchTopology({
-        road: topology ? topology.selected.origin_road || topology.selected.road || undefined : undefined,
-        cabinet_code: topology ? topology.selected.cabinet_code || undefined : undefined,
-        search: topology ? topology.selected.search || undefined : undefined,
-        scope_mode: topology?.scope_mode ?? topology?.selected.scope_mode,
-      });
+      void fetchTopology(lastTopologyQuery.current ?? undefined);
     } else if (activeTab === "control") {
       setPlansRevision((v) => v + 1);
       void fetchControlSim(lastControlQuery.current);
@@ -579,7 +576,6 @@ export function SmartLightCanvasPane({
     fetchCity,
     refreshWork,
     fetchTopology,
-    topology,
   ]);
 
   const handleControlAct = useCallback(
@@ -880,7 +876,8 @@ export function SmartLightCanvasPane({
             loadPlans={loadPlans}
             plansRevision={plansRevision}
             loading={loadingMap.control}
-            focus={isPlanFocus ? { ...lastControlQuery.current, category: focus.category } : focus ?? lastControlQuery.current}
+            focus={focusSeq <= lastOtherTabSeq ? lastControlQuery.current
+              : isPlanFocus ? { ...lastControlQuery.current, category: focus?.category } : focus ?? lastControlQuery.current}
             focusSeq={focusSeq}
             onSimulate={(params) => { void fetchControlSim(params); }}
             onControlAct={handleControlAct}
@@ -928,7 +925,7 @@ export function SmartLightCanvasPane({
             }}
             onSelectHealthNode={(nextNode) => {
               setAuditHealthNode(nextNode);
-              void fetchAudit(auditChartMode, nextNode);
+              if (nextNode) void fetchAudit(auditChartMode, nextNode);
             }}
             onExportXlsx={handleExportXlsx}
             onNavigateTab={onSelectTab}

@@ -149,6 +149,9 @@ export function LeafletMapCanvas({
   showCables,
   includeAllCabinetsInFit = false,
   wiringFocused = false,
+  faultOnly = false,
+  onFaultOnlyChange,
+  roadScope = false,
   fitTriggerKey,
   flyTarget,
   cabinets,
@@ -171,6 +174,9 @@ export function LeafletMapCanvas({
   showCables: boolean;
   includeAllCabinetsInFit?: boolean;
   wiringFocused?: boolean;
+  faultOnly?: boolean;
+  onFaultOnlyChange?: (next: boolean) => void;
+  roadScope?: boolean;
   fitTriggerKey: string;
   flyTarget: MapFlyTarget | null;
   cabinets: readonly CanvasCabinetNode[];
@@ -214,27 +220,26 @@ export function LeafletMapCanvas({
   const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
   const [tileRetryNonce, setTileRetryNonce] = useState<number>(0);
   const [legendOpen, setLegendOpen] = useState<boolean>(false);
-  const [faultOnly, setFaultOnly] = useState(false);
   const lastAppliedFitKeyRef = useRef<string>("");
   const lastAppliedFlySeqRef = useRef<number>(0);
 
   const callbacksRef = useRef({ onSelectPole, onSelectCabinet, onCitySelect });
   callbacksRef.current = { onSelectPole, onSelectCabinet, onCitySelect };
 
-  const locatedPoles = useMemo(
+  const mappedPoles = useMemo(
     () => poles.filter((p) => hasValidCoord(p.lng, p.lat)),
     [poles],
   );
-  const unmappedPolesCount = poles.length - locatedPoles.length;
+  const unmappedPolesCount = poles.length - mappedPoles.length;
   const mappedCabinets = useMemo(
     () => cabinets.filter((c) => hasValidCoord(c.lng, c.lat)),
     [cabinets],
   );
   const mappedFaultPoles = useMemo(
-    () => locatedPoles.filter((p) => isPoleFaultStatus(p.status)),
-    [locatedPoles],
+    () => mappedPoles.filter((p) => isPoleFaultStatus(p.status)),
+    [mappedPoles],
   );
-  const mappedPoles = faultOnly ? mappedFaultPoles : locatedPoles;
+  const missingFaults = poles.filter((p) => isPoleFaultStatus(p.status)).length - mappedFaultPoles.length;
 
   const focusedCabinet = useMemo<CanvasCabinetNode | null>(() => {
     if (selectedKind !== "cabinet" || !selectedId) return null;
@@ -816,6 +821,7 @@ export function LeafletMapCanvas({
       const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
       const fill = cabinetFillColor(cab.status);
       const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
+      const roadFaults = roadScope && cab.is_cross_street ? cab.road_fault_poles : undefined;
       const faultSuffix =
         cab.status === "offline"
           ? " | 离线"
@@ -824,13 +830,16 @@ export function LeafletMapCanvas({
             : totalFaults > 0
               ? ` | 异${totalFaults}`
               : "";
+      const suffix = roadFaults !== undefined && roadFaults !== totalFaults
+        ? (cab.alarm_count || cab.status === "offline" ? faultSuffix : "") + " | 本路异" + roadFaults + " / 全箱异" + totalFaults
+        : faultSuffix;
       const testCode = cab.rtu_code || cab.cabinet_code;
 
       const icon = L.divIcon({
         className: "smartlight-cabinet-icon",
         iconSize: [0, 0],
         iconAnchor: [0, 0],
-        html: `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}" data-cabinet-status="${escapeHtml(cab.status)}" data-cabinet-fill="${fill}" data-selected="${isSelected ? "true" : "false"}" class="smartlight-cabinet-pill" style="background:${fill}"><span>⚡${escapeHtml(shortCode)}${escapeHtml(faultSuffix)}</span></button>`,
+        html: `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}" data-cabinet-status="${escapeHtml(cab.status)}" data-cabinet-fill="${fill}" data-selected="${isSelected ? "true" : "false"}" class="smartlight-cabinet-pill" style="background:${fill}"><span>⚡${escapeHtml(shortCode)}${escapeHtml(suffix)}</span></button>`,
       });
 
       const marker = L.marker([cab.lat, cab.lng], {
@@ -852,7 +861,7 @@ export function LeafletMapCanvas({
     }
 
     refreshPoleLabels();
-  }, [cityPoints, mappedCabinets, refreshPoleLabels, selectedId, selectedKind]);
+  }, [cityPoints, mappedCabinets, refreshPoleLabels, roadScope, selectedId, selectedKind]);
 
   const handleZoomDelta = (delta: number) => {
     const map = mapRef.current;
@@ -864,7 +873,7 @@ export function LeafletMapCanvas({
     }
   };
 
-  // Keep patrol local so inspecting a cabinet never replaces the route under inspection.
+  // The parent updates the diagnostic scope without replacing the road during patrol.
   const patrol = [
     ...mappedCabinets.filter((c) => c.status === "alarm" || c.status === "offline")
       .map((c) => ({ kind: "cabinet", id: c.cabinet_id || c.rtu_code, point: c, rank: 0,
@@ -928,7 +937,7 @@ export function LeafletMapCanvas({
           含 {patrolBoxes} 箱{!cityPoints && " + " + (patrol.length - patrolBoxes) + " 杆"}
         </span>
       </div>
-      {!cityPoints && <button type="button" aria-pressed={faultOnly} onClick={() => setFaultOnly(!faultOnly)}
+      {!cityPoints && <button type="button" aria-pressed={faultOnly} onClick={() => onFaultOnlyChange?.(!faultOnly)}
         className={cn("rounded-full border px-3 py-1.5", faultOnly && "bg-primary text-primary-foreground")}>
         仅看异常杆 / 显示 {mappedPoles.length} 杆
       </button>}
@@ -977,9 +986,9 @@ export function LeafletMapCanvas({
           <span>
             {cityPoints ? "已落图 " + cityPoints.length + " 箱" : mappedCabinets.length + " 箱 / " + mappedPoles.length + " 杆"}
           </span>
-          {mappedFaultPoles.length > 0 ? (
+          {mappedFaultPoles.length + missingFaults > 0 ? (
             <span className="rounded bg-red-500/25 px-1.5 py-0.2 font-mono font-semibold text-red-200">
-              异常 {mappedFaultPoles.length}
+              异常 {mappedFaultPoles.length}{missingFaults > 0 && "（另 " + missingFaults + " 异常无坐标）"}
             </span>
           ) : null}
           {unmappedPolesCount > 0 ? (

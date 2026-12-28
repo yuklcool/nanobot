@@ -169,8 +169,7 @@ export function EnergyAuditView({
   }
 
   // Fix E-02: Only ONE health card can be highlighted as selected!
-  const activeHealthNode =
-    selectedHealthNode !== null ? selectedHealthNode : (data?.health_detail?.node ?? null);
+  const activeHealthNode = selectedHealthNode;
 
   const activeCard = data?.health_cards.find((c) => c.node === activeHealthNode);
   const cards = (data?.health_cards ?? []).filter((c) => filter === "all" || filter === c.category)
@@ -483,11 +482,11 @@ export function EnergyAuditView({
                         onClick={() =>
                           onSendPrompt(
                             isMissingUpload
-                              ? `帮我核查配电箱 ${item.name}（RTU ${item.rtu_code}）昨日日结电表抄表未回传但实时在线的原因，并评估是否需要补抄`
+                              ? `帮我核查配电箱 ${item.name}（RTU ${item.rtu_code}）${item.target_date || "最新"}日结电表抄表未回传但实时在线的原因，并评估是否需要补抄`
                               : `帮我稽核配电箱 ${item.name}（RTU ${item.rtu_code}）日用电从 ${item.prev_avg_kwh.toFixed(1)} kWh 变为 ${item.latest_kwh.toFixed(1)} kWh（${item.delta_pct.toFixed(1)}%）的原因`,
                           )
                         }
-                        className="relative rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
+                        className="relative z-10 rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
                       >
                         问小羲
                       </button>
@@ -504,7 +503,7 @@ export function EnergyAuditView({
                       </div>
                     </div>
                     <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                      <span className="w-8 shrink-0">昨日</span>
+                      <span className="w-8 shrink-0">{item.target_date?.slice(5) || "最新"}</span>
                       {isMissingUpload ? (
                         <div className="h-2 flex-1 rounded-full border border-dashed border-sky-500/50 bg-sky-500/10" />
                       ) : (
@@ -546,7 +545,10 @@ export function EnergyAuditView({
         </div>
 
         {data?.health_summary && (
-          <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={setFilter} />
+          <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={(next) => {
+            setFilter(next);
+            if (selectedHealthNode && next !== "all" && next !== activeCard?.category) onSelectHealthNode(null);
+          }} />
         )}
         <div className="sl-health-grid">
           {cards.map((card) => {
