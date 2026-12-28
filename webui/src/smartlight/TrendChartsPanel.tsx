@@ -51,8 +51,8 @@ export function DailyChart({ days, selected, onSelect, city = false, baseline }:
             <rect key={d.day} x={step * (i + 0.16)} y="12" width={step * 0.68} height="126" rx="5"
               fill="none" className="text-muted-foreground" stroke="currentColor" strokeDasharray="5 4" />
           ) : (
-            <rect key={d.day} x={step * (i + 0.19)} width={step * 0.62} y={138 - Math.max(2, height(d.kwh))}
-              height={Math.max(2, height(d.kwh))} rx="4" fill="currentColor"
+            <rect key={d.day} x={step * (i + 0.19)} width={step * 0.62} y={138 - height(d.kwh)}
+              height={height(d.kwh)} rx="4" fill="currentColor"
               className={cn("text-sky-500", i === selected ? "opacity-75" : "opacity-30")} />
           ))}
           {baseline !== undefined && <path d={"M0 " + (138 - height(baseline)) + "H700"}
@@ -65,10 +65,10 @@ export function DailyChart({ days, selected, onSelect, city = false, baseline }:
         <div className="absolute inset-0 flex">
           {days.map((d, i) => (
             <button key={d.day} type="button" aria-pressed={selected === i}
-              aria-label={d.day + " " + (d.kwh === undefined ? "缺抄表" : metric(d.kwh, " kWh"))}
+              aria-label={d.day + " " + (d.kwh === undefined ? (d.invalid ? "读数待核" : "缺抄表") : metric(d.kwh, " kWh"))}
               onMouseEnter={() => onSelect(i)} onFocus={() => onSelect(i)} onClick={() => onSelect(i)}
               className="flex min-w-0 flex-1 items-center justify-center rounded focus-visible:outline-primary">
-              {d.kwh === undefined && <span className="bg-card text-muted-foreground [writing-mode:vertical-rl]">缺抄表</span>}
+              {d.kwh === undefined && <span className="bg-card text-muted-foreground [writing-mode:vertical-rl]">{d.invalid ? "读数待核" : "缺抄表"}</span>}
               {d.kwh === 0 && <span className="self-end pb-2">0</span>}
             </button>
           ))}
@@ -113,6 +113,7 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
         <span className={colors[1]}>上线率 {metric(point.online_pct, "%")}</span>
         <span className="text-sky-700 dark:text-sky-300">已抄电量 {metric(point.kwh, " kWh")}</span>
         <span>缺抄 {metric(point.missing, " 箱")}</span>
+        {!!point.invalid && <span className="text-destructive">读数待核 {point.invalid} 箱</span>}
       </div>
       <DailyChart days={days} selected={index} onSelect={(i) => setDay(days[i].day)} city />
       <div className="space-y-1 rounded-lg bg-muted/50 p-2 text-[11px] leading-relaxed">
@@ -120,7 +121,7 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
         <p>近 7 日均值较前 7 日，亮灯率 {change(week.open_pct, " 个百分点")}，上线率 {change(week.online_pct, " 个百分点")}，电量 {change(week.kwh, " kWh")}，缺抄 {change(week.missing, " 箱")}。</p>
         {data.days.some((d) => d.open_pct === undefined || d.online_pct === undefined) &&
           <p className="text-muted-foreground">部分日期尚缺考核数据，曲线留空，均值只计已出报日期。</p>}
-        {!!point.missing && <p className="text-muted-foreground">当日有缺抄，电量仅统计已回传的箱表，下降不一定代表节能。</p>}
+        <p className="text-muted-foreground">电量只计在用箱有效日结，缺抄或读数待核会影响合计。</p>
       </div>
     </section>
   );

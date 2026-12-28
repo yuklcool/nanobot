@@ -298,6 +298,7 @@ export function SmartLightCanvasPane({
       const result = normalizeBriefing(raw);
       briefingAlarmSnapshot.current = result.alarm_snapshot_id;
       setBriefing(result);
+      loadedTabsRef.current.delete("audit");
       loadedTabsRef.current.add("briefing");
     } catch (err) {
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;

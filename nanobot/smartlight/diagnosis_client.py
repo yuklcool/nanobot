@@ -32,6 +32,30 @@ class DiagnosisNodeSpec:
     advice: str
 
 
+METER_CHECKS = {"no_energy", "branch_missing", "branch_energy"}
+
+
+def _display_row(raw: dict[str, Any]) -> dict[str, Any]:
+    row: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key in {"灯杆ID", "回路ID", "控制箱ID"}:
+            continue
+        if key == "电源类型" and value in ("A", "B", "C"):
+            key, value = "相别", f"{value}相"
+        if key == "单灯控制器IMEI":
+            key = "控制器识别码"
+        if isinstance(value, str) and len(value) >= 19 and value[10] in ("T", " "):
+            try:
+                stamp = datetime.fromisoformat(value)
+            except ValueError:
+                pass
+            else:
+                if stamp.tzinfo is not None:
+                    value = stamp.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+        row[key] = value
+    return row
+
+
 # Empty paths use the same cabinet / meter snapshot as the rest of the audit.
 def _rule(node: str, path: str, title: str, severity: str, category: str, advice: str) -> DiagnosisNodeSpec:
     return DiagnosisNodeSpec(node, "/api/v0/light/" + path if path else "", title, severity, category, advice)
@@ -39,10 +63,10 @@ def _rule(node: str, path: str, title: str, severity: str, category: str, advice
 
 FAST_DIAGNOSIS_NODES = (
     _rule("power_deviation", "power/deviation", "满亮有功功率严重偏离额定值", "high", "hardware", "核对额定功率，复测满亮功率并检查驱动电源和灯珠。"),
-    _rule("dimming_zero", "ops/dimming-zero", "关灯后仍有残留电流", "high", "safety", "核对昨日至今关灯指令，排查触点粘连和线路漏电。"),
+    _rule("dimming_zero", "ops/dimming-zero", "调光为零仍有电流", "high", "safety", "核对调光指令和开关状态，排查触点粘连和线路漏电。"),
     _rule("lamppost_coplog", "audit/lamppost-coplog?type=2", "单灯控制器长期无巡测上报", "medium", "records", "检查近30天沉默控制器的供电、通信卡和天线。"),
     _rule("rtu_energy", "", "配电箱日用电量剧烈异动", "high", "meter", "与前七日均值比对，复核倍率、跳闸和白天常亮。"),
-    _rule("electric_mutation", "electric/mutation", "供电回路电流日间突变", "medium", "safety", "比对同一时段负荷，核查支路断线或新增负载。"),
+    _rule("electric_mutation", "electric/mutation", "回路电流较前日突变", "medium", "safety", "比对同一时段负荷，核查支路断线或新增负载。"),
     _rule("coords_quality", "quality/coords", "控制箱坐标不一致", "low", "records", "比对箱体和终端登记位置，现场复测后校正。"),
     _rule("leakage", "electric/leakage", "断电后漏电预警", "critical", "safety", "先隔离风险区域，由持证人员检测回路绝缘。"),
     _rule("cabinet_alarm", "", "配电箱活动告警", "high", "safety", "先核对告警类型和供电范围，再安排现场排查。"),
@@ -56,10 +80,10 @@ FAST_DIAGNOSIS_NODES = (
     _rule("duplicate_source", "audit/lamppost-info?type=6", "灯源序号重复", "low", "hardware", "核实同杆各灯臂编号与接线对应关系。"),
     _rule("open_change", "report/open-rate-streets", "道路亮灯率显著变化", "medium", "hardware", "对照开灯计划复核暗区和灯具状态。"),
     _rule("missing_upload", "", "电表缺抄待补抄", "medium", "meter", "检查电表通信和采集链路，补抄后再判定用电变化。"),
-    _rule("no_energy", "audit/rtu-energy?type=1", "终端能耗无记录", "medium", "meter", "核对表计地址及采集周期。"),
-    _rule("branch_missing", "audit/rtu-energy?type=3", "支路能耗无记录", "medium", "meter", "检查分支计量接线和采集状态。"),
+    _rule("no_energy", "audit/rtu-energy?type=1", "终端未检出用电量", "medium", "meter", "核对表计地址及采集周期。"),
+    _rule("branch_missing", "audit/rtu-energy?type=3", "支路未检出用电量", "medium", "meter", "检查分支计量接线和采集状态。"),
     _rule("branch_energy", "audit/rtu-energy?type=4", "支路能耗异常", "medium", "meter", "核对支路电量、互感器倍率与负荷变化。"),
-    _rule("never_online", "audit/lamppost-coplog?type=1", "控制器从未上线", "medium", "records", "核实设备投运状态、通信卡激活与绑定信息。"),
+    _rule("never_online", "audit/lamppost-coplog?type=1", "安装后无巡测记录", "medium", "records", "核实设备投运状态、通信卡激活与绑定信息。"),
     _rule("clock_drift", "ops/time-deviation-statistics?deviationMinutes=5", "单灯时钟偏差超过5分钟", "medium", "records", "复核昨日至今的设备时间及校时链路。"),
     _rule("pole_coords", "quality/lack-info?validateType=1", "灯杆坐标缺失", "low", "records", "现场采集灯杆位置并补录。"),
     _rule("pole_road", "quality/lack-info?validateType=2", "灯杆归属道路缺失", "low", "records", "核对杆号和供电范围并补录道路。"),
@@ -165,7 +189,7 @@ class HezhouDiagnosisClient:
             return None
         params = {
             "pageNum": str(max(1, int(page_num))),
-            "pageSize": str(max(1, min(int(page_size), 100))),
+            "pageSize": str(max(1, min(int(page_size), 5000))),
         }
         endpoint, _, query = path.partition("?")
         params.update(parse_qsl(query))
@@ -187,7 +211,7 @@ class HezhouDiagnosisClient:
         if not isinstance(raw_rows, list):
             return None
         items = cast(list[Any], raw_rows)
-        rows = [cast(dict[str, Any], item) for item in items if isinstance(item, dict)]
+        rows = [_display_row(cast(dict[str, Any], item)) for item in items if isinstance(item, dict)]
         raw_total = str(payload_dict.get("total"))
         if not raw_total.isascii() or not raw_total.isdigit():
             return None
@@ -236,6 +260,8 @@ class HezhouDiagnosisClient:
             async def fetch(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
                 async with gate:
                     size = 50 if selected == spec.node else 3 if spec.node == "power_deviation" else 1
+                    if spec.node in METER_CHECKS:
+                        size = 500
                     return await self._fetch_page_with_client(client, spec.path, page_num=1, page_size=size)
 
             async def bounded(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
@@ -257,7 +283,7 @@ class HezhouDiagnosisClient:
         """Fetch 100% of rows across all pages for lossless `.xlsx` export."""
         if not self._base_url or "abnormal-device" in path:
             return None
-        bounded_size = max(1, min(int(page_size), 100))
+        bounded_size = max(1, min(int(page_size), 5000))
         async with httpx.AsyncClient(
             base_url=self._base_url,
             timeout=httpx.Timeout(max(self._timeout, 8.0)),
@@ -276,6 +302,7 @@ class HezhouDiagnosisClient:
             if not first_rows or len(first_rows) >= total:
                 return first_rows, total
 
+            bounded_size = min(bounded_size, len(first_rows))
             needed_pages = (total + bounded_size - 1) // bounded_size
             if needed_pages > max_pages:
                 return None

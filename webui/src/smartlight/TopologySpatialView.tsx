@@ -33,17 +33,20 @@ function verdictBadgeClass(level: string): string {
 }
 
 function formatRoadDropdownOption(st: CanvasStreetOption): string {
-  const reportRate = (st.report_open_rate_pct ?? st.open_rate_pct).toFixed(1);
+  const rate = st.report_open_rate_pct ?? st.open_rate_pct;
+  const report = st.report_online_rate_pct === undefined
+    ? `最新日报${rate.toFixed(1)}%`
+    : `${st.report_date?.slice(5) || "日报"} 亮灯${rate.toFixed(2)}% / 上线${st.report_online_rate_pct.toFixed(2)}%`;
   if (typeof st.live_fault_poles === "number") {
     if (st.live_fault_poles > 0) {
-      return `${st.street_name} (${st.pole_count}杆 / 巡测异常${st.live_fault_poles}杆 / 最新日报${reportRate}%)`;
+      return `${st.street_name} (${st.pole_count}杆 / 巡测异常${st.live_fault_poles}杆 / ${report})`;
     }
     if (st.open_rate_pct < 50 && (st.live_lit_poles ?? 0) > st.pole_count * 0.8) {
-      return `${st.street_name} (${st.pole_count}杆 / 末次巡测亮灯${st.live_lit_poles}杆 / 最新日报${reportRate}%)`;
+      return `${st.street_name} (${st.pole_count}杆 / 末次巡测亮灯${st.live_lit_poles}杆 / ${report})`;
     }
-    return `${st.street_name} (${st.pole_count}杆 / 巡测异常0杆 / 最新日报${reportRate}%)`;
+    return `${st.street_name} (${st.pole_count}杆 / 巡测异常0杆 / ${report})`;
   }
-  return `${st.street_name} (${st.pole_count}杆 / 最新日报${reportRate}%)`;
+  return `${st.street_name} (${st.pole_count}杆 / ${report})`;
 }
 
 export function TopologySpatialView({

@@ -8,7 +8,8 @@ const lines = [
   ["a", "A 相", "text-yellow-700 dark:text-yellow-300"],
   ["b", "B 相", "text-emerald-700 dark:text-emerald-300"],
   ["c", "C 相", "text-rose-600 dark:text-rose-300"],
-  ["total", "总电流", "text-blue-600 dark:text-blue-300"],
+  ["total", "进线合计", "text-blue-600 dark:text-blue-300"],
+  ["outgoing", "出线合计", "text-orange-700 dark:text-orange-300"],
   ["leak_ma", "漏电", "text-violet-600 dark:text-violet-300"],
 ] as const;
 
@@ -43,7 +44,7 @@ function HourPlot({ hours, leakage, selected, onSelect }: {
           onChange={(e) => onSelect(Number(e.currentTarget.value))} />
       </div>
       <div className="flex justify-between text-[10px] text-muted-foreground">
-        {[0, Math.floor(hours.length / 2), hours.length - 1].map((i) => <span key={i}>{hours[i].hour.slice(5)}</span>)}
+        {Array.from(new Set([0, Math.floor(hours.length / 2), hours.length - 1])).map((i) => <span key={i}>{hours[i].hour.slice(5)}</span>)}
       </div>
     </div>
   );
@@ -62,7 +63,7 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   const kwh = (v?: number) => v === undefined ? "缺抄表" : metric(v, " kWh");
   function analyze() {
     if (!data) return;
-    const daily = data.days.map((d) => d.day + " " + kwh(d.kwh)).join("，");
+    const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数待核" : kwh(d.kwh))).join("，");
     const current = hour && hasPatrol ? hour.hour + " " + lines.map(([k, label]) =>
       label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") : "未取得分时巡测";
     onClose();
@@ -80,11 +81,11 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
           <>
             <section className="space-y-2 rounded-xl border border-border/70 p-3">
               <h3 className="flex flex-wrap justify-between gap-1 font-semibold">
-                <span>近 7 日用电量</span><span>{day.day} / {kwh(day.kwh)}</span>
+                <span>近 7 日用电量</span><span>{day.day} / {day.invalid ? "读数待核" : kwh(day.kwh)}</span>
               </h3>
-              <p className="text-violet-700 dark:text-violet-300">前 7 日均线 {metric(data.baseline_kwh, " kWh")}（已抄 {data.baseline_days} 天）</p>
+              <p className="text-violet-700 dark:text-violet-300">最近一天的前 7 日均值 {metric(data.baseline_kwh, " kWh")}（已抄 {data.baseline_days} 天）</p>
               <DailyChart days={data.days} selected={dayPos} onSelect={setDayIndex} baseline={data.baseline_kwh} />
-              <p className="text-muted-foreground">虚线框表示缺抄，均线只计已抄日期。回传零值需结合巡测核实。</p>
+              <p className="text-muted-foreground">虚线框为缺抄或读数待核。每日变化与各自前 7 天有效均值比较。</p>
             </section>
             <section className="space-y-3 rounded-xl border border-border/70 p-3">
               <h3 className="flex flex-wrap justify-between gap-1 font-semibold">
@@ -94,9 +95,10 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
               {hour && hasPatrol ? <>
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage={false} />
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage />
+                {hour.feedback_mismatch && <p className="font-medium text-orange-700 dark:text-orange-300">此小时内曾测到进线 0 A、出线有流，请核对采样。</p>}
                 {hour.over_limit && <p className="text-destructive">此时段有支路漏电超限</p>}
-                <p className="text-muted-foreground">各曲线按整小时独立取峰值，断线为缺测。漏电取各通道最大值，仅在能匹配支路阈值时判断超限。</p>
-              </> : <p className="text-muted-foreground">近 48 小时暂无有效巡测记录</p>}
+                <p className="text-muted-foreground">各线分别取小时峰值，断线为缺测。漏电取各支路最大值。</p>
+              </> : <p className="text-muted-foreground">近 48 小时暂无有效巡测记录，无法判断供电状态</p>}
             </section>
             {!!data.notes.length && <ul className="grid gap-1 rounded-lg bg-muted/50 p-3">
               {data.notes.map((note) => <li key={note}>{note}</li>)}

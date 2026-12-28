@@ -20,6 +20,7 @@ from nanobot.smartlight.client import SmartWebClient
 from nanobot.smartlight.diagnosis_client import (
     DIAGNOSIS_NODE_BY_KEY,
     FAST_DIAGNOSIS_NODES,
+    METER_CHECKS,
     DiagnosisNodeSpec,
     HezhouDiagnosisClient,
     health_summary,
@@ -704,10 +705,10 @@ class HezhouSmartLightService(LocalMaintenance):
                 "说明": f"RTU现存未消告警{active_rtu_alarms}条、单灯去重未办结告警{raw_lamp_alarms}条",
             },
             {
-                "指标": "昨日全区用电量",
+                "指标": "最新日结已抄电量",
                 "数值": yesterday_kwh,
                 "单位": "kWh",
-                "说明": f"控制箱去重日抄表合计（{energy_date}）",
+                "说明": f"在用箱有效电量合计（{energy_date}）",
             },
         ]
         records = [make_record("smartlight_overview", r) for r in raw_rows]
@@ -1219,10 +1220,10 @@ class HezhouSmartLightService(LocalMaintenance):
                 "说明": energy_note,
             },
             {
-                "体检项": "关灯后仍有残留电流",
+                "体检项": "调光为零仍有电流",
                 "异常数量": dim_zero_cnt,
                 "严重程度": "高" if dim_zero_cnt >= 20 else ("中" if dim_zero_cnt > 0 else "低"),
-                "说明": "昨日至今关灯后仍检测到电流，需检查触点和回路绝缘",
+                "说明": "核对调光指令和开关状态，检查触点和回路绝缘",
             },
             {
                 "体检项": "单灯控制器近30天无巡测上报",
@@ -2154,12 +2155,12 @@ class HezhouSmartLightService(LocalMaintenance):
                 health_focus["pole_code"] = code
                 power_note += f"{code} 额定 {rated:g} W，实测 {measured:g} W。"
 
-        missing_note = f"（另 {len(missing_cabs)} 台抄表未回传已剥离待补抄）" if missing_cabs else ""
+        missing_note = f"另有 {len(missing_cabs)} 台待补抄。" if missing_cabs else ""
         insight_subhealth = {
             "id": "insight-subhealth-audit",
             "level": "subhealth",
             "badge": "亚健康预测",
-            "title": f"检出 {len(drop_cabs)} 台配电箱日电量骤降 >50%、{len(spike_cabs)} 台激增",
+            "title": f"检出 {len(drop_cabs)} 台配电箱日电量下降至少 50%，{len(spike_cabs)} 台上升至少 50%",
             "detail": f"{power_note}{missing_note}",
             "target_tab": "audit",
             "focus": health_focus,
@@ -2705,6 +2706,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     "lamp_count": _to_int(s.get("lamp_count")),
                     "open_rate_pct": open_pct,
                     "report_open_rate_pct": open_pct,
+                    "report_online_rate_pct": s.get("report_online_rate_pct"),
                     "report_date": str(s.get("report_date") or ""),
                     "non_calc_lamps": _to_int(s.get("non_calc_lamps")),
                     "live_fault_poles": _to_int(s.get("live_fault_poles")),
@@ -3830,6 +3832,8 @@ class HezhouSmartLightService(LocalMaintenance):
         if selected_spec is not None:
             page = live_pages.get(selected_spec.node)
             detail_rows, detail_total = page if page is not None else ([], 0)
+            if selected_spec.node in METER_CHECKS:
+                detail_rows = detail_rows[:50]
             codes = {str(r["灯杆编号"]) for r in detail_rows if r.get("灯杆编号")
                      and not (r.get("道路名称") or r.get("街道名称") or r.get("所属道路"))}
             if codes:
@@ -3847,7 +3851,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     row["所属道路"] = roads[code]
             health_detail = {
                 "node": selected_spec.node, "title": selected_spec.title,
-                "columns": list(detail_rows[0]) if detail_rows else ["项目", "说明"],
+                "columns": _detail_columns(detail_rows) if detail_rows else ["项目", "说明"],
                 "rows": detail_rows, "total_count": detail_total,
             }
 
@@ -3937,52 +3941,32 @@ class HezhouSmartLightService(LocalMaintenance):
             target_node = (node or "power_deviation").strip() or "power_deviation"
             spec = DIAGNOSIS_NODE_BY_KEY.get(target_node)
 
-            if target_node == "rtu_energy":
-                raw_energy = await self._sql.query(
-                    Q5_2_DEDUP_ENERGY_ANOMALIES,
-                    max_rows=200,
-                    request_id="export-subhealth-energy",
-                )
-                formatted = [_format_energy_anomaly_row(r) for r in raw_energy]
-                abn_rows = [
-                    {
-                        "RTU编号": x["rtu_code"],
-                        "控制箱名称": x["name"],
-                        "所属道路": x["road"],
-                        "抄表日期": x["target_date"],
-                        "前7日均电量(kWh)": x["prev_avg_kwh"],
-                        "最新日电量(kWh)": x["latest_kwh"],
-                        "变化率(%)": x["delta_pct"],
-                        "状态说明": x["status_label"],
-                    }
-                    for x in formatted
-                    if x["flag"] in {"drop", "spike", "missing_upload"}
-                ]
-                cols = ["RTU编号", "控制箱名称", "所属道路", "抄表日期", "前7日均电量(kWh)", "最新日电量(kWh)", "变化率(%)", "状态说明"]
-                return encode_xlsx_export_payload(
-                    filename=f"贺州照明亚健康整改台账_{today_str}.xlsx",
-                    sheet_title="配电箱日用电量剧烈异动",
-                    columns=cols,
-                    rows=abn_rows,
-                )
-
-            if spec is not None and not spec.path:
-                report = await self.get_canvas_audit(health_node=spec.node)
-                detail = report["health_detail"]
-                if not detail["rows"]:
+            if spec is not None and (not spec.path or spec.node in METER_CHECKS):
+                energy, cabinets, pages = await self._health_inputs(self._disposed_raw_ids(), target_node)
+                _, roads = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages)
+                page = pages.get(spec.node)
+                if page is None or len(page[0]) != page[1]:
+                    raise SmartLightError("体检数据不完整，请稍后重试。")
+                d_rows = page[0]
+                if not d_rows:
                     raise SmartLightError("当前体检项没有可导出的异常记录。")
+                for row in d_rows:
+                    if not row.get("所属道路"):
+                        row["所属道路"] = roads.get(str(row.get("RTU编号")), "")
                 return encode_xlsx_export_payload(
                     filename=f"贺州照明亚健康整改台账_{today_str}.xlsx", sheet_title=spec.title,
-                    columns=detail["columns"], rows=detail["rows"],
+                    columns=_detail_columns(d_rows), rows=d_rows,
                 )
             if spec is not None:
-                all_paged = await self._diag.get_all_paged(spec.path, page_size=100)
+                all_paged = await self._diag.get_all_paged(spec.path, page_size=5000)
                 if all_paged is None or len(all_paged[0]) != all_paged[1]:
                     raise SmartLightError("体检数据不完整，已停止导出，请稍后重试。")
                 if not all_paged[0]:
                     raise SmartLightError("当前体检项没有可导出的异常记录。")
                 d_rows = all_paged[0]
-                cols = [str(k) for k in d_rows[0].keys()]
+                if len({json.dumps(row, sort_keys=True) for row in d_rows}) != len(d_rows):
+                    raise SmartLightError("明细重复，请刷新后重试。")
+                cols = _detail_columns(d_rows)
                 return encode_xlsx_export_payload(
                     filename=f"贺州照明亚健康整改台账_{today_str}.xlsx",
                     sheet_title=spec.title,
@@ -4005,9 +3989,9 @@ class HezhouSmartLightService(LocalMaintenance):
                 "控制箱名称": r["name"],
                 "所属道路": r["road"],
                 "抄表日期": r["target_date"],
-                "前7日日均电量(kWh)": r["prev_avg_kwh"],
+                "前7日日均电量(kWh)": r["prev_avg_kwh"] if r["prior_days"] else "",
                 "最新日电量(kWh)": "" if not r["has_reading"] else r["latest_kwh"],
-                "波动幅度(%)": "" if not r["has_reading"] else r["delta_pct"],
+                "波动幅度(%)": "" if not r["comparable"] else r["delta_pct"],
                 "稽核标记": r["status_label"],
             }
             for r in e_rows
@@ -4033,6 +4017,10 @@ def _format_plan_step_time(pr: dict[str, Any], *, sunrise: str, sunset: str) -> 
         norm_min = base_min % (24 * 60)
         return f"{norm_min // 60:02d}:{norm_min % 60:02d}"
     return raw_t
+
+
+def _detail_columns(rows: list[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(k for row in rows for k, value in row.items() if value not in (None, "")))
 
 
 def _health_checks(
@@ -4069,6 +4057,19 @@ def _health_checks(
             local_rows["cabinet_alarm"].append({**item, "告警条数": c["active_rtu_alarms"],
                                                 "告警类型": c.get("rtu_alarm_names")})
 
+    if cab_rows:
+        active = {str(c["rtu_code"]) for c in cab_rows if c.get("rtu_code") and c.get("online_state") != "disabled"}
+        for node in METER_CHECKS:
+            page = live_pages.get(node)
+            if page is None or len(page[0]) != page[1]:
+                live_pages[node] = None
+                continue
+            filtered = [row for row in page[0] if str(row.get("RTU编号")) in active]
+            for row in filtered:
+                if node in {"no_energy", "branch_missing"}:
+                    row["存在问题"] = DIAGNOSIS_NODE_BY_KEY[node].title
+            live_pages[node] = (filtered, len(filtered))
+
     for key, rows in local_rows.items():
         has_source = energy_anomalies if key in {"rtu_energy", "missing_upload"} else cab_rows
         live_pages[key] = (rows, len(rows)) if has_source else None
@@ -4094,24 +4095,29 @@ def _format_energy_anomaly_row(r: dict[str, Any]) -> dict[str, Any]:
     has_reading = bool(r.get("has_target_reading", anom != "MISSING_METER_UPLOAD"))
     if anom == "MISSING_METER_UPLOAD":
         flag = "missing_upload"
-        label = "抄表未回传(待补抄)"
+        label = "缺抄，待补抄"
     elif anom == "DROP_GT_50PCT":
         flag = "drop"
-        label = "电量骤降(>50%)"
+        label = "电量骤降（≥50%）"
     elif anom == "SPIKE_GT_50PCT":
         flag = "spike"
-        label = "电量激增(>50%)"
-    elif anom == "ZERO_METER_READING":
-        flag = "normal"
-        label = "零电量/停用"
+        label = "电量激增（≥50%）"
     else:
         flag = "normal"
-        label = "正常"
+        label = {
+            "ZERO_METER_READING": "回传零电量", "DISABLED": "停用，不参与稽核",
+            "INVALID_METER_READING": "日结读数待核", "INSUFFICIENT_HISTORY": "历史样本不足",
+            "LOW_BASELINE": "历史基数偏低",
+        }.get(anom, "正常")
     return {
         "rtu_code": str(r.get("rtu_code") or r.get("control_cabinet_code") or ""),
         "name": str(r.get("control_cabinet_name") or r.get("rtu_name") or ""),
         "road": str(r.get("street_name") or ""),
         "target_date": str(r.get("target_date") or ""),
+        "comparable": has_reading and anom in {"NORMAL", "DROP_GT_50PCT", "SPIKE_GT_50PCT"}
+                      and r.get("delta_pct") is not None,
+        "prior_days": _to_int(r.get("prior_days"), 7),
+        "nonzero_prior_days": _to_int(r.get("nonzero_prior_days"), 7),
         "has_reading": has_reading,
         "has_target_reading": has_reading,
         "prev_avg_kwh": round(_to_float(r.get("prior_7d_avg_kwh")), 2),

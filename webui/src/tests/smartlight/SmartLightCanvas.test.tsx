@@ -2522,6 +2522,29 @@ describe("SmartLight shift operations", () => {
 });
 
 describe("Cabinet trend analysis", () => {
+  it("distinguishes inconsistent readings, missing uploads and disabled cabinets", () => {
+    const rows = normalizeAudit({ energy_anomalies: [
+      { status_code: "INVALID_METER_READING", has_target_reading: false },
+      { status_code: "DISABLED", has_target_reading: false },
+      { status_code: "MISSING_METER_UPLOAD", has_target_reading: false },
+      { status_code: "LOW_BASELINE", has_target_reading: true, comparable: false, nonzero_prior_days: 3 },
+    ] }).energy_anomalies;
+    expect(rows.map((row) => row.flag)).toEqual(["normal", "normal", "missing_upload", "normal"]);
+    expect(rows[3]).toMatchObject({ comparable: false, nonzero_prior_days: 3 });
+  });
+
+  it("shows independent outgoing readings, sampling conflicts and invalid settlements", () => {
+    const data = normalizeTrends({ days: [{ day: "2026-12-22", invalid: 1 }], hours: [
+      { hour: "2026-12-23 10:00", total: 0, outgoing: 16.2, feedback_mismatch: true },
+    ] });
+    const view = render(<CabinetHistoryDrawer data={data} code="0004" onClose={vi.fn()} onSendPrompt={vi.fn()} />);
+    expect(screen.getByText("进线合计 0 A")).toBeVisible();
+    expect(screen.getByText("出线合计 16.2 A")).toBeVisible();
+    expect(screen.getByText(/请核对采样/)).toBeVisible();
+    expect(screen.getByText("2026-12-22 / 读数待核")).toBeVisible();
+    view.unmount();
+  });
+
   it("carries measured zeroes, gaps and peaks into the analysis prompt", () => {
     const send = vi.fn();
     const close = vi.fn();
@@ -2536,7 +2559,7 @@ describe("Cabinet trend analysis", () => {
   it("shows an empty patrol window without plotting fabricated current", () => {
     const data = normalizeTrends({ days: [{ day: "2026-12-22", kwh: null }], hours: [{ hour: "2026-12-23 10:00" }] });
     const view = render(<CabinetHistoryDrawer data={data} code="0013" onClose={vi.fn()} onSendPrompt={vi.fn()} />);
-    expect(screen.getByText("近 48 小时暂无有效巡测记录")).toBeVisible();
+    expect(screen.getByText(/近 48 小时暂无有效巡测记录/)).toBeVisible();
     expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.queryByText(/0 kWh/)).toBeNull();
     view.unmount();

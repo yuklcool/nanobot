@@ -572,6 +572,39 @@ pole_classified AS (
 # Tab 1: AI Briefing Cockpit (Q1.1 & Q1.2)
 # ======================================================================
 
+_SETTLED_PERIOD = """period AS (
+    SELECT COALESCE(TO_DATE(MAX(read_date_time), 'YYYY-MM-DD'), (NOW() AT TIME ZONE 'Asia/Shanghai')::date - 1) AS last_day
+    FROM sl.r_energy_report WHERE report_type = 'D' AND LENGTH(read_date_time) = 10
+      AND read_date_time < TO_CHAR(NOW() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')
+)"""
+
+# A settlement may be retransmitted. If amounts differ, only a unique closing
+# reading confirmed by the following day's opening register resolves the tie.
+_DAILY_METERS = """
+meter_values AS MATERIALIZED (
+    SELECT DISTINCT e.rtu_id, e.read_date_time AS dt, TO_CHAR(p.last_day - offset_day + 1, 'YYYY-MM-DD') AS next_dt,
+           e.start_electric_energy AS opening,
+           e.end_electric_energy AS closing,
+           CASE WHEN e.all_electric_energy >= 0
+                     AND e.end_electric_energy - e.start_electric_energy = e.all_electric_energy
+                THEN e.all_electric_energy END AS amount
+    FROM period p CROSS JOIN GENERATE_SERIES(0, 13) offset_day CROSS JOIN sl.r_energy_report e
+    WHERE e.read_date_time = TO_CHAR(p.last_day - offset_day, 'YYYY-MM-DD') AND e.report_type = 'D' AND LENGTH(e.read_date_time) = 10
+      AND e.read_date_time BETWEEN TO_CHAR(p.last_day - 13, 'YYYY-MM-DD') AND TO_CHAR(p.last_day, 'YYYY-MM-DD')
+),
+daily AS (
+    SELECT m.rtu_id, m.dt,
+           CASE WHEN COUNT(m.amount) = COUNT(*) AND MIN(m.amount) = MAX(m.amount) THEN MAX(m.amount)
+                WHEN COUNT(DISTINCT m.amount) FILTER (WHERE m.closing = n.opening) = 1
+                THEN MAX(m.amount) FILTER (WHERE m.closing = n.opening)
+           END AS kwh
+    FROM meter_values m
+    LEFT JOIN meter_values n ON n.rtu_id = m.rtu_id AND n.opening = m.closing
+      AND m.next_dt = n.dt
+    GROUP BY m.rtu_id, m.dt
+)"""
+
+
 def build_q1_1_cockpit_summary_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
     """Build Q1.1 cockpit summary with non-expired plans (26), active road count (96), and deduplicated active alarms."""
     dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql(disposed_alarm_ids)
@@ -730,29 +763,12 @@ alarms AS (
            (SELECT COUNT(*) FROM sl.l_hitch_alarm WHERE alarm_state = 1) AS self_recovered_lamp_alarms,
            (SELECT COUNT(DISTINCT rtu_id) FROM sl.r_hitch_alarm WHERE conduct_statue = 0) AS fault_rtu_clusters
 ),
+{_SETTLED_PERIOD}, {_DAILY_METERS},
 yesterday_energy AS (
-    SELECT COALESCE(ROUND(SUM(d.daily_kwh), 2)::float8, 0.0) AS yesterday_total_kwh,
-           COALESCE(MAX(d.dt_str), '') AS latest_energy_date
-    FROM (
-        SELECT e.rtu_id,
-               e.read_date_time AS dt_str,
-               MAX(COALESCE(e.all_electric_energy, 0)) AS daily_kwh
-        FROM sl.r_energy_report e
-        WHERE e.report_type = 'D'
-          AND LENGTH(e.read_date_time) = 10
-          AND e.read_date_time = (
-              SELECT TO_CHAR(
-                  LEAST(
-                      CURRENT_DATE - 1,
-                      COALESCE(TO_DATE(MAX(read_date_time), 'YYYY-MM-DD'), CURRENT_DATE - 1)
-                  ),
-                  'YYYY-MM-DD'
-              )
-              FROM sl.r_energy_report
-              WHERE report_type = 'D' AND LENGTH(read_date_time) = 10
-          )
-        GROUP BY e.rtu_id, e.read_date_time
-    ) d
+    SELECT ROUND(SUM(d.kwh), 2)::float8 AS yesterday_total_kwh, MAX(d.dt) AS latest_energy_date
+    FROM daily d JOIN sl.r_rtu r ON r.rtu_id = d.rtu_id
+    JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    WHERE d.dt = (SELECT last_day::text FROM period) AND r.rtu_id NOT IN (SELECT rtu_id FROM disabled_rtus_q1)
 )
 SELECT * FROM sun, rtu_agg, lamp_agg, latest_open, latest_online, plans, alarms, yesterday_energy;
 """
@@ -812,7 +828,7 @@ WITH {pole_cte},
 max_dt AS (
     SELECT MAX(report_date) AS dt
     FROM sl.open_rate
-    WHERE report_type = 'street' AND date_type = 'D' AND calc_mode = 2
+    WHERE report_type = 'total' AND date_type = 'D' AND calc_mode = 2
 ),
 st_assets AS (
     SELECT pc.street_id,
@@ -843,6 +859,7 @@ SELECT s.street_id,
        COALESCE(sa.unmonitored_poles, 0) AS unmonitored_poles,
        ROUND(COALESCE(o.open_rate, 0) * 100.0, 2)::float8 AS open_rate_pct,
        ROUND(COALESCE(o.open_rate, 0) * 100.0, 2)::float8 AS report_open_rate_pct,
+       ROUND(l.online_rate * 100, 2)::float8 AS report_online_rate_pct,
        COALESCE(o.report_date::text, (SELECT dt::text FROM max_dt), '') AS report_date,
        COALESCE(o.non_calc_count, 0) AS non_calc_lamps,
        COALESCE(o.abnormal_close_count, 0) AS abnormal_close_count
@@ -854,6 +871,8 @@ LEFT JOIN sl.open_rate o
       AND o.report_type = 'street'
       AND o.date_type = 'D'
       AND o.calc_mode = 2
+LEFT JOIN sl.l_lamp_online_rate l ON l.report_key_id = s.street_id
+      AND l.report_date = (SELECT dt FROM max_dt) AND l.report_type = 'street' AND l.date_type = 'D'
 WHERE COALESCE(sa.pole_count, 0) > 0
 ORDER BY COALESCE(sa.pole_count, 0) DESC, s.street_name
 LIMIT 150;
@@ -2098,7 +2117,7 @@ LIMIT 150;
 
 def build_trend_days_sql(cabinet_code: str | None) -> str:
     """Fourteen completed local dates. Keep reported zeroes and leave absent readings null."""
-    where = ""
+    where = "WHERE r.rtu_name NOT LIKE '停用%' AND COALESCE(r.usage_type, 0) = 0"
     if cabinet_code:
         key = sql_quote(cabinet_code)
         where = f"WHERE r.rtu_code = {key} OR c.control_cabinet_code = {key}"
@@ -2107,27 +2126,23 @@ WITH targets AS MATERIALIZED (
     SELECT r.rtu_id, r.rtu_code, c.control_cabinet_name
     FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
     {where}
-), daily AS (
-    SELECT e.rtu_id, e.read_date_time, MAX(e.all_electric_energy) AS kwh
-    FROM sl.r_energy_report e JOIN targets t ON t.rtu_id = e.rtu_id
-    WHERE e.report_type = 'D' AND LENGTH(e.read_date_time) = 10
-      AND e.read_date_time >= TO_CHAR(CURRENT_DATE - 14, 'YYYY-MM-DD')
-      AND e.read_date_time < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD')
-    GROUP BY e.rtu_id, e.read_date_time
-), calendar AS (
-    SELECT CURRENT_DATE - i AS dt FROM GENERATE_SERIES(1, 14) i
+), period AS (
+    SELECT (NOW() AT TIME ZONE 'Asia/Shanghai')::date - 1 AS last_day
+), {_DAILY_METERS}, calendar AS (
+    SELECT last_day - i AS day FROM period CROSS JOIN GENERATE_SERIES(0, 13) i
 )
-SELECT dt::text AS day, TO_CHAR(LOCALTIMESTAMP, 'YYYY-MM-DD HH24:00') AS end_hour,
+SELECT day::text AS day, TO_CHAR(NOW() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:00') AS end_hour,
        COUNT(*) AS cabinet_count, MIN(t.rtu_id) AS rtu_id, MIN(t.control_cabinet_name) AS name,
-       MIN(t.rtu_code) AS rtu_code, COUNT(*) - COUNT(d.kwh) AS missing,
+       MIN(t.rtu_code) AS rtu_code, COUNT(*) FILTER (WHERE d.dt IS NULL) AS missing,
+       COUNT(*) FILTER (WHERE d.dt IS NOT NULL AND d.kwh IS NULL) AS invalid,
        SUM(d.kwh)::float8 AS kwh,
        (SELECT ROUND(MAX(o.open_rate) * 100, 2)::float8 FROM sl.open_rate o
-        WHERE o.report_date = dt AND o.report_type = 'total' AND o.date_type = 'D' AND o.calc_mode = 2) AS open_pct,
+        WHERE o.report_date = day AND o.report_type = 'total' AND o.date_type = 'D' AND o.calc_mode = 2) AS open_pct,
        (SELECT ROUND(MAX(l.online_rate) * 100, 2)::float8 FROM sl.l_lamp_online_rate l
-        WHERE l.report_date = dt AND l.report_type = 'total' AND l.date_type = 'D') AS online_pct
+        WHERE l.report_date = day AND l.report_type = 'total' AND l.date_type = 'D') AS online_pct
 FROM calendar CROSS JOIN targets t
-LEFT JOIN daily d ON d.rtu_id = t.rtu_id AND d.read_date_time = TO_CHAR(dt, 'YYYY-MM-DD')
-GROUP BY dt ORDER BY dt
+LEFT JOIN daily d ON d.rtu_id = t.rtu_id AND d.dt = TO_CHAR(day, 'YYYY-MM-DD')
+GROUP BY day ORDER BY day
 """
 
 
@@ -2137,7 +2152,7 @@ def build_hourly_current_sql(rtu_id: str, end: datetime) -> str:
     start = end - timedelta(hours=48)
     return f"""
 WITH patrol AS MATERIALIZED (
-    SELECT cop_date, rtu_scale_isp1, rtu_scale_isp2, rtu_scale_isp3, phase_current_sum,
+    SELECT cop_date, rtu_scale_isp1, rtu_scale_isp2, rtu_scale_isp3, phase_current_sum, relay_current_sum,
            relay_leak_currents, relay_leak_ids
     FROM sl.r_his_coplog_phase
     WHERE rtu_id = {key} AND is_succeeded = 1
@@ -2152,6 +2167,8 @@ WITH patrol AS MATERIALIZED (
 SELECT TO_CHAR(DATE_TRUNC('hour', s.cop_date), 'YYYY-MM-DD HH24:00') AS hour,
        MAX(s.rtu_scale_isp1)::float8 AS a, MAX(s.rtu_scale_isp2)::float8 AS b,
        MAX(s.rtu_scale_isp3)::float8 AS c, MAX(s.phase_current_sum)::float8 AS total,
+       MAX(s.relay_current_sum)::float8 AS outgoing,
+       BOOL_OR(s.phase_current_sum = 0 AND s.relay_current_sum > 0) AS feedback_mismatch,
        MAX(s.leak) AS leak_ma, BOOL_OR(s.leak > r.leakalarm_current) AS over_limit
 FROM samples s LEFT JOIN sl.r_rturelay r ON r.rtu_id = {key} AND r.leakalarm_enabled = 1
     AND r.leakalarm_current > 0 AND r.rturelay_number::text = s.relay_no
@@ -2159,103 +2176,42 @@ GROUP BY 1 ORDER BY 1
 """
 
 
-Q5_2_DEDUP_ENERGY_ANOMALIES = """
-WITH latest_d AS MATERIALIZED (
-    SELECT LEAST(
-               CURRENT_DATE - 1,
-               COALESCE(TO_DATE(MAX(read_date_time), 'YYYY-MM-DD'), CURRENT_DATE - 1)
-           ) AS target_dt
-    FROM sl.r_energy_report
-    WHERE report_type = 'D' AND LENGTH(read_date_time) = 10
-),
-dedup_daily AS (
-    SELECT e.rtu_id,
-           e.read_date_time AS dt_str,
-           MAX(COALESCE(e.all_electric_energy, 0)) AS daily_kwh
-    FROM sl.r_energy_report e
-    WHERE e.report_type = 'D'
-      AND LENGTH(e.read_date_time) = 10
-      AND e.read_date_time >= (SELECT TO_CHAR(target_dt - 7, 'YYYY-MM-DD') FROM latest_d)
-    GROUP BY e.rtu_id, e.read_date_time
-),
-rtu_cmp AS (
-    SELECT d.rtu_id,
-           COALESCE(BOOL_OR(d.dt_str = (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)), FALSE) AS has_target_row,
-           MAX(d.daily_kwh) FILTER (WHERE d.dt_str = (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)) AS raw_target_kwh,
-           MAX(d.daily_kwh) FILTER (WHERE d.dt_str > (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)) AS post_target_kwh,
-           ROUND(COALESCE(AVG(d.daily_kwh) FILTER (WHERE d.dt_str < (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d)), 0), 2) AS prior_7d_avg_kwh,
-           COUNT(*) FILTER (WHERE d.dt_str < (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d) AND d.daily_kwh > 0) AS nonzero_prior_days
-    FROM dedup_daily d
+Q5_2_DEDUP_ENERGY_ANOMALIES = f"""
+WITH {_SETTLED_PERIOD}, {_DAILY_METERS}, history AS (
+    SELECT d.rtu_id, COUNT(d.kwh) AS prior_days, COUNT(*) FILTER (WHERE d.kwh > 0) AS nonzero_prior_days,
+           ROUND(AVG(d.kwh), 2) AS prior_7d_avg_kwh
+    FROM daily d CROSS JOIN period p
+    WHERE d.dt BETWEEN TO_CHAR(p.last_day - 7, 'YYYY-MM-DD') AND TO_CHAR(p.last_day - 1, 'YYYY-MM-DD')
     GROUP BY d.rtu_id
-),
-rtu_classified AS (
-    SELECT c.control_cabinet_code,
-           c.control_cabinet_name,
-           r.rtu_id,
-           r.rtu_code,
-           r.rtu_name,
-           (r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0) AS is_disabled,
-           COALESCE(s.street_name, '') AS street_name,
-           (SELECT TO_CHAR(target_dt, 'YYYY-MM-DD') FROM latest_d) AS target_date,
-           (
-               COALESCE(rc.has_target_row, FALSE)
-               AND NOT (
-                   NOT (r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0)
-                   AND COALESCE(rc.prior_7d_avg_kwh, 0) >= 5
-                   AND COALESCE(rc.raw_target_kwh, 0) = 0
-                   AND (p.cop_date >= NOW() - INTERVAL '24 hours' OR COALESCE(rc.post_target_kwh, 0) > 0)
-               )
-           ) AS has_target_reading,
-           COALESCE(rc.raw_target_kwh, 0)::float8 AS raw_target_kwh,
-           COALESCE(rc.prior_7d_avg_kwh, 0)::float8 AS prior_7d_avg_kwh
-    FROM sl.r_rtu r
-    JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+), compared AS (
+    SELECT c.control_cabinet_code, c.control_cabinet_name, r.rtu_id, r.rtu_code, r.rtu_name,
+           COALESCE(s.street_name, '') AS street_name, p.last_day::text AS target_date,
+           d.kwh IS NOT NULL AS has_target_reading, d.kwh::float8 AS yesterday_kwh,
+           COALESCE(h.prior_days, 0) AS prior_days, COALESCE(h.nonzero_prior_days, 0) AS nonzero_prior_days,
+           h.prior_7d_avg_kwh::float8 AS prior_7d_avg_kwh,
+           ROUND(d.kwh - h.prior_7d_avg_kwh, 2)::float8 AS delta_kwh,
+           CASE WHEN h.prior_7d_avg_kwh >= 5 AND h.prior_days >= 4 AND h.nonzero_prior_days >= 4
+                THEN ROUND((d.kwh - h.prior_7d_avg_kwh) * 100 / h.prior_7d_avg_kwh, 1)::float8 END AS delta_pct,
+           CASE WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 THEN 'DISABLED'
+                WHEN d.dt IS NULL THEN 'MISSING_METER_UPLOAD'
+                WHEN d.kwh IS NULL THEN 'INVALID_METER_READING'
+                WHEN COALESCE(h.prior_days, 0) < 4 THEN 'INSUFFICIENT_HISTORY'
+                WHEN d.kwh = 0 AND h.prior_7d_avg_kwh = 0 THEN 'ZERO_METER_READING'
+                WHEN h.prior_7d_avg_kwh < 5 OR h.nonzero_prior_days < 4 THEN 'LOW_BASELINE'
+                WHEN d.kwh <= h.prior_7d_avg_kwh * 0.5 THEN 'DROP_GT_50PCT'
+                WHEN d.kwh >= h.prior_7d_avg_kwh * 1.5 THEN 'SPIKE_GT_50PCT'
+                ELSE 'NORMAL' END AS energy_anomaly_type
+    FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    CROSS JOIN period p
     LEFT JOIN sl.b_street s ON s.street_id = c.street_id
-    LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
-    LEFT JOIN rtu_cmp rc ON rc.rtu_id = r.rtu_id
+    LEFT JOIN history h ON h.rtu_id = r.rtu_id
+    LEFT JOIN daily d ON d.rtu_id = r.rtu_id AND d.dt = p.last_day::text
 )
-SELECT control_cabinet_code,
-       control_cabinet_name,
-       rtu_id,
-       rtu_code,
-       rtu_name,
-       street_name,
-       target_date,
-       has_target_reading,
-       CASE WHEN NOT has_target_reading THEN 0.0::float8 ELSE raw_target_kwh END AS yesterday_kwh,
-       prior_7d_avg_kwh,
-       CASE
-           WHEN NOT has_target_reading THEN 0.0::float8
-           ELSE ROUND((raw_target_kwh - prior_7d_avg_kwh)::numeric, 2)::float8
-       END AS delta_kwh,
-       CASE
-           WHEN NOT has_target_reading THEN 0.0::float8
-           WHEN prior_7d_avg_kwh > 0
-               THEN ROUND(((raw_target_kwh - prior_7d_avg_kwh) / prior_7d_avg_kwh * 100.0)::numeric, 1)::float8
-           ELSE 0.0::float8
-       END AS delta_pct,
-       CASE
-           WHEN is_disabled THEN 'ZERO_METER_READING'
-           WHEN NOT has_target_reading THEN 'MISSING_METER_UPLOAD'
-           WHEN prior_7d_avg_kwh >= 5 AND raw_target_kwh <= prior_7d_avg_kwh * 0.5 THEN 'DROP_GT_50PCT'
-           WHEN prior_7d_avg_kwh >= 5 AND raw_target_kwh >= prior_7d_avg_kwh * 1.5 THEN 'SPIKE_GT_50PCT'
-           WHEN prior_7d_avg_kwh < 1 AND raw_target_kwh < 1 THEN 'ZERO_METER_READING'
-           ELSE 'NORMAL'
-       END AS energy_anomaly_type
-FROM rtu_classified
-ORDER BY
-    CASE
-        WHEN NOT is_disabled
-             AND has_target_reading
-             AND prior_7d_avg_kwh >= 5
-             AND (raw_target_kwh <= prior_7d_avg_kwh * 0.5
-                  OR raw_target_kwh >= prior_7d_avg_kwh * 1.5) THEN 0
-        WHEN NOT is_disabled
-             AND NOT has_target_reading THEN 1
-        ELSE 2
-    END,
-    ABS(raw_target_kwh - prior_7d_avg_kwh) DESC,
-    rtu_code
+SELECT * FROM compared
+ORDER BY CASE WHEN energy_anomaly_type IN ('DROP_GT_50PCT', 'SPIKE_GT_50PCT', 'INVALID_METER_READING') THEN 0
+              WHEN energy_anomaly_type = 'MISSING_METER_UPLOAD' THEN 1
+              WHEN energy_anomaly_type = 'DISABLED' THEN 3 ELSE 2 END,
+         ABS(delta_kwh) DESC NULLS LAST, prior_7d_avg_kwh DESC NULLS LAST, rtu_code
 LIMIT 200;
 """
 

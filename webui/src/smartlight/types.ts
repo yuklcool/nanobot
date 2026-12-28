@@ -82,6 +82,7 @@ export interface CanvasStreetOption {
   lamp_count: number;
   open_rate_pct: number;
   report_open_rate_pct?: number;
+  report_online_rate_pct?: number;
   report_date?: string;
   non_calc_lamps?: number;
   live_fault_poles?: number;
@@ -443,6 +444,10 @@ export interface CanvasEnergyAnomalyRow {
   delta_pct: number;
   flag: "drop" | "spike" | "missing_upload" | "normal";
   status_code?: string;
+  status_label?: string;
+  comparable?: boolean;
+  prior_days?: number;
+  nonzero_prior_days?: number;
   has_target_reading?: boolean;
 }
 
@@ -480,6 +485,7 @@ export interface TrendDay {
   open_pct?: number;
   online_pct?: number;
   missing?: number;
+  invalid?: number;
   kwh?: number;
 }
 
@@ -489,6 +495,8 @@ export interface CurrentHour {
   b?: number;
   c?: number;
   total?: number;
+  outgoing?: number;
+  feedback_mismatch?: boolean;
   leak_ma?: number;
   over_limit: boolean;
 }
@@ -508,7 +516,7 @@ export interface CanvasTrends {
 function trendValues(value: unknown) {
   const row = asRecord(value);
   return { open_pct: asOptNum(row.open_pct), online_pct: asOptNum(row.online_pct),
-    kwh: asOptNum(row.kwh), missing: asOptNum(row.missing) };
+    kwh: asOptNum(row.kwh), missing: asOptNum(row.missing), invalid: asOptNum(row.invalid) };
 }
 
 export function normalizeTrends(value: unknown): CanvasTrends {
@@ -521,6 +529,7 @@ export function normalizeTrends(value: unknown): CanvasTrends {
     hours: asArray(raw.hours).map((v) => {
       const h = asRecord(v);
       return { hour: asStr(h.hour), a: asOptNum(h.a), b: asOptNum(h.b), c: asOptNum(h.c),
+        outgoing: asOptNum(h.outgoing), feedback_mismatch: asBool(h.feedback_mismatch),
         total: asOptNum(h.total), leak_ma: asOptNum(h.leak_ma), over_limit: asBool(h.over_limit) };
     }),
     notes: asArray(raw.notes).map((v) => asStr(v)).filter(Boolean),
@@ -765,6 +774,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       pole_count: asNum(rec.pole_count, 0),
       lamp_count: asNum(rec.lamp_count, 0),
       open_rate_pct: openRate,
+      report_online_rate_pct: asOptNum(rec.report_online_rate_pct),
       ...(reportOpenRate !== undefined ? { report_open_rate_pct: reportOpenRate } : {}),
       ...(reportDate ? { report_date: reportDate } : {}),
       ...(nonCalcLamps !== undefined ? { non_calc_lamps: nonCalcLamps } : {}),
@@ -1318,7 +1328,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
       rec.has_target_reading === undefined ? undefined : asBool(rec.has_target_reading, true);
 
     const isMissing =
-      hasTargetReading === false
+      (hasTargetReading === false && !["DISABLED", "INVALID_METER_READING"].includes(upperStatus))
       || upperFlag === "MISSING_METER_UPLOAD"
       || upperFlag === "MISSING_UPLOAD"
       || upperFlag === "MISSING"
@@ -1341,6 +1351,9 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
       latest_kwh: asNum(rec.latest_kwh, 0),
       delta_pct: asNum(rec.delta_pct, 0),
       flag,
+      status_label: asStr(rec.status_label),
+      comparable: asBool(rec.comparable, !isMissing && hasTargetReading !== false),
+      prior_days: asOptNum(rec.prior_days), nonzero_prior_days: asOptNum(rec.nonzero_prior_days),
       ...(statusCode ? { status_code: statusCode } : {}),
       ...(hasTargetReading !== undefined ? { has_target_reading: hasTargetReading } : {}),
     };

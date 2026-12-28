@@ -14,7 +14,7 @@ def _mean(rows: list[dict[str, Any]], key: str) -> float | None:
 
 
 def city_trends(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    fields = ("open_pct", "online_pct", "kwh", "missing")
+    fields = ("open_pct", "online_pct", "kwh", "missing", "invalid")
     days = [{"day": row["day"], **{k: reading(row.get(k)) for k in fields}} for row in rows]
     changes: dict[str, float | None] = {}
     for key in fields:
@@ -26,14 +26,19 @@ def city_trends(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def cabinet_history(
     rows: list[dict[str, Any]], patrol: list[dict[str, Any]], end: datetime,
 ) -> dict[str, Any]:
-    baseline = _mean(rows[:-7], "kwh")
-    days: list[dict[str, Any]] = [{"day": row["day"], "kwh": reading(row.get("kwh"))} for row in rows[-7:]]
+    prior = rows[-8:-1]
+    baseline = _mean(prior, "kwh")
+    days: list[dict[str, Any]] = []
     notes: list[str] = []
-    for day in days:
-        kwh = day["kwh"]
-        if kwh is not None and baseline and baseline > 0:
-            pct = round(100 * (kwh / baseline - 1), 1)
-            if abs(pct) >= 50:
+    for index in range(max(0, len(rows) - 7), len(rows)):
+        day = rows[index]
+        history = rows[max(0, index - 7):index]
+        avg = _mean(history, "kwh")
+        kwh = reading(day.get("kwh"))
+        days.append({"day": day["day"], "kwh": kwh, "invalid": day.get("invalid", 0)})
+        if kwh is not None and avg is not None and avg >= 5 and sum((reading(r.get("kwh")) or 0) > 0 for r in history) >= 4:
+            if kwh <= avg * 0.5 or kwh >= avg * 1.5:
+                pct = round(100 * (kwh / avg - 1), 1)
                 notes.append(f"{day['day'][5:]} 用电{'骤降' if pct < 0 else '上升'} {abs(pct):g}%")
     by_hour = {r["hour"]: r for r in patrol}
     hours: list[dict[str, Any]] = []
@@ -41,18 +46,22 @@ def cabinet_history(
         stamp = (end - timedelta(hours=i)).strftime("%Y-%m-%d %H:00")
         sample = by_hour.get(stamp, {})
         hours.append({
-            "hour": stamp, **{k: reading(sample.get(k)) for k in ("a", "b", "c", "total", "leak_ma")},
+            "hour": stamp, **{k: reading(sample.get(k)) for k in ("a", "b", "c", "total", "outgoing", "leak_ma")},
+            "feedback_mismatch": sample.get("feedback_mismatch") is True,
             "over_limit": sample.get("over_limit") is True,
         })
-    for key, label in (("a", "A 相"), ("b", "B 相"), ("c", "C 相"), ("total", "总电流"), ("leak_ma", "漏电")):
+    for key, label in (("a", "A 相"), ("b", "B 相"), ("c", "C 相"), ("total", "进线"), ("outgoing", "出线"), ("leak_ma", "漏电")):
         peak = max((h for h in hours if h[key] is not None), key=lambda h: h[key], default=None)
-        if peak:
+        if peak and peak[key] > 0:
             notes.append(f"{label}峰值 {peak[key]:g} {'mA' if key == 'leak_ma' else 'A'}（{peak['hour'][5:]}）")
+    mismatches = sum(hour["feedback_mismatch"] for hour in hours)
+    if mismatches:
+        notes.insert(0, f"{mismatches} 个小时曾同时测到进线 0 A、出线有流。请核对进线采样，不能据此判停电。")
     exceeded = [h for h in hours if h["over_limit"]]
     if exceeded:
         notes.insert(0, f"有 {len(exceeded)} 个时段漏电超限，最近一次 {exceeded[-1]['hour']}")
     return {
         "name": rows[0]["name"], "rtu_code": rows[0]["rtu_code"], "days": days,
-        "baseline_kwh": baseline, "baseline_days": sum(r.get("kwh") is not None for r in rows[:-7]),
+        "baseline_kwh": baseline, "baseline_days": sum(r.get("kwh") is not None for r in prior),
         "hours": hours, "notes": notes,
     }

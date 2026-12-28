@@ -241,7 +241,7 @@ export function EnergyAuditView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">能耗稽核与硬件亚健康体检</h2>
           <p className="text-xs text-muted-foreground">
-            直连贺州日结电表台账与硬件亚健康实时诊断
+            考核日报 {data?.rate_ranking[0]?.report_date || "待发布"} / 电表日结 {data?.energy_anomalies[0]?.target_date || "待回传"}
           </p>
         </div>
 
@@ -257,7 +257,7 @@ export function EnergyAuditView({
                 : "border border-border/70 bg-card text-foreground hover:bg-accent",
             )}
           >
-            主干道亮灯率/上线率排行
+            道路亮灯率与上线率
           </button>
           <button
             type="button"
@@ -293,8 +293,8 @@ export function EnergyAuditView({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-foreground">
             {chartMode === "rate"
-              ? "主干道单灯亮灯率与上线率实测排行（点击任意道路一键下钻空间拓扑）"
-              : "配电箱日用电量对比稽核（已自动去重校准，单独标记抄表缺失待补抄）"}
+              ? "按日报未亮盏数从多到少排列"
+              : "与前 7 日有效日均电量比，变化达 50% 标记异动"}
           </span>
 
           <div className="flex items-center gap-1.5">
@@ -306,7 +306,7 @@ export function EnergyAuditView({
                 data-testid="audit-search-input"
                 value={searchQuery}
                 onChange={(ev) => setSearchQuery(ev.target.value)}
-                placeholder={chartMode === "rate" ? "搜道路名称..." : "搜RTU箱号/名称/路段..."}
+                placeholder={chartMode === "rate" ? "搜道路名称..." : "搜箱号、名称或路段"}
                 className="h-7 w-40 rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               />
             </div>
@@ -349,9 +349,9 @@ export function EnergyAuditView({
                                 : "text-foreground",
                           )}
                         >
-                          {row.report_date?.slice(5) || "最新日报"} 亮灯 {row.open_rate_pct.toFixed(1)}%
+                          {row.report_date?.slice(5) || "最新日报"} 亮灯 {row.open_rate_pct.toFixed(2)}%
                         </span>
-                        <span className="text-muted-foreground">上线 {row.online_rate_pct.toFixed(1)}%</span>
+                        <span className="text-muted-foreground">上线 {row.online_rate_pct.toFixed(2)}%</span>
                         {row.unlit_count > 0 ? (
                           <span className="text-destructive">日报考核未亮 {row.unlit_count} 盏</span>
                         ) : null}
@@ -359,7 +359,7 @@ export function EnergyAuditView({
                           type="button"
                           onClick={() =>
                             onSendPrompt(
-                              `帮我排查 ${row.road} 亮灯率 ${row.open_rate_pct.toFixed(1)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
+                              `帮我排查 ${row.road} 亮灯率 ${row.open_rate_pct.toFixed(2)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
                             )
                           }
                           className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
@@ -374,7 +374,7 @@ export function EnergyAuditView({
                           "h-full rounded-full transition-all",
                           isBad ? "bg-destructive" : isWarn ? "bg-orange-500" : "bg-primary",
                         )}
-                        style={{ width: `${Math.min(100, Math.max(2, row.open_rate_pct))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, row.open_rate_pct))}%` }}
                       />
                     </div>
                   </div>
@@ -403,14 +403,22 @@ export function EnergyAuditView({
           </div>
         ) : (
           <div className="space-y-2 pt-1">
+            <p className="text-xs text-muted-foreground">停用箱不参与。前 7 天中用电大于零不足 4 天或日均低于 5 kWh 时，不计算变化率。</p>
             {visibleEnergyRows.map((item) => {
               const isMissingUpload = item.flag === "missing_upload";
               const isDrop = item.flag === "drop";
               const isSpike = item.flag === "spike";
-              const prevWidth = Math.min(100, Math.max(3, (item.prev_avg_kwh / maxKwh) * 100));
-              const currWidth = isMissingUpload
-                ? 0
-                : Math.min(100, Math.max(3, (item.latest_kwh / maxKwh) * 100));
+              const disabled = item.status_code === "DISABLED";
+              const noReading = isMissingUpload || item.has_target_reading === false;
+              const comparable = !noReading && !disabled && item.comparable !== false;
+              const prevWidth = Math.min(100, (item.prev_avg_kwh / maxKwh) * 100);
+              const currWidth = noReading ? 0 : Math.min(100, (item.latest_kwh / maxKwh) * 100);
+              const prior = item.prior_days === 0 ? "无历史日结" : `前 7 日均值 ${item.prev_avg_kwh} kWh`;
+              const evidence = [
+                item.target_date || "最新日结", prior,
+                isMissingUpload ? "抄表缺失，需补抄并检查采集链路" : !noReading && `当日 ${item.latest_kwh} kWh`,
+                comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
+              ].filter(Boolean).join("，");
 
               return (
                 <div
@@ -436,23 +444,15 @@ export function EnergyAuditView({
                       {item.rtu_code} {item.name} / 历史曲线
                     </button>
                     <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
-                      {isMissingUpload ? (
-                        <span className="text-muted-foreground">
-                          前均 {item.prev_avg_kwh.toFixed(1)} kWh -&gt;{" "}
-                          <strong className="font-sans text-sky-700 dark:text-sky-300">抄表未回传</strong>
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">
-                          前均 {item.prev_avg_kwh.toFixed(1)} 至 {item.target_date || "最新日结"}{" "}
-                          <strong className="text-foreground">{item.latest_kwh.toFixed(1)} kWh</strong>
-                        </span>
-                      )}
-
+                      <span className="text-muted-foreground">
+                        {prior}
+                        {!noReading && <strong className="text-foreground"> / 当日 {item.latest_kwh} kWh</strong>}
+                      </span>
                       <span
                         data-testid={`energy-badge-${item.rtu_code}`}
                         className={cn(
                           "rounded px-1.5 py-0.5 text-[11px] font-semibold",
-                          isMissingUpload
+                          !comparable
                             ? "bg-sky-500/15 font-sans text-sky-700 dark:text-sky-300"
                             : isDrop
                               ? "bg-destructive/15 text-destructive"
@@ -463,29 +463,25 @@ export function EnergyAuditView({
                       >
                         {isMissingUpload
                           ? "抄表未回传/待补抄"
+                          : !comparable ? item.status_label || "暂不比较"
                           : item.delta_pct > 0
                             ? `+${item.delta_pct.toFixed(1)}%`
                             : `${item.delta_pct.toFixed(1)}%`}
                       </span>
 
-                      {repairButton({
+                      {item.status_code === "LOW_BASELINE" && item.nonzero_prior_days !== undefined &&
+                        <span>前 7 天有 {item.nonzero_prior_days} 天用电大于零</span>}
+                      {!disabled && repairButton({
                         source_kind: "subhealth",
                         source_ref: (isMissingUpload ? "missing_upload/" : item.flag === "normal" ? "meter_check/" : "rtu_energy/") + item.rtu_code,
                         title: (item.name + " / " + (isMissingUpload ? "电表缺抄待补抄" : isDrop ? "电量骤降核查" : isSpike ? "电量激增核查" : "表计核查")).slice(0, 240),
                         cabinet_code: item.rtu_code, road: item.road, suggested_parts: meterParts,
                         severity: item.flag === "drop" || item.flag === "spike" ? "high" : "medium",
-                        diagnosis: (item.target_date || "最新日结") + "，前七日均值 " + item.prev_avg_kwh + " kWh，"
-                          + (isMissingUpload ? "抄表缺失，需补抄并检查采集链路" : "实测 " + item.latest_kwh + " kWh，变化 " + item.delta_pct + "%"),
+                        diagnosis: evidence,
                       }, "建表计核查单")}
                       <button
                         type="button"
-                        onClick={() =>
-                          onSendPrompt(
-                            isMissingUpload
-                              ? `帮我核查配电箱 ${item.name}（RTU ${item.rtu_code}）${item.target_date || "最新"}日结电表抄表未回传但实时在线的原因，并评估是否需要补抄`
-                              : `帮我稽核配电箱 ${item.name}（RTU ${item.rtu_code}）日用电从 ${item.prev_avg_kwh.toFixed(1)} kWh 变为 ${item.latest_kwh.toFixed(1)} kWh（${item.delta_pct.toFixed(1)}%）的原因`,
-                          )
-                        }
+                        onClick={() => onSendPrompt(`请核查配电箱 ${item.name}（${item.rtu_code}）的日结记录。${evidence}`)}
                         className="relative z-10 rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
                       >
                         问小羲
@@ -494,7 +490,7 @@ export function EnergyAuditView({
                   </div>
                   <div className="mt-1.5 space-y-1">
                     <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                      <span className="w-8 shrink-0">前均</span>
+                      <span className="w-8 shrink-0">日均</span>
                       <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                         <div
                           className="h-full rounded-full bg-muted-foreground/55"
@@ -504,7 +500,7 @@ export function EnergyAuditView({
                     </div>
                     <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
                       <span className="w-8 shrink-0">{item.target_date?.slice(5) || "最新"}</span>
-                      {isMissingUpload ? (
+                      {noReading ? (
                         <div className="h-2 flex-1 rounded-full border border-dashed border-sky-500/50 bg-sky-500/10" />
                       ) : (
                         <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
@@ -667,9 +663,9 @@ export function EnergyAuditView({
                       const rowFocus = anyLocatableDetailRow ? resolveHealthRowFocus(row) : null;
                       const targetId =
                         rowFocus?.pole_code || rowFocus?.cabinet_code || rowFocus?.road || String(rIdx);
-                      const evidence = currentDetail.columns.map((col) => col + " " + formatCellValue(row[col])).join("，");
+                      const evidence = currentDetail.columns.filter((col) => row[col] != null && row[col] !== "").map((col) => col + " " + formatCellValue(row[col])).join("，");
                       const device = rowFocus?.pole_code || rowFocus?.cabinet_code || rowFocus?.road || evidence;
-                      const subDevice = ["灯源用途", "支路号", "支路序号", "回路号"].filter((k) => row[k] != null)
+                      const subDevice = ["灯源用途", "支路号", "支路序号", "相别", "回路号"].filter((k) => row[k] != null)
                         .map((k) => k + row[k]).join("/");
                       const ref = [currentDetail.node, device, subDevice].filter(Boolean).join("/").slice(0, 400);
                       return (

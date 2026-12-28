@@ -3206,9 +3206,9 @@ async def test_history_preserves_gaps_zeroes_and_separate_week_baselines() -> No
             assert "rtu_id = '120'" in sql and "is_succeeded = 1" in sql
             assert "cop_date >= TIMESTAMP '2026-12-30 03:00:00'" in sql
             assert "cop_date < TIMESTAMP '2027-01-01 03:00:00'" in sql
-            rows = [{"hour": "2027-01-01 02:00", "a": 10, "b": 0, "leak_ma": 3.2, "over_limit": True}]
+            rows = [{"hour": "2027-01-01 02:00", "a": 10, "b": 0, "total": 18, "outgoing": 22, "feedback_mismatch": True, "leak_ma": 3.2, "over_limit": True}]
         else:
-            assert "MAX(e.all_electric_energy)" in sql and "o.calc_mode = 2" in sql
+            assert "m.next_dt = n.dt" in sql and "m.closing = n.opening" in sql and "o.calc_mode = 2" in sql
             rows = [
                 {"day": f"2026-12-{i + 18}", "end_hour": "2027-01-01 03:00", "rtu_id": "120",
                  "name": "一号箱", "rtu_code": "07740001", "cabinet_count": 1,
@@ -3222,10 +3222,12 @@ async def test_history_preserves_gaps_zeroes_and_separate_week_baselines() -> No
     assert len(calls) == 1 and len(city["days"]) == 14
     assert city["week_change"]["open_pct"] == -1 and city["week_change"]["online_pct"] is None
     box = await svc.get_canvas_trends(cabinet_code="0001")
-    assert len(calls) == 3 and box["baseline_kwh"] == 10 and box["baseline_days"] == 6
+    assert len(calls) == 3 and box["baseline_kwh"] == 8.33 and box["baseline_days"] == 6
     assert len(box["days"]) == 7 and box["days"][0]["kwh"] == 0 and box["days"][1]["kwh"] is None
     assert len(box["hours"]) == 48 and box["hours"][0]["a"] is None and box["hours"][-1]["b"] == 0
-    assert "漏电超限" in box["notes"][0] and "骤降" in box["notes"][1] and "上升" in box["notes"][2]
+    assert "漏电超限" in box["notes"][0] and "不能据此判停电" in box["notes"][1]
+    assert "骤降" in box["notes"][2] and "上升" in box["notes"][3]
+    assert box["hours"][-1]["outgoing"] == 22 and box["hours"][-1]["feedback_mismatch"]
 
 
 def test_offline_snapshot_exact_history_scope() -> None:
@@ -3416,3 +3418,38 @@ async def test_canvas_demo_control_never_substitutes_missing_arms(tmp_path: Path
     assert item["proposal"]["target_count"] == 36 and "辅道30%" in item["proposal"]["summary"]
     result = await svc.act_canvas_control(step="confirm", operation_id=item["proposal"]["operation_id"])
     assert result["rehearsal"] and result["result"]["affected"] == 36
+
+
+def test_night_audit_reconciles_active_cabinets_and_sample_quality() -> None:
+    from nanobot.smartlight.hezhou_service import (
+        _detail_columns,
+        _format_energy_anomaly_row,
+        _health_checks,
+    )
+
+    cases = [
+        _format_energy_anomaly_row({"rtu_code": str(i), "energy_anomaly_type": state,
+                                    "has_target_reading": state in {"ZERO_METER_READING", "LOW_BASELINE"},
+                                    "nonzero_prior_days": 3, "delta_pct": 248})
+        for i, state in enumerate(("DISABLED", "INVALID_METER_READING", "ZERO_METER_READING",
+                                   "LOW_BASELINE", "MISSING_METER_UPLOAD"))
+    ]
+    assert not any(r["comparable"] for r in cases)
+    assert cases[2]["has_reading"] and cases[2]["latest_kwh"] == 0
+    assert cases[3]["nonzero_prior_days"] == 3
+    cabinets = [{"rtu_code": "0", "online_state": "disabled"}, {"rtu_code": "1", "online_state": "online"}]
+    pages = {"no_energy": ([{"RTU编号": code} for code in ("0", "1", "unknown")], 3)}
+    cards, _ = _health_checks(cases, cabinets, pages)
+    counts = {c["node"]: c["count"] for c in cards}
+    assert counts["no_energy"] == counts["missing_upload"] == 1 and counts["rtu_energy"] == 0
+    assert pages["no_energy"][0][0]["RTU编号"] == "1"
+    assert _detail_columns([{"甲": 0, "乙": None}, {"丙": "测试", "乙": ""}]) == ["甲", "丙"]
+
+
+def test_health_records_convert_utc_and_keep_local_readings() -> None:
+    from nanobot.smartlight.diagnosis_client import _display_row
+
+    raw = {"回路ID": "rrd1", "电源类型": "B", "灯杆ID": "lp1", "灯杆编号": "建设路023",
+           "巡测时间": "2026-12-28T20:42:49.000+0000", "设备时间": "2026-12-29 04:00:00"}
+    assert _display_row(raw) == {"相别": "B相", "灯杆编号": "建设路023", "巡测时间": "2026-12-29 04:42:49",
+                                 "设备时间": "2026-12-29 04:00:00"}
