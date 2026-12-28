@@ -1091,14 +1091,14 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
         voltage_v: 221, current_a: 0.14, power_factor: 0.96, energized: true, alarm_names: "通信异常" },
     ];
     fixture.cabinets[0].wiring = {
-      status: "偏高", imbalance_pct: 20, phases: ["A", "B", "C"].map((name) => ({
+      status: "偏高", imbalance_pct: 20, time_based_rating: true, phases: ["A", "B", "C"].map((name) => ({
         name, voltage_v: 228, current_a: 10, power_factor: 0.95,
       })),
       relays: [{ relay_no: "1", name: "全夜", state: "合闸", protected_24h: true, enabled: true,
-        current_a: 5, leak_ma: 0.15, alarm: true, alarm_labels: ["回路欠电流", "回路断路"],
+        current_a: 5, leak_ma: 0.15, alarm: true, alarm_labels: ["回路欠电流", "回路断路", "支路漏电报警"],
         circuits: [first, second].map((pole, i) => ({
           circuit_no: String(i + 1), name: "照明", relay_no: "1", phase: i ? "B" : "A", alarm: true,
-          alarm_labels: i ? undefined : ["回路欠电流（14.21 / 24.68A）", "回路断路", "回路断路"],
+          alarm_labels: i ? undefined : ["欠流（告警时 14.21A / 基准 24.68A）", "回路断路", "回路断路"],
           current_a: 2.5, rated_a: 4, pole_codes: [pole.pole_code, pole.pole_code], pole_count: 1,
         })) }],
     };
@@ -1115,9 +1115,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(diagram.getByText(/不平衡度/)).toHaveTextContent("20.0% / 偏高");
       expect(diagram.getByText("24h 外接电保护")).toBeVisible();
       const button = diagram.getByRole("button", { name: /A 相 回路 1/ });
-      expect(button).toHaveTextContent("回路欠电流（14.21 / 24.68A）");
+      expect(button).toHaveTextContent("欠流（告警时 14.21A / 基准 24.68A）");
       expect(within(button).getByText("回路断路")).toBeVisible();
-      expect(diagram.getByText("支路告警：回路欠电流、回路断路")).toBeVisible();
+      const relay = diagram.getByRole("button", { name: /支路 1/ });
+      expect(relay).toHaveTextContent("支路漏电报警");
+      expect(relay).not.toHaveTextContent(/回路|欠流/);
+      fireEvent.click(diagram.getByText("分时段额定"));
+      expect(diagram.getByText("不同时间段的电流基准可能不同。")).toBeVisible();
       expect(diagram.getByRole("button", { name: /B 相 回路 2/ })).toHaveTextContent("回路告警");
       fireEvent.click(diagram.getByRole("button", { name: /支路 1/ }));
       expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(2);

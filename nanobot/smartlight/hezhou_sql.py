@@ -934,6 +934,7 @@ WITH wiring_roads AS (
            rd.rturoad_name AS circuit_name, rd.power_type AS phase,
            rd.rtu_rating_isp::float8 AS rated_a, rc.road_isp::float8 AS current_a,
            rc.leak_current::float8 AS leak_ma,
+           BOOL_OR(lp.lamp_post_id IS NOT NULL) AS has_lamps,
            ARRAY_AGG(DISTINCT lp.lamp_post_code ORDER BY lp.lamp_post_code)
                FILTER (WHERE lp.lamp_post_code IS NOT NULL) AS pole_codes
     FROM sl.r_rturelay rl
@@ -1052,6 +1053,7 @@ SELECT c.control_cabinet_id,
        p.rtu_scale_isp2::float8 AS i_b,
        p.rtu_scale_isp3::float8 AS i_c,
        COALESCE(p.phase_current_sum, 0)::float8 AS total_current_a,
+       EXISTS (SELECT 1 FROM sl.r_road_rating_set rating WHERE rating.rtu_id = r.rtu_id) AS time_based_rating,
        ra.alarm_details, p.relay_ids, p.relay_isps, p.a_power_factor, p.b_power_factor, p.c_power_factor,
        p.on_relay_ids,
        p.off_relay_ids,
@@ -1462,7 +1464,7 @@ combined_rows AS (
            0 AS external_power_flag,
            NULL::text AS road_switch_id,
            99 AS road_switch_number,
-           'ORPHAN-' || tc.control_cabinet_id AS rturoad_id,
+           NULL::text AS rturoad_id,
            99 AS rturoad_number,
            '未绑定回路/直供汇总'::text AS rturoad_name,
            ''::text AS phase,
@@ -1486,6 +1488,7 @@ combined_rows AS (
 )
 SELECT cr.*,
        CASE
+           WHEN cr.rturoad_id IS NULL AND cr.downstream_lamps > 0 THEN 'UNBOUND_LAMPS'
            WHEN cr.rtu_state = 'disabled' THEN 'RTU_DISABLED'
            WHEN cr.rtu_state = 'offline' THEN 'RTU_OFFLINE'
            WHEN COALESCE(cr.relay_enabled, 1) = 0 AND COALESCE(cr.downstream_lamps, 0) > 0 THEN 'RELAY_DISABLED_UNLIT'

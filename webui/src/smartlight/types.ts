@@ -127,6 +127,7 @@ export interface WiringRelay {
 }
 
 export interface CabinetWiring {
+  time_based_rating?: boolean;
   phases: { name: string; voltage_v?: number; current_a?: number; power_factor?: number }[];
   imbalance_pct?: number;
   status: string;
@@ -692,6 +693,7 @@ function normalizeWiring(raw: unknown): CabinetWiring | undefined {
   if (!Array.isArray(data.phases)) return undefined;
   return {
     status: asStr(data.status, "数据不足"),
+    time_based_rating: asBool(data.time_based_rating),
     imbalance_pct: asOptNum(data.imbalance_pct),
     phases: asArray(data.phases).map((item) => {
       const p = asRecord(item);
@@ -703,7 +705,7 @@ function normalizeWiring(raw: unknown): CabinetWiring | undefined {
       return {
         relay_no: asStr(r.relay_no), name: asStr(r.name), state: asStr(r.state, "未知"),
         enabled: asBool(r.enabled, true), protected_24h: asBool(r.protected_24h),
-        alarm: asBool(r.alarm), alarm_labels: alarmLabels(r.alarm_labels),
+        alarm: asBool(r.alarm), alarm_labels: alarmLabels(r.alarm_labels).filter((label) => label.startsWith("支路")),
         current_a: asOptNum(r.current_a), leak_ma: asOptNum(r.leak_ma),
         circuits: asArray(r.circuits).map((entry) => {
           const c = asRecord(entry);

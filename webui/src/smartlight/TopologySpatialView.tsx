@@ -706,7 +706,7 @@ export function TopologySpatialView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
             <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
-            <span>AI 9层供电拓扑根因推理链（道路 -&gt; 箱变 -&gt; RTU -&gt; 继电器 -&gt; 支路 -&gt; 回路 -&gt; 灯杆 -&gt; 控制器 -&gt; 灯头）</span>
+            <span>供电诊断（9 层）</span>
             {data ? (
               <span
                 data-testid="topology-causal-scope-pill"

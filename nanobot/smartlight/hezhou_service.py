@@ -2743,29 +2743,35 @@ class HezhouSmartLightService(LocalMaintenance):
             if (c["status"] == "alarm" or _to_int(c.get("alarm_count")) > 0) and _cab_eligible_for_root(c)
         ]
 
-        relays_seen: dict[str, dict[str, Any]] = {}
+        # The diagram covers the complete cabinet. The diagnostic query can be limited
+        # to just the lamps on one street and must not supply the equipment totals.
+        relays = [r for c in cabinets for r in c.get("wiring", {}).get("relays", [])]
+        circuits = [q for r in relays for q in r["circuits"]]
+        loaded_relays = sum(any(q["has_lamps"] for q in r["circuits"]) for r in relays)
+        loaded_circuits = sum(q["has_lamps"] for q in circuits)
+        relay_alarms = sum(r["alarm"] for r in relays)
+        circuit_alarms = sum(q["alarm"] for q in circuits)
+        unbound_lamps = 0
+        disabled_relays: set[str] = set()
         switches_seen: set[str] = set()
-        loops_seen: dict[str, dict[str, Any]] = {}
         rtu_alarm_names: set[str] = set()
         verdicts: set[str] = set()
         outage_rtu_codes: set[str] = set()
 
         for r in causal_rows:
             rcode = str(r.get("rtu_code") or "")
-            rid = str(r.get("rturelay_id") or "")
-            if rid:
-                relays_seen[rid] = r
+            verdict = str(r.get("diagnosis_verdict") or "NORMAL")
+            if verdict == "UNBOUND_LAMPS":
+                unbound_lamps += _to_int(r.get("downstream_lamps"))
+                continue
             swid = str(r.get("road_switch_id") or "")
             if swid:
                 switches_seen.add(swid)
-            lpid = str(r.get("rturoad_id") or "")
-            if lpid:
-                loops_seen[lpid] = r
-
             if rcode and rcode not in eligible_rtu_codes:
                 continue
-
-            verdict = str(r.get("diagnosis_verdict") or "NORMAL")
+            if r.get("rturelay_id") and _to_int(r.get("relay_enabled"), 1) == 0 and _to_int(r.get("downstream_lamps")):
+                disabled_relays.add(str(r["rturelay_id"]))
+                outage_rtu_codes.add(rcode)
             verdicts.add(verdict)
             if verdict in {"RTU_OFFLINE", "RTU_DISABLED", "RELAY_DISABLED_UNLIT", "BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE"} and rcode:
                 outage_rtu_codes.add(rcode)
@@ -2773,33 +2779,19 @@ class HezhouSmartLightService(LocalMaintenance):
             if al:
                 rtu_alarm_names.add(al)
 
-        disabled_relays = [
-            r
-            for r in relays_seen.values()
-            if _to_int(r.get("relay_enabled"), 1) == 0
-            and _to_int(r.get("downstream_lamps")) > 0
-            and str(r.get("rtu_code") or "") in eligible_rtu_codes
-        ]
-        for r in disabled_relays:
-            rcode = str(r.get("rtu_code") or "")
-            if rcode:
-                outage_rtu_codes.add(rcode)
-
-        outage_loops = [
-            r
-            for r in loops_seen.values()
-            if str(r.get("diagnosis_verdict")) in {"BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE", "RELAY_DISABLED_UNLIT"}
-            and str(r.get("rtu_code") or "") in eligible_rtu_codes
-        ]
-
+        suspected_outage = bool({"BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE"} & verdicts)
         has_cab_root = bool(
-            offline_cabs
-            or alarm_cabs
-            or rtu_alarm_names
-            or disabled_relays
-            or outage_loops
-            or ({"RTU_OFFLINE", "RTU_DISABLED", "RELAY_DISABLED_UNLIT", "BRANCH_OR_LOOP_OUTAGE", "SUSPECTED_LOOP_OUTAGE"} & verdicts)
+            offline_cabs or alarm_cabs or rtu_alarm_names or disabled_relays or suspected_outage
+            or ({"RTU_OFFLINE", "RTU_DISABLED", "RELAY_DISABLED_UNLIT"} & verdicts)
         )
+        relay_summary = [f"{loaded_relays} 路挂灯"]
+        if relay_alarms:
+            relay_summary.append(f"{relay_alarms} 路告警")
+        if disabled_relays:
+            relay_summary.append(f"{len(disabled_relays)} 路停用")
+        circuit_summary = [f"{loaded_circuits} 条挂灯"]
+        if unbound_lamps:
+            circuit_summary.append(f"{unbound_lamps} 盏未绑回路")
 
         if not cabinets:
             primary_cab: dict[str, Any] = {}
@@ -2839,7 +2831,6 @@ class HezhouSmartLightService(LocalMaintenance):
         no_report = sum(p.get("has_coplog") is False for p in faults)
         stale = sum(p.get("has_coplog") is True and p.get("recent_controllers") == 0 for p in faults)
         fault_breakdown_txt = _format_fault_breakdown(unlit_only, lit_alarm_only, needs_check=bool(no_report or stale))
-        primary_cab_faults = faults_by_cab.get(cab_rtu_str, fault_poles if single_cab_mode else 0)
 
         if not cabinets and not poles:
             verdict_level = "unknown"
@@ -2857,28 +2848,26 @@ class HezhouSmartLightService(LocalMaintenance):
                     if offline_cabs[0].get("status") == "disabled"
                     else f"终端离线（{offline_cabs[0]['rtu_code']}）"
                 )
+            elif circuit_alarms or relay_alarms:
+                alerts: list[str] = []
+                if relay_alarms:
+                    alerts.append(f"{relay_alarms} 路支路告警")
+                if circuit_alarms:
+                    alerts.append(f"{circuit_alarms} 条回路告警")
+                reason = "，".join(alerts)
             elif disabled_relays:
-                reason = f"{len(disabled_relays)}条接触器支路未启用"
-            elif outage_loops:
-                reason = f"{len(outage_loops)}条供电回路断路/欠流（{'、'.join(sorted(rtu_alarm_names)) or '支路失电'}）"
+                reason = f"{len(disabled_relays)} 路支路停用"
+            elif rtu_alarm_names or alarm_cabs:
+                reason = "、".join(sorted(rtu_alarm_names)) or "箱体告警"
             else:
-                reason = f"配电箱终端告警（{'、'.join(sorted(rtu_alarm_names)) or '回路异常'}）"
+                reason = "疑似供电异常，待核实"
 
-            scope_prefix = cab_scope_title if single_cab_mode else (road_name or cab_label)
-            verdict_title = f"配电箱/支路级连片根因：{scope_prefix} {reason}"
-            attributed_cnt = fault_poles if single_cab_mode else (primary_cab_faults or fault_poles)
-            sibling_cnt = max(0, fault_poles - attributed_cnt)
-            sibling_note = f"（另其余控制箱下辖 {sibling_cnt} 杆零散单灯异常）" if sibling_cnt > 0 else ""
-            if fault_poles > 0:
-                verdict_detail = (
-                    f"当前范围内下游 {attributed_cnt} 杆异常，请优先核查上游配电箱（RTU {cab_rtu_str}）{sibling_note}，"
-                    "请核实失电支路与下游灯杆的关联，再确定检修范围。"
-                )
+            scope_prefix = cab_short if single_cab_mode else (road_name or cab_label)
+            verdict_title = f"{scope_prefix}，{reason}"
+            if fault_poles:
+                verdict_detail = f"下游 {fault_poles} 杆异常，请核对供电回路和故障时间。"
             else:
-                verdict_detail = (
-                    f"AI 沿 9 层供电拓扑确认：配电箱（RTU {cab_rtu_str}）存在现存终端告警"
-                    f"（{'、'.join(sorted(rtu_alarm_names)) or '请核查终端电参'}），建议优先检修配电箱进出线与支路回路。"
-                )
+                verdict_detail = "未发现下游异常灯杆。" if total_poles else "未挂载单灯杆。"
         elif fault_poles > 0:
             verdict_level = "isolated_lamp"
             if single_cab_mode:
@@ -3010,29 +2999,21 @@ class HezhouSmartLightService(LocalMaintenance):
             },
             {
                 "layer": "4. 接触器支路",
-                "title": f"共 {len(relays_seen)} 路接触器支路",
-                "subtitle": (
-                    f"{len(disabled_relays)} 路支路停用/未吸合"
-                    if disabled_relays
-                    else ("未见支路停用" if relays_seen else "缺少支路映射")
-                ),
-                "status": "fault" if disabled_relays else "ok",
+                "title": f"共 {len(relays)} 路支路" if relays else "暂无支路记录",
+                "subtitle": " / ".join(relay_summary) if relays else "请核对接线台账",
+                "status": "fault" if relay_alarms or disabled_relays else "ok",
             },
             {
                 "layer": "5. 路灯开关组",
                 "title": f"开关组 {len(switches_seen)} 组",
                 "subtitle": "配电箱出线开关映射" if switches_seen else "缺少开关映射",
-                "status": "warn" if outage_loops else "ok",
+                "status": "ok",
             },
             {
                 "layer": "6. 供电回路",
-                "title": f"监测回路 {len(loops_seen)} 条",
-                "subtitle": (
-                    f"{'、'.join(sorted(rtu_alarm_names)) or f'{len(outage_loops)}条回路异常失电'}"
-                    if (outage_loops or rtu_alarm_names)
-                    else ("未见回路异常" if loops_seen else "缺少回路映射")
-                ),
-                "status": "fault" if outage_loops else ("warn" if rtu_alarm_names else "ok"),
+                "title": f"共 {len(circuits)} 条回路" if circuits else "暂无回路记录",
+                "subtitle": " / ".join(circuit_summary) if circuits or unbound_lamps else "请核对接线台账",
+                "status": "fault" if circuit_alarms else ("warn" if unbound_lamps else "ok"),
             },
             {
                 "layer": "7. 照明灯杆",

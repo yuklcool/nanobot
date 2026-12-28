@@ -113,7 +113,8 @@ def _wiring_alarms(details: str) -> tuple[dict[tuple[str, str, str], list[str]],
             label = name if re.fullmatch(r"回路[\u4e00-\u9fff]+", name) else "回路告警"
             pair = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*", values)
             if pair and "电流" in label:
-                label += f"（{pair[1]} / {pair[2]}A）"
+                kind = {"回路欠电流": "欠流", "回路过电流": "过流"}.get(label, label)
+                label = f"{kind}（告警时 {pair[1]}A / 基准 {pair[2]}A）"
             labels = circuits.setdefault(key, [])
             if label not in labels:
                 labels.append(label)
@@ -144,11 +145,6 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
             phases.add(phase)
         codes = sorted(set(row.get("pole_codes") or []))
         labels = faults.get((key, phase, number), [])
-        for label in labels:
-            kind = label.partition("（")[0]
-            if kind not in relay["alarm_labels"]:
-                relay["alarm_labels"].append(kind)
-        relay["alarm"] = bool(relay["alarm_labels"])
         # A relay's leakage reading is repeated on its phases. Never sum those samples.
         leak = reading(row.get("leak_ma"))
         if leak is not None:
@@ -157,5 +153,9 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
             "circuit_no": number, "name": row.get("circuit_name") or number, "relay_no": key,
             "phase": phase, "current_a": reading(row.get("current_a")), "rated_a": reading(row.get("rated_a")),
             "alarm": bool(labels), "alarm_labels": labels, "pole_codes": codes, "pole_count": len(codes),
+            "has_lamps": bool(row.get("has_lamps", codes)),
         })
-    return {**phase_readings(cab, phases), "relays": list(relays.values())}
+    return {
+        **phase_readings(cab, phases), "relays": list(relays.values()),
+        "time_based_rating": bool(cab.get("time_based_rating")),
+    }
