@@ -80,7 +80,8 @@ def phase_readings(cab: dict[str, Any], used_phases: set[str]) -> dict[str, Any]
     elif len(volts) < 3 or min(volts + currents) < 0:
         status = "数据不足"
     elif (inputs | outputs) - powered:
-        status = "电压与电流待核"
+        affected = "/".join(sorted((inputs | outputs) - powered))
+        status = f"{affected} 相电压为零，电流待核"
     elif not powered:
         status = "未带电"
     elif len(currents) < 3 and not (powered == used_phases and len(powered) < 3):
@@ -88,7 +89,13 @@ def phase_readings(cab: dict[str, Any], used_phases: set[str]) -> dict[str, Any]
     # The same 0.5 A load threshold as the supply check. Never substitute
     # branch totals for missing or contradictory incoming phase samples.
     elif outputs - inputs or (not inputs and (outgoing or 0) > 0) or (sum(currents) <= 0.5 < (outgoing or 0)):
-        status = "进出电流待核"
+        if not inputs:
+            status = "进线为零，出线有电流"
+        elif outputs - inputs:
+            affected = "/".join(sorted(outputs - inputs))
+            status = f"{affected} 相进线为零，出线有电流"
+        else:
+            status = "进出电流待核"
     elif used_phases - powered:
         status = "疑似缺相"
     elif len(powered) < 3:

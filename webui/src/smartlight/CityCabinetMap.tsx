@@ -68,7 +68,7 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
             <p className="text-muted-foreground">巡测 {box.cop_date || "暂无"}</p>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="rounded-md bg-primary px-2 py-1.5 text-primary-foreground"
-                onClick={() => onDrill(selected)}>下钻该箱拓扑与接线图</button>
+                onClick={() => onDrill(selected)}>查看拓扑与接线图</button>
               <CopyCoordinatesButton point={box} road={box.registered_road} name={box.name || box.cabinet_code} />
             </div>
           </aside>

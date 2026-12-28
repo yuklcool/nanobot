@@ -85,20 +85,20 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
   const code = cabinet.cabinet_code || cabinet.rtu_code;
   const name = cabinet.name.startsWith(code) ? cabinet.name : code + " " + cabinet.name;
   const count = wiring.relays.reduce((n, r) => n + r.circuits.length, 0);
-  const warning = wiring.status === "偏高" || wiring.status.includes("缺相") || wiring.status.includes("待核");
+  const warning = wiring.status === "偏高" || wiring.status.includes("缺相") || wiring.status.includes("待核") || wiring.status.includes("进线为零");
   const historical = cabinet.status === "offline" || cabinet.status === "disabled";
   return (
     <section aria-label="配电箱模拟接线图" className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="break-words text-sm font-semibold">{name} / 单箱接线图（{wiring.relays.length} 支路，{count} 回路）</h3>
+          <h3 className="break-words text-sm font-semibold">{name} / 单箱接线图<span className="inline-block">（{wiring.relays.length} 支路，{count} 回路）</span></h3>
           <p className="mt-1 text-muted-foreground">
             {historical ? "历史巡测 " : "巡测 "}{cabinet.cop_date || "时间未知"}
           </p>
           <p className="mt-1 font-medium">{currentText(cabinet.total_current_a, wiring.outgoing_a)}</p>
         </div>
         {!historical && <span
-          title="各相电流与均值的最大偏差除以均值，超过 15% 提示偏高"
+          title={wiring.imbalance_pct === undefined ? undefined : "各相电流与均值的最大偏差除以均值，超过 15% 提示偏高"}
           className={cn("rounded-md px-2 py-1 font-medium", warning ? "bg-orange-500/10 text-orange-800 dark:text-orange-200" : "bg-muted")}
         >
           {balanceText(wiring.status, wiring.imbalance_pct)}

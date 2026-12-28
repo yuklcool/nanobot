@@ -3040,7 +3040,7 @@ def test_wiring_phase_loss_no_load_and_arm_reading_quality() -> None:
     assert phase_readings(sample, set())["imbalance_pct"] == 20
     assert phase_readings(sample, set())["status"] == "偏高"
     assert phase_readings(dict(sample, i_a=10, i_b=10), set())["status"] == "正常"
-    assert phase_readings(dict(sample, u_c=0), set())["status"] == "电压与电流待核"
+    assert phase_readings(dict(sample, u_c=0), set())["status"] == "C 相电压为零，电流待核"
     assert phase_readings(dict(sample, u_c=0, i_c=0), set("ABC"))["status"] == "疑似缺相"
     assert phase_readings(dict(sample, u_c=0, u_b=0, i_b=0, i_c=0), {"A"})["status"] == "单相供电"
     assert phase_readings(dict(sample, i_a=0, i_b=0, i_c=0), set())["status"] == "空载"
@@ -3058,9 +3058,12 @@ def test_load_phases_and_same_patrol_ratings() -> None:
                road_power_types=" A,B,C", road_rating_isps=" 24.86,0,15.95", road_isps="8.8,0,7.3")
     assert phase_readings(two, set("ABC"))["status"] == "两相供电"
     assert phase_readings(dict(two, u_b=230), set("ABC"))["status"] == "两相负载"
-    for case in (dict(two, i_a=0), dict(two, i_a=0, i_c=0)):
+    for case, expected in (
+        (dict(two, i_a=0), "A 相进线为零，出线有电流"),
+        (dict(two, i_a=0, i_c=0), "进线为零，出线有电流"),
+    ):
         result = phase_readings(case, set("ABC"))
-        assert result["status"] == "进出电流待核" and result["imbalance_pct"] is None
+        assert result["status"] == expected and result["imbalance_pct"] is None
     assert phase_readings(dict(two, online_state="offline"), set("ABC"))["status"] == "非实时"
     switched = dict(two, u_b=230, i_c=0, road_isps="8.8,0,0", road_rating_isps="9,3,4",
                     road_realy_ids="1,2,2", on_relay_ids="1", off_relay_ids=" 2, 2 ", relay_patrol_fresh=True)

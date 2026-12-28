@@ -60,7 +60,8 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
             <article key={c.rtu_code} className="space-y-2 rounded-xl border border-border/70 p-3">
               <header className="flex flex-wrap items-center justify-between gap-1">
                 <strong className="min-w-0 break-words text-sm">{c.cabinet_code} {c.name}</strong>
-                <span className={cn("rounded-md px-2 py-1 font-medium", tone[c.status])}>{cabinetLabels[cabinetGroup(c)]}</span>
+                <span className={cn("rounded-md px-2 py-1 font-medium", tone[c.status])}>{cabinetLabels[cabinetGroup(c)]}
+                  {c.status === "alarm" && " " + c.alarm_count + " 条"}</span>
               </header>
               <p className="break-words text-muted-foreground">
                 终端 {c.rtu_code} / 登记 {c.registered_road || "未登记"} / 供电 {c.roads.length} 条道路
@@ -69,7 +70,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
                 {cabinetReadings(c).map((line) => <span key={line} className="font-medium">{line}</span>)}
               </div>
               <div className="flex flex-wrap justify-between gap-1">
-                <span>{c.alarm_count > 0 && "箱体告警 " + c.alarm_count + " 条 / "}下游 {c.downstream_poles} 杆，异常 {c.downstream_faults} 杆</span>
+                <span>{c.status !== "alarm" && c.alarm_count > 0 && "箱体告警 " + c.alarm_count + " 条 / "}下游 {c.downstream_poles} 杆，异常 {c.downstream_faults} 杆</span>
                 <span className="text-muted-foreground">巡测 {c.cop_date || "暂无"}</span>
               </div>
               <div className="flex flex-wrap gap-1.5">

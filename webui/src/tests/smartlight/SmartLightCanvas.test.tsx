@@ -459,8 +459,8 @@ function createFixtureRpcResponder() {
         return {
           streets: [{ road: "桃源路", fault_poles: 3, pole_count: 110, open_rate_pct: 98 }],
           cabinets: [
-            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", lng: 111.552, lat: 24.413, coord_valid: true, roads: ["宝泉巷"],
-              total_current_a: 0, outgoing_a: 35.56, imbalance_status: "进出电流待核" },
+            { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", lng: 111.552, lat: 24.413, coord_valid: true, roads: ["宝泉巷"], alarm_count: 1,
+              total_current_a: 0, outgoing_a: 35.56, imbalance_status: "进线为零，出线有电流" },
             { cabinet_code: "0031", rtu_code: "07740031", name: "城南箱", status: "healthy", total_current_a: 45 },
           ],
           poles: [
@@ -1308,7 +1308,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(screen.getByTestId("city-summary")).toHaveTextContent("配电箱0");
     fireEvent.click(screen.getByTestId("city-box-R2"));
     expect(screen.getByTestId("city-summary")).toHaveTextContent("历史 进线 13.2 A / 出线 13 A");
-    fireEvent.click(screen.getByText("下钻该箱拓扑与接线图"));
+    fireEvent.click(screen.getByText("查看拓扑与接线图"));
     expect(navigate).toHaveBeenCalledWith("topology", { scope_mode: "cabinet", cabinet_code: "R2" });
     expect(screen.getByTestId("topology-causal-chain")).toBeInTheDocument();
     expect(requestMutation).toHaveBeenCalledTimes(1);
@@ -2557,7 +2557,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.change(field, { target: { value: "欠流" } });
       await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/53 条告警/);
       const palette = screen.getByRole("dialog", { name: "全域搜索" });
-      for (const label of ["进线 0 A / 出线 35.56 A", "进出电流待核", "关灯位有功率", "巡测无效待核", "无远传/待回传"]) {
+      for (const label of ["进线 0 A / 出线 35.56 A", "进线为零，出线有电流", "关灯位有功率", "巡测无效待核", "无远传/待回传"]) {
         expect(palette).toHaveTextContent(label);
       }
       expect(socket.sent.filter((f) => f.action === "smartlight.canvas.global_search")).toHaveLength(1);
@@ -2663,7 +2663,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByTestId("city-box-07740084"));
       const requests = () => socket.sent.filter((frame) => frame.action === "smartlight.canvas.topology");
       const before = requests().length;
-      fireEvent.click(screen.getByText("下钻该箱拓扑与接线图"));
+      fireEvent.click(screen.getByText("查看拓扑与接线图"));
       await waitFor(() => expect(requests()).toHaveLength(before + 1));
       expect(requests().at(-1)?.payload).toEqual({ cabinet_code: "07740084", scope_mode: "cabinet" });
       await screen.findByTestId("topology-causal-chain");
@@ -2781,7 +2781,7 @@ describe("Lighting asset shortcuts", () => {
       await modal.findByText("0084 桃源路箱");
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0084");
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("进线 0 A / 出线 35.56 A");
-      expect(modal.getAllByRole("article")[0]).toHaveTextContent("进出电流待核");
+      expect(modal.getAllByRole("article")[0]).toHaveTextContent("进线为零，出线有电流");
       fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
       fireEvent.click(modal.getByRole("button", { name: "箱无告警（未挂杆） (1)" }));

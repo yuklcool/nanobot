@@ -24,8 +24,11 @@ function hits(raw: unknown): Hit[] {
     ...data.cabinets.map((c) => ({
       group: "配电箱", title: c.cabinet_code + " " + c.name, code: c.rtu_code,
       focus: { cabinet_code: c.rtu_code, scope_mode: "cabinet" as const },
-      detail: [c.rtu_code, cabinetLabels[cabinetGroup(c)], "下游异常 " + c.downstream_faults + " 杆",
-        ...cabinetReadings(c), c.cop_date && "巡测 " + c.cop_date].filter(Boolean).join(" / "),
+      detail: [
+        [c.rtu_code, cabinetLabels[cabinetGroup(c)] + (c.status === "downstream_warn" ? " " + c.downstream_faults + " 杆" : ""),
+          c.status !== "downstream_warn" && c.downstream_faults > 0 && "异常杆 " + c.downstream_faults].filter(Boolean).join(" / "),
+        ...cabinetReadings(c), c.cop_date && "巡测 " + c.cop_date,
+      ].filter(Boolean).join("\n"),
     })),
     ...data.poles.map((p) => ({
       group: "灯杆", title: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
@@ -35,7 +38,8 @@ function hits(raw: unknown): Hit[] {
     })),
     ...data.alarms.map((a) => ({
       group: "待办告警", title: a.title.replace(/\s*·\s*/g, " / "), focus: { event_id: a.event_id, alarm_type: a.title },
-      detail: [a.road, a.device_code, a.raw_count + " 条告警", a.detail].filter(Boolean).join(" / "),
+      detail: [!a.title.includes(a.road) && !a.device_code.includes(a.road) && a.road,
+        !a.title.includes(a.device_code) && a.device_code, a.raw_count + " 条告警", a.detail].filter(Boolean).join(" / "),
     })),
   ];
 }
@@ -104,7 +108,7 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory }: 
                 <button type="button" aria-current={i === index} onClick={() => choose(item)}
                   className="min-w-0 flex-1 basis-44 break-words py-2 text-left">
                   <strong className="block">{item.title}</strong>
-                  <span className="mt-0.5 block text-muted-foreground">{item.detail}</span>
+                  <span className="mt-0.5 block whitespace-pre-line leading-5 text-muted-foreground">{item.detail}</span>
                 </button>
                 {item.code && <div className="flex gap-1 py-1">
                   <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onHistory(item.code!)}>历史曲线</button>
