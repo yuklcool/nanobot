@@ -78,7 +78,7 @@ def search_results(
         if matches(title, event.get("road"), event.get("device_code"), event.get("rtu_code"), evidence,
                    (title + evidence).replace("欠电流", "欠流"), *(event.get("related_poles") or [])):
             hit = {k: event.get(k) for k in ("event_id", "title", "device_code", "road", "raw_count")}
-            if not matches(title) and matches(evidence):
+            if evidence and (event.get("kind") == "cabinet" or (not matches(title) and matches(evidence))):
                 hit["detail"] = evidence
             alarms.append(hit)
             if len(alarms) >= limit:

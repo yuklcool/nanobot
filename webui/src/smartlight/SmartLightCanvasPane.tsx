@@ -562,7 +562,7 @@ export function SmartLightCanvasPane({
     } else if (activeTab === "control") {
       setPlansRevision((v) => v + 1);
       void fetchControlSim(lastControlQuery.current);
-    } else if (activeTab === "alarms") {
+    } else if (activeTab === "alarms" || (activeTab === "briefing" && loadedTabsRef.current.has("alarms"))) {
       void fetchAlarms();
     } else if (activeTab === "audit") {
       void fetchCity();
@@ -828,7 +828,18 @@ export function SmartLightCanvasPane({
         {activeTab === "briefing" ? (
           <BriefingView
             notes={{ board: work.board, busy: work.busy, changeNote: work.changeNote, highlight: focus?.category === "shift_notes" }}
-            data={briefing}
+            data={briefing && alarms ? {
+              ...briefing,
+              kpis: {
+                ...briefing.kpis,
+                actionable_events: activeAlarmCount,
+                raw_alarms: alarms.funnel.raw_total,
+                root_cause_clusters: alarms.funnel.active_clusters,
+                isolated_faults: alarms.funnel.isolated_faults,
+                noise_reduction_pct: alarms.funnel.raw_total
+                  ? (1 - activeAlarmCount / alarms.funnel.raw_total) * 100 : null,
+              },
+            } : briefing}
             onOrders={() => { work.setDrawer({ query: "" }); void refreshWork(); }}
             onMatrix={() => setDirectory("matrix")}
             loading={loadingMap.briefing}

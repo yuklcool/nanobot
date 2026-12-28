@@ -37,6 +37,16 @@ def export_shift_handover(
         ["待办数", len(repairs)],
         ["台账范围", f"{mode}模式，控灯与消警各取最近 10 条，按更新时间倒序排列"],
     ]
+    if funnel := kpis.get("alarm_funnel"):
+        overview.extend([
+            ["去重后告警（条）", funnel["raw_total"]],
+            ["已恢复 / 停用箱排除 / 72小时内离线（条）",
+             f"{funnel['self_recovered']} / {funnel['disabled_excluded']} / {funnel['recent_offline']}"],
+            ["长期离线（条，按首次告警时间）", funnel["chronic_comm_offline"]],
+            ["未恢复已归档（条）", funnel["archived_active"]],
+            ["并入箱体待办的单灯告警（条）", funnel["clustered_lamp_alarms"]],
+            ["配电箱待办 / 独立单灯待办（项）", f"{funnel['active_clusters']} / {funnel['isolated_faults']}"],
+        ])
     for insight in briefing["insights"]:
         overview.append(["AI 主动研判", f"{insight['title']}。{insight['detail']}"])
 
@@ -83,7 +93,7 @@ def export_shift_handover(
     records.sort(key=lambda row: row[0], reverse=True)
     return encode_workbook(f"{city}照明早班值班交接单_{day.replace('-', '')}.xlsx", [
         ("值班总览与研判", ["交接项目", "值班记录"], overview),
-        ("待抢修根因与单灯", repair_columns, repairs),
+        ("待处置配电箱与单灯", repair_columns, repairs),
         ("能耗异动与缺抄表", ["稽核结果", "RTU编号", "控制箱名称", "所属道路", "抄表日期",
                        "前7日均电量(kWh)", "最新日电量(kWh)", "变化率(%)"], anomalies),
         ("本班操作与消警台账", ["更新时间", "模式", "操作", "处置内容", "状态", "回执", "操作单或告警编号"], records),

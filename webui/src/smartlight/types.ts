@@ -360,6 +360,9 @@ export interface CanvasAlarmCategoryCounts {
 export interface CanvasAlarmFunnel {
   raw_total: number;
   daytime_or_transient_filtered: number;
+  disabled_excluded?: number;
+  recent_offline?: number;
+  archived_active?: number;
   chronic_comm_offline: number;
   self_recovered: number;
   clustered_lamp_alarms: number;
@@ -390,6 +393,7 @@ export interface CanvasAlarmCluster {
 }
 
 export interface CanvasAlarmsResponse {
+  offline_ledger?: Array<{ id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string }>;
   funnel: CanvasAlarmFunnel;
   clusters: CanvasAlarmCluster[];
 }
@@ -1200,6 +1204,9 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
   return {
     funnel: {
       raw_total: asNum(funnel.raw_total, 0),
+      disabled_excluded: asOptNum(funnel.disabled_excluded),
+      recent_offline: asOptNum(funnel.recent_offline),
+      archived_active: asOptNum(funnel.archived_active),
       daytime_or_transient_filtered: asNum(funnel.daytime_or_transient_filtered, 0),
       chronic_comm_offline: asNum(funnel.chronic_comm_offline, 0),
       self_recovered: asNum(funnel.self_recovered, 0),
@@ -1219,6 +1226,11 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
           }
         : {}),
     },
+    offline_ledger: asArray(data.offline_ledger).map((item) => {
+      const r = asRecord(item);
+      return { id: asStr(r.id), pole: asStr(r.pole), road: asStr(r.road), cabinet: asStr(r.cabinet),
+        effect: asStr(r.effect), name: asStr(r.name), since: asStr(r.since) };
+    }),
     clusters,
   };
 }

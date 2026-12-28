@@ -89,6 +89,9 @@ function createFixtureRpcResponder() {
       funnel: {
         raw_total: 1209,
         daytime_or_transient_filtered: 71,
+        disabled_excluded: 22,
+        recent_offline: 49,
+        archived_active: singleClusterDisposed ? 53 : 0,
         chronic_comm_offline: 398,
         self_recovered: 120,
         clustered_lamp_alarms: 446,
@@ -133,7 +136,7 @@ function createFixtureRpcResponder() {
           event_id: "REC-07740012",
           kind: "recovered",
           severity: "recovered",
-          title: "八达路3#配电箱 瞬时相过压已自愈恢复",
+          title: "八达路3#配电箱 疑似漏电",
           road: "八达路3#配电箱",
           focus_road: "八达路",
           device_code: "07740012",
@@ -729,7 +732,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       // S-01: Before Tab 4 loads, top alarm badge equals actionable_events = 66 + 100 = 166 (not bare 66, never counting REC-*)
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
       expect(screen.getByTestId("briefing-kpi-alarms")).toHaveTextContent("待处置 166 项");
-      expect(screen.getByTestId("briefing-kpi-alarms")).toHaveTextContent("配电箱根因 66 起 + 零散单灯 100 处");
+      expect(screen.getByTestId("briefing-kpi-alarms")).toHaveTextContent("配电箱 66 项 + 独立单灯 100 项");
 
       // TAB 1 -> TAB 2 via critical insight
       const criticalInsight = await screen.findByTestId("briefing-insight-critical");
@@ -823,7 +826,11 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       await waitFor(() =>
         expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("1,209 条"),
       );
-      expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("-398 条");
+      const funnel = screen.getByTestId("alarms-funnel-cards");
+      expect(funnel).toHaveTextContent("398 条");
+      expect(funnel).toHaveTextContent("已恢复 120 / 停用箱排除 22 / 72h内离线 49");
+      expect(funnel).not.toHaveTextContent(/-398|断电瞬态|自愈/);
+      expect(screen.getByTestId("alarm-body-CAB-07740084")).toHaveTextContent("研判依据");
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
 
       // Default 全部待办 excludes REC-07740012; clicking filter pills runs in 0ms client-side and NEVER mutates top badge!
@@ -839,7 +846,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
       fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
-      expect(screen.getByTestId("alarm-cluster-REC-07740012")).toBeInTheDocument();
+      expect(screen.getByTestId("alarm-cluster-REC-07740012")).toHaveTextContent("涉漏电隐患仍建议现场复核安全");
       fireEvent.click(screen.getByTestId("alarm-filter-all"));
       expect(
         socket.sent.filter((f) => f.action === "smartlight.canvas.alarms").length,
@@ -852,17 +859,20 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       fireEvent.click(screen.getByTestId("alarm-toggle-CAB-07740084"));
       expect(screen.getByTestId("alarm-body-CAB-07740084")).toBeInTheDocument();
 
-      // Single cluster disposal keeps card visible in-place with ✓ 已处置归档 and decrements top badge to 165
+      // Archived events must leave the current list immediately.
       const cabCluster = await screen.findByTestId("alarm-cluster-CAB-07740084");
       fireEvent.click(within(cabCluster).getByRole("button", { name: "标记已处置" }));
-      await waitFor(() => expect(cabCluster).toHaveTextContent("✓ 已处置归档"));
+      await waitFor(() => expect(cabCluster).not.toBeInTheDocument());
       await waitFor(() => expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("165"));
 
-      // Batch dispose recovered & inspect in 已自愈 pill
+      // Recovered records appear only in the archived view after disposal.
       fireEvent.click(screen.getByRole("button", { name: /批量归档已恢复项/ }));
       fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
+      await waitFor(() => expect(screen.queryByTestId("alarm-cluster-REC-07740012")).toBeNull());
+      expect(screen.getByTestId("alarm-filter-recovered")).toHaveTextContent("(0)");
+      fireEvent.click(screen.getByTestId("alarm-filter-disposed"));
       await waitFor(() =>
-        expect(screen.getByTestId("alarm-cluster-REC-07740012")).toHaveTextContent("✓ 已处置归档"),
+        expect(screen.getByTestId("alarm-cluster-REC-07740012")).toHaveTextContent("✓ 已归档（本地记录）"),
       );
 
       // Export repair sheet Excel
@@ -2365,7 +2375,7 @@ describe("Lighting asset shortcuts", () => {
       const field = await screen.findByLabelText("搜索道路、配电箱、灯杆或告警");
       fireEvent.change(field, { target: { value: "欠" } });
       fireEvent.change(field, { target: { value: "欠流" } });
-      await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/聚合 53 条/);
+      await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/53 条告警/);
       expect(socket.sent.filter((f) => f.action === "smartlight.canvas.global_search")).toHaveLength(1);
       fireEvent.keyDown(field, { key: "ArrowUp" });
       fireEvent.keyDown(field, { key: "Enter" });
@@ -2381,7 +2391,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByRole("button", { name: /搜路\/箱/ }));
       const next = await screen.findByLabelText("搜索道路、配电箱、灯杆或告警");
       fireEvent.change(next, { target: { value: "0084" } });
-      await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/聚合 53 条/);
+      await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/53 条告警/);
       fireEvent.keyDown(next, { key: "ArrowDown" });
       fireEvent.keyDown(next, { key: "Enter" });
       await screen.findByTestId("smartlight-view-topology");

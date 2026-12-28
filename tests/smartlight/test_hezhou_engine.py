@@ -65,6 +65,63 @@ def _hezhou_config(*, allow_live_control: bool = False) -> SmartLightToolsConfig
     )
 
 
+def _alarm_data() -> dict[str, Any]:
+    return {
+        "cabinets": [
+            {"alarm_id": "r1", "rtu_id": "c", "rtu_code": "07740085", "control_cabinet_name": "江北路2#",
+             "hitch_name": "回路断路", "occur_date": "2026-12-25T20:15:00", "street_name": "江北路",
+             "gcj_lng": 111.551239, "gcj_lat": 24.410528},
+            {"alarm_id": "r2", "rtu_id": "b", "rtu_code": "07740072", "hitch_name": "支路漏电报警"},
+        ],
+        "observations": [
+            {"alarm_id": "r1", "rturoad_id": "line", "alone_lamp_id": f"a{i}", "branch": 2, "circuit": 4,
+             "phase": "A", "before_on": True, "loss_at": "2026-12-25T20:17:00", "energized": False}
+            for i in range(1, 53)
+        ],
+        "lamps": [
+            *[{"alarm_id": f"lamp{i}", "origin_tbl": "report", "rtu_id": "c", "rtu_code": "07740085",
+               "alone_lamp_id": f"a{i}", "hitch_name": "进缆无电故障", "lamp_post_code": f"江北路{i:03}",
+               "occur_time": "2026-12-25 20:17:01"} for i in range(1, 53)],
+            {"alarm_id": "LR-5001", "hitch_name": "灯源故障", "lamp_post_code": "建设路018"},
+            {"alarm_id": "s", "bucket": "disabled"}, {"alarm_id": "a", "bucket": "recent"},
+            {"alarm_id": "l", "bucket": "chronic", "hitch_name": "不在线", "occur_time": "2026-01-01"},
+        ],
+        "recovered": [{"alarm_id": "LA-8001", "item_category": "SELF_RECOVERED", "hitch_name": "灯杆漏电"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_invalid_alarm_payload_cannot_silently_zero_counts() -> None:
+    def sql(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "rows": [{**_alarm_data(), "lamps": "[truncated"}]})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(sql))
+    with pytest.raises(SmartLightError, match="完整告警清单"):
+        await svc.get_canvas_alarms()
+
+
+def test_alarm_attribution_requires_physical_evidence() -> None:
+    from nanobot.smartlight.alarm_evidence import correlate
+
+    data = _alarm_data()
+    cab, events, obs = data["cabinets"], data["lamps"][:10], data["observations"]
+    for idx, name in enumerate(["灯杆漏电", "疑似漏电", "过流报警", "灯源故障"]):
+        events[idx]["hitch_name"] = name
+    events[4]["occur_time"] = "2026-12-24 20:15:01"
+    events[5]["occur_time"] = "2026-12-25 20:45:01"
+    events[6]["alone_lamp_id"] = "another-line"
+    events[7]["alone_lamp_id"] = None
+    obs[8]["loss_at"] = None
+    boxes, lamps = correlate(cab, events, obs, set())
+    assert len(lamps) == 9 and boxes[0]["linked"][0]["alarm_id"] == "lamp10"
+    assert "第2支路A相第4回路" in boxes[0]["evidence"] and "20:17:00" in boxes[0]["evidence"]
+    assert len(correlate(cab, events, obs, {"r1"})[1]) == 10
+    obs[0]["powered"] = True
+    boxes, lamps = correlate(cab, events, obs, set())
+    assert len(lamps) == 10 and not boxes[0]["linked"]
+    assert "互感器" in boxes[0]["evidence"] and "10条独立单灯待办" in boxes[0]["evidence"]
+
+
 def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
     recorded: list[dict[str, Any]] = []
 
@@ -89,6 +146,11 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
         recorded.append(body)
 
         req_id = str(body.get("request_id") or "")
+
+        if req_id == "canvas-alarms":
+            assert "sl.r_hitch_alarm_single" in sql and "sl.l_his_coplog" in sql
+            assert "m.occur_date <= NOW() - INTERVAL '72 hours'" in sql
+            return httpx.Response(200, json={"ok": True, "rows": [_alarm_data()]})
 
         # Q1.1 Unified Cockpit Summary
         if "yesterday_total_kwh" in sql:
@@ -619,116 +681,6 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                 },
             )
 
-        # Q4.1 3-Stage Alarm Noise-Reduction Funnel
-        if "stage1_combined_raw_total" in sql:
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "rows": [
-                        {
-                            "rtu_raw_total": 76,
-                            "rtu_self_recovered": 2,
-                            "rtu_active_alarms": 74,
-                            "lamp_live_self_recovered": 118,
-                            "lamp_report_raw_total": 1015,
-                            "stage1_combined_raw_total": 1209,
-                            "stage2_disabled_cabinet_noise": 22,
-                            "stage2_daytime_offline_filtered": 49,
-                            "stage2_chronic_offline_batch": 398,
-                            "stage3_lamps_absorbed_into_cabinet_clusters": 446,
-                            "stage3_cabinet_root_cause_clusters": 66,
-                            "stage3_isolated_single_lamp_faults": 100,
-                        }
-                    ],
-                },
-            )
-
-        # Q4.2 Cabinet Root-Cause Clusters
-        if "cluster_severity" in sql:
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "rows": [
-                        {
-                            "control_cabinet_id": "cab-0085",
-                            "control_cabinet_code": "0085",
-                            "control_cabinet_name": "江北路2#贺州税务局",
-                            "rtu_id": "rtu-0085",
-                            "rtu_code": "07740085",
-                            "rtu_name": "江北路2#贺州税务局",
-                            "street_name": "江北路",
-                            "cluster_severity": "HIGH_LOOP_OPEN_OUTAGE",
-                            "gcj_lng": 111.551239, "gcj_lat": 24.410528,
-                            "rtu_alarm_count": 1,
-                            "rtu_alarm_ids_csv": "r1",
-                            "lamp_report_ids_csv": ",".join(f"lamp{i}" for i in range(52)),
-                            "rtu_alarm_types": "回路断路",
-                            "correlated_lamp_alarms": 52,
-                            "affected_poles": 27,
-                            "correlated_lamp_fault_types": "进缆无电故障、灯源异常灭灯",
-                            "sample_poles": "江北路001, 江北路002, 江北路003, 江北路004, 江北路005, 江北路006",
-                            "first_occur_time": "2026-12-25 20:15:00",
-                            "latest_seen_time": "2026-12-25 23:50:00",
-                        },
-                        {
-                            "control_cabinet_id": "cab-0072",
-                            "control_cabinet_code": "0072",
-                            "control_cabinet_name": "潇贺大道5#半角山",
-                            "rtu_id": "rtu-0072",
-                            "rtu_code": "07740072",
-                            "rtu_name": "潇贺大道5#半角山",
-                            "street_name": "潇贺大道",
-                            "cluster_severity": "CRITICAL_LEAKAGE",
-                            "rtu_alarm_count": 2,
-                            "rtu_alarm_types": "支路漏电报警、回路欠电流",
-                            "correlated_lamp_alarms": 8,
-                            "affected_poles": 5,
-                            "correlated_lamp_fault_types": "灯源异常灭灯",
-                            "sample_poles": "潇贺大道101, 潇贺大道102",
-                            "first_occur_time": "2026-12-25 21:00:00",
-                            "latest_seen_time": "2026-12-25 23:58:00",
-                        },
-                    ],
-                },
-            )
-
-        # Q4.3 Isolated & Self-Recovered Alarms
-        if "ACTIVE_ISOLATED_FAULT" in sql:
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "rows": [
-                        {
-                            "alarm_id": "LR-5001",
-                            "item_category": "ACTIVE_ISOLATED_FAULT",
-                            "hitch_dic_id": "htch019",
-                            "hitch_name": "灯源故障",
-                            "street_name": "建设路",
-                            "lamp_post_code": "建设路018",
-                            "lamp_effect_name": "主道灯",
-                            "rtu_name": "建设路2#控制箱",
-                            "occur_time": "2026-12-25 21:10:00",
-                            "last_seen_time": "2026-12-25 23:45:00",
-                        },
-                        {
-                            "alarm_id": "LA-8001",
-                            "item_category": "SELF_RECOVERED",
-                            "hitch_dic_id": "htch042",
-                            "hitch_name": "单灯欠压",
-                            "street_name": "八达路",
-                            "lamp_post_code": "八达路009",
-                            "lamp_effect_name": "辅道灯",
-                            "rtu_name": "八达路1#控制箱",
-                            "occur_time": "2026-12-24 22:00:00",
-                            "last_seen_time": "2026-12-25 19:10:00",
-                        },
-                    ],
-                },
-            )
-
         # Q5.2 Deduplicated Energy Anomalies
         if "energy_anomaly_type" in sql:
             return httpx.Response(
@@ -1101,7 +1053,7 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert brief["scale"]["poles"] == 6276
     assert brief["scale"]["lamps"] == 11454
     assert brief["kpis"]["open_rate_pct"] == 98.52
-    assert brief["kpis"]["raw_alarms"] == 1209
+    assert brief["kpis"]["raw_alarms"] == 59
     assert len(brief["insights"]) == 3
 
     # 2. Topology RPC (9-layer causal chain + GCJ-02 coord anomaly protection)
@@ -1159,12 +1111,15 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
 
     # 5 & 6. Alarms Funnel & Disposal Persistence across restarts!
     alarms_before = await svc.get_canvas_alarms(filter="all")
-    assert alarms_before["funnel"]["raw_total"] == 1209
-    assert alarms_before["funnel"]["daytime_or_transient_filtered"] == 71
-    assert alarms_before["funnel"]["chronic_comm_offline"] == 398
-    assert alarms_before["funnel"]["self_recovered"] == 120
-    assert alarms_before["funnel"]["clustered_lamp_alarms"] == 446
-    assert alarms_before["funnel"]["active_clusters"] == 2  # 2 sample rows in Q4.2 mock
+    funnel = alarms_before["funnel"]
+    assert funnel["raw_total"] == 59
+    assert funnel["daytime_or_transient_filtered"] == 2
+    assert funnel["disabled_excluded"] == funnel["recent_offline"] == 1
+    assert funnel["chronic_comm_offline"] == len(alarms_before["offline_ledger"]) == 1
+    assert funnel["self_recovered"] == 1
+    assert funnel["clustered_lamp_alarms"] == 52
+    assert funnel["active_clusters"] == 2
+    assert "现场复核安全" in alarms_before["clusters"][-1]["evidence"]
 
     disp_rec = await svc.dispose_canvas_alarms(recovered_only=True)
     assert disp_rec["disposed_count"] == 1
@@ -1172,6 +1127,9 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     disp_cab = await svc.dispose_canvas_alarms(event_ids=[event_id])
     assert disp_cab["disposed_count"] == 1
     assert disp_cab["raw_archived"] == 53
+    assert disp_cab["alarms"]["funnel"]["archived_active"] == 53
+    assert disp_cab["alarms"]["funnel"]["actionable_events"] == 2
+    assert not (await svc.get_canvas_alarms(filter="recovered"))["clusters"]
     svc.ledger.close()
 
     # Reopening the same ledger in live mode must not hide rehearsal-only disposals.
@@ -2374,48 +2332,13 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
                     ],
                 },
             )
-        if "stage1_combined_raw_total" in sql:
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "rows": [
-                        {
-                            "stage1_combined_raw_total": 1209,
-                            "stage2_disabled_cabinet_noise": 22,
-                            "stage2_daytime_offline_filtered": 49,
-                            "stage2_chronic_offline_batch": 398,
-                            "rtu_self_recovered": 2,
-                            "lamp_live_self_recovered": 118,
-                            "stage3_lamps_absorbed_into_cabinet_clusters": 446,
-                        }
-                    ],
-                },
-            )
-        if "cluster_severity" in sql:
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "rows": [
-                        {"rtu_code": "07740085", "control_cabinet_code": "0085", "control_cabinet_name": "江北路2#", "street_name": "江北路", "cluster_severity": "HIGH_LOOP_OPEN_OUTAGE", "rtu_alarm_count": 1, "correlated_lamp_alarms": 52, "affected_poles": 27},
-                        {"rtu_code": "07740072", "control_cabinet_code": "0072", "control_cabinet_name": "潇贺大道5#", "street_name": "潇贺大道", "cluster_severity": "CRITICAL_LEAKAGE", "rtu_alarm_count": 2, "correlated_lamp_alarms": 8, "affected_poles": 5},
-                    ],
-                },
-            )
-        if "ACTIVE_ISOLATED_FAULT" in sql:
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "rows": [
-                        {"alarm_id": "L-1", "item_category": "ACTIVE_ISOLATED_FAULT", "hitch_name": "灯杆漏电", "street_name": "建设路", "lamp_post_code": "建设路018"},
-                        {"alarm_id": "L-2", "item_category": "ACTIVE_ISOLATED_FAULT", "hitch_name": "灯源故障", "street_name": "万宝街", "lamp_post_code": "万宝街002"},
-                        {"alarm_id": "L-3", "item_category": "ACTIVE_ISOLATED_FAULT", "hitch_name": "单灯欠流", "street_name": "星光路", "lamp_post_code": "星光路016"},
-                        *[{"alarm_id": f"R-{k}", "item_category": "SELF_RECOVERED", "hitch_name": "单灯欠压", "street_name": "八达路", "lamp_post_code": f"八达路{k:03d}"} for k in range(1, 21)],
-                    ],
-                },
-            )
+        if "cabinet_alarms AS MATERIALIZED" in sql:
+            result = _alarm_data()
+            result["lamps"] = [{"alarm_id": f"L-{k}", "hitch_name": "灯杆漏电", "lamp_post_code": f"建设路{k}"}
+                               for k in range(3)]
+            result["recovered"] = [{"alarm_id": f"R-{k}", "item_category": "SELF_RECOVERED", "hitch_name": "单灯欠压"}
+                                   for k in range(20)]
+            return httpx.Response(200, json={"ok": True, "rows": [result]})
         if "st_assets" in sql or "effective_eval_lamps" in sql or "prev_7d_open_pct" in sql:
             return httpx.Response(
                 200,
@@ -2694,9 +2617,10 @@ async def test_disposal_batches_are_confirmed_before_archiving_and_new_events_re
 
     def sql(request: httpx.Request) -> httpx.Response:
         query = json.loads(request.content)["sql"]
-        clusters = [{"rtu_code": "07740001", "rtu_alarm_ids_csv": ",".join(current_ids),
-                     "rtu_alarm_count": len(current_ids)}] if "rtu_alarm_ids_csv" in query else []
-        return httpx.Response(200, json={"ok": True, "rows": clusters})
+        assert "cabinet_alarms" in query
+        rows = [{"cabinets": [{"rtu_code": "07740001", "alarm_id": aid} for aid in current_ids],
+                 "observations": [], "recovered": [], "lamps": []}]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
 
     def write(request: httpx.Request) -> httpx.Response:
         ids = parse_qs(request.content.decode())["json"][0].split(",")
@@ -2705,13 +2629,16 @@ async def test_disposal_batches_are_confirmed_before_archiving_and_new_events_re
 
     svc = HezhouSmartLightService(_hezhou_config(allow_live_control=True),
                                   sql_transport=httpx.MockTransport(sql), smartweb_transport=httpx.MockTransport(write))
-    first = (await svc.get_canvas_alarms())["clusters"][0]
+    initial = (await svc.get_canvas_alarms())["clusters"]
+    first = initial[0]
+    assert len(initial) == 101
     with pytest.raises(SmartLightError):
-        await svc.dispose_canvas_alarms(event_ids=[first["event_id"]])
+        await svc.dispose_canvas_alarms(event_ids=[item["event_id"] for item in initial])
     assert batch_sizes == [100, 1]
     assert len(svc.ledger.get_disposed_map(rehearsal=False)) == 100
-    assert not (await svc.get_canvas_alarms())["clusters"][0]["disposed"]
-    await svc.dispose_canvas_alarms(event_ids=[first["event_id"]])
+    remaining = [item for item in (await svc.get_canvas_alarms())["clusters"] if not item["disposed"]]
+    assert len(remaining) == 1
+    await svc.dispose_canvas_alarms(event_ids=[remaining[0]["event_id"]])
     assert batch_sizes == [100, 1, 1]
     assert (await svc.get_canvas_alarms())["clusters"][0]["disposed"]
     current_ids[:] = ["next-incident"]
@@ -2855,10 +2782,10 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     await svc.act_canvas_work_order(CreateOrder(action="create", title="补换驱动", road="桃源路"))
     exported = await svc.export_canvas_xlsx(kind="shift_handover")
     assert exported["filename"] == "贺州照明早班值班交接单_20261226.xlsx"
-    for request_id in ("canvas-alm-q42", "canvas-brief-q52"):
+    for request_id in ("canvas-alarms", "canvas-brief-q52"):
         assert sum(call["request_id"] == request_id for call in calls) == 1
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
-    assert wb.sheetnames == ["值班总览与研判", "待抢修根因与单灯", "能耗异动与缺抄表", "本班操作与消警台账", "抢修工单全量台账"]
+    assert wb.sheetnames == ["值班总览与研判", "待处置配电箱与单灯", "能耗异动与缺抄表", "本班操作与消警台账", "抢修工单全量台账"]
     overview, repairs, energy, logs, orders = wb.worksheets
     assert "复核夜间抢修" in dict(overview.values)["重点 / 交接提醒"]
     assert orders["B2"].value == "待派单" and orders["D2"].value == "补换驱动"
@@ -2984,12 +2911,10 @@ async def test_directory_shares_alarm_identity_and_scoped_pole_classification() 
         calls.append(body["request_id"])
         result: dict[str, Any]
         if body["request_id"] == "search-alarms":
-            assert "merged_active_lamp_alarms" in sql and "self_recovered_lamp" not in sql
-            result = {
-                "cabinets": [{"rtu_code": "07740085", "rtu_alarm_count": 2, "rtu_alarm_types": "回路欠电流",
-                              "rtu_alarm_ids_csv": "id-1,id-2", "correlated_lamp_alarms": 3}],
-                "lamps": [{"alarm_id": "a", "hitch_name": "漏电", "lamp_post_code": "测试001"}],
-            }
+            assert "merged_active_lamp_alarms" in sql and "observations" in sql
+            result = _alarm_data()
+            result["cabinets"] = [dict(result["cabinets"][0], hitch_name="回路欠电流")]
+            result["lamps"] = [{"alarm_id": "a", "hitch_name": "漏电", "lamp_post_code": "测试001"}]
         else:
             assert "pole_classified" in sql and "AS rtu_gcj_lng" in sql and "AS gcj_lat" in sql
             if body["request_id"] == "search-assets":
@@ -3009,7 +2934,7 @@ async def test_directory_shares_alarm_identity_and_scoped_pole_classification() 
     assert matrix["summary"] == {"total": 5, "disabled": 1, "offline": 1, "healthy": 1, "downstream_warn": 1, "alarm": 1}
     assert matrix["cabinets"][0]["road_count"] == 2 and matrix["cabinets"][0]["imbalance_status"] == "单相供电"
     first = await svc.get_canvas_global_search(query="欠流", limit=2)
-    assert first["alarms"][0]["raw_count"] == 5 and first["alarms"][0]["event_id"].startswith("CAB-07740085-")
+    assert first["alarms"][0]["raw_count"] == 1 and first["alarms"][0]["event_id"].startswith("CAB-07740085-")
     await svc.get_canvas_global_search(query="a'%_", limit=2)
     lamp = await svc.get_canvas_global_search(query="漏电", limit=2)
     assert lamp["alarms"][0]["event_id"] == "LAMP-a" and calls.count("search-alarms") == 1

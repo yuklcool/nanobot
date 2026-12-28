@@ -21,15 +21,15 @@ function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: strin
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
   if (severity === "high") return { label: "高优", cls: "bg-destructive/85 text-destructive-foreground" };
   if (severity === "recovered") {
-    return { label: "已自愈", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+    return { label: "已恢复", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
   }
   return { label: "中优", cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200" };
 }
 
 function kindLabel(kind: CanvasAlarmCluster["kind"]): string {
-  if (kind === "cabinet") return "配电箱根因";
-  if (kind === "recovered") return "已自愈恢复";
-  return "零散单灯故障";
+  if (kind === "cabinet") return "配电箱告警";
+  if (kind === "recovered") return "已恢复告警";
+  return "独立单灯故障";
 }
 
 function resolveClusterValidRoad(cluster: CanvasAlarmCluster): string | undefined {
@@ -49,7 +49,7 @@ function buildTopologyFocusForCluster(cluster: CanvasAlarmCluster): SmartLightCa
   const isCabinetOrRtu =
     cluster.kind === "cabinet"
     || cluster.event_id.startsWith("CAB-")
-    || Boolean(cluster.rtu_code)
+    || (cluster.kind === "recovered" && !cluster.sample_poles.length && Boolean(cluster.rtu_code))
     || /^0774\d+$/.test(cluster.device_code.trim());
 
   if (isCabinetOrRtu) {
@@ -108,7 +108,8 @@ export function AlarmsFunnelView({
   }, [focusedEvent, loading]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
-  const [justDisposedIds, setJustDisposedIds] = useState<Set<string>>(() => new Set());
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [ledgerQuery, setLedgerQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const seededSignatureRef = useRef<string>("");
@@ -157,16 +158,16 @@ export function AlarmsFunnelView({
       if (filter === "disposed") {
         if (!c.disposed) return false;
       } else if (filter === "recovered") {
-        if (!recovered) return false;
+        if (!recovered || c.disposed) return false;
       } else if (recovered || (filter !== "all" && c.kind !== filter)
-        || (c.disposed && !justDisposedIds.has(c.event_id))) {
+        || c.disposed) {
         return false;
       }
       if (focusedEvent) return c.event_id === focusedEvent;
       return !query || [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
         ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(query));
     });
-  }, [allClusters, filter, focusedEvent, justDisposedIds, keyword]);
+  }, [allClusters, filter, focusedEvent, keyword]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
@@ -193,7 +194,6 @@ export function AlarmsFunnelView({
 
   function handleSelectFilterPill(nextFilter: CanvasAlarmFilter) {
     setSelected(new Set());
-    setJustDisposedIds(new Set());
     setVisibleLimit(PAGE_SIZE);
     if (focusedEvent) { setFocusedEvent(undefined); setKeyword(""); }
     onFilterChange(nextFilter);
@@ -215,14 +215,13 @@ export function AlarmsFunnelView({
     try {
       const res = await onDispose({ event_ids: ids });
       if (!attempt.current()) return;
-      setJustDisposedIds((prev) => new Set([...prev, ...ids]));
       setSelected((prev) => new Set([...prev].filter((id) => !ids.includes(id))));
       attempt.show?.({
         tone: "success",
         message: res.rehearsal
           ? "已记录处置预演，未向现场系统消警"
           : recovered
-            ? "已在本地归档自愈事件"
+            ? "已在本地归档已恢复事件"
             : "已确认处置 " + res.raw_archived + " 条关联告警",
       });
     } catch (err) {
@@ -246,8 +245,8 @@ export function AlarmsFunnelView({
       attempt.show?.({
         tone: "success",
         message: res.disposed_count > 0
-          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 起自愈事件，未向现场系统消警"
-          : "当前没有待归档的自愈事件",
+          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 起已恢复事件，未向现场系统消警"
+          : "当前没有待归档的已恢复事件",
       });
     } catch (err) {
       if (!attempt.current()) return;
@@ -284,12 +283,15 @@ export function AlarmsFunnelView({
   }
 
   const funnel = data?.funnel;
-  const filteredTransientTotal = (funnel?.self_recovered ?? 0) + (funnel?.daytime_or_transient_filtered ?? 0);
+  const excluded = (funnel?.self_recovered ?? 0) + (funnel?.daytime_or_transient_filtered ?? 0);
+  const pending = funnel?.actionable_events ?? pillCounts.all_active;
+  const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter((r) =>
+    [r.road, r.pole, r.cabinet].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
   const filterPills: ReadonlyArray<{ id: CanvasAlarmFilter; label: string; count: number }> = [
     { id: "all", label: "全部待办", count: pillCounts.all_active },
-    { id: "cabinet", label: "配电箱根因", count: pillCounts.cabinet },
-    { id: "lamp", label: "零散单灯", count: pillCounts.lamp },
-    { id: "recovered", label: "已自愈", count: pillCounts.recovered },
+    { id: "cabinet", label: "配电箱告警", count: pillCounts.cabinet },
+    { id: "lamp", label: "独立单灯", count: pillCounts.lamp },
+    { id: "recovered", label: "已恢复", count: pillCounts.recovered },
     { id: "disposed", label: "已归档", count: pillCounts.disposed },
   ];
 
@@ -298,9 +300,9 @@ export function AlarmsFunnelView({
       {/* Header & Primary Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">AI 告警因果降噪 &amp; 闭环抢修处置台</h2>
+          <h2 className="text-sm font-semibold text-foreground">告警核查与抢修处置台</h2>
           <p className="text-xs text-muted-foreground">
-            四级因果漏斗剔除白天断电假离线与下游连带报警，直指配电箱根因并支持一键导出 Excel 现场抢修单
+            按回路、首次告警时间和巡测电参核查关联。漏电、过流及灯源故障独立处置。
           </p>
         </div>
 
@@ -312,12 +314,12 @@ export function AlarmsFunnelView({
             type="button"
             size="sm"
             variant="outline"
-            disabled={busyKey !== null}
+            disabled={busyKey !== null || !pillCounts.recovered || loading}
             onClick={() => { void handleBatchDisposeRecovered(); }}
             className="h-8 gap-1 px-2.5 text-xs"
           >
             <Check className="h-3.5 w-3.5" aria-hidden />
-            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档已恢复项"}</span>
+            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档已恢复项（全城）"}</span>
           </Button>
           <Button
             type="button"
@@ -334,7 +336,7 @@ export function AlarmsFunnelView({
             size="sm"
             variant="outline"
             onClick={() =>
-              onSendPrompt("请根据当前告警降噪后的配电箱根因事件包与零散单灯故障，按紧急度和道路路线为我生成今晚现场抢修派单方案")
+              onSendPrompt("请根据当前告警降噪后的配电箱告警与独立单灯告警，按紧急度和道路路线为我生成今晚现场抢修派单方案")
             }
             className="h-8 gap-1 px-2.5 text-xs"
           >
@@ -345,43 +347,53 @@ export function AlarmsFunnelView({
       </div>
 
       {/* 4-Stage AI Noise-Reduction Funnel (Container-Responsive) */}
-      <div className="sl-funnel-grid text-xs" data-testid="alarms-funnel-cards">
-        <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
-          <div className="text-muted-foreground">① 原始告警总量</div>
-          <div className="mt-0.5 font-mono text-base font-bold text-foreground">
-            {(funnel?.raw_total ?? 0).toLocaleString()} 条
-          </div>
-          <div className="text-[11px] text-muted-foreground">RTU + 单灯全量上报</div>
-        </div>
-
-        <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
-          <div className="text-muted-foreground">② 自愈/白天断电剔除</div>
-          <div className="mt-0.5 font-mono text-base font-bold text-emerald-600 dark:text-emerald-400">
-            -{filteredTransientTotal.toLocaleString()} 条
-          </div>
-          <div className="text-[11px] text-muted-foreground">
-            自愈 {funnel?.self_recovered ?? 0} / 断电瞬态 {funnel?.daytime_or_transient_filtered ?? 0}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
-          <div className="text-muted-foreground">③ 长离线分离建账</div>
-          <div className="mt-0.5 font-mono text-base font-bold text-foreground">
-            -{(funnel?.chronic_comm_offline ?? 0).toLocaleString()} 条
-          </div>
-          <div className="text-[11px] text-muted-foreground">&gt;=72h 沉默终端独立台账</div>
-        </div>
-
-        <div className="rounded-xl border-2 border-primary bg-card p-2.5">
-          <div className="font-semibold text-primary">④ 配电箱根因包</div>
-          <div className="mt-0.5 font-mono text-base font-bold text-foreground">
-            {funnel?.active_clusters ?? 0} 起根因包
-          </div>
-          <div className="text-[11px] text-muted-foreground">
-            归并 {funnel?.clustered_lamp_alarms ?? 0} 灯 + 零散 {funnel?.isolated_faults ?? 0}
-          </div>
-        </div>
+      <div className="sl-funnel-grid text-xs leading-5" data-testid="alarms-funnel-cards">
+        <section className="rounded-xl border bg-muted/30 p-3">
+          <h3 className="font-medium">① 当前告警总量（去重后）</h3>
+          <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
+          <p className="text-muted-foreground">未恢复单灯按杆号、告警类型跨表去重，用途已知时区分灯臂。另计箱体及已恢复记录。</p>
+        </section>
+        <section className="rounded-xl border bg-muted/30 p-3">
+          <h3 className="font-medium">② 已恢复与排除项</h3>
+          <p className="my-1 text-lg font-semibold tabular-nums">{funnel ? excluded.toLocaleString() : "…"} 条</p>
+          {funnel && <p className="text-muted-foreground">
+            已恢复 {funnel.self_recovered} / 停用箱排除 {funnel.disabled_excluded ?? "待核"} / 72h内离线 {funnel.recent_offline ?? "待核"}
+          </p>}
+        </section>
+        <section className="rounded-xl border bg-muted/30 p-3">
+          <h3 className="font-medium">③ 长期离线独立建账</h3>
+          <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.chronic_comm_offline.toLocaleString() ?? "…"} 条</p>
+          <p className="text-muted-foreground">单灯不在线 ≥72h，按首次告警时间分离。</p>
+          {!!data?.offline_ledger?.length && (
+            <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
+              className="mt-1 font-medium text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
+          )}
+        </section>
+        <section className="rounded-xl border border-primary/50 bg-primary/5 p-3">
+          <h3 className="font-medium">④ 全城待处置</h3>
+          <p className="my-1 text-lg font-semibold text-primary tabular-nums">{funnel ? pending.toLocaleString() : "…"} 项</p>
+          {funnel && <p>配电箱 {funnel.active_clusters} + 独立单灯 {funnel.isolated_faults}</p>}
+        </section>
       </div>
+      {funnel && <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
+        全城核算：去重后 {funnel.raw_total} 条，扣除已恢复与排除项 {excluded} 条、长期离线 {funnel.chronic_comm_offline} 条、
+        未恢复已归档 {funnel.archived_active ?? 0} 条，另有 {funnel.clustered_lamp_alarms} 条单灯并入箱体待办，剩 {pending} 项。
+        归档中的已恢复记录不重复扣除。以下筛选仅影响列表。
+      </p>}
+      {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">长期离线台账（{ledgerRows.length} 条）</h3>
+          <input aria-label="筛选离线台账" placeholder="搜索道路、箱号或杆号" value={ledgerQuery}
+            onChange={(ev) => setLedgerQuery(ev.target.value)} className="h-8 w-48 max-w-full rounded-lg border bg-background px-2" />
+        </div>
+        <p className="text-muted-foreground">按当前未恢复记录列示。告警持续时间不等于设备最后通信距今时长。</p>
+        <ul className="max-h-64 divide-y overflow-y-auto">
+          {ledgerRows.map((r) => <li className="flex flex-wrap justify-between gap-1 py-2" key={r.id}>
+            <span>{r.cabinet || "箱号待核"} / {r.road} {r.pole || "杆号待核"} {r.effect} {r.name}</span>
+            <span className="tabular-nums text-muted-foreground">首次 {r.since}</span>
+          </li>)}
+        </ul>
+      </section>}
 
       {/* 0ms Client-Side Filter Pills With Exact Per-Category Counts */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -499,7 +511,7 @@ export function AlarmsFunnelView({
                         )}
                         <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>
                         <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
-                          {kindLabel(cluster.kind)} | 聚合 {cluster.raw_count} 条原始告警
+                          {kindLabel(cluster.kind)} / {cluster.raw_count} 条告警
                         </span>
                         {cluster.road ? (
                           <span className="rounded bg-secondary px-2 py-0.5 text-secondary-foreground">
@@ -507,7 +519,7 @@ export function AlarmsFunnelView({
                           </span>
                         ) : null}
                         {cluster.disposed ? (
-                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">✓ 已处置归档</span>
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">✓ 已归档（本地记录）</span>
                         ) : null}
                       </div>
 
@@ -523,13 +535,16 @@ export function AlarmsFunnelView({
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
                         )}
-                        <span>{cluster.title}</span>
+                        <span className="min-w-0 break-words">{cluster.title}</span>
                       </button>
 
+                      {cluster.recovered && cluster.title.includes("漏电") && (
+                        <p className="mt-1 text-xs font-semibold text-destructive">历史状态已恢复，涉漏电隐患仍建议现场复核安全</p>
+                      )}
                       {isExpanded ? (
                         <div data-testid={`alarm-body-${cluster.event_id}`} className="space-y-1.5 pt-1 text-xs">
-                          {cluster.evidence ? (
-                            <p className="text-muted-foreground">AI 证据链：{cluster.evidence}</p>
+                          {cluster.evidence && !(cluster.recovered && cluster.title.includes("漏电")) ? (
+                            <p className="text-muted-foreground">研判依据：{cluster.evidence}</p>
                           ) : null}
                           {cluster.sample_poles.length > 0 ? (
                             <div className="flex flex-wrap items-center gap-1">

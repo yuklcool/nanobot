@@ -35,7 +35,7 @@ function hits(raw: unknown): Hit[] {
     })),
     ...data.alarms.map((a) => ({
       group: "待办告警", title: a.title.replace(/\s*·\s*/g, " / "), focus: { event_id: a.event_id, alarm_type: a.title },
-      detail: [a.road, a.device_code, "聚合 " + a.raw_count + " 条", a.detail].filter(Boolean).join(" / "),
+      detail: [a.road, a.device_code, a.raw_count + " 条告警", a.detail].filter(Boolean).join(" / "),
     })),
   ];
 }

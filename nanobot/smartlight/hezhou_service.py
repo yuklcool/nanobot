@@ -15,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.alarm_evidence import correlate
 from nanobot.smartlight.client import SmartWebClient
 from nanobot.smartlight.diagnosis_client import (
     DIAGNOSIS_NODE_BY_KEY,
@@ -38,8 +39,7 @@ from nanobot.smartlight.hezhou_sql import (
     Q1_1_COCKPIT_SUMMARY,
     Q1_2_STREET_RATES,
     Q2_1_ALL_CABINETS,
-    Q4_1_ALARM_FUNNEL,
-    Q4_2_CABINET_CLUSTERS,
+    Q4_ALARM_SNAPSHOT,
     Q5_1_MULTI_DAY_RATES,
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     SQL_MAX_ROWS_CEILING,
@@ -56,8 +56,6 @@ from nanobot.smartlight.hezhou_sql import (
     build_q3_1_target_effects_sql,
     build_q3_2_relays_blast_sql,
     build_q3_3_street_plans_sql,
-    build_q4_2_cabinet_clusters_sql,
-    build_q4_3_isolated_and_recovered_sql,
     build_q_streets_catalog_sql,
     build_raw_alarms_sql,
     build_resolve_lamps_sql,
@@ -1694,64 +1692,69 @@ class HezhouSmartLightService(LocalMaintenance):
     # Part B: 8 Canvas WS RPC Methods (`LOCKED WIRE CONTRACT V3`)
     # ==================================================================
 
-    async def _load_full_alarms_snapshot(self) -> dict[str, Any]:
-        """Compute full unfiltered alarm clusters & filter-invariant funnel (shared by Briefing & Alarms)."""
-        funnel_row, cab_rows, first_items = await asyncio.gather(
-            self._sql.query_one(Q4_1_ALARM_FUNNEL, request_id="canvas-alm-q41"),
-            self._sql.query(Q4_2_CABINET_CLUSTERS, max_rows=200, request_id="canvas-alm-q42"),
-            self._sql.query(
-                build_q4_3_isolated_and_recovered_sql(limit=SQL_MAX_ROWS_CEILING, offset=0),
-                max_rows=SQL_MAX_ROWS_CEILING,
-                request_id="canvas-alm-q43-p1",
-            ),
-        )
-        item_rows = list(first_items)
-        page = first_items
-        while len(page) == SQL_MAX_ROWS_CEILING:
-            offset = len(item_rows)
-            page = await self._sql.query(
-                build_q4_3_isolated_and_recovered_sql(limit=SQL_MAX_ROWS_CEILING, offset=offset),
-                max_rows=SQL_MAX_ROWS_CEILING,
-                request_id=f"canvas-alm-q43-p{offset // SQL_MAX_ROWS_CEILING + 1}",
-            )
-            if page and page[0].get("alarm_id") == item_rows[-SQL_MAX_ROWS_CEILING].get("alarm_id"):
-                raise SmartLightError("告警记录重复，无法确认完整清单。")
-            item_rows.extend(page)
+    async def _load_full_alarms_snapshot(self, request_id: str = "canvas-alarms") -> dict[str, Any]:
+        result = await self._sql.query_one(Q4_ALARM_SNAPSHOT, request_id=request_id)
 
-        return self._alarm_snapshot(funnel_row, cab_rows, item_rows)
+        def alarm_rows(key: str) -> list[dict[str, Any]]:
+            raw = result.get(key, "")
+            if raw is None:  # PostgreSQL JSON_AGG over zero rows
+                return []
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except ValueError as exc:
+                    raise SmartLightError("未取得完整告警清单，请刷新后重试。") from exc
+            if not isinstance(raw, list) or not all(isinstance(item, dict) for item in cast(list[Any], raw)):
+                raise SmartLightError("未取得完整告警清单，请刷新后重试。")
+            return cast(list[dict[str, Any]], raw)
 
-    def _alarm_snapshot(
-        self, funnel_row: dict[str, Any], cab_rows: list[dict[str, Any]], item_rows: list[dict[str, Any]],
-    ) -> dict[str, Any]:
+        cabinets = alarm_rows("cabinets")
+        lamps = alarm_rows("lamps")
+        recovered = alarm_rows("recovered")
+        observations = alarm_rows("observations")
         disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
-
+        raw_total = len(cabinets) + len(lamps) + len(recovered)
+        disabled = sum(bool(c.get("disabled")) for c in cabinets)
+        eligible: list[dict[str, Any]] = []
+        offline: list[dict[str, str]] = []
+        recent = 0
+        for lamp in lamps:
+            bucket = lamp.get("bucket")
+            if bucket == "disabled":
+                disabled += 1
+            elif bucket == "recent":
+                recent += 1
+            elif bucket == "chronic":
+                offline.append({
+                    "id": lamp["alarm_id"], "pole": lamp.get("lamp_post_code") or "",
+                    "road": lamp.get("street_name") or "", "cabinet": lamp.get("rtu_code") or "",
+                    "effect": lamp.get("lamp_effect_name") or "", "name": lamp["hitch_name"],
+                    "since": str(lamp["occur_time"])[:19],
+                })
+            else:
+                eligible.append(lamp)
+        cab_rows, independent = correlate(
+            [c for c in cabinets if not c.get("disabled")], eligible, observations, disposed_raw,
+        )
+        # Independent electrical safety alerts precede ordinary faults, even in a large city list.
+        independent.sort(key=lambda item: not any(k in item["hitch_name"] for k in ("漏电", "过流", "接地不良")))
+        item_rows = independent + recovered
         all_clusters: list[dict[str, Any]] = []
         underlying_by_event: dict[str, dict[str, list[str]]] = {}
         repair_details: dict[str, dict[str, Any]] = {}
 
         for r in cab_rows:
-            rcode = str(r.get("rtu_code") or r.get("control_cabinet_code") or "")
-            sev_raw = str(r.get("cluster_severity") or "")
-            if sev_raw.startswith("CRITICAL"):
-                sev = "critical"
-            elif sev_raw.startswith("HIGH"):
-                sev = "high"
-            else:
-                sev = "medium"
-
-            rtu_cnt = _to_int(r.get("rtu_alarm_count"))
-            corr_cnt = _to_int(r.get("correlated_lamp_alarms"))
-            raw_cnt = max(1, rtu_cnt + corr_cnt)
-            cname = str(r.get("control_cabinet_name") or r.get("rtu_name") or rcode)
-            rtu_types = str(r.get("rtu_alarm_types") or "支路供电异常")
-            lamp_types = str(r.get("correlated_lamp_fault_types") or "")
-            sample_raw = str(r.get("sample_poles") or "")
-            samples = [s.strip() for s in sample_raw.split(",") if s.strip()]
-
-            rtu_ids = [x.strip() for x in str(r.get("rtu_alarm_ids_csv") or "").split(",") if x.strip()]
-            lamp_rep_ids = [x.strip() for x in str(r.get("lamp_report_ids_csv") or "").split(",") if x.strip()]
-            lamp_live_ids = [x.strip() for x in str(r.get("lamp_live_ids_csv") or "").split(",") if x.strip()]
+            rcode = str(r.get("rtu_code") or "")
+            linked = cast(list[dict[str, Any]], r["linked"])
+            cname = str(r.get("control_cabinet_name") or rcode or "未关联配电箱")
+            rtu_types = str(r.get("hitch_intro") or r.get("hitch_name") or "箱体告警")
+            sev = "critical" if "漏电" in rtu_types or "过电流" in rtu_types else "high"
+            samples = sorted({str(entry["lamp_post_code"]) for entry in linked})
+            rtu_ids = [str(r["alarm_id"])]
+            lamp_rep_ids = [str(entry["alarm_id"]) for entry in linked if entry["origin_tbl"] == "report"]
+            lamp_live_ids = [str(entry["alarm_id"]) for entry in linked if entry["origin_tbl"] == "live"]
+            raw_cnt = 1 + len(linked)
             # A cabinet may have many independent incidents over its lifetime.
             identity = [sorted(rtu_ids), sorted(lamp_rep_ids), sorted(lamp_live_ids)]
             event_id = f"CAB-{rcode}-{compute_revision(identity)[:16]}"
@@ -1771,10 +1774,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 if "valid_street_name" in r
                 else (r.get("street_name") or "")
             ).strip()
-            evidence = (
-                f"配电箱报「{rtu_types}」（{rtu_cnt}条），下游同步共现 {corr_cnt} 条单灯「{lamp_types or '灭灯/无电'}」，"
-                f"影响 {_to_int(r.get('affected_poles'))} 根灯杆。"
-            )
+            evidence = r["evidence"]
             all_clusters.append(
                 {
                     "event_id": event_id,
@@ -1840,9 +1840,10 @@ class HezhouSmartLightService(LocalMaintenance):
                     "device_code": pcode or rtu_code_val or aid,
                     "raw_count": 1,
                     "evidence": (
-                        f"已于 {str(it.get('last_seen_time') or '')[:19]} 自动恢复消警，可一键归档。"
-                        if is_rec
-                        else f"所属箱变「{rname or '常规配电箱'}」供电正常，判定为单杆孤立故障（发生时间 {str(it.get('occur_time') or '')[:19]}）。"
+                        "历史状态已恢复，涉漏电隐患仍建议现场复核安全。" if is_rec and "漏电" in hname
+                        else "来源系统标记为已恢复，归档仅记录本地处置。" if is_rec
+                        else f"首次告警 {str(it.get('occur_time') or '时间待核')[:19]}。"
+                             f"所属配电箱 {rtu_code_val or '待核实'}，未归入箱体告警，请单独核查。"
                     ),
                     "sample_poles": [pcode] if (pcode and not pcode.startswith("0774")) else [],
                     "recovered": is_rec,
@@ -1872,18 +1873,19 @@ class HezhouSmartLightService(LocalMaintenance):
             "disposed": disposed_total,
         }
 
+        archived_active = sum(c["raw_count"] for c in all_clusters if c["disposed"] and not c["recovered"])
+        linked_total = sum(c["raw_count"] - 1 for c in all_clusters if c["kind"] == "cabinet" and not c["disposed"])
+        if raw_total != len(recovered) + disabled + recent + len(offline) + archived_active + linked_total + actionable_events:
+            raise SmartLightError("告警分类数量不一致，请刷新后重试。")
         funnel = {
-            "raw_total": _to_int(funnel_row.get("stage1_combined_raw_total")),
-            "daytime_or_transient_filtered": (
-                _to_int(funnel_row.get("stage2_disabled_cabinet_noise"))
-                + _to_int(funnel_row.get("stage2_daytime_offline_filtered"))
-            ),
-            "chronic_comm_offline": _to_int(funnel_row.get("stage2_chronic_offline_batch")),
-            "self_recovered": (
-                _to_int(funnel_row.get("rtu_self_recovered"))
-                + _to_int(funnel_row.get("lamp_live_self_recovered"))
-            ),
-            "clustered_lamp_alarms": _to_int(funnel_row.get("stage3_lamps_absorbed_into_cabinet_clusters")),
+            "raw_total": raw_total,
+            "daytime_or_transient_filtered": disabled + recent,
+            "disabled_excluded": disabled,
+            "recent_offline": recent,
+            "chronic_comm_offline": len(offline),
+            "self_recovered": len(recovered),
+            "archived_active": archived_active,
+            "clustered_lamp_alarms": linked_total,
             "active_clusters": cabinet_undisposed,
             "isolated_faults": lamp_undisposed,
             "actionable_events": actionable_events,
@@ -1892,6 +1894,7 @@ class HezhouSmartLightService(LocalMaintenance):
         return {
             "funnel": funnel,
             "category_counts": category_counts,
+            "offline_ledger": offline,
             "all_clusters": all_clusters,
             "underlying_by_event": underlying_by_event,
             "repair_details": repair_details,
@@ -1991,25 +1994,25 @@ class HezhouSmartLightService(LocalMaintenance):
                 sr_rtu = str(same_road_cluster.get("rtu_code") or "")
                 sr_title = str(same_road_cluster.get("title") or sr_rtu)
                 detail_txt = (
-                    f"AI 9层拓扑推理：{crit_road}控制器在线率 {crit_online} 但成片未亮，同路配电箱「{sr_title}」"
-                    f"存在未处置根因告警（关联 {_to_int(same_road_cluster.get('raw_count'))} 条原始告警），请核对回路与异常灯杆的对应关系。"
+                    f"日报显示：{crit_road}控制器在线率 {crit_online} 但成片未亮，同路配电箱「{sr_title}」"
+                    f"存在未处置告警（关联 {_to_int(same_road_cluster.get('raw_count'))} 条原始告警），请核对回路与异常灯杆的对应关系。"
                 )
                 crit_focus: dict[str, Any] = {"road": crit_road, "cabinet_code": sr_rtu}
             else:
                 live_note = (
-                    f"今晚实时巡测仍检出 {live_faults}/{live_poles} 杆异常，"
+                    f"最近巡测检出 {live_faults}/{live_poles} 杆异常，"
                     if has_live_metrics and live_faults > 0
                     else ""
                 )
                 detail_txt = (
-                    f"AI 9层拓扑推理：{crit_road}控制器在线率达 {crit_online}，{live_note}"
+                    f"日报显示：{crit_road}控制器在线率达 {crit_online}，{live_note}"
                     "建议进入拓扑地图核查本路供电配电箱接触器支路与出线空开状态。"
                 )
                 crit_focus = {"road": crit_road}
             insight_crit = {
                 "id": "insight-critical-outage",
                 "level": "critical",
-                "badge": "紧急 / 连片灭灯根因",
+                "badge": "重点 / 异常灭灯",
                 "title": f"{crit_road}异常灭灯 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
                 "detail": detail_txt,
                 "target_tab": "topology",
@@ -2021,15 +2024,15 @@ class HezhouSmartLightService(LocalMaintenance):
             tc_road = str(top_cluster.get("focus_road") or "")
             tc_title = str(top_cluster.get("title") or tc_rtu)
             rec_prefix = (
-                f"（注：{crit_road}最新日报灭灯 {crit_unlit} 盏，今晚实时巡测已恢复 {live_lit}/{live_poles} 杆亮灯）"
+                f"（注：{crit_road}最新日报灭灯 {crit_unlit} 盏，最近巡测记录 {live_lit}/{live_poles} 杆亮灯）"
                 if (crit_road and crit_unlit >= 20 and recovered_tonight)
                 else ""
             )
             insight_crit = {
                 "id": "insight-critical-cluster",
                 "level": "critical",
-                "badge": "紧急 / 配电箱级根因",
-                "title": f"待处置根因：{tc_title}",
+                "badge": "待核查 / 配电箱告警",
+                "title": f"待核查告警：{tc_title}",
                 "detail": f"{top_cluster.get('evidence') or ''} {rec_prefix}".strip(),
                 "target_tab": "topology",
                 "focus": {
@@ -2037,12 +2040,12 @@ class HezhouSmartLightService(LocalMaintenance):
                     "cabinet_code": tc_rtu,
                     "scope_mode": "cabinet",
                 },
-                "ask_prompt": f"帮我深度诊断配电箱 {tc_rtu} 下游连片告警的拓扑根因",
+                "ask_prompt": f"帮我深度诊断配电箱 {tc_rtu} 告警，核对供电回路与下游实测电参",
             }
         else:
             fallback_road = crit_road
             rec_note = (
-                f"今晚实时巡测已恢复 {live_lit}/{live_poles} 杆正常亮灯，仅余 {live_faults} 杆零散异常。"
+                f"最近巡测记录 {live_lit}/{live_poles} 杆正常亮灯，仅余 {live_faults} 杆零散异常。"
                 if recovered_tonight
                 else "本次查询未见待办配电箱事件，请结合巡测数据复核。"
             )
@@ -2137,6 +2140,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "isolated_faults": isolated_faults,
                 "actionable_events": actionable_events,
                 "noise_reduction_pct": noise_red_pct,
+                "alarm_funnel": funnel,
                 "saving_potential_kwh_month": saving_kwh_month,
                 "monthly_saving_kwh": saving_kwh_month,
             },
@@ -3531,7 +3535,7 @@ class HezhouSmartLightService(LocalMaintenance):
         snap = await self._load_full_alarms_snapshot()
         all_clusters = cast(list[dict[str, Any]], snap["all_clusters"])
         if filter in {"cabinet", "lamp", "recovered"}:
-            visible_clusters = [c for c in all_clusters if c["kind"] == filter]
+            visible_clusters = [c for c in all_clusters if c["kind"] == filter and not c["disposed"]]
         else:
             visible_clusters = all_clusters
 
@@ -3539,6 +3543,7 @@ class HezhouSmartLightService(LocalMaintenance):
             "funnel": snap["funnel"],
             "category_counts": snap["category_counts"],
             "clusters": visible_clusters,
+            "offline_ledger": snap["offline_ledger"],
         }
 
     async def dispose_canvas_alarms(
@@ -3628,8 +3633,7 @@ class HezhouSmartLightService(LocalMaintenance):
         if cached and time.monotonic() - cached[0] < 30:
             if cached[1] == set(self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)):
                 return cached[2]
-        result = await self._sql.query_one(build_q4_2_cabinet_clusters_sql(active_only=True), request_id="search-alarms")
-        snap = self._alarm_snapshot({}, _parse_json_list(result.get("cabinets")), _parse_json_list(result.get("lamps")))
+        snap = await self._load_full_alarms_snapshot("search-alarms")
         return snap["all_clusters"]
 
     async def get_canvas_global_search(self, *, query: str, limit: int = 8) -> dict[str, Any]:
@@ -3760,34 +3764,34 @@ class HezhouSmartLightService(LocalMaintenance):
                 if c.get("kind") != "recovered" and not c.get("recovered") and not c.get("disposed")
             ]
             columns = [
-                "工单序号",
+                "待办序号",
                 "故障层级",
                 "严重级别",
                 "所属道路",
                 "设备/RTU编号",
                 "故障标题",
-                "关联原始告警数",
+                "关联告警条数",
                 "关联灯杆",
                 "GCJ-02经度",
                 "GCJ-02纬度",
                 "备件建议",
-                "AI根因研判与抢修建议",
+                "研判依据与核查建议",
                 "处置状态",
             ]
-            sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "已自愈"}
-            kind_cn = {"cabinet": "配电箱/支路级根因", "lamp": "零散单灯故障"}
+            sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "已恢复"}
+            kind_cn = {"cabinet": "配电箱告警", "lamp": "独立单灯告警"}
             rows: list[dict[str, Any]] = []
             for idx, c in enumerate(export_items, start=1):
                 detail = details.get(c["event_id"], {})
                 lng, lat = detail.get("coord", (0, 0))
                 rows.append({
-                    "工单序号": idx,
+                    "待办序号": idx,
                     "故障层级": kind_cn.get(str(c.get("kind")), "照明告警"),
                     "严重级别": sev_cn.get(str(c.get("severity")), "中"),
                     "所属道路": c.get("road") or "",
                     "设备/RTU编号": c.get("device_code") or "",
                     "故障标题": c.get("title") or "",
-                    "关联原始告警数": _to_int(c.get("raw_count"), 1),
+                    "关联告警条数": _to_int(c.get("raw_count"), 1),
                     "关联灯杆": "、".join(detail.get("poles", [])),
                     "GCJ-02经度": f"{lng:.6f}" if lng else "",
                     "GCJ-02纬度": f"{lat:.6f}" if lat else "",
@@ -3795,8 +3799,8 @@ class HezhouSmartLightService(LocalMaintenance):
                         "先核对配电箱回路及保护器件规格，按检测结果备件" if c["kind"] == "cabinet"
                         else "先核对灯具功率、驱动及控制器型号，按检测结果备件"
                     ),
-                    "AI根因研判与抢修建议": c.get("evidence") or "",
-                    "处置状态": "待派单消缺",
+                    "研判依据与核查建议": c.get("evidence") or "",
+                    "处置状态": "待处置",
                 })
             if handover:
                 briefing, _, energy = handover

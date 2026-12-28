@@ -1732,283 +1732,97 @@ LIMIT 200;
 # ======================================================================
 
 
-def build_q4_1_alarm_funnel_sql() -> str:
-    dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql()
-    return f"""
-WITH {dedup_ctes},
-disabled_rtus AS (
-    SELECT r.rtu_id, r.control_cabinet_id
-    FROM sl.r_rtu r
-    WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
-),
-rtu_active_cab AS (
-    SELECT a.rtu_id,
-           COUNT(*) AS rtu_alarm_cnt
+# One SQL statement keeps the ledger, eligibility evidence and counts on one database snapshot.
+Q4_ALARM_SNAPSHOT = f"""
+WITH {build_dedup_active_lamp_alarms_ctes_sql()},
+cabinet_alarms AS MATERIALIZED (
+    SELECT a.hitch_alarm_id AS alarm_id, a.rtu_id, a.hitch_dic_id, a.occur_date, a.last_date,
+           r.rtu_code, c.control_cabinet_name, s.street_name, d.hitch_name,
+           c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
+           r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
+           r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
+           a.hitch_intro
     FROM sl.r_hitch_alarm a
-    WHERE a.conduct_statue = 1
-      AND a.rtu_id NOT IN (SELECT rtu_id FROM disabled_rtus)
-    GROUP BY a.rtu_id
-),
-lamp_rep_enriched AS (
-    SELECT m.alarm_id,
-           m.hitch_dic_id,
-           m.resolved_rtu_id,
-           m.occur_date,
-           CASE
-               WHEN m.resolved_rtu_id IN (SELECT rtu_id FROM disabled_rtus)
-                   THEN 'STAGE2_DISABLED_CABINET_NOISE'
-               WHEN m.hitch_dic_id IN ('htch028', 'htch045')
-                    AND m.occur_date >= NOW() - INTERVAL '72 hours'
-                   THEN 'STAGE2_DAYTIME_CUT_TRANSIENT_OFFLINE'
-               WHEN m.hitch_dic_id IN ('htch028', 'htch045')
-                   THEN 'STAGE2_CHRONIC_COMM_OFFLINE'
-               ELSE 'STAGE3_CANDIDATE_FAULT'
-           END AS stage2_bucket
-    FROM merged_active_lamp_alarms m
-),
-cab_fault_counts AS (
-    SELECT resolved_rtu_id,
-           COUNT(*) FILTER (WHERE hitch_dic_id IN ('htch074', 'htch007', 'htch075')) AS cab_power_dark_cnt
-    FROM lamp_rep_enriched
-    WHERE stage2_bucket = 'STAGE3_CANDIDATE_FAULT' AND resolved_rtu_id IS NOT NULL
-    GROUP BY resolved_rtu_id
-),
-stage3_classified AS (
-    SELECT e.*,
-           CASE
-               WHEN e.stage2_bucket <> 'STAGE3_CANDIDATE_FAULT' THEN e.stage2_bucket
-               WHEN e.resolved_rtu_id IN (SELECT rtu_id FROM rtu_active_cab)
-                    OR COALESCE(cfc.cab_power_dark_cnt, 0) >= 5
-                   THEN 'STAGE3_CABINET_COOCCURRENCE_LAMP'
-               ELSE 'STAGE3_ISOLATED_LAMP_FAULT'
-           END AS final_bucket
-    FROM lamp_rep_enriched e
-    LEFT JOIN cab_fault_counts cfc ON cfc.resolved_rtu_id = e.resolved_rtu_id
-)
-SELECT
-    (SELECT COUNT(*) FROM sl.r_hitch_alarm) AS rtu_raw_total,
-    (SELECT COUNT(*) FROM sl.r_hitch_alarm WHERE conduct_statue = 0) AS rtu_self_recovered,
-    (SELECT COUNT(*) FROM sl.r_hitch_alarm WHERE conduct_statue = 1) AS rtu_active_alarms,
-    (SELECT COUNT(*) FROM sl.l_hitch_alarm WHERE alarm_state = 0) AS lamp_live_self_recovered,
-    COUNT(*) AS lamp_report_raw_total,
-    (SELECT COUNT(*) FROM sl.r_hitch_alarm) + COUNT(*) + (SELECT COUNT(*) FROM sl.l_hitch_alarm WHERE alarm_state = 0) AS stage1_combined_raw_total,
-    COUNT(*) FILTER (WHERE final_bucket = 'STAGE2_DISABLED_CABINET_NOISE') AS stage2_disabled_cabinet_noise,
-    COUNT(*) FILTER (WHERE final_bucket = 'STAGE2_DAYTIME_CUT_TRANSIENT_OFFLINE') AS stage2_daytime_offline_filtered,
-    COUNT(*) FILTER (WHERE final_bucket = 'STAGE2_CHRONIC_COMM_OFFLINE') AS stage2_chronic_offline_batch,
-    COUNT(*) FILTER (WHERE final_bucket = 'STAGE3_CABINET_COOCCURRENCE_LAMP') AS stage3_lamps_absorbed_into_cabinet_clusters,
-    (
-        SELECT COUNT(DISTINCT u.rtu_id)
-        FROM (
-            SELECT rtu_id FROM rtu_active_cab
-            UNION
-            SELECT resolved_rtu_id AS rtu_id FROM stage3_classified
-            WHERE final_bucket = 'STAGE3_CABINET_COOCCURRENCE_LAMP' AND resolved_rtu_id IS NOT NULL
-        ) u
-    ) AS stage3_cabinet_root_cause_clusters,
-    COUNT(*) FILTER (WHERE final_bucket = 'STAGE3_ISOLATED_LAMP_FAULT') AS stage3_isolated_single_lamp_faults
-FROM stage3_classified;
-"""
-
-
-Q4_1_ALARM_FUNNEL = build_q4_1_alarm_funnel_sql()
-
-
-def build_q4_2_cabinet_clusters_sql(*, active_only: bool = False) -> str:
-    dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql()
-    code = 'lamp_post_code COLLATE "C"' if active_only else "lamp_post_code"
-    ctes = f"""
-WITH {dedup_ctes},
-disabled_rtus AS (
-    SELECT r.rtu_id FROM sl.r_rtu r WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
-),
-rtu_al AS (
-    SELECT a.rtu_id,
-           COUNT(*) AS rtu_alarm_cnt,
-           MAX(a.alarmlevel) AS max_level,
-           MIN(a.occur_date) AS first_rtu_occur,
-           MAX(a.last_date) AS last_rtu_seen,
-           STRING_AGG(DISTINCT d.hitch_name, '、') AS rtu_alarm_types,
-           STRING_AGG(a.hitch_alarm_id, ',') AS rtu_alarm_ids_csv
-    FROM sl.r_hitch_alarm a
+    LEFT JOIN sl.r_rtu r USING (rtu_id)
+    LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    LEFT JOIN sl.b_street s ON s.street_id = c.street_id
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = a.hitch_dic_id
-    WHERE a.conduct_statue = 1 AND a.rtu_id NOT IN (SELECT rtu_id FROM disabled_rtus)
-    GROUP BY a.rtu_id
+    WHERE a.conduct_statue = 1
 ),
-lamp_faults AS (
-    SELECT m.alarm_id,
-           m.origin_tbl,
-           m.resolved_rtu_id AS rtu_id,
-           m.valid_street_name,
-           m.lamp_post_code,
-           m.hitch_dic_id,
-           m.hitch_name,
-           m.occur_date,
-           m.last_date
+circuits AS MATERIALIZED (
+    SELECT DISTINCT a.alarm_id, a.occur_date, a.rtu_id, rd.rturoad_id,
+           rl.rturelay_number AS branch, rd.power_type AS phase, rd.rturoad_number AS circuit
+    FROM cabinet_alarms a
+    JOIN sl.r_hitch_alarm_single sa ON sa.rtu_id = a.rtu_id AND sa.occur_date = a.occur_date
+        AND sa.hitch_dic_id = a.hitch_dic_id AND sa.conduct_statue = 1 AND sa.hitch_intro = a.hitch_name || '(' || sa.alarmnumber || ')'
+    JOIN sl.r_rturoad rd ON rd.rturoad_id = sa.rtu_road_id
+    JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id
+    JOIN sl.r_rturelay rl ON rl.rturelay_id = rs.rturelay_id AND rl.rtu_id = a.rtu_id
+        AND rl.rturelay_id = sa.rtu_relay_id
+    JOIN sl.r_rtu r ON r.rtu_id = a.rtu_id AND r.control_cabinet_id = rs.control_cabinet_id
+    WHERE a.hitch_name IN ('回路断路', '电源停电', '缺相') AND NOT a.disabled
+      AND sa.alarmnumber = CONCAT(rl.rturelay_number, '-', rd.power_type, '-', rd.rturoad_number)
+      AND sa.alarmnumber = ANY(string_to_array(split_part(split_part(a.hitch_intro,'(',2),')',1), ','))
+),
+recent_samples AS MATERIALIZED (
+    SELECT t.occur_date, h.*
+    FROM (SELECT DISTINCT occur_date FROM circuits WHERE occur_date >= NOW() - INTERVAL '36 hours') t
+    CROSS JOIN LATERAL (
+        SELECT alone_lamp_id, cop_date, voltage, active_power, is_online
+        FROM sl.l_his_coplog
+        WHERE cop_date BETWEEN t.occur_date - INTERVAL '30 minutes' AND t.occur_date + INTERVAL '30 minutes'
+          AND cop_date <= NOW()
+        OFFSET 0
+    ) h
+    JOIN sl.l_alonelamp al ON al.alone_lamp_id=h.alone_lamp_id
+    JOIN circuits cl ON cl.rturoad_id=al.rtu_road_id AND cl.occur_date=t.occur_date
+),
+observations AS (
+    SELECT c.alarm_id, c.rturoad_id, c.branch, c.phase, c.circuit, al.alone_lamp_id,
+           BOOL_OR(h.cop_date < c.occur_date AND h.voltage > 0 AND h.active_power > 0) AS before_on,
+           MIN(h.cop_date) FILTER (WHERE h.cop_date >= c.occur_date AND h.voltage = 0
+                                   AND h.active_power = 0 AND h.is_online = 1) AS loss_at,
+           BOOL_OR((h.cop_date >= c.occur_date AND (h.voltage > 0 OR h.active_power > 0))
+                OR (lc.cop_date >= c.occur_date AND (lc.voltage > 0 OR lc.active_power > 0))) AS energized,
+           BOOL_OR(h.cop_date >= c.occur_date AND h.voltage > 0 AND h.active_power > 0) AS powered
+    FROM circuits c
+    LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = c.rturoad_id
+    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id=al.alone_lamp_id
+    LEFT JOIN recent_samples h ON h.alone_lamp_id=al.alone_lamp_id AND h.occur_date = c.occur_date
+       AND h.cop_date BETWEEN c.occur_date - INTERVAL '30 minutes' AND c.occur_date + INTERVAL '30 minutes'
+    GROUP BY c.alarm_id, c.rturoad_id, c.branch, c.phase, c.circuit, al.alone_lamp_id
+),
+lamp_items AS (
+    SELECT m.alarm_id, m.origin_tbl, m.hitch_name, m.hitch_dic_id, m.valid_street_name,
+           m.street_name, m.lamp_post_code, m.lamp_effect_name, m.resolved_rtu_id AS rtu_id,
+           m.resolved_rtu_code AS rtu_code, m.rtu_name, m.occur_date::text AS occur_time,
+           m.last_date::text AS last_seen_time, lp.gcjx_tude::float8 AS gcj_lng, lp.gcjy_tude::float8 AS gcj_lat,
+           CASE WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type,0) <> 0 THEN 'disabled'
+                WHEN m.hitch_dic_id IN ('htch028','htch045') AND m.occur_date <= NOW() - INTERVAL '72 hours'
+                    THEN 'chronic'
+                WHEN m.hitch_dic_id IN ('htch028','htch045') AND m.occur_date <= NOW() THEN 'recent'
+                ELSE 'active' END AS bucket,
+           head.alone_lamp_id
     FROM merged_active_lamp_alarms m
-    WHERE m.hitch_dic_id NOT IN ('htch028', 'htch045')
-      AND COALESCE(m.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus)
-),
-lamp_by_rtu AS (
-    SELECT rtu_id,
-           COUNT(*) AS downstream_fault_cnt,
-           COUNT(*) FILTER (WHERE hitch_dic_id IN ('htch074', 'htch007', 'htch075')) AS power_dark_cnt,
-           COUNT(DISTINCT {code}) FILTER (WHERE lamp_post_code <> '') AS affected_poles,
-           STRING_AGG(DISTINCT hitch_name, '、') AS lamp_fault_types,
-           MIN(occur_date) AS first_lamp_occur,
-           MAX(last_date) AS last_lamp_seen,
-           ARRAY_AGG(DISTINCT {code} ORDER BY {code}) FILTER (WHERE lamp_post_code <> '') AS sample_poles,
-           STRING_AGG(alarm_id, ',') FILTER (WHERE origin_tbl = 'report') AS lamp_report_ids_csv,
-           STRING_AGG(alarm_id, ',') FILTER (WHERE origin_tbl = 'live') AS lamp_live_ids_csv
-    FROM lamp_faults
-    WHERE rtu_id IS NOT NULL
-    GROUP BY rtu_id
-),
-cab_primary_street AS (
-    SELECT DISTINCT ON (lp.transformer_id)
-           lp.transformer_id AS control_cabinet_id,
-           s.street_name AS primary_fed_street
-    FROM sl.l_lamppost lp
-    JOIN sl.b_street s ON s.street_id = lp.street_id
-    WHERE lp.transformer_id IS NOT NULL
-    GROUP BY lp.transformer_id, s.street_name
-    ORDER BY lp.transformer_id, COUNT(*) DESC, s.street_name
-)
-"""
-    clusters = """SELECT c.control_cabinet_id,
-       c.control_cabinet_code,
-       c.control_cabinet_name,
-       r.rtu_id,
-       r.rtu_code,
-       r.rtu_name,
-       c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
-       r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
-       COALESCE(cps.primary_fed_street, s.street_name, '') AS valid_street_name,
-       COALESCE(s.street_name, '') AS street_name,
-       CASE
-           WHEN p.cop_date IS NULL OR p.cop_date < NOW() - INTERVAL '2 hours' THEN 'CRITICAL_RTU_OFFLINE'
-           WHEN ra.rtu_alarm_types LIKE '%漏电%' OR lbr.lamp_fault_types LIKE '%漏电%' THEN 'CRITICAL_LEAKAGE'
-           WHEN ra.rtu_alarm_types LIKE '%回路断路%' AND COALESCE(lbr.downstream_fault_cnt, 0) > 0 THEN 'HIGH_LOOP_OPEN_OUTAGE'
-           WHEN COALESCE(ra.rtu_alarm_cnt, 0) > 0 AND COALESCE(lbr.downstream_fault_cnt, 0) > 0 THEN 'HIGH_CABINET_CORRELATED'
-           WHEN COALESCE(lbr.power_dark_cnt, 0) >= 5 THEN 'MEDIUM_SUSPECTED_BRANCH_POWER_LOSS'
-           ELSE 'MEDIUM_RTU_ELECTRICAL_ALARM'
-       END AS cluster_severity,
-       COALESCE(ra.rtu_alarm_cnt, 0) AS rtu_alarm_count,
-       COALESCE(ra.rtu_alarm_types, '') AS rtu_alarm_types,
-       COALESCE(ra.rtu_alarm_ids_csv, '') AS rtu_alarm_ids_csv,
-       COALESCE(lbr.downstream_fault_cnt, 0) AS correlated_lamp_alarms,
-       COALESCE(lbr.affected_poles, 0) AS affected_poles,
-       COALESCE(lbr.lamp_fault_types, '') AS correlated_lamp_fault_types,
-       COALESCE(lbr.lamp_report_ids_csv, '') AS lamp_report_ids_csv,
-       COALESCE(lbr.lamp_live_ids_csv, '') AS lamp_live_ids_csv,
-       COALESCE(ARRAY_TO_STRING(lbr.sample_poles, ', '), '') AS sample_poles,
-       LEAST(ra.first_rtu_occur, lbr.first_lamp_occur)::text AS first_occur_time,
-       GREATEST(ra.last_rtu_seen, lbr.last_lamp_seen)::text AS latest_seen_time
-FROM sl.r_rtu r
-JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
-LEFT JOIN sl.b_street s ON s.street_id = c.street_id
-LEFT JOIN cab_primary_street cps ON cps.control_cabinet_id = c.control_cabinet_id
-LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
-LEFT JOIN rtu_al ra ON ra.rtu_id = r.rtu_id
-LEFT JOIN lamp_by_rtu lbr ON lbr.rtu_id = r.rtu_id
-WHERE COALESCE(ra.rtu_alarm_cnt, 0) > 0 OR COALESCE(lbr.power_dark_cnt, 0) >= 5
-ORDER BY (COALESCE(ra.rtu_alarm_cnt, 0) * 10 + COALESCE(lbr.downstream_fault_cnt, 0)) DESC, r.rtu_code
-LIMIT 200
-"""
-    if active_only:
-        # The palette needs the same event identities, including alarms beyond the first page.
-        return f"""
-{ctes},
-cab AS ({clusters}),
-isolated AS (
-    SELECT m.alarm_id, m.lamp_post_code, m.lamp_effect_name, m.hitch_name,
-           m.valid_street_name, m.street_name, m.resolved_rtu_code AS rtu_code, m.rtu_name
-    FROM merged_active_lamp_alarms m
-    WHERE m.hitch_dic_id NOT IN ('htch028', 'htch045')
-      AND COALESCE(m.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus)
-      AND NOT EXISTS (SELECT 1 FROM cab c WHERE c.rtu_id = m.resolved_rtu_id)
-)
-SELECT (SELECT JSON_AGG(brief) FROM (
-            SELECT rtu_code, control_cabinet_name, rtu_name, valid_street_name, rtu_alarm_types,
-                   correlated_lamp_fault_types, sample_poles, rtu_alarm_ids_csv, lamp_report_ids_csv,
-                   lamp_live_ids_csv, rtu_alarm_count, correlated_lamp_alarms, affected_poles FROM cab
-        ) brief) AS cabinets,
-       (SELECT JSON_AGG(isolated) FROM isolated) AS lamps
-"""
-    return f"{ctes}{clusters};"
-
-
-Q4_2_CABINET_CLUSTERS = build_q4_2_cabinet_clusters_sql()
-
-
-def build_q4_3_isolated_and_recovered_sql(*, limit: int = 500, offset: int = 0) -> str:
-    """Build Q4.3 isolated active lamp faults + self-recovered items with pagination."""
-    dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql()
-    cap = max(1, min(int(limit), SQL_MAX_ROWS_CEILING))
-    off = max(0, int(offset))
-    offset_sql = f"OFFSET {off}" if off > 0 else ""
-    return f"""
-WITH {dedup_ctes},
-disabled_rtus AS (
-    SELECT r.rtu_id FROM sl.r_rtu r WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
-),
-rtu_active_cab AS (
-    SELECT DISTINCT rtu_id FROM sl.r_hitch_alarm WHERE conduct_statue = 1
-),
-lamp_rep AS (
-    SELECT m.alarm_id,
-           m.origin_tbl,
-           m.resolved_lamp_post_id,
-           'ACTIVE_ISOLATED_FAULT'::text AS item_category,
-           m.hitch_dic_id,
-           m.hitch_name,
-           m.valid_street_name,
-           m.street_name,
-           m.lamp_post_code,
-           m.lamp_effect_name,
-           m.resolved_rtu_id,
-           m.resolved_rtu_code,
-           m.rtu_name,
-           m.occur_date,
-           m.last_date
-    FROM merged_active_lamp_alarms m
-    WHERE m.hitch_dic_id NOT IN ('htch028', 'htch045')
-      AND COALESCE(m.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus)
-),
-cab_power_cnt AS (
-    SELECT resolved_rtu_id,
-           COUNT(*) FILTER (WHERE hitch_dic_id IN ('htch074', 'htch007', 'htch075')) AS power_dark_cnt
-    FROM lamp_rep
-    WHERE resolved_rtu_id IS NOT NULL
-    GROUP BY resolved_rtu_id
-),
-isolated AS (
-    SELECT lr.alarm_id,
-           lr.origin_tbl,
-           lr.item_category,
-           lr.hitch_dic_id,
-           lr.hitch_name,
-           lr.valid_street_name,
-           lr.street_name,
-           lr.lamp_post_code,
-           lr.lamp_effect_name,
-           lr.resolved_rtu_code AS rtu_code,
-           lr.rtu_name,
-           lr.occur_date::text AS occur_time,
-           lr.last_date::text AS last_seen_time,
-           lp.gcjx_tude::float8 AS gcj_lng,
-           lp.gcjy_tude::float8 AS gcj_lat
-    FROM lamp_rep lr
-    LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = lr.resolved_lamp_post_id
-    LEFT JOIN cab_power_cnt cpc ON cpc.resolved_rtu_id = lr.resolved_rtu_id
-    WHERE COALESCE(lr.resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM rtu_active_cab)
-      AND COALESCE(cpc.power_dark_cnt, 0) < 5
+    LEFT JOIN sl.r_rtu r ON r.rtu_id = m.resolved_rtu_id
+    LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = m.resolved_lamp_post_id
+    LEFT JOIN sl.l_hitch_alarm live ON m.origin_tbl='live' AND live.hitch_alarm_id=m.alarm_id
+    LEFT JOIN sl.l_hitch_alarm_report rep ON m.origin_tbl='report' AND rep.lamp_hitch_alarm_id=m.alarm_id
+    LEFT JOIN LATERAL (
+        SELECT MIN(al.alone_lamp_id) AS alone_lamp_id FROM sl.l_alonelamp al
+        WHERE al.lamp_post_id = lp.lamp_post_id AND lp.transformer_id = r.control_cabinet_id
+          AND al.lamp_effect_id = m.lamp_effect_id
+          AND (al.alone_lamp_id = live.alone_lamp_id OR (m.origin_tbl='report'
+               AND (NULLIF(rep.lamp_code,'') IS NULL OR al.alone_lamp_code=rep.lamp_code)))
+        HAVING COUNT(*) = 1
+    ) head ON TRUE
 ),
 self_recovered_lamp AS (
     SELECT la.hitch_alarm_id AS alarm_id,
            'live'::text AS origin_tbl,
            'SELF_RECOVERED'::text AS item_category,
            COALESCE(la.hitch_dic_id, '') AS hitch_dic_id,
-           COALESCE(d.hitch_name, '已自愈单灯告警') AS hitch_name,
+           COALESCE(d.hitch_name, '已恢复单灯告警') AS hitch_name,
            COALESCE(s.street_name, '') AS valid_street_name,
            COALESCE(s.street_name, '') AS street_name,
            COALESCE(lp.lamp_post_code, '') AS lamp_post_code,
@@ -2031,7 +1845,7 @@ self_recovered_rtu AS (
            'rtu'::text AS origin_tbl,
            'SELF_RECOVERED'::text AS item_category,
            COALESCE(ra.hitch_dic_id, '') AS hitch_dic_id,
-           COALESCE(d.hitch_name, '已自愈终端告警') AS hitch_name,
+           COALESCE(d.hitch_name, '已恢复终端告警') AS hitch_name,
            COALESCE(s.street_name, '') AS valid_street_name,
            COALESCE(s.street_name, '') AS street_name,
            COALESCE(r.rtu_code, '') AS lamp_post_code,
@@ -2048,17 +1862,13 @@ self_recovered_rtu AS (
     LEFT JOIN sl.b_street s ON s.street_id = c.street_id
     WHERE ra.conduct_statue = 0
 )
-SELECT * FROM isolated
-UNION ALL
-SELECT * FROM self_recovered_lamp
-UNION ALL
-SELECT * FROM self_recovered_rtu
-ORDER BY item_category ASC, last_seen_time DESC NULLS LAST, alarm_id ASC
-LIMIT {cap} {offset_sql};
+SELECT
+    (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a) AS cabinets,
+    (SELECT JSON_AGG(o) FROM observations o) AS observations,
+    (SELECT JSON_AGG(m ORDER BY m.occur_time DESC, m.alarm_id) FROM lamp_items m) AS lamps,
+    (SELECT JSON_AGG(x ORDER BY x.last_seen_time DESC, x.alarm_id)
+     FROM (SELECT * FROM self_recovered_lamp UNION ALL SELECT * FROM self_recovered_rtu) x) AS recovered;
 """
-
-
-Q4_3_ISOLATED_AND_RECOVERED_ALARMS = build_q4_3_isolated_and_recovered_sql()
 
 
 # ======================================================================
@@ -2562,7 +2372,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(s.street_name, r.rtu_name, '') AS road_name,
                    COALESCE(la.alarm_add_date, la.last_date)::text AS occur_time,
                    1 AS db_disposed_or_recovered,
-                   COALESCE(NULLIF(la.hitch_intro, ''), d.hitch_name, '已自愈单灯告警') AS alarm_info
+                   COALESCE(NULLIF(la.hitch_intro, ''), d.hitch_name, '已恢复单灯告警') AS alarm_info
             FROM sl.l_hitch_alarm la
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
             LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id

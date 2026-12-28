@@ -96,7 +96,7 @@ export function BriefingView({
   const expiring = scale.expiring_plans;
   const questions: [string, SmartLightCanvasTab, SmartLightCanvasFocusTarget][] = [
     ["昨晚全城哪些路最不亮？", "audit", { chart_mode: "rate" }],
-    ["帮我汇总今天待抢修配电箱根因与备件", "alarms", { category: "cabinet" }],
+    ["帮我汇总待核查的配电箱告警与备件", "alarms", { category: "cabinet" }],
     ["哪些高耗能道路还没配节能方案？", "control", { category: "plan_gaps" }],
     [expiring ? `列出 ${expiring} 套临期节能方案续期清单` : "核查未来 7 天节能方案续期清单",
       "control", { category: "plans_overview" }],
@@ -131,7 +131,7 @@ export function BriefingView({
         <Button
           type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
           onClick={() => onSendPrompt(
-            "请根据最新照明值班总览、告警和能耗数据生成早班交接汇报。列出巡检窗口、亮灯率与在线率、待抢修根因和单灯、能耗异动与缺抄表，按优先级给出接班建议。区分预演和实控，缺少数据的项目标明待核实。",
+            "请根据最新照明值班总览、告警和能耗数据生成早班交接汇报。列出巡检窗口、亮灯率与在线率、待核查的配电箱与单灯告警、能耗异动与缺抄表，按优先级给出接班建议。区分预演和实控，缺少数据的项目标明待核实。",
           )}
         >
           <MessageSquare className="h-3.5 w-3.5" aria-hidden />
@@ -177,16 +177,16 @@ export function BriefingView({
           onClick={() => onNavigateTab("alarms")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">AI 告警因果降噪</div>
+          <div className="text-xs text-muted-foreground">告警待办</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums">
             <span className="block text-destructive">待处置 {actionableEvents} 项</span>
             <span className="text-xs font-normal text-muted-foreground">
-              原始 {kpis.raw_alarms.toLocaleString()} 条
+              去重后 {kpis.raw_alarms.toLocaleString()} 条
             </span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
             {kpis.noise_reduction_pct === null ? "未提供告警归并统计" : (
-              <>配电箱根因 {kpis.root_cause_clusters} 起 + 零散单灯 {kpis.isolated_faults} 处（降噪{" "}
+              <>配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项（较去重总量减少{" "}
                 {kpis.noise_reduction_pct.toFixed(1)}%）</>
             )}
           </div>
