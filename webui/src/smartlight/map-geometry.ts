@@ -157,16 +157,27 @@ export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): str
   return "#10b981";
 }
 
-export function poleStatusLabel(pole: Pick<CanvasPoleNode, "status" | "sub_status" | "is_lit">): string {
+export function isUnmonitoredPole(pole: Pick<CanvasPoleNode, "status" | "last_night_status" | "sub_status">): boolean {
+  return pole.status === "unmonitored" || (pole.status === "daytime_off"
+    && (pole.last_night_status === "unmonitored" || pole.sub_status === "daytime_unmonitored"));
+}
+
+export function poleStatusLabel(pole: Pick<CanvasPoleNode,
+  "status" | "sub_status" | "last_night_status" | "is_lit" | "has_coplog" | "recent_controllers" | "alarm_count"
+>): string {
   if (pole.status === "lit_alarm") return "带告警亮灯";
-  if (pole.status === "unlit") return "实测灭灯";
+  if (pole.status === "unlit") {
+    if (pole.has_coplog === false) return pole.alarm_count ? "仅告警待核" : "供电待核";
+    if (pole.recent_controllers === 0) return "旧记录待核";
+    return pole.sub_status === "coplog_off" ? "回报关灯" : "未亮待核";
+  }
   if (pole.status === "alarm") {
     return pole.is_lit ? "带告警亮灯" : "异常未亮/故障";
   }
-  if (pole.status === "unmonitored") {
-    return pole.sub_status === "patrol_pending" ? "巡测回传中" : "常规直供无单控";
+  if (isUnmonitoredPole(pole)) {
+    return pole.sub_status === "patrol_pending" ? "巡测回传中" : "无远传/待回传";
   }
-  if (pole.status === "daytime_off") return "白天分闸静默";
+  if (pole.status === "daytime_off") return "白天静默";
   return "正常点亮";
 }
 

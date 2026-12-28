@@ -8,6 +8,7 @@ import {
   extractPoleOrder,
   hasValidCoord,
   isPoleFaultStatus,
+  isUnmonitoredPole,
   poleBelongsToCabinet,
   poleStatusLabel,
 } from "./map-geometry";
@@ -19,7 +20,7 @@ import type {
 } from "./types";
 
 type DrawerTab = "cabinets" | "poles";
-type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored";
+type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored" | "unmapped" | "normal";
 
 export type SelectedSpatialEntity =
   | { kind: "cabinet"; item: CanvasCabinetNode }
@@ -28,7 +29,7 @@ export type SelectedSpatialEntity =
 function poleSeverityRank(pole: CanvasPoleNode): number {
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return 0;
   if (pole.status === "lit_alarm" || pole.status === "alarm") return 1;
-  if (pole.status === "unmonitored") return 2;
+  if (isUnmonitoredPole(pole)) return 2;
   if (!hasValidCoord(pole.lng, pole.lat)) return 3;
   return 4;
 }
@@ -36,7 +37,7 @@ function poleSeverityRank(pole: CanvasPoleNode): number {
 function poleDotColorClass(pole: CanvasPoleNode): string {
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
   if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-amber-500";
-  if (pole.status === "unmonitored") {
+  if (isUnmonitoredPole(pole)) {
     return pole.sub_status === "patrol_pending" ? "bg-cyan-500" : "bg-slate-500";
   }
   if (pole.status === "daytime_off") return "bg-sky-500";
@@ -50,7 +51,7 @@ function poleBadgeClass(pole: CanvasPoleNode): string {
   if (pole.status === "lit_alarm" || pole.status === "alarm") {
     return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
   }
-  if (pole.status === "unmonitored") {
+  if (isUnmonitoredPole(pole)) {
     return "bg-slate-500/20 text-slate-700 dark:text-slate-300";
   }
   if (pole.status === "daytime_off") {
@@ -129,7 +130,8 @@ export function SpatialAssetDrawer({
     let fault = 0;
     let unlit = 0;
     let litAlarm = 0;
-    let unmonitoredOrUnmapped = 0;
+    let unmonitored = 0;
+    let unmapped = 0;
     for (const p of poles) {
       const isUnlit = p.status === "unlit" || (p.status === "alarm" && !p.is_lit);
       const isLitAlarm = p.status === "lit_alarm" || (p.status === "alarm" && Boolean(p.is_lit));
@@ -140,16 +142,17 @@ export function SpatialAssetDrawer({
         litAlarm += 1;
         fault += 1;
       }
-      if (p.status === "unmonitored" || !hasValidCoord(p.lng, p.lat)) {
-        unmonitoredOrUnmapped += 1;
-      }
+      if (isUnmonitoredPole(p)) unmonitored += 1;
+      if (!hasValidCoord(p.lng, p.lat)) unmapped += 1;
     }
     return {
       total: poles.length,
       fault,
       unlit,
       litAlarm,
-      unmonitoredOrUnmapped,
+      unmonitored,
+      unmapped,
+      normal: poles.length - fault - unmonitored,
     };
   }, [poles]);
 
@@ -179,9 +182,9 @@ export function SpatialAssetDrawer({
       if (statusFilter === "lit_alarm" && !(p.status === "lit_alarm" || (p.status === "alarm" && Boolean(p.is_lit)))) {
         return false;
       }
-      if (statusFilter === "unmonitored" && !(p.status === "unmonitored" || !hasValidCoord(p.lng, p.lat))) {
-        return false;
-      }
+      if (statusFilter === "unmonitored" && !isUnmonitoredPole(p)) return false;
+      if (statusFilter === "unmapped" && hasValidCoord(p.lng, p.lat)) return false;
+      if (statusFilter === "normal" && (isPoleFaultStatus(p.status) || isUnmonitoredPole(p))) return false;
       if (normalizedQuery) {
         return (
           p.pole_code.toLowerCase().includes(normalizedQuery)
@@ -215,7 +218,7 @@ export function SpatialAssetDrawer({
       className="sl-drawer-pane-height flex min-h-0 flex-col justify-between overflow-hidden rounded-xl border border-border/70 bg-muted/30"
     >
       {/* Top Segmented Directory Header: 配电箱 (N) | 单灯杆 (M) */}
-      <div className="shrink-0 space-y-2 border-b border-border/60 bg-background/65 p-2.5">
+      <div className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-border/60 bg-background/65 p-2.5">
         <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5 text-xs">
           <button
             type="button"
@@ -307,10 +310,12 @@ export function SpatialAssetDrawer({
               {(
                 [
                   { id: "all", label: `全部 ${poleCounts.total}` },
+                  { id: "normal", label: `正常亮灯记录 ${poleCounts.normal}` },
                   { id: "fault", label: `仅异常 ${poleCounts.fault}` },
-                  { id: "unlit", label: `未亮 ${poleCounts.unlit}` },
+                  { id: "unmonitored", label: `无远传/待回传 ${poleCounts.unmonitored}` },
+                  { id: "unmapped", label: `无坐标 ${poleCounts.unmapped}` },
+                  { id: "unlit", label: `未亮或待核 ${poleCounts.unlit}` },
                   { id: "lit_alarm", label: `带病亮灯 ${poleCounts.litAlarm}` },
-                  { id: "unmonitored", label: `无单控/无坐标 ${poleCounts.unmonitoredOrUnmapped}` },
                 ] as const
               ).map((chip) => {
                 const active = statusFilter === chip.id;
@@ -334,6 +339,9 @@ export function SpatialAssetDrawer({
               })}
             </div>
 
+            {poleCounts.unmonitored > 0 && (
+              <p className="text-[11px] leading-4 text-muted-foreground">待回传表示暂无法判断亮灭，不计入异常。无坐标只影响地图定位。</p>
+            )}
             {streetBuckets.length >= 2 ? (
               <div
                 data-testid="pole-street-filters"
@@ -383,7 +391,7 @@ export function SpatialAssetDrawer({
       </div>
 
       {/* Scrollable Asset Directory Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div className="min-h-28 flex-1 overflow-y-auto p-2">
         {activeTab === "cabinets" ? (
           filteredCabinets.length === 0 ? (
             <HonestZeroMatchState
@@ -511,7 +519,7 @@ export function SpatialAssetDrawer({
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
                     <span className="text-muted-foreground">
-                      {pole.voltage.toFixed(0)}V/{pole.power_w.toFixed(0)}W
+                      {pole.has_coplog === false ? "暂无巡测" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
                     </span>
                     <span className={cn("rounded px-1.5 py-0.2 text-[10px] font-sans font-medium", poleBadgeClass(pole))}>
                       {poleStatusLabel(pole)}
@@ -539,7 +547,7 @@ export function SpatialAssetDrawer({
       <div
         key={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : selectedEntity?.item.rtu_code}
         data-testid="drawer-pinned-inspector"
-        className="max-h-[52%] shrink-0 overflow-y-auto border-t border-border/70 bg-card/95 p-2.5 text-xs"
+        className="min-h-24 max-h-[45%] overflow-y-auto border-t border-border/70 bg-card/95 p-2.5 text-xs"
       >
         {selectedEntity && <div className="mb-2 flex flex-wrap gap-1.5">
           <CopyCoordinatesButton point={selectedEntity.item} road={selectedEntity.item.road}
@@ -780,6 +788,9 @@ function armMeasurement(arm: CanvasPoleArm) {
 }
 
 function armDetail(arm: CanvasPoleArm) {
+  if (arm.has_power_reading === false && arm.voltage_v === undefined && arm.current_a === undefined) {
+    return "暂无巡测，亮灭待核实";
+  }
   const supply = arm.energized === undefined ? "供电未知" : arm.energized ? "带电" : "未带电";
   const volts = arm.voltage_v === undefined ? "电压暂无" : arm.voltage_v.toFixed(1) + " V";
   const amps = arm.current_a === undefined ? "电流暂无" : arm.current_a.toFixed(3) + " A";
@@ -834,7 +845,8 @@ function PinnedPoleInspector({
 
       <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
         <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
-        <span>整杆 {pole.power_w.toFixed(1)} W</span>
+        <span>{pole.has_coplog === false ? "暂无巡测" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
+        {pole.last_report_at && <span>末次回传 {pole.last_report_at}</span>}
       </div>
       <div className="flex flex-wrap gap-1.5 pt-1">
         <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">

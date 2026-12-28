@@ -1176,6 +1176,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(3);
     fireEvent.click(screen.getByTestId("map-locate-fault"));
     expect(screen.getByTestId("patrol-position")).toHaveTextContent("1/3");
+    expect(screen.getByTestId("patrol-composition")).toHaveTextContent("含 3 箱");
     expect(screen.getByTestId("city-summary")).toHaveTextContent("配电箱1");
     fireEvent.click(screen.getByText("上一个"));
     expect(screen.getByTestId("patrol-position")).toHaveTextContent("3/3");
@@ -1206,6 +1207,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(screen.getByText(/仅看异常杆/)).toHaveTextContent("显示 1 杆");
       fireEvent.click(screen.getByTestId("map-locate-fault"));
       expect(screen.getByTestId("patrol-position")).toHaveTextContent("2/2");
+      expect(screen.getByTestId("patrol-composition")).toHaveTextContent("含 1 箱 + 1 杆");
       fireEvent.click(copy());
       expect(write).toHaveBeenCalledWith("爱莲西路001 / 桃源路 / GCJ-02 111.520000,24.405000");
       fireEvent.click(screen.getByText("上一个"));
@@ -1390,9 +1392,9 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
           ? ("unlit" as const)
           : i < 4
             ? ("lit_alarm" as const)
-            : i < 12
-              ? ("unmonitored" as const)
-              : ("lit" as const),
+            : i < 12 ? "daytime_off" : "lit",
+      last_night_status: i < 4 ? undefined : i < 12 ? "unmonitored" : "lit",
+      has_coplog: i < 4 || i >= 12,
       voltage: i < 2 ? 0 : 227.4,
       current_a: i < 2 ? 0 : 0.52,
       power_w: i < 2 ? 0 : i < 4 ? 19.5 : 120,
@@ -1518,6 +1520,19 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
         "当前诊断范围：0079 万宝街（配电箱全辖 30杆）",
       );
 
+      expect(screen.getByTestId("pole-filter-normal")).toHaveTextContent("正常亮灯记录 18");
+      expect(screen.getByTestId("pole-filter-unmapped")).toHaveTextContent("无坐标 1");
+      const pending = screen.getByTestId("pole-filter-unmonitored");
+      expect(pending).toHaveTextContent("无远传/待回传 8");
+      fireEvent.click(pending);
+      expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(8);
+      expect(screen.getByTestId("drawer-pole-row-万宝街005")).toHaveTextContent("暂无巡测");
+      expect(screen.getByTestId("map-pole-万宝街005")).toHaveAttribute("data-pole-status", "unmonitored");
+      fireEvent.click(screen.getByTestId("pole-filter-unmapped"));
+      expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(1);
+      expect(screen.getByTestId("drawer-pole-row-万宝街025")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("pole-filter-all"));
+
       // Cross-street filter chips & 5-state pole filter chips work in 0ms
       const streetFilters = screen.getByTestId("pole-street-filters");
       expect(streetFilters).toHaveTextContent("万宝街 25 (异4)");
@@ -1543,6 +1558,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       // Switch to 配电箱 tab in drawer
       fireEvent.click(screen.getByTestId("drawer-tab-cabinets"));
       expect(screen.getByTestId("drawer-cabinet-row-07740079")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByTestId("drawer-local-search"), { target: { value: "万宝" } });
+      const search = screen.getByLabelText("搜索道路或设备编码");
+      fireEvent.change(search, { target: { value: "0079" } });
+      fireEvent.submit(search.closest("form")!);
+      expect(onQuery).toHaveBeenLastCalledWith({ road: "宝泉巷", search: "0079" });
+      expect(screen.getByTestId("drawer-local-search")).toHaveValue("");
 
       // 3) 1-click return to 按道路查看: 宝泉巷
       fireEvent.click(screen.getByTestId("scope-btn-road"));

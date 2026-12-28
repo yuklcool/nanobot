@@ -199,6 +199,9 @@ export interface CanvasPoleNode {
   is_lit?: boolean;
   sub_status?: string;
   last_night_status?: string;
+  has_coplog?: boolean;
+  last_report_at?: string;
+  recent_controllers?: number;
   alarm_count?: number;
   alarm_names?: string[];
   voltage: number;
@@ -881,6 +884,9 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       ...(isLitOpt !== undefined ? { is_lit: isLitOpt } : {}),
       ...(subStatus ? { sub_status: subStatus } : {}),
       ...(lastNightStatus ? { last_night_status: lastNightStatus } : {}),
+      ...(typeof rec.has_coplog === "boolean" ? { has_coplog: rec.has_coplog } : {}),
+      last_report_at: asStr(rec.last_report_at),
+      recent_controllers: asOptNum(rec.recent_controllers),
       ...(alarmCount !== undefined ? { alarm_count: alarmCount } : {}),
       ...(alarmNames.length > 0 ? { alarm_names: alarmNames } : {}),
       voltage: asNum(rec.voltage, 0),

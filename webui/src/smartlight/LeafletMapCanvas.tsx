@@ -26,6 +26,7 @@ import {
   poleBelongsToCabinet,
   poleFillColor,
   poleStatusLabel,
+  isUnmonitoredPole,
   supportsCanvas2D,
   type DistantCabinetAssociation,
   type GisBasemapLayer,
@@ -105,15 +106,17 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
     pole.arms.length > 0
       ? pole.arms
           .map(
-            (a) =>
-              `<div style="opacity:0.88">${escapeHtml(a.effect)}: ${a.active_w.toFixed(1)}W / 额${a.rated_w}W (${a.switch_on ? `${a.dimming}%` : "关"})</div>`,
+            (a) => a.has_power_reading === false
+              ? `<div style="opacity:0.88">${escapeHtml(a.effect)}: 暂无功率记录</div>`
+              : `<div style="opacity:0.88">${escapeHtml(a.effect)}: ${a.active_w.toFixed(1)}W / 额${a.rated_w}W (${a.switch_on ? `${a.dimming}%` : "关"})</div>`,
           )
           .join("")
       : "";
   return [
     `<div style="font-weight:700">${escapeHtml(pole.pole_code)} <span style="opacity:0.8">[${escapeHtml(statusText)}]</span></div>`,
     `<div style="font-family:monospace;opacity:0.9">${escapeHtml(pole.road || "未标路段")} | 箱${escapeHtml((pole.cabinet_code || "未绑").slice(-4))}</div>`,
-    `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,
+    pole.has_coplog === false ? "<div>暂无巡测，亮灭待核实</div>"
+      : `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,
     armsHtml,
   ].join("");
 }
@@ -716,7 +719,8 @@ export function LeafletMapCanvas({
 
       const dimmed = focusedCabinet !== null && !poleBelongsToCabinet(pole, focusedCabinet);
       const opacity = dimmed ? 0.35 : 1;
-      const fillColor = poleFillColor(pole.status, pole.sub_status);
+      const displayStatus = isUnmonitoredPole(pole) ? "unmonitored" : pole.status;
+      const fillColor = poleFillColor(displayStatus, pole.sub_status);
       const radius = isSelected ? style.r + 2 : isFault ? style.r + 0.6 : style.r;
 
       if (isSelected || wiringFocused) {
@@ -758,7 +762,7 @@ export function LeafletMapCanvas({
       const el = marker.getElement();
       if (el) {
         el.setAttribute("data-testid", `map-pole-${pole.pole_code}`);
-        el.setAttribute("data-pole-status", pole.status);
+        el.setAttribute("data-pole-status", displayStatus);
         if (wiringFocused) el.setAttribute("data-wiring-focus", "true");
         el.setAttribute("data-pole-pane", paneName);
         el.setAttribute("data-pole-fill", fillColor);
@@ -872,6 +876,7 @@ export function LeafletMapCanvas({
         rank: c.status === "downstream_warn" ? 1 : 0, weight: c.alarm_count || c.downstream_faults,
         select: () => onCitySelect?.(c) })),
   ].sort((a, b) => a.rank - b.rank || b.weight - a.weight);
+  const patrolBoxes = patrol.filter((target) => target.kind === "cabinet").length;
   const current = patrol.findIndex((target) => target.kind === selectedKind && target.id === selectedId);
   function patrolStep(direction: number) {
     const map = mapRef.current;
@@ -911,7 +916,7 @@ export function LeafletMapCanvas({
   return (
     <>
     <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
-      <div className="flex items-center gap-1.5 rounded-lg border bg-card p-1">
+      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-card p-1">
         <TriangleAlert className="ml-1 h-3.5 w-3.5 text-destructive" aria-hidden />
         <span>异常巡航</span>
         <button type="button" disabled={!patrol.length} onClick={() => patrolStep(-1)}
@@ -919,6 +924,9 @@ export function LeafletMapCanvas({
         <span aria-live="polite" data-testid="patrol-position">{current + 1}/{patrol.length}</span>
         <button type="button" data-testid="map-locate-fault" disabled={!patrol.length} onClick={() => patrolStep(1)}
           className="rounded bg-muted px-2 py-1.5 hover:bg-accent disabled:opacity-50">下一个</button>
+        <span className="px-1 text-muted-foreground" data-testid="patrol-composition">
+          含 {patrolBoxes} 箱{!cityPoints && " + " + (patrol.length - patrolBoxes) + " 杆"}
+        </span>
       </div>
       {!cityPoints && <button type="button" aria-pressed={faultOnly} onClick={() => setFaultOnly(!faultOnly)}
         className={cn("rounded-full border px-3 py-1.5", faultOnly && "bg-primary text-primary-foreground")}>
@@ -1198,11 +1206,11 @@ export function LeafletMapCanvas({
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-full bg-red-500" />
-            <span>实测灭灯</span>
+            <span>未亮或待核</span>
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-full bg-slate-500" />
-            <span>无单控/巡测中</span>
+            <span>无远传/待回传（不计异常）</span>
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />

@@ -2165,6 +2165,13 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
 
     # 1) 宝泉巷 + 0079 in road scope: 5 healthy poles on road, cabinet card shows BOTH 5 road poles and 30 total poles
     bq_road = await svc.get_canvas_topology(road="宝泉巷", cabinet_code="07740079", scope_mode="road")
+    for query in ("07740079", "0079"):
+        searched = await svc.get_canvas_topology(road="宝泉巷", search=query, scope_mode="road")
+        assert searched["scope_mode"] == "cabinet"
+        assert len(searched["cabinets"]) == 1
+        assert searched["selected"]["cabinet_code"] == "07740079"
+        assert len(searched["poles"]) == 30
+        assert "单箱下辖 30 杆" in searched["causal_chain"]["nodes"][0]["subtitle"]
     assert bq_road["scope_mode"] == "road"
     assert len(bq_road["poles"]) == 5
     cab_79_road = bq_road["cabinets"][0]
@@ -2186,6 +2193,28 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
         is_daytime_cut=False, scoped_to_cabinet=True,
     )
     assert cross["verdict_level"] == "healthy"
+
+    # A pole can have multiple arms/controllers, or a hardware fault without a reading.
+    sample = [
+        dict(bq_road["poles"][0], status=status, last_night_status=night, has_coplog=bool(reports),
+             registered_controllers=registered, reporting_controllers=reports, recent_controllers=recent)
+        for status, night, registered, reports, recent in [
+            ("daytime_off", "lit", 2, 2, 2),
+            ("daytime_off", "unmonitored", 1, 0, 0),
+            ("unlit", "unlit", 1, 1, 0),
+            ("unlit", "unlit", 1, 0, 0),
+        ]
+    ]
+    daytime = svc._build_9_layer_causal_chain(
+        road_name="宝泉巷", cabinets=[cab_79_road], poles=sample, causal_rows=[], is_daytime_cut=True,
+    )
+    assert daytime["fault_poles"] == 2 and daytime["unmonitored_poles"] == 1
+    poles_node, controllers = daytime["nodes"][6:8]
+    assert "正常亮灯记录 1 杆 / 异常 2 杆" in poles_node["subtitle"]
+    assert "无巡测 1 杆，仅旧记录 1 杆，亮灭待核实" in poles_node["subtitle"]
+    assert "无远传/待回传 1 杆（不计入异常）" in poles_node["subtitle"]
+    assert controllers["title"] == "台账登记单控 5 台"
+    assert controllers["subtitle"] == "有巡测记录 3 台（近24小时 2 台，仅旧记录 1 台） / 无巡测记录 2 台"
     diag = await svc.diagnose_dark_area(road="宝泉巷", cabinet_code="07740079")
     assert "故障" not in diag.summary and "正常" in diag.summary
 

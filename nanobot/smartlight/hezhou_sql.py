@@ -1102,11 +1102,29 @@ WITH target_poles AS (
     LIMIT {cap} {offset_sql}
 ),
 {pole_cte},
+controller_counts AS (
+    SELECT ctrl.lamp_post_id,
+           COUNT(DISTINCT ctrl.alone_lamp_control_id) AS registered_controllers,
+           COUNT(DISTINCT ctrl.alone_lamp_control_id) FILTER (WHERE lc.alone_lamp_id IS NOT NULL) AS reporting_controllers,
+           COUNT(DISTINCT ctrl.alone_lamp_control_id) FILTER (
+               WHERE lc.cop_date BETWEEN NOW() - INTERVAL '24 hours' AND NOW()
+           ) AS recent_controllers
+    FROM target_poles tp
+    JOIN sl.l_alonelamp_control ctrl ON ctrl.lamp_post_id = tp.lamp_post_id
+    LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_control_id = ctrl.alone_lamp_control_id
+                               AND al.lamp_post_id = ctrl.lamp_post_id
+    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+    GROUP BY ctrl.lamp_post_id
+),
 arm_faults AS (
     SELECT lamp_post_id, eff_key, STRING_AGG(DISTINCT hitch_name, '、') AS names
     FROM merged_pole_hw_raw WHERE eff_key <> '' GROUP BY lamp_post_id, eff_key
 )
 SELECT tp.*,
+       COALESCE(MAX(cnt.registered_controllers), 0) AS registered_controllers,
+       COALESCE(MAX(cnt.reporting_controllers), 0) AS reporting_controllers,
+       COALESCE(MAX(cnt.recent_controllers), 0) AS recent_controllers,
+       MAX(lc.cop_date)::text AS last_report_at,
        COALESCE(pc.arm_count, COUNT(al.alone_lamp_id)) AS arm_count,
        COALESCE(pc.has_coplog, COUNT(lc.alone_lamp_id) > 0) AS has_coplog,
        COALESCE(pc.live_online_arms, COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lc.is_online, 0) = 1)) AS live_online_arms,
@@ -1160,6 +1178,7 @@ SELECT tp.*,
            '[]'::json
        ) AS arms
 FROM target_poles tp
+LEFT JOIN controller_counts cnt ON cnt.lamp_post_id = tp.lamp_post_id
 LEFT JOIN pole_classified pc ON pc.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id

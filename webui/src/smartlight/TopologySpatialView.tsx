@@ -114,6 +114,11 @@ export function TopologySpatialView({
     if (serverScope === "cabinet" || serverScope === "road") {
       setScopeMode(serverScope);
     }
+    if (serverScope === "cabinet" && data.selected.search) {
+      setRoadInput(data.selected.road);
+      setOriginRoad(data.selected.road);
+      return;
+    }
     if (data.selected.origin_road) {
       setOriginRoad(data.selected.origin_road);
     }
@@ -374,6 +379,7 @@ export function TopologySpatialView({
       const nextRoad = targetRoad ?? (originRoad || roadInput || data?.selected.road || "");
       setScopeMode("road");
       setRoadInput(nextRoad);
+      setSearchInput("");
       setSelection(null);
       setSelectedKey("");
       setDrawerFilter("");
@@ -388,13 +394,13 @@ export function TopologySpatialView({
   function handleRoadChange(nextRoad: string) {
     setRoadInput(nextRoad);
     setOriginRoad(nextRoad);
+    setSearchInput("");
     setScopeMode("road");
     setSelection(null);
     setSelectedKey("");
     setDrawerFilter("");
     onQuery({
       road: nextRoad || undefined,
-      search: searchInput.trim() || undefined,
       scope_mode: "road",
     });
   }
@@ -404,6 +410,8 @@ export function TopologySpatialView({
       const q = rawQuery.trim();
       setSelection(null);
       setSearchInput(q);
+      setDrawerFilter("");
+      setSelectedKey("");
       if (q) {
         const localPole = allPoles.find((p) => p.pole_code.toLowerCase() === q.toLowerCase());
         if (localPole) {
@@ -426,15 +434,9 @@ export function TopologySpatialView({
     ev.preventDefault();
     setSelection(null);
     const q = searchInput.trim();
-    if (q) {
-      const matchedPole = allPoles.find((p) => p.pole_code.toLowerCase().includes(q.toLowerCase()));
-      if (matchedPole) {
-        setSelectedKey(`pole:${matchedPole.pole_id || matchedPole.pole_code}`);
-        if (hasValidCoord(matchedPole.lng, matchedPole.lat)) {
-          triggerFlyTo(matchedPole.lng, matchedPole.lat, 17.5);
-        }
-      }
-    }
+    setDrawerFilter("");
+    setSelectedKey("");
+    setFlyTarget(null);
     onQuery({
       road: roadInput || undefined,
       search: q || undefined,
@@ -443,14 +445,7 @@ export function TopologySpatialView({
 
   function handleShowFullRoadSummary() {
     preserveFitCounterRef.current += 1;
-    setScopeMode("road");
-    setSelection(null);
-    setSelectedKey("");
-    onQuery({
-      road: activeRoadName || undefined,
-      search: searchInput.trim() || undefined,
-      scope_mode: "road",
-    });
+    handleSwitchToRoadScope(activeRoadName);
   }
 
   const relay = activeCabinet && selection?.cabinet === activeCabinet.rtu_code
@@ -519,7 +514,7 @@ export function TopologySpatialView({
       {/* Compact Top Control Bar: Title + Road Dropdown (Live Faults + Dated Report Rate) + Global Search */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">供电拓扑因果图谱 &amp; GIS 空间工作台</h2>
+          <h2 className="py-0.5 text-sm leading-6 font-semibold text-foreground">供电拓扑因果图谱与空间点位联动台</h2>
           <p className="text-xs text-muted-foreground">
             选择配电箱查看接线图，点击回路定位灯杆，逐臂核对巡测数据
           </p>
@@ -535,7 +530,9 @@ export function TopologySpatialView({
             <option value="">重点路段总览</option>
             {(data?.streets ?? []).map((st) => (
               <option key={st.street_id || st.street_name} value={st.street_name}>
-                {formatRoadDropdownOption(st)}
+                {scopeMode === "cabinet" && st.street_name === roadInput
+                  ? st.street_name + "（全路 " + st.pole_count + " 杆，当前仅看单箱）"
+                  : formatRoadDropdownOption(st)}
               </option>
             ))}
           </select>
@@ -545,10 +542,7 @@ export function TopologySpatialView({
               type="text"
               aria-label="搜索道路或设备编码"
               value={searchInput}
-              onChange={(ev) => {
-                setSearchInput(ev.target.value);
-                setDrawerFilter(ev.target.value);
-              }}
+              onChange={(ev) => setSearchInput(ev.target.value)}
               placeholder="搜全城道路/RTU/灯杆号..."
               className="h-8 w-36 rounded-lg border border-border/80 bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-44"
             />
@@ -655,7 +649,7 @@ export function TopologySpatialView({
 
         <div className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-drawer-col")}>
           <SpatialAssetDrawer
-            key={wiringKey}
+            key={datasetSignature + ":" + wiringKey}
             cabinets={allCabinets}
             poles={visiblePoles}
             coveragePoles={allPoles}
@@ -792,7 +786,7 @@ export function TopologySpatialView({
                 <div className={cn("text-[11px] font-medium", isFault ? "font-semibold text-destructive" : "text-muted-foreground")}>
                   {/^\d+\./.test(node.layer) ? node.layer : `${index + 1}. ${node.layer}`}
                 </div>
-                <div className="mt-0.5 truncate font-semibold text-foreground" title={node.title}>
+                <div className="mt-0.5 font-semibold break-words text-foreground" title={node.title}>
                   {node.title}
                 </div>
                 <div

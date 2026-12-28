@@ -394,6 +394,10 @@ def _convert_pole_row(
         "sub_status": sub_status,
         "last_night_status": last_night_status,
         "has_coplog": has_coplog,
+        "last_report_at": str(p.get("last_report_at") or "")[:19],
+        "registered_controllers": p.get("registered_controllers"),
+        "reporting_controllers": p.get("reporting_controllers"),
+        "recent_controllers": p.get("recent_controllers"),
         "live_online": live_online > 0,
         "alarm_count": active_alarms,
         "alarm_names": alarm_names_list,
@@ -423,10 +427,11 @@ def _normalize_effect_filter(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-def _format_fault_breakdown(unlit_cnt: int, lit_alarm_cnt: int) -> str:
+def _format_fault_breakdown(unlit_cnt: int, lit_alarm_cnt: int, *, needs_check: bool) -> str:
     parts: list[str] = []
     if unlit_cnt > 0:
-        parts.append(f"未亮 {unlit_cnt} 杆")
+        label = "未亮或待核" if needs_check else "未亮"
+        parts.append(f"{label} {unlit_cnt} 杆")
     if lit_alarm_cnt > 0:
         parts.append(f"带告警亮灯 {lit_alarm_cnt} 杆")
     return " / ".join(parts) if parts else "0 杆异常"
@@ -2177,15 +2182,25 @@ class HezhouSmartLightService(LocalMaintenance):
             sel_road = str(worst[0].get("street_name") or "") if worst else ""
             origin_road = sel_road
 
-        # Determine requested scope_mode ("cabinet" when cabinet_code/cabinet-search is given without road).
-        searched_cab_raw = _match_focused_cabinet(all_cab_rows, sel_search) if (sel_search and not sel_road and not sel_cab) else None
-        if searched_cab_raw is not None and not sel_cab:
-            sel_cab = str(searched_cab_raw.get("rtu_code") or searched_cab_raw.get("control_cabinet_code") or "")
+        # A unique box/RTU code takes precedence over the previously selected road.
+        if sel_search and not sel_cab and not sel_pole:
+            exact = [
+                c for c in all_cab_rows
+                if any(
+                    str(c.get(k) or "").strip().casefold() == sel_search.casefold()
+                    for k in ("rtu_code", "control_cabinet_code", "cabinet_code")
+                )
+            ]
+            if len(exact) == 1:
+                sel_cab = str(exact[0].get("rtu_code") or sel_search)
+                origin_road = sel_road = ""
+            elif not exact and not sel_road:
+                match = _match_focused_cabinet(all_cab_rows, sel_search)
+                if match is not None:
+                    sel_cab = str(match.get("rtu_code") or match.get("control_cabinet_code") or "")
 
         effective_scope: Literal["road", "cabinet"] = (
-            "cabinet"
-            if (scope_mode == "cabinet" or (bool(sel_cab) and not sel_road))
-            else "road"
+            "cabinet" if scope_mode == "cabinet" or (sel_cab and not sel_road) else "road"
         )
 
         focused_raw = _match_focused_cabinet(all_cab_rows, sel_cab) if sel_cab else None
@@ -2668,7 +2683,6 @@ class HezhouSmartLightService(LocalMaintenance):
             if p["status"] == "unmonitored"
             or (p["status"] == "daytime_off" and p.get("last_night_status") == "unmonitored")
         )
-        healthy_poles = max(0, total_poles - fault_poles)
 
         # In multi-cabinet road mode, ONLY allow a cabinet to claim road power-outage root-cause if it actually feeds >=1 UNLIT pole on this road
         # (a lit_alarm pole like 星光路三G001 on 0037 is energized & lit, so 0037's loop alarm on another street cannot explain 星光路's unlit poles!).
@@ -2786,7 +2800,10 @@ class HezhouSmartLightService(LocalMaintenance):
             cab_scope_title = cab_short
         cab_label = cab_scope_title if single_cab_mode else f"{cab_name_str}（共{len(cabinets)}箱）"
 
-        fault_breakdown_txt = _format_fault_breakdown(unlit_only, lit_alarm_only)
+        faults = [p for p in poles if p["status"] in {"unlit", "lit_alarm", "alarm"}]
+        no_report = sum(p.get("has_coplog") is False for p in faults)
+        stale = sum(p.get("has_coplog") is True and p.get("recent_controllers") == 0 for p in faults)
+        fault_breakdown_txt = _format_fault_breakdown(unlit_only, lit_alarm_only, needs_check=bool(no_report or stale))
         primary_cab_faults = faults_by_cab.get(cab_rtu_str, fault_poles if single_cab_mode else 0)
 
         if not cabinets and not poles:
@@ -2855,13 +2872,16 @@ class HezhouSmartLightService(LocalMaintenance):
             if total_poles == 0:
                 verdict_title = f"该配电箱运行正常：{cab_short} RTU 在线、三相电压正常、0 告警"
                 verdict_detail = "该配电箱运行正常：RTU 在线、三相电压正常、0 告警（台账未挂载单灯控制器灯杆）"
+            elif 0 < unmonitored_poles < total_poles:
+                verdict_title = f"该配电箱运行正常，{unmonitored_poles} 杆待回传"
+                verdict_detail = f"正常亮灯记录 {lit_poles} 杆，其余灯杆亮灭待核实。"
             elif unmonitored_poles == total_poles:
                 tot_i = _to_float(primary_cab.get("total_current_a"))
                 i_txt = f"，总电流 {tot_i:.1f}A 正常带载" if tot_i > 0.5 else ""
-                verdict_title = f"该配电箱及下游 {total_poles} 杆常规直供运行正常（{cab_scope_title}）"
+                verdict_title = f"该配电箱运行正常，下游 {total_poles} 杆亮灭待核实（{cab_scope_title}）"
                 verdict_detail = (
                     f"配电箱（RTU {cab_rtu_str}）三相进线正常、0 告警{i_txt}；"
-                    f"下辖 {total_poles} 杆为未装设单灯远传终端的常规回路灯杆，跟随配电箱支路运行正常。"
+                    f"下辖 {total_poles} 杆暂无可用的亮灭记录，不能仅凭箱体电流确认亮灯。"
                 )
             else:
                 verdict_title = f"该配电箱及下游 {total_poles} 杆供电全部正常（{cab_scope_title}）"
@@ -2870,56 +2890,43 @@ class HezhouSmartLightService(LocalMaintenance):
                     if is_daytime_cut
                     else f"从配电箱（RTU {cab_rtu_str}）三相进线、接触器支路、回路到下游 {total_poles} 杆双臂灯具供电全部正常。"
                 )
-        elif is_daytime_cut:
+        elif unmonitored_poles and unmonitored_poles < total_poles:
+            verdict_level = "daytime_cut" if is_daytime_cut else "healthy"
+            verdict_title = f"{road_name or '当前路段'}正常亮灯记录 {lit_poles} 杆，{unmonitored_poles} 杆待回传"
+            verdict_detail = "待回传灯杆亮灭待核实，不计入异常。"
+        elif is_daytime_cut and not unmonitored_poles:
             verdict_level = "daytime_cut"
             verdict_title = f"白天断电静默期：{road_name or '当前路段'}昨晚 {lit_poles}/{total_poles} 杆正常点亮"
             verdict_detail = "当前处于日出至日落常规分闸断电时段，昨晚带电窗口单灯运行健康。"
         elif total_poles > 0 and unmonitored_poles == total_poles:
             verdict_level = "healthy"
-            verdict_title = f"常规直供路段运行健康：{road_name or '当前路段'} {total_poles} 杆上游配电箱带电正常"
-            verdict_detail = "该路段灯杆为常规直供（未配置单灯远传巡测记录），上游配电箱在线带载正常、0 告警。"
+            verdict_title = f"下游亮灭待核实：{road_name or '当前路段'} {total_poles} 杆上游配电箱带电正常"
+            verdict_detail = "上游配电箱带载正常，下游灯杆亮灭待巡测确认。"
         else:
             verdict_level = "healthy"
             verdict_title = f"全链路供电健康：{road_name or '当前路段'} {lit_poles}/{total_poles} 杆正常运行"
             verdict_detail = "从配电箱三相进线、接触器支路、回路到双臂灯具全链路电参正常。"
 
-        monitored_poles = sum(1 for p in poles if p.get("has_coplog", True))
-        live_online_poles = sum(1 for p in poles if p.get("live_online", False))
-        patrol_pending_poles = sum(1 for p in poles if p.get("sub_status") == "patrol_pending")
-        online_ctrls = live_online_poles
-        # A zero on the selected road is a measured count, never an invitation to use cabinet totals.
         active_alarm_count = sum(_to_int(p.get("alarm_count")) for p in poles)
+        layer7_sub = f"正常亮灯记录 {lit_poles} 杆 / 异常 {fault_poles} 杆"
+        if no_report or stale:
+            layer7_sub += f"（其中无巡测 {no_report} 杆，仅旧记录 {stale} 杆，亮灭待核实）"
+        if unmonitored_poles:
+            layer7_sub += f" / 无远传/待回传 {unmonitored_poles} 杆（不计入异常）"
 
-        if total_poles == 0:
-            layer7_sub = "台账未挂载单灯控制器灯杆"
-        else:
-            l7_parts = [f"正常 {healthy_poles - unmonitored_poles} 杆"]
-            if unlit_only > 0 or lit_alarm_only == 0:
-                l7_parts.append(f"未亮 {unlit_only} 杆")
-            if lit_alarm_only > 0:
-                l7_parts.append(f"带告警亮灯 {lit_alarm_only} 杆")
-            if unmonitored_poles > 0:
-                l7_parts.append(f"无远传/待回传 {unmonitored_poles} 杆")
-            layer7_sub = " / ".join(l7_parts)
-
-        if total_poles == 0:
-            layer8_title = "单灯控制器 0 台"
-            layer8_sub = "无挂载单灯终端（常规回路直供）"
-        elif monitored_poles == 0:
-            tot_i = _to_float(primary_cab.get("total_current_a"))
-            layer8_title = f"未配置单控远传（{total_poles} 杆直供）"
-            layer8_sub = f"跟随配电箱支路供电（总电流 {tot_i:.1f}A）" if tot_i > 0 else "常规直供无单灯巡测台账"
-        elif is_daytime_cut:
-            layer8_title = f"单灯控制器 {monitored_poles} 台"
-            layer8_sub = "白天断电静默期保留昨晚末次电参"
-        elif patrol_pending_poles > 0:
-            layer8_title = f"单灯控制器 {monitored_poles} 台"
-            layer8_sub = f"在线回传 {online_ctrls}/{monitored_poles} 台 / 首轮巡测回传中 {patrol_pending_poles} 台"
-        else:
-            layer8_title = f"单灯控制器 {monitored_poles} 台"
-            layer8_sub = f"实时在线回传 {online_ctrls}/{monitored_poles} 台" + (
-                f"（另 {total_poles - monitored_poles} 杆无远传）" if total_poles > monitored_poles else ""
+        # One controller may drive several arms. Count registered devices, never poles or lamp rows.
+        if all(p.get("registered_controllers") is not None for p in poles):
+            registered = sum(_to_int(p.get("registered_controllers")) for p in poles)
+            reporting = sum(_to_int(p.get("reporting_controllers")) for p in poles)
+            recent = sum(_to_int(p.get("recent_controllers")) for p in poles)
+            layer8_title = f"台账登记单控 {registered} 台"
+            layer8_sub = (
+                f"有巡测记录 {reporting} 台（近24小时 {recent} 台，仅旧记录 {reporting - recent} 台）"
+                f" / 无巡测记录 {registered - reporting} 台"
             )
+        else:
+            layer8_title = "单灯控制器登记数待核实"
+            layer8_sub = f"有巡测记录 {sum(bool(p.get('has_coplog')) for p in poles)} 杆"
 
         layer1_title = (
             f"{cab_short}（跨 {len(cast(list[Any], primary_cab.get('street_breakdown') or []))} 条路全辖）"
@@ -3002,7 +3009,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "layer": "8. 单灯控制器",
                 "title": layer8_title,
                 "subtitle": layer8_sub,
-                "status": "warn" if (lit_alarm_only > 0 or active_alarm_count > 0) else "ok",
+                "status": "warn" if (lit_alarm_only or active_alarm_count or unmonitored_poles or stale) else "ok",
             },
             {
                 "layer": "9. 双臂灯具光源",

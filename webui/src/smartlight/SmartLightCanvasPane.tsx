@@ -1,6 +1,6 @@
 import { LocalToastViewport, ToastProvider } from "@/components/ui/toast";
 import "./leaflet-overrides.css";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Columns2, PanelRightClose, RefreshCw, Search, Sparkles, X } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -200,6 +200,10 @@ export function SmartLightCanvasPane({
       mountedRef.current = false;
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (open && activeTab === "topology" && contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeTab, open, focusSeq]);
 
   useEffect(() => {
     if (open && activeTab === "topology") {
