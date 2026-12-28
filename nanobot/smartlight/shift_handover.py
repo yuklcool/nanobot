@@ -52,10 +52,10 @@ def export_shift_handover(
     if funnel := kpis.get("alarm_funnel"):
         overview.extend([
             ["去重后告警（条）", funnel["raw_total"]],
-            ["已恢复 / 停用箱排除 / 离线不足72小时（条）",
+            ["非当前 / 停用箱排除 / 离线不足72小时（条）",
              f"{funnel['self_recovered']} / {funnel['disabled_excluded']} / {funnel['recent_offline']}"],
             ["离线满72小时（条，按首次告警时间）", funnel["chronic_comm_offline"]],
-            ["未恢复已归档（条）", funnel["archived_active"]],
+            ["当前已归档（条）", funnel["archived_active"]],
             ["并入箱体待办的单灯告警（条）", funnel["clustered_lamp_alarms"]],
             ["配电箱待办 / 独立单灯待办（项）", f"{funnel['active_clusters']} / {funnel['isolated_faults']}"],
         ])

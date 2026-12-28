@@ -134,7 +134,8 @@ def correlate(
         notes = [f"首次告警 {when_text}。"]
         if detail:
             notes.extend(part + "。" for part in detail.rstrip("。").split("；") if part not in lines)
-        notes.append(patrols[aid][1])
+        if cab.get("conduct_statue") != 1:
+            notes.append(patrols[aid][1])
         currents = numbered_readings(cab.get("road_ids"), cab.get("road_isps"))
         for line, samples in sorted(lines.items()):
             amps = currents.get(str(samples[0]["circuit"]))

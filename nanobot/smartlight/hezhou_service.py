@@ -1756,7 +1756,7 @@ class HezhouSmartLightService(LocalMaintenance):
         lamps = alarm_rows("lamps")
         recovered = alarm_rows("recovered")
         observations = alarm_rows("observations")
-        recovered_boxes, _ = correlate(alarm_rows("recovered_cabinets"), [], observations, set())
+        recovered_boxes, _ = correlate(alarm_rows("recovered_cabinets"), [], [], set())
         for box in recovered_boxes:
             recovered.append({
                 **box, "item_category": "SELF_RECOVERED", "origin_tbl": "rtu",
@@ -1859,7 +1859,7 @@ class HezhouSmartLightService(LocalMaintenance):
             pcode = str(it.get("lamp_post_code") or "")
             has_pole = bool(pcode and it.get("has_pole", True) and origin_tbl != "rtu")
 
-            is_disp = event_id in disposed_map or (not is_rec and aid in disposed_raw)
+            is_disp = event_id in disposed_map or aid in disposed_raw
 
             if not is_rec and aid:
                 repair_details[event_id] = {"coord": _resolve_coord(it), "poles": [pcode] if has_pole else []}
@@ -3890,7 +3890,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "研判依据与核查建议",
                 "处置状态",
             ]
-            sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "已恢复"}
+            sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "非当前"}
             kind_cn = {"cabinet": "配电箱告警", "lamp": "独立单灯告警"}
             rows: list[dict[str, Any]] = []
             for idx, c in enumerate(export_items, start=1):

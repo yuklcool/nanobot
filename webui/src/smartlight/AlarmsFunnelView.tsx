@@ -21,7 +21,7 @@ function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: strin
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
   if (severity === "high") return { label: "高优先级", cls: "bg-destructive/85 text-destructive-foreground" };
   if (severity === "recovered") {
-    return { label: "已恢复", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+    return { label: "非当前", cls: "bg-muted text-muted-foreground" };
   }
   return { label: "中优先级", cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200" };
 }
@@ -221,7 +221,7 @@ export function AlarmsFunnelView({
         message: res.rehearsal
           ? "已记录处置预演，未向现场系统消警"
           : recovered
-            ? "已在本地归档已恢复事件"
+            ? "已在本地归档非当前告警"
             : "已确认处置 " + res.raw_archived + " 条关联告警",
       });
     } catch (err) {
@@ -245,8 +245,8 @@ export function AlarmsFunnelView({
       attempt.show?.({
         tone: "success",
         message: res.disposed_count > 0
-          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 起已恢复事件，未向现场系统消警"
-          : "当前没有待归档的已恢复事件",
+          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 起非当前告警，未向现场系统消警"
+          : "当前没有待归档的非当前告警",
       });
     } catch (err) {
       if (!attempt.current()) return;
@@ -291,7 +291,7 @@ export function AlarmsFunnelView({
     { id: "all", label: "全部待办", count: pillCounts.all_active },
     { id: "cabinet", label: "配电箱告警", count: pillCounts.cabinet },
     { id: "lamp", label: "独立单灯", count: pillCounts.lamp },
-    { id: "recovered", label: "已恢复", count: pillCounts.recovered },
+    { id: "recovered", label: "非当前", count: pillCounts.recovered },
     { id: "disposed", label: "已归档", count: pillCounts.disposed },
   ];
 
@@ -319,7 +319,7 @@ export function AlarmsFunnelView({
             className="h-8 gap-1 px-2.5 text-xs"
           >
             <Check className="h-3.5 w-3.5" aria-hidden />
-            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档已恢复项（全城）"}</span>
+            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档非当前项（全城）"}</span>
           </Button>
           <Button
             type="button"
@@ -349,15 +349,15 @@ export function AlarmsFunnelView({
       {/* 4-Stage AI Noise-Reduction Funnel (Container-Responsive) */}
       <div className="sl-funnel-grid text-xs leading-5" data-testid="alarms-funnel-cards">
         <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">① 当前告警总量（去重后）</h3>
+          <h3 className="font-medium">① 告警记录总量（去重后）</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">未恢复单灯按杆号、类型跨表去重，已知用途分灯臂。含箱体和已恢复记录。</p>
+          <p className="text-muted-foreground">当前单灯按杆号、类型跨表去重，已知用途分灯臂。含箱体和非当前记录。</p>
         </section>
         <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">② 已恢复与排除项</h3>
+          <h3 className="font-medium">② 非当前与排除项</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel ? excluded.toLocaleString() : "…"} 条</p>
           {funnel && <p className="text-muted-foreground">
-            已恢复 {funnel.self_recovered} / 停用箱排除 {funnel.disabled_excluded ?? "待核"} / 离线不足72小时 {funnel.recent_offline ?? "待核"}
+            非当前 {funnel.self_recovered} / 停用箱排除 {funnel.disabled_excluded ?? "待核"} / 离线不足72小时 {funnel.recent_offline ?? "待核"}
           </p>}
         </section>
         <section className="rounded-xl border bg-muted/30 p-3">
@@ -376,8 +376,8 @@ export function AlarmsFunnelView({
         </section>
       </div>
       {funnel && <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
-        未恢复已归档 {funnel.archived_active ?? 0} 条，单灯并入箱体 {funnel.clustered_lamp_alarms} 条。
-        已恢复记录只扣一次。筛选仅影响列表。
+        当前已归档 {funnel.archived_active ?? 0} 条，单灯并入箱体 {funnel.clustered_lamp_alarms} 条。
+        非当前表示已退出当前告警，不代表现场已修复。
       </p>}
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -550,7 +550,7 @@ export function AlarmsFunnelView({
                       </button>
 
                       {cluster.recovered && cluster.title.includes("漏电") && (
-                        <p className="mt-1 text-xs font-semibold text-destructive">历史状态已恢复，涉漏电隐患仍建议现场复核安全</p>
+                        <p className="mt-1 text-xs font-semibold text-destructive">涉漏电隐患仍建议现场复核安全</p>
                       )}
                       {isExpanded ? (
                         <div data-testid={`alarm-body-${cluster.event_id}`} className="space-y-1.5 pt-1 text-xs">

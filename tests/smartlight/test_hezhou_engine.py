@@ -133,13 +133,13 @@ def test_alarm_attribution_requires_physical_evidence() -> None:
     assert "互感器" in boxes[0]["evidence"] and "10条独立单灯待办" in boxes[0]["evidence"]
 
 
-async def test_midnight_recovered_circuit_and_unregistered_pole() -> None:
+async def test_midnight_active_circuit_and_unregistered_pole() -> None:
     data = _alarm_data()
-    data["recovered_cabinets"] = [{
-        **data["cabinets"].pop(0), "conduct_statue": 0, "hitch_intro": "回路断路(2-A-4)",
+    data["cabinets"][0] = {
+        **data["cabinets"][0], "conduct_statue": 0, "hitch_intro": "回路断路(2-A-4)",
         "relay_patrol_fresh": True, "patrol_at": "2026-12-25 20:17:00",
         "off_relay_ids": " 2,2,2", "relay_ids": "2", "relay_isps": "2.39",
-    }]
+    }
     data["observations"][0]["powered"] = True
     data["lamps"].extend([
         {"alarm_id": "old", "bucket": "chronic", "hitch_name": "不在线", "occur_time": "2025-12-25", "elapsed_hours": 9000},
@@ -150,10 +150,11 @@ async def test_midnight_recovered_circuit_and_unregistered_pole() -> None:
     ))
     result = await svc.get_canvas_alarms()
     assert result["offline_ledger"][0]["hours"] == 9000
-    assert result["funnel"]["self_recovered"] == 2 and result["funnel"]["clustered_lamp_alarms"] == 0
+    assert result["funnel"]["self_recovered"] == 1 and result["funnel"]["clustered_lamp_alarms"] == 0
     events = {c["event_id"]: c for c in result["clusters"]}
-    assert "第2支路A相第4回路" in events["REC-r1"]["evidence"]
-    assert "反馈分闸" in events["REC-r1"]["evidence"] and "1盏带电有功" in events["REC-r1"]["evidence"]
+    event = next(c for c in events.values() if c["event_id"].startswith("CAB-07740085-"))
+    assert "第2支路A相第4回路" in event["evidence"] and not event["recovered"]
+    assert "反馈分闸" in event["evidence"] and "1盏带电有功" in event["evidence"]
     assert not events["LAMP-removed"]["sample_poles"]
     assert "杆号未匹配" in events["LAMP-removed"]["evidence"]
 
@@ -199,6 +200,10 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
         req_id = str(body.get("request_id") or "")
 
         if req_id == "canvas-alarms":
+            assert "WHERE a.conduct_statue = 0) AS cabinets" in sql
+            assert "WHERE a.conduct_statue = 1) AS recovered_cabinets" in sql
+            assert "WHERE la.alarm_state = 0" in sql.split("active_lamp_live_only AS")[1].split("merged_active_lamp_alarms AS")[0]
+            assert "WHERE la.alarm_state = 1" in sql.split("self_recovered_lamp AS")[1]
             assert "sl.r_hitch_alarm_single" in sql and "sl.l_his_coplog" in sql
             assert "m.occur_date <= NOW() - INTERVAL '72 hours'" in sql
             return httpx.Response(200, json={"ok": True, "rows": [_alarm_data()]})

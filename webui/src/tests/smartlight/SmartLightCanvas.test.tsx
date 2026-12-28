@@ -838,7 +838,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       );
       const funnel = screen.getByTestId("alarms-funnel-cards");
       expect(funnel).toHaveTextContent("398 条");
-      expect(funnel).toHaveTextContent("已恢复 120 / 停用箱排除 22 / 离线不足72小时 49");
+      expect(funnel).toHaveTextContent("非当前 120 / 停用箱排除 22 / 离线不足72小时 49");
       expect(funnel).not.toHaveTextContent(/-398|断电瞬态|自愈/);
       expect(screen.getByTestId("alarm-body-CAB-07740084")).toHaveTextContent("研判依据");
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
@@ -876,7 +876,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       await waitFor(() => expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("165"));
 
       // Recovered records appear only in the archived view after disposal.
-      fireEvent.click(screen.getByRole("button", { name: /批量归档已恢复项/ }));
+      fireEvent.click(screen.getByRole("button", { name: /批量归档非当前项/ }));
       fireEvent.click(screen.getByTestId("alarm-filter-recovered"));
       await waitFor(() => expect(screen.queryByTestId("alarm-cluster-REC-07740012")).toBeNull());
       expect(screen.getByTestId("alarm-filter-recovered")).toHaveTextContent("(0)");
