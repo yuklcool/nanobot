@@ -551,6 +551,7 @@ function ThreadShellContent({
   const [canvasActiveTab, setCanvasActiveTab] = useState<SmartLightCanvasTab>("briefing");
   const [canvasFocus, setCanvasFocus] = useState<SmartLightCanvasFocusTarget | null>(null);
   const [canvasFocusSeq, setCanvasFocusSeq] = useState<number>(0);
+  const canvasTurn = useRef<{ id: string; priority: number } | null>(null);
   const [canvasAiSynced, setCanvasAiSynced] = useState<boolean>(false);
   const [mobileCanvasUnreadFocus, setMobileCanvasUnreadFocus] = useState<boolean>(false);
   const desktopCanvasOpen =
@@ -1458,6 +1459,7 @@ function ThreadShellContent({
 
   const handleSelectCanvasTab = useCallback(
     (tab: SmartLightCanvasTab, nextFocus?: SmartLightCanvasFocusTarget) => {
+      if (canvasTurn.current) canvasTurn.current.priority = Infinity;
       setCanvasActiveTab(tab);
       setCanvasFocus(nextFocus ?? null);
       if (nextFocus) {
@@ -1476,6 +1478,16 @@ function ThreadShellContent({
         if (event.chat_id !== activeTargetChat) return;
       } else if (client.defaultChatId && event.chat_id !== client.defaultChatId) {
         return;
+      }
+      // A broad follow-up lookup must not displace a more specific result or a manual tab choice.
+      if (event.turn_id) {
+        const f = event.focus;
+        const priority = f.category === "work_orders" || f.category === "shift_notes" || f.target_type || f.event_id
+          || f.category === "plan_gaps" || f.category === "plans_overview" ? 4
+          : f.pole_code || f.health_node ? 3 : f.cabinet_code || f.rtu_code ? 2
+          : f.road || event.tab !== "briefing" ? 1 : 0;
+        if (canvasTurn.current?.id === event.turn_id && canvasTurn.current.priority >= priority) return;
+        canvasTurn.current = { id: event.turn_id, priority };
       }
       setCanvasActiveTab(event.tab);
       setCanvasFocus(event.focus);

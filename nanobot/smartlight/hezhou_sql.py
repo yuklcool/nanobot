@@ -580,7 +580,8 @@ _SETTLED_PERIOD = """period AS (
 
 # A settlement may be retransmitted. If amounts differ, only a unique closing
 # reading confirmed by the following day's opening register resolves the tie.
-_DAILY_METERS = """
+def _daily_meters(days: int = 14) -> str:
+    return f"""
 meter_values AS MATERIALIZED (
     SELECT DISTINCT e.rtu_id, e.read_date_time AS dt, TO_CHAR(p.last_day - offset_day + 1, 'YYYY-MM-DD') AS next_dt,
            e.start_electric_energy AS opening,
@@ -588,9 +589,9 @@ meter_values AS MATERIALIZED (
            CASE WHEN e.all_electric_energy >= 0
                      AND e.end_electric_energy - e.start_electric_energy = e.all_electric_energy
                 THEN e.all_electric_energy END AS amount
-    FROM period p CROSS JOIN GENERATE_SERIES(0, 13) offset_day CROSS JOIN sl.r_energy_report e
+    FROM period p CROSS JOIN GENERATE_SERIES(0, {days - 1}) offset_day CROSS JOIN sl.r_energy_report e
     WHERE e.read_date_time = TO_CHAR(p.last_day - offset_day, 'YYYY-MM-DD') AND e.report_type = 'D' AND LENGTH(e.read_date_time) = 10
-      AND e.read_date_time BETWEEN TO_CHAR(p.last_day - 13, 'YYYY-MM-DD') AND TO_CHAR(p.last_day, 'YYYY-MM-DD')
+      AND e.read_date_time BETWEEN TO_CHAR(p.last_day - {days - 1}, 'YYYY-MM-DD') AND TO_CHAR(p.last_day, 'YYYY-MM-DD')
 ),
 daily AS (
     SELECT m.rtu_id, m.dt,
@@ -763,7 +764,7 @@ alarms AS (
            (SELECT COUNT(*) FROM sl.l_hitch_alarm WHERE alarm_state = 1) AS self_recovered_lamp_alarms,
            (SELECT COUNT(DISTINCT rtu_id) FROM sl.r_hitch_alarm WHERE conduct_statue = 0) AS fault_rtu_clusters
 ),
-{_SETTLED_PERIOD}, {_DAILY_METERS},
+{_SETTLED_PERIOD}, {_daily_meters()},
 yesterday_energy AS (
     SELECT ROUND(SUM(d.kwh), 2)::float8 AS yesterday_total_kwh, MAX(d.dt) AS latest_energy_date
     FROM daily d JOIN sl.r_rtu r ON r.rtu_id = d.rtu_id
@@ -2128,7 +2129,7 @@ WITH targets AS MATERIALIZED (
     {where}
 ), period AS (
     SELECT (NOW() AT TIME ZONE 'Asia/Shanghai')::date - 1 AS last_day
-), {_DAILY_METERS}, calendar AS (
+), {_daily_meters()}, calendar AS (
     SELECT last_day - i AS day FROM period CROSS JOIN GENERATE_SERIES(0, 13) i
 )
 SELECT day::text AS day, TO_CHAR(NOW() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:00') AS end_hour,
@@ -2177,7 +2178,7 @@ GROUP BY 1 ORDER BY 1
 
 
 Q5_2_DEDUP_ENERGY_ANOMALIES = f"""
-WITH {_SETTLED_PERIOD}, {_DAILY_METERS}, history AS (
+WITH {_SETTLED_PERIOD}, {_daily_meters()}, history AS (
     SELECT d.rtu_id, COUNT(d.kwh) AS prior_days, COUNT(*) FILTER (WHERE d.kwh > 0) AS nonzero_prior_days,
            ROUND(AVG(d.kwh), 2) AS prior_7d_avg_kwh
     FROM daily d CROSS JOIN period p
@@ -2227,9 +2228,9 @@ def build_energy_period_sql(
     cabinet_code: str | None = None,
     road: str | None = None,
 ) -> str:
-    """Deduplicated period kWh per control cabinet (safe string date compare + MAX dedup)."""
+    """Sum only verified settlements from active cabinets."""
     span = max(1, min(int(days), 30))
-    filters: list[str] = []
+    filters = ["r.rtu_name NOT LIKE '停用%'", "COALESCE(r.usage_type, 0) = 0"]
     if cabinet_code and cabinet_code.strip():
         filters.append(sql_cabinet_match_expr("c", "r", cabinet_code))
     if road and road.strip():
@@ -2237,38 +2238,16 @@ def build_energy_period_sql(
         filters.append(f"({sql_street_match_expr('s.street_name', road)} OR r.rtu_name ILIKE {pat_r})")
     where_extra = f"WHERE {' AND '.join(filters)}" if filters else ""
     return f"""
-WITH latest_d AS MATERIALIZED (
-    SELECT LEAST(
-               CURRENT_DATE - 1,
-               COALESCE(TO_DATE(MAX(read_date_time), 'YYYY-MM-DD'), CURRENT_DATE - 1)
-           ) AS end_dt
-    FROM sl.r_energy_report
-    WHERE report_type = 'D' AND LENGTH(read_date_time) = 10
-),
-dedup_daily AS (
-    SELECT e.rtu_id,
-           e.read_date_time AS dt_str,
-           MAX(COALESCE(e.all_electric_energy, 0)) AS daily_kwh
-    FROM sl.r_energy_report e
-    WHERE e.report_type = 'D'
-      AND LENGTH(e.read_date_time) = 10
-      AND e.read_date_time >= (SELECT TO_CHAR(end_dt - {span - 1}, 'YYYY-MM-DD') FROM latest_d)
-      AND e.read_date_time <= (SELECT TO_CHAR(end_dt, 'YYYY-MM-DD') FROM latest_d)
-    GROUP BY e.rtu_id, e.read_date_time
-),
-summed AS (
-    SELECT rtu_id,
-           ROUND(SUM(daily_kwh), 2)::float8 AS period_kwh,
-           COUNT(*) AS days_reported
-    FROM dedup_daily
-    GROUP BY rtu_id
+WITH {_SETTLED_PERIOD}, {_daily_meters(span)}, summed AS (
+    SELECT rtu_id, ROUND(SUM(kwh), 2)::float8 AS period_kwh, COUNT(kwh) AS days_reported
+    FROM daily GROUP BY rtu_id
 )
 SELECT c.control_cabinet_code,
        c.control_cabinet_name,
        r.rtu_code,
        r.rtu_name,
        COALESCE(NULLIF(s.street_name, ''), c.control_cabinet_name, r.rtu_name, '未标注') AS street_name,
-       COALESCE(sm.period_kwh, 0.0)::float8 AS period_kwh,
+       sm.period_kwh, (SELECT last_day::text FROM period) AS target_date,
        COALESCE(sm.days_reported, 0) AS days_reported
 FROM sl.r_rtu r
 JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
@@ -2287,104 +2266,24 @@ def build_daily_energy_sql(
 ) -> str:
     """Deduplicated daily kWh rows with explicit missing-upload detection."""
     span = max(1, min(int(days), 30))
-    has_cab = bool(cabinet_code and cabinet_code.strip())
-    cab_filter = f"WHERE {sql_cabinet_match_expr('c', 'r', cabinet_code or '')}" if has_cab else ""
-
-    if has_cab:
-        return f"""
-WITH latest_d AS MATERIALIZED (
-    SELECT LEAST(
-               CURRENT_DATE - 1,
-               COALESCE(TO_DATE(MAX(read_date_time), 'YYYY-MM-DD'), CURRENT_DATE - 1)
-           ) AS end_dt
-    FROM sl.r_energy_report
-    WHERE report_type = 'D' AND LENGTH(read_date_time) = 10
-),
-date_series AS (
-    SELECT TO_CHAR(gs::date, 'YYYY-MM-DD') AS dt_str
-    FROM latest_d,
-         GENERATE_SERIES(latest_d.end_dt - {span - 1}, latest_d.end_dt, INTERVAL '1 day') AS gs
-),
-target_cabs AS (
-    SELECT r.rtu_id, r.rtu_code, c.control_cabinet_code, c.control_cabinet_name
-    FROM sl.r_rtu r
-    JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
-    {cab_filter}
-    LIMIT 20
-),
-dedup_daily AS (
-    SELECT e.rtu_id,
-           e.read_date_time AS dt_str,
-           MAX(COALESCE(e.all_electric_energy, 0)) AS daily_kwh
-    FROM sl.r_energy_report e
-    JOIN target_cabs tc ON tc.rtu_id = e.rtu_id
-    WHERE e.report_type = 'D'
-      AND LENGTH(e.read_date_time) = 10
-      AND e.read_date_time >= (SELECT TO_CHAR(end_dt - {span + 6}, 'YYYY-MM-DD') FROM latest_d)
-      AND e.read_date_time <= (SELECT TO_CHAR(end_dt, 'YYYY-MM-DD') FROM latest_d)
-    GROUP BY e.rtu_id, e.read_date_time
-),
-rtu_avg AS (
-    SELECT rtu_id,
-           AVG(daily_kwh) FILTER (WHERE daily_kwh > 0) AS avg_nonzero_kwh
-    FROM dedup_daily
-    GROUP BY rtu_id
-)
-SELECT ds.dt_str AS report_date,
-       tc.rtu_code,
-       tc.control_cabinet_code,
-       tc.control_cabinet_name,
-       (d.rtu_id IS NOT NULL) AS has_reading,
-       ROUND(d.daily_kwh, 2)::float8 AS daily_kwh,
-       ROUND(COALESCE(a.avg_nonzero_kwh, 0), 2)::float8 AS avg_kwh
-FROM target_cabs tc
-CROSS JOIN date_series ds
-LEFT JOIN dedup_daily d ON d.rtu_id = tc.rtu_id AND d.dt_str = ds.dt_str
-LEFT JOIN rtu_avg a ON a.rtu_id = tc.rtu_id
-ORDER BY ds.dt_str DESC, tc.rtu_code ASC
-LIMIT 200;
-"""
-
+    cab_filter = f"AND {sql_cabinet_match_expr('c', 'r', cabinet_code)}" if cabinet_code else ""
     return f"""
-WITH latest_d AS MATERIALIZED (
-    SELECT LEAST(
-               CURRENT_DATE - 1,
-               COALESCE(TO_DATE(MAX(read_date_time), 'YYYY-MM-DD'), CURRENT_DATE - 1)
-           ) AS end_dt
-    FROM sl.r_energy_report
-    WHERE report_type = 'D' AND LENGTH(read_date_time) = 10
-),
-dedup_daily AS (
-    SELECT e.rtu_id,
-           e.read_date_time AS dt_str,
-           MAX(COALESCE(e.all_electric_energy, 0)) AS daily_kwh
-    FROM sl.r_energy_report e
-    WHERE e.report_type = 'D'
-      AND LENGTH(e.read_date_time) = 10
-      AND e.read_date_time >= (SELECT TO_CHAR(end_dt - {span + 6}, 'YYYY-MM-DD') FROM latest_d)
-      AND e.read_date_time <= (SELECT TO_CHAR(end_dt, 'YYYY-MM-DD') FROM latest_d)
-    GROUP BY e.rtu_id, e.read_date_time
-),
-rtu_avg AS (
-    SELECT rtu_id,
-           AVG(daily_kwh) FILTER (WHERE daily_kwh > 0) AS avg_nonzero_kwh
-    FROM dedup_daily
-    GROUP BY rtu_id
+WITH {_SETTLED_PERIOD}, {_daily_meters(span + 7)}, history AS (
+    SELECT r.rtu_code, c.control_cabinet_code, i,
+           TO_CHAR(p.last_day - i, 'YYYY-MM-DD') AS report_date, d.kwh,
+           d.dt IS NOT NULL AND d.kwh IS NULL AS invalid,
+           ROUND(AVG(d.kwh) OVER prior, 2)::float8 AS avg_kwh,
+           COUNT(d.kwh) FILTER (WHERE d.kwh > 0) OVER prior AS positive_days
+    FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
+    CROSS JOIN period p CROSS JOIN GENERATE_SERIES(0, {span + 6}) i
+    LEFT JOIN daily d ON d.rtu_id = r.rtu_id AND d.dt = TO_CHAR(p.last_day - i, 'YYYY-MM-DD')
+    WHERE r.rtu_name NOT LIKE '停用%' AND COALESCE(r.usage_type, 0) = 0 {cab_filter}
+    WINDOW prior AS (PARTITION BY r.rtu_id ORDER BY i DESC ROWS BETWEEN 7 PRECEDING AND 1 PRECEDING)
 )
-SELECT d.dt_str AS report_date,
-       r.rtu_code,
-       c.control_cabinet_code,
-       c.control_cabinet_name,
-       TRUE AS has_reading,
-       ROUND(d.daily_kwh, 2)::float8 AS daily_kwh,
-       ROUND(COALESCE(a.avg_nonzero_kwh, 0), 2)::float8 AS avg_kwh
-FROM dedup_daily d
-JOIN sl.r_rtu r ON r.rtu_id = d.rtu_id
-JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
-LEFT JOIN rtu_avg a ON a.rtu_id = d.rtu_id
-WHERE d.dt_str >= (SELECT TO_CHAR(end_dt - {span - 1}, 'YYYY-MM-DD') FROM latest_d)
-ORDER BY d.dt_str DESC, r.rtu_code ASC
-LIMIT 200;
+SELECT report_date, rtu_code, control_cabinet_code, kwh IS NOT NULL AS has_reading,
+       kwh::float8 AS daily_kwh, invalid, avg_kwh, positive_days
+FROM history WHERE i < {span}
+ORDER BY i, rtu_code LIMIT 200;
 """
 
 

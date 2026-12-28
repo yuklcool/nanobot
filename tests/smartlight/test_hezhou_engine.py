@@ -806,7 +806,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
             )
 
         # Daily energy tool query
-        if "avg_nonzero_kwh" in sql:
+        if "positive_days" in sql:
             return httpx.Response(
                 200,
                 json={
@@ -1055,6 +1055,16 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
         ("smartlight_schedule", await svc.schedule(road="景观大道")),
     ]
 
+    schedule = dict(checks)["smartlight_schedule"]
+    assert "仅作参考" in schedule.summary and "日落开灯" not in schedule.summary
+    assert all(r["今日开灯"] in ("待核", "不适用") for r in schedule.records)
+    health = dict(checks)["smartlight_data_health"]
+    audit = await svc.get_canvas_audit()
+    assert len(health.records) == len(audit["health_cards"]) == 28
+    assert [r["异常数量"] for r in health.records] == [
+        c["count"] if c["available"] else None for c in audit["health_cards"]
+    ]
+    assert f"{audit['health_summary']['score']}分" in health.summary
     for tool_name, res in checks:
         assert res.source_mode == "live"
         assert "演示环境" not in res.summary
@@ -3453,3 +3463,43 @@ def test_health_records_convert_utc_and_keep_local_readings() -> None:
            "巡测时间": "2026-12-28T20:42:49.000+0000", "设备时间": "2026-12-29 04:00:00"}
     assert _display_row(raw) == {"相别": "B相", "灯杆编号": "建设路023", "巡测时间": "2026-12-29 04:42:49",
                                  "设备时间": "2026-12-29 04:00:00"}
+
+
+def test_canvas_focus_handles_scoped_queries_without_picking_the_first_row() -> None:
+    def focus(name: str, **args: Any) -> dict[str, Any]:
+        result = canvas_focus_from_tool_call("smartlight_" + name, args, '{"records":[{"杆号":"旧路001","箱号":"0001"}]}')
+        assert result is not None
+        return result[1]
+
+    assert focus("query_poles", road="建设路") == {"road": "建设路", "category": "poles", "summary": ""}
+    assert focus("query_poles", street_name="新路", rtu_code="0085", only_abnormal=True) == {
+        "road": "新路", "cabinet_code": "0085", "scope_mode": "road", "category": "fault_poles", "summary": "",
+    }
+    assert focus("diagnose_dark_area", road="新路", cabinet_code="0085")["scope_mode"] == "road"
+    assert focus("diagnose_dark_area", cabinet_code="0085")["scope_mode"] == "cabinet"
+    assert focus("query_poles", lamp_post_code="建设路009")["pole_code"] == "建设路009"
+    assert focus("rtu_status")["category"] == "city_map"
+    assert focus("query_poles", pole_codes=["A", "B"])["category"] == "city_map"
+    assert focus("data_health", node="x")["health_node"] == "x"
+    assert focus("alarm_list", source="rtu", alarm_type="缺相", event_id="C") == {
+        "summary": "", "category": "cabinet", "alarm_type": "缺相", "event_id": "C",
+    }
+    assert focus("work_orders", action="list", query="0085", status="pending")["target"] == "0085"
+    assert focus("work_orders", action="add_note")["category"] == "shift_notes"
+    assert focus("schedule", view="gaps")["category"] == "plan_gaps"
+    for failure in ('{"ok":false}', '{"error":"invalid"}', 'timeout'):
+        assert canvas_focus_from_tool_call("smartlight_query_poles", {}, failure) is None
+
+
+def test_inactive_or_unmetered_cabinet_does_not_infer_lamp_failure() -> None:
+    service = HezhouSmartLightService(_hezhou_config())
+    for state in ("disabled", "online"):
+        chain = service._build_9_layer_causal_chain(
+            road_name="", cabinets=[{"rtu_code": "07740091", "name": "测试", "status": state}],
+            poles=[], is_daytime_cut=False, causal_rows=[],
+        )
+        if state == "disabled":
+            assert chain["verdict_level"] == "disabled" and "停用" in chain["verdict_title"]
+            assert not any(n["status"] == "fault" for n in chain["nodes"])
+        else:
+            assert "未挂载" in chain["verdict_detail"]

@@ -91,26 +91,24 @@ def canvas_focus_from_tool_call(
         return None
 
     parsed = _parse_result_json(result_text)
-    if parsed is None and isinstance(result_text, str) and result_text.strip().startswith("Error"):
-        return None
-    if hasattr(result_text, "is_error") and getattr(result_text, "is_error", False):
+    if parsed is None or parsed.get("error") or parsed.get("ok") is False or parsed.get("success") is False:
         return None
 
     tab, default_category = mapped
     args: Mapping[str, Any] = params or {}
 
-    road = _clean_str(args.get("road") or args.get("street"))
+    road = _clean_str(args.get("road") or args.get("street") or args.get("street_name"))
     cabinet_code = _clean_str(args.get("rtu_code") or args.get("cabinet_code"))
-    pole_code = _clean_str(args.get("pole_code"))
+    pole_code = _clean_str(args.get("pole_code") or args.get("lamp_post_code"))
     if pole_code is None and isinstance(args.get("pole_codes"), list):
         raw_codes = cast(list[Any], args["pole_codes"])
-        if raw_codes:
+        if len(raw_codes) == 1:
             pole_code = _clean_str(raw_codes[0])
 
     device = _clean_str(args.get("device"))
     if device:
-        if _CAB_OR_RTU_RE.match(device) and cabinet_code is None:
-            cabinet_code = device
+        if _CAB_OR_RTU_RE.match(device):
+            cabinet_code = cabinet_code or device
         elif pole_code is None:
             pole_code = device
 
@@ -122,42 +120,44 @@ def canvas_focus_from_tool_call(
         or default_category
     )
 
-    summary = ""
-    if parsed is not None:
-        summary = _clean_str(parsed.get("summary"), max_len=240) or ""
-        raw_records = parsed.get("records")
-        first_rec: dict[str, Any] = (
-            cast(dict[str, Any], raw_records[0])
-            if isinstance(raw_records, list) and raw_records and isinstance(raw_records[0], dict)
-            else {}
-        )
-        if road is None:
-            road = _clean_str(first_rec.get("道路"))
-        if cabinet_code is None:
-            cabinet_code = _clean_str(first_rec.get("RTU编号") or first_rec.get("控制箱编号"))
-        if pole_code is None:
-            pole_code = _clean_str(first_rec.get("灯杆编号"))
-        rec_device = _clean_str(first_rec.get("设备编号"))
-        if rec_device:
-            if _CAB_OR_RTU_RE.match(rec_device) and cabinet_code is None:
-                cabinet_code = rec_device
-            elif pole_code is None:
-                pole_code = rec_device
-
-        # When smartlight_diagnose_dark_area runs with no road param, extract road from summary if present.
-        if road is None and cabinet_code is None and tool_name == "smartlight_diagnose_dark_area" and summary:
-            m = re.search(r"已完成「([^」]+)」", summary) or re.search(
-                r"已完成([^\s「」，,。:：]+?)黑灯", summary
-            )
-            if m:
-                candidate = m.group(1)
-                if candidate not in {"目标区域", "目标路段"}:
+    summary = _clean_str(parsed.get("summary"), max_len=240) or ""
+    # A list's first result is not a requested device. Keep city/road queries broad.
+    if tab == "topology" and not (road or cabinet_code or pole_code):
+        if tool_name == "smartlight_diagnose_dark_area":
+            match = re.search(r"已完成「([^」]+)」|已完成([^\s「」，,。:：]+?)黑灯", summary)
+            if match and (candidate := match.group(1) or match.group(2)) not in {"目标区域", "目标路段"}:
+                if _CAB_OR_RTU_RE.match(candidate):
+                    cabinet_code = candidate
+                else:
                     road = _clean_str(candidate)
+        if not road and not cabinet_code and tool_name in {"smartlight_rtu_status", "smartlight_query_poles"}:
+            category = "city_map"
 
     focus: dict[str, Any] = {
         "category": category,
         "summary": summary,
     }
+    if tab == "topology":
+        if cabinet_code and not pole_code:
+            road_scope = args.get("scope_mode") == "road" or (
+                tool_name in {"smartlight_query_poles", "smartlight_diagnose_dark_area"} and args.get("scope_mode") != "cabinet"
+            )
+            focus["scope_mode"] = "road" if road and road_scope else "cabinet"
+        if args.get("only_abnormal") is True and tool_name == "smartlight_query_poles" and not pole_code and (road or cabinet_code):
+            focus["category"] = "fault_poles"
+    if tool_name in {"smartlight_alarm_list", "smartlight_alarm_summary"}:
+        source = args.get("source")
+        focus["category"] = "cabinet" if source in ("rtu", "cabinet") else "lamp" if source == "lamp" else "all"
+        if args.get("status") == "已处置":
+            focus["category"] = "disposed"
+        if event_id := _clean_str(args.get("event_id"), max_len=400):
+            focus["event_id"] = event_id
+        if alarm_type := _clean_str(args.get("alarm_type")):
+            focus["alarm_type"] = alarm_type
+    if tool_name == "smartlight_data_health":
+        focus["category"] = "health_summary"
+        if node := _clean_str(args.get("health_node") or args.get("node")):
+            focus["health_node"] = node
     if tool_name in {"smartlight_energy", "smartlight_daily_energy", "smartlight_lighting_rate"}:
         focus["chart_mode"] = "rate" if tool_name == "smartlight_lighting_rate" else "energy"
     if tool_name == "smartlight_work_orders":
@@ -170,13 +170,13 @@ def canvas_focus_from_tool_call(
         if isinstance(order, dict):
             focus["target"] = _clean_str(cast(dict[str, Any], order).get("order_id"))
         else:
-            focus["target"] = _clean_str(args.get("query") or pole_code or cabinet_code or road) or ""
+            focus["target"] = _clean_str(args.get("query") or args.get("order_id") or pole_code or cabinet_code or road) or ""
             focus["source"] = _clean_str(args.get("status")) or "all"
-    if tool_name == "smartlight_schedule" and args.get("view") in ("expiring", "gaps"):
-        return "control", {"category": "plan_gaps" if args["view"] == "gaps" else "plans_overview", "summary": summary}
-    if tool_name == "smartlight_schedule" and (requested_road := _clean_str(args.get("road"))):
+    if tool_name == "smartlight_schedule" and args.get("view") in ("expiring", "gaps", "plans_overview", "plan_gaps"):
+        return "control", {"category": "plan_gaps" if args["view"] in ("gaps", "plan_gaps") else "plans_overview", "summary": summary}
+    if tool_name == "smartlight_schedule" and road:
         tab = "control"
-        focus.update(target_type="street", target=requested_road)
+        focus.update(target_type="street", target=road)
     if tool_name == "smartlight_propose_operation":
         proposal = (parsed or {}).get("operation_proposal")
         if not isinstance(proposal, dict):
@@ -190,6 +190,8 @@ def canvas_focus_from_tool_call(
         focus["category"] = kind
         if kind == "alarm.dispose":
             tab = "alarms"
+            if event_id := _clean_str(control.get("event_id"), max_len=400):
+                focus["event_id"] = event_id
         elif kind == "rtu.switch":
             cabinet_code = _clean_str(control.get("rtu_code") or control.get("cabinet_code"))
             if not cabinet_code:

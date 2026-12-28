@@ -93,7 +93,7 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
         <div className="min-w-0">
           <h3 className="break-words text-sm font-semibold">{name} / 单箱接线图<span className="inline-block">（{wiring.relays.length} 支路，{count} 回路）</span></h3>
           <p className="mt-1 text-muted-foreground">
-            {historical ? "历史巡测 " : "巡测 "}{cabinet.cop_date || "时间未知"}
+            {cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 "}{cabinet.cop_date || "时间未知"}
           </p>
           <p className="mt-1 font-medium">{currentText(cabinet.total_current_a, wiring.outgoing_a)}</p>
         </div>

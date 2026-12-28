@@ -64,10 +64,10 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   function analyze() {
     if (!data) return;
     const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数待核" : kwh(d.kwh))).join("，");
-    const current = hour && hasPatrol ? hour.hour + " " + lines.map(([k, label]) =>
-      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") : "未取得分时巡测";
+    const current = hour && lines.some(([key]) => hour[key] !== undefined) ? hour.hour + " " + lines.map(([k, label]) =>
+      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、出线有流" : "") : "本时段缺测";
     onClose();
-    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动，区分缺抄、回传零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。前 7 日有效均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时巡测：${data.notes.join("，")}。选中时段：${current}。`);
+    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动，区分缺抄、回传零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最新日结日前 7 日有效均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);
   }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>

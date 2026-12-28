@@ -95,9 +95,9 @@ export function BriefingView({
   const { clock, scale, kpis, insights, health_summary: health } = data;
   const expiring = scale.expiring_plans;
   const questions: [string, SmartLightCanvasTab, SmartLightCanvasFocusTarget][] = [
-    ["昨晚全城哪些路最不亮？", "audit", { chart_mode: "rate" }],
-    ["帮我汇总待核查的配电箱告警与备件", "alarms", { category: "cabinet" }],
-    ["哪些高耗能道路还没配节能方案？", "control", { category: "plan_gaps" }],
+    [`${kpis.report_date || "最新日报"} 哪些路考核未亮盏数最多？`, "audit", { chart_mode: "rate" }],
+    [`请汇总 ${kpis.root_cause_clusters} 项配电箱待办，按箱列出核查步骤与备件`, "alarms", { category: "cabinet" }],
+    ["哪些高耗能道路未匹配有效节能方案？", "control", { category: "plan_gaps" }],
     [expiring ? `列出 ${expiring} 套临期节能方案续期清单` : "核查未来 7 天节能方案续期清单",
       "control", { category: "plans_overview" }],
   ];
@@ -130,7 +130,10 @@ export function BriefingView({
         <Button
           type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
           onClick={() => onSendPrompt(
-            "请根据最新照明值班总览、告警和能耗数据生成早班交接汇报。列出巡检窗口、亮灯率与在线率、待核查的配电箱与单灯告警、能耗异动与缺抄表，按优先级给出接班建议。区分预演和实控，缺少数据的项目标明待核实。",
+            `请生成 ${clock.date} 早班交接汇报。亮灯率（${kpis.report_date || "日期待核"}）${kpis.open_rate_pct == null ? "暂无" : kpis.open_rate_pct + "%"}，`
+            + `上线率（${kpis.online_report_date || kpis.report_date || "日期待核"}）${kpis.online_rate_pct == null ? "暂无" : kpis.online_rate_pct + "%"}，`
+            + `待办 ${actionableEvents} 项（配电箱 ${kpis.root_cause_clusters}，独立单灯 ${kpis.isolated_faults}）。`
+            + "请核对工单、交接备忘和电表日结日期，分别列出用电异动与缺抄。预演不算实控，缺测标明待核。",
           )}
         >
           <MessageSquare className="h-3.5 w-3.5" aria-hidden />

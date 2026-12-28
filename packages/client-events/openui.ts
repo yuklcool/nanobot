@@ -31,6 +31,8 @@ export interface SmartLightCanvasFocusTarget {
   aux_enabled?: boolean;
   aux_dimming?: number;
   health_node?: string;
+  event_id?: string;
+  scope_mode?: "road" | "cabinet";
 }
 
 export interface SmartLightCanvasFocusEvent {
@@ -76,6 +78,7 @@ const FOCUS_STRING_KEYS = [
   "severity",
   "target",
   "health_node",
+  "event_id",
 ] as const;
 
 function sanitizeFocusTarget(raw: unknown): SmartLightCanvasFocusTarget {
@@ -88,6 +91,7 @@ function sanitizeFocusTarget(raw: unknown): SmartLightCanvasFocusTarget {
       target[key] = val.trim();
     }
   }
+  if (source.scope_mode === "road" || source.scope_mode === "cabinet") target.scope_mode = source.scope_mode;
   if (source.chart_mode === "rate" || source.chart_mode === "energy") {
     target.chart_mode = source.chart_mode;
   }

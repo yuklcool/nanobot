@@ -446,7 +446,7 @@ export function SpatialAssetDrawer({
                           : `全箱${totalPolesCount}杆`}
                       </span>
                       <span>
-                        I: {cab.i_a.toFixed(1)}/{cab.i_b.toFixed(1)}/{cab.i_c.toFixed(1)}A
+                        {cab.status === "disabled" ? "停用" : cab.status === "offline" ? "无实时电参" : "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A"}
                       </span>
                     </div>
                     {hasCrossStreetMore ? (
@@ -552,14 +552,13 @@ export function SpatialAssetDrawer({
                   const pole = selectedEntity.item;
                   onRepair({ source_kind: "pole", source_ref: pole.pole_code, road, ...position,
                     title: pole.pole_code + " 现场检修", pole_code: pole.pole_code, cabinet_code: pole.cabinet_code,
-                    diagnosis: pole.arms.map((arm) => [arm.effect, armMeasurement(arm), arm.alarm_names].filter(Boolean).join(" "))
-                      .join("；").slice(0, 2000) || pole.alarm_names?.join("、") });
+                    diagnosis: poleContext(pole).slice(0, 2000) });
                 } else {
                   const cab = selectedEntity.item;
                   onRepair({ source_kind: "cabinet", source_ref: cab.rtu_code || cab.cabinet_code, road, ...position,
                     title: cab.name + " 配电箱检修", cabinet_code: cab.rtu_code || cab.cabinet_code,
                     severity: cab.status === "offline" || cab.status === "alarm" ? "high" : "medium",
-                    diagnosis: `箱体告警 ${cab.alarm_count} 条，三相电压 ${cab.u_a} / ${cab.u_b} / ${cab.u_c} V` });
+                    diagnosis: cabinetContext(cab) });
                 }
               }}>🔧 建抢修单</Button>
           )}
@@ -575,7 +574,7 @@ export function SpatialAssetDrawer({
             onSendToControl={() => onSendCabinetToControl(selectedEntity.item)}
             onAskAi={() =>
               onAskAi(
-                `帮我深度诊断配电箱 ${selectedEntity.item.name}（RTU ${selectedEntity.item.rtu_code}，当前查看${activeRoadName || selectedEntity.item.road || "辖区路段"}）的三相电压电流与下游异常灯杆根因，并给出检修建议`,
+                cabinetContext(selectedEntity.item) + "请按全箱核对供电与下游巡测，区分通信、采样和实际故障，给出核查建议。",
               )
             }
           />
@@ -585,14 +584,13 @@ export function SpatialAssetDrawer({
             onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
             onAskAi={() =>
               onAskAi(
-                `请深度诊断灯杆 ${selectedEntity.item.pole_code}（${selectedEntity.item.road}，配电箱 ${selectedEntity.item.cabinet_code}）的电参。请结合调光和带电状态逐臂研判，给出排查建议。巡测记录：`
-                + selectedEntity.item.arms.map((arm) => `${arm.effect}，${armMeasurement(arm)}，${armDetail(arm)}，末次带电 ${arm.last_energized_at || "暂无"}，${arm.alarm_names || "无明确告警"}`).join("；"),
+                poleContext(selectedEntity.item) + "。请逐臂核对开关反馈、调光与实测功率，缺测时不要推断亮灭。",
               )
             }
           />
         ) : (
           <div className="py-3 text-center text-xs text-muted-foreground">
-            点击地图或上方列表中的配电箱/单灯杆，查看实时三相电参与双臂功率明细。
+            点击地图或上方列表中的配电箱/单灯杆，查看末次巡测和灯臂明细。
           </div>
         )}
       </div>
@@ -704,9 +702,11 @@ function PinnedCabinetInspector({
 
       <div className="space-y-0.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-[11px] tabular-nums">
         <p>{cabinet.status === "offline" || cabinet.status === "disabled" ? "历史巡测 " : "巡测 "}{cabinet.cop_date || "暂无"}</p>
+        {cabinet.status !== "disabled" && <>
         <p>{currentText(cabinet.total_current_a, cabinet.wiring?.outgoing_a)}</p>
-        <p>A/B/C 相 {[cabinet.u_a, cabinet.u_b, cabinet.u_c].map((v) => v.toFixed(1)).join(" / ")} V</p>
-        <p>相电流 {[cabinet.i_a, cabinet.i_b, cabinet.i_c].map((v) => v.toFixed(2)).join(" / ")} A</p>
+        <p>A/B/C 相 {[cabinet.u_a, cabinet.u_b, cabinet.u_c].map((v) => v?.toFixed(1) ?? "暂无").join(" / ")} V</p>
+        <p>相电流 {[cabinet.i_a, cabinet.i_b, cabinet.i_c].map((v) => v?.toFixed(2) ?? "暂无").join(" / ")} A</p>
+        </>}
         {cabinet.wiring && cabinet.wiring.status !== "非实时" &&
           <p>{balanceText(cabinet.wiring.status, cabinet.wiring.imbalance_pct)}</p>}
       </div>
@@ -765,6 +765,26 @@ function PinnedCabinetInspector({
   );
 }
 
+function cabinetContext(cab: CanvasCabinetNode) {
+  const code = cab.rtu_code || cab.cabinet_code;
+  const title = `配电箱 ${cab.name}（${code}）`;
+  if (cab.status === "disabled") return title + "台账停用，历史读数不代表当前供电。";
+  const time = cab.status === "offline" ? "终端离线，电参为历史记录，不能据此判停电" : "末次巡测";
+  const volts = [cab.u_a, cab.u_b, cab.u_c].map((v) => v ?? "暂无").join("/");
+  const count = cab.total_poles ?? cab.downstream_poles;
+  const downstream = count === 0 ? "未挂载单灯杆" : `全箱 ${count ?? "未知"} 杆，异常 ${cab.total_fault_poles ?? cab.downstream_faults ?? "待核"} 杆`;
+  const balance = cab.wiring?.status && cab.wiring.status !== "非实时" ? "，" + balanceText(cab.wiring.status, cab.wiring.imbalance_pct) : "";
+  return `${title}箱体告警 ${cab.alarm_count} 条，${downstream}。${time}（${cab.cop_date || "时间未知"}），三相 ${volts} V，${currentText(cab.total_current_a, cab.wiring?.outgoing_a)}${balance}。`;
+}
+
+function poleContext(pole: CanvasPoleNode) {
+  const status = poleStatusLabel(pole);
+  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armDetail(arm), arm.alarm_names].filter(Boolean).join("，")).join("；");
+  return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
+    + (pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
+    + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "");
+}
+
 function armMeasurement(arm: CanvasPoleArm) {
   const rated = arm.rated_w > 0 ? arm.rated_w + "W" : "暂无";
   const measured = arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W";
@@ -779,7 +799,7 @@ function armDetail(arm: CanvasPoleArm) {
   const volts = arm.voltage_v === undefined ? "电压暂无" : arm.voltage_v.toFixed(1) + " V";
   const amps = arm.current_a === undefined ? "电流暂无" : arm.current_a.toFixed(3) + " A";
   const source = arm.restored ? "当前离线，末次巡测（同秒历史）" : "末次巡测";
-  return `${source}${supply} / ${arm.switch_on ? "亮度 " + arm.dimming + "%" : "开关位关"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
+  return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
 }
 
 function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
@@ -804,7 +824,7 @@ function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
       <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
       {arm.alarm_names && <p className="font-medium text-destructive">告警 {arm.alarm_names}</p>}
-      {low && <p className="text-destructive">满亮功率偏低，建议核查光源衰减或驱动异常。</p>}
+      {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
     </div>
   );
 }
@@ -869,7 +889,7 @@ function PinnedPoleInspector({
           data-testid="inspector-unmapped-pole-note"
           className="rounded border border-border/70 bg-muted/50 px-2 py-1 text-[10.5px] text-muted-foreground"
         >
-          台账暂未录入 GCJ-02 坐标 (0, 0)，电参与双臂遥测仍可完整调阅与控灯。
+          台账暂缺有效坐标，地图无法定位。请按杆号核对。
         </div>
       ) : null}
     </div>

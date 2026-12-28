@@ -152,12 +152,12 @@ export interface CanvasCabinetNode {
   lng: number;
   lat: number;
   status: "online" | "downstream_warn" | "offline" | "disabled" | "alarm";
-  u_a: number;
-  u_b: number;
-  u_c: number;
-  i_a: number;
-  i_b: number;
-  i_c: number;
+  u_a?: number;
+  u_b?: number;
+  u_c?: number;
+  i_a?: number;
+  i_b?: number;
+  i_c?: number;
   alarm_count: number;
   cop_date: string;
   downstream_poles?: number;
@@ -265,6 +265,7 @@ export interface CanvasControlTargetOption {
 }
 
 export interface CanvasControlSelectedTarget {
+  cabinet_state?: string;
   target_type: CanvasControlTargetType;
   target: string;
   label?: string;
@@ -851,12 +852,12 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       lng: asNum(rec.lng, 0),
       lat: asNum(rec.lat, 0),
       status,
-      u_a: asNum(rec.u_a, 0),
-      u_b: asNum(rec.u_b, 0),
-      u_c: asNum(rec.u_c, 0),
-      i_a: asNum(rec.i_a, 0),
-      i_b: asNum(rec.i_b, 0),
-      i_c: asNum(rec.i_c, 0),
+      u_a: asOptNum(rec.u_a),
+      u_b: asOptNum(rec.u_b),
+      u_c: asOptNum(rec.u_c),
+      i_a: asOptNum(rec.i_a),
+      i_b: asOptNum(rec.i_b),
+      i_c: asOptNum(rec.i_c),
       alarm_count: alarmCount,
       cop_date: asStr(rec.cop_date),
       ...(downstreamPoles !== undefined ? { downstream_poles: downstreamPoles } : {}),
@@ -1082,6 +1083,7 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
     cabinets,
     selected_target: {
       target_type: selType,
+      cabinet_state: asStr(sel.cabinet_state),
       target: asStr(sel.target, targets[0]?.value ?? ""),
       ...(selLabel ? { label: selLabel } : {}),
       ...(selRoad ? { road: selRoad } : {}),
@@ -1466,10 +1468,11 @@ export function balanceText(status: string, pct?: number) {
 
 export function cabinetReadings(c: CabinetHealth) {
   const historical = c.status === "offline" || c.status === "disabled";
+  if (c.status === "disabled") return ["台账停用，暂无实时电参"];
   const volts = [c.u_a, c.u_b, c.u_c].map((v) => v?.toFixed(1) ?? "暂无");
   return [
     (historical ? "历史 " : "") + currentText(c.total_current_a, c.outgoing_a),
-    "A/B/C 相 " + volts.join(" / ") + " V",
+    (historical ? "历史三相 " : "A/B/C 相 ") + volts.join(" / ") + " V",
     historical ? "" : balanceText(c.imbalance_status, c.imbalance_pct),
   ].filter(Boolean);
 }

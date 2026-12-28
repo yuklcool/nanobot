@@ -85,6 +85,7 @@ export function EnergyAuditView({
   chartMode,
   selectedHealthNode,
   focusHealth,
+  search, onSearch, dimension, onDimension,
   onSelectChartMode,
   onSelectHealthNode,
   onExportXlsx,
@@ -101,6 +102,10 @@ export function EnergyAuditView({
   chartMode: "rate" | "energy";
   selectedHealthNode: string | null;
   focusHealth?: boolean;
+  search?: string;
+  onSearch?: (value: string) => void;
+  dimension?: string;
+  onDimension?: (value: string) => void;
   onSelectChartMode: (mode: "rate" | "energy") => void;
   onSelectHealthNode: (node: string | null) => void;
   onExportXlsx: (kind: "subhealth_sheet" | "energy_audit", node?: string) => Promise<CanvasExportXlsxResponse>;
@@ -109,9 +114,13 @@ export function EnergyAuditView({
 }) {
   const beginAttempt = useToastAttempt("smartlight-audit");
   const [exportingKey, setExportingKey] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [localSearch, setLocalSearch] = useState("");
+  const searchQuery = search ?? localSearch;
+  const setSearchQuery = onSearch ?? setLocalSearch;
   const [showAllRows, setShowAllRows] = useState<boolean>(false);
-  const [filter, setFilter] = useState("all");
+  const [localFilter, setLocalFilter] = useState("all");
+  const filter = dimension ?? localFilter;
+  const setFilter = onDimension ?? setLocalFilter;
   const orders = useMemo(() => new Map((board?.orders ?? [])
     .filter((order) => order.source_kind === "subhealth" && order.status !== "closed")
     .map((order) => [order.source_ref, order])), [board]);
@@ -177,10 +186,8 @@ export function EnergyAuditView({
   const detailVisible = filter === "all" || filter === activeCard?.category;
 
   useEffect(() => {
-    if (selectedHealthNode && activeCard?.category) {
-      setFilter((prev) => prev === activeCard.category ? prev : "all");
-    }
-  }, [selectedHealthNode, activeCard?.category]);
+    if (selectedHealthNode && activeCard?.category && filter !== "all" && filter !== activeCard.category) setFilter("all");
+  }, [selectedHealthNode, activeCard?.category, filter, setFilter]);
 
   function handleHealthCardClick(card: CanvasHealthCard) {
     const nextNode = activeHealthNode === card.node ? null : card.node;
@@ -249,7 +256,7 @@ export function EnergyAuditView({
           <button
             type="button"
             aria-pressed={chartMode === "rate"}
-            onClick={() => onSelectChartMode("rate")}
+            onClick={() => { if (chartMode !== "rate") setSearchQuery(""); onSelectChartMode("rate"); }}
             className={cn(
               "rounded-lg px-2.5 py-1.5 font-medium transition-colors",
               chartMode === "rate"
@@ -262,7 +269,7 @@ export function EnergyAuditView({
           <button
             type="button"
             aria-pressed={chartMode === "energy"}
-            onClick={() => onSelectChartMode("energy")}
+            onClick={() => { if (chartMode !== "energy") setSearchQuery(""); onSelectChartMode("energy"); }}
             className={cn(
               "rounded-lg px-2.5 py-1.5 font-medium transition-colors",
               chartMode === "energy"
@@ -359,7 +366,7 @@ export function EnergyAuditView({
                           type="button"
                           onClick={() =>
                             onSendPrompt(
-                              `帮我排查 ${row.road} 亮灯率 ${row.open_rate_pct.toFixed(2)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
+                              `请核查 ${row.road} ${row.report_date || "最近一期"} 日报，${row.poles} 杆，上线率 ${row.online_rate_pct.toFixed(2)}%，亮灯率 ${row.open_rate_pct.toFixed(2)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
                             )
                           }
                           className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
@@ -626,7 +633,11 @@ export function EnergyAuditView({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    onSendPrompt(`请针对亚健康体检项“${currentDetail.title}”为我梳理优先整改清单与现场核查步骤`)
+                    onSendPrompt(`体检项“${currentDetail.title}”本次检出 ${currentDetail.total_count} 条。`
+                      + (detailPreviewRows[0] ? "首条样例：" + currentDetail.columns
+                        .filter((key) => detailPreviewRows[0][key] != null && !/生产编号|识别码/.test(key))
+                        .map((key) => key + " " + formatCellValue(detailPreviewRows[0][key])).join("，") + "。" : "")
+                      + "请核实风险，按优先级给出现场整改步骤，不自动建单。")
                   }
                   className="h-7 gap-1 px-2 text-xs"
                 >

@@ -319,6 +319,7 @@ export function ControlSimulatorView({
   const sel = data?.selected_target.target === effectiveTarget && data.selected_target.target_type === targetType
     ? data.selected_target : undefined;
 
+  const inactive = sel?.cabinet_state === "disabled";
   const mainEnabled = mainChecked && !!sel?.main_lamps;
   const auxEnabled = auxChecked && !!sel?.aux_lamps;
   const affectedLamps =
@@ -374,7 +375,7 @@ export function ControlSimulatorView({
 
   async function runStep(step: "prepare" | "confirm" | "revert", operationId?: string, receipt?: CanvasControlReceipt) {
     const target = receipt?.target ?? effectiveTarget;
-    if (pendingAct.current || !target || (step === "prepare" && (!affectedLamps || loading))) return;
+    if (pendingAct.current || !target || (inactive && step !== "revert") || (step === "prepare" && (!affectedLamps || loading))) return;
     pendingAct.current = true;
     setBusyStep(step);
     const attempt = beginAttempt();
@@ -472,7 +473,7 @@ export function ControlSimulatorView({
   if (plansOpen) return (
     <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
-      <CityPlansTimelinePanel key={plansRevision + ":" + focus?.category} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
+      <CityPlansTimelinePanel key={focusSeq} revision={plansRevision} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
         onImport={(road) => applyPreset(100, 50, road)} />
     </div>
   );
@@ -489,6 +490,8 @@ export function ControlSimulatorView({
         </span>
       </div>
 
+      {inactive && <p className="text-xs font-medium">所属配电箱已停用，仅展示台账测算，暂停预览。</p>}
+      {sel?.cabinet_state === "offline" && <p className="text-xs font-medium">终端离线，未确认供电状态。测算不代表指令可送达。</p>}
       <div className="sl-control-grid">
         {/* Left Column: Target Mode + Target Selector + Dual-Arm Sliders + Relay Lock */}
         <div className="sl-control-col-6 space-y-3 rounded-xl border border-border/70 bg-muted/30 p-3">
@@ -886,7 +889,7 @@ export function ControlSimulatorView({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={busyStep !== null || loading || !affectedLamps}
+                    disabled={inactive || busyStep !== null || loading || !affectedLamps}
                     onClick={() => { void runStep("prepare"); }}
                     className="h-8 flex-1 text-xs font-semibold"
                   >
@@ -896,9 +899,14 @@ export function ControlSimulatorView({
                     type="button"
                     size="sm"
                     variant="outline"
+                    disabled={loading || busyStep !== null}
                     onClick={() =>
                       onSendPrompt(
-                        `请帮我评估将 ${effectiveTarget} 设置为“${mainEnabled ? `主道灯${mainDimming}%` : "主道灯保持原状"}、${auxEnabled ? `辅道灯${auxDimming}%` : "辅道灯保持原状"}”的夜间道路照度合规性与节电收益`,
+                        `请评估${targetType === "street" ? "道路" : targetType === "cabinet" ? "配电箱" : "灯杆"} ${effectiveTarget} 的仿真草案，${affectedLamps} 盏，22:30 至日出，`
+                        + [mainEnabled && `主道灯 ${mainDimming}%`, auxEnabled && `辅道灯 ${auxDimming}%`].filter(Boolean).join("、")
+                        + (sim?.monthly_saved_kwh != null ? `，按 30 晚比全亮预计省 ${sim.monthly_saved_kwh} kWh` : "，节电量待核")
+                        + (inactive ? "。配电箱停用" : sel?.cabinet_state === "offline" ? "。终端离线" : "")
+                        + "。请核对节电收益和照度风险，缺少实测照度时不要判断达标。只分析，不执行控灯。",
                       )
                     }
                     className="h-8 gap-1 px-2.5 text-xs"

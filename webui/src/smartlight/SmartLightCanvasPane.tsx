@@ -172,6 +172,9 @@ export function SmartLightCanvasPane({
   const citySeq = useRef(0);
   const [audit, setAudit] = useState<CanvasAuditResponse | null>(null);
 
+  const [alarmKeyword, setAlarmKeyword] = useState("");
+  const [auditSearch, setAuditSearch] = useState("");
+  const [auditDimension, setAuditDimension] = useState("all");
   const [alarmFilter, setAlarmFilter] = useState<CanvasAlarmFilter>("all");
   const [auditChartMode, setAuditChartMode] = useState<"rate" | "energy">("rate");
   const [auditHealthNode, setAuditHealthNode] = useState<string | null>(null);
@@ -290,28 +293,6 @@ export function SmartLightCanvasPane({
   }
 
   const briefingAlarmSnapshot = useRef<string | undefined>(undefined);
-  const fetchBriefing = useCallback(async () => {
-    if (typeof client.requestMutation !== "function" || client.status !== "open") return;
-    const reqId = ++reqSeqRef.current.briefing;
-    setTabLoading("briefing", true);
-    try {
-      const raw = await client.requestMutation("smartlight.canvas.briefing", {});
-      if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
-      const result = normalizeBriefing(raw);
-      briefingAlarmSnapshot.current = result.alarm_snapshot_id;
-      setBriefing(result);
-      loadedTabsRef.current.delete("audit");
-      loadedTabsRef.current.add("briefing");
-    } catch (err) {
-      if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
-      reportRpcError("briefing", err);
-    } finally {
-      if (mountedRef.current && reqId === reqSeqRef.current.briefing) {
-        setTabLoading("briefing", false);
-      }
-    }
-  }, [client, reportRpcError, setTabLoading]);
-
   const lastTopologyQuery = useRef<{
     road?: string;
     cabinet_code?: string;
@@ -333,7 +314,11 @@ export function SmartLightCanvasPane({
         if (params.scope_mode) payload.scope_mode = params.scope_mode;
         const raw = await client.requestMutation("smartlight.canvas.topology", payload);
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
-        setTopology(normalizeTopology(raw));
+        const next = normalizeTopology(raw);
+        if (!params.road && !params.cabinet_code && !params.search && next?.selected.road) {
+          lastTopologyQuery.current = { road: next.selected.road };
+        }
+        setTopology(next);
         loadedTabsRef.current.add("topology");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
@@ -426,6 +411,37 @@ export function SmartLightCanvasPane({
     [client, reportRpcError, setTabLoading],
   );
 
+  const fetchBriefing = useCallback(async () => {
+    if (typeof client.requestMutation !== "function" || client.status !== "open") return;
+    const reqId = ++reqSeqRef.current.briefing;
+    const auditSeq = reqSeqRef.current.audit;
+    const alarmSeq = reqSeqRef.current.alarms;
+    setTabLoading("briefing", true);
+    try {
+      const raw = await client.requestMutation("smartlight.canvas.briefing", {});
+      if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
+      const result = normalizeBriefing(raw);
+      briefingAlarmSnapshot.current = result.alarm_snapshot_id;
+      if (auditSeq === reqSeqRef.current.audit) {
+        setBriefing(result);
+        loadedTabsRef.current.delete("audit");
+      } else {
+        setBriefing((prev) => ({ ...result, health_summary: prev?.health_summary ?? result.health_summary }));
+      }
+      if (loadedTabsRef.current.has("alarms") && alarmSeq === reqSeqRef.current.alarms) {
+        void fetchAlarms(result.alarm_snapshot_id);
+      }
+      loadedTabsRef.current.add("briefing");
+    } catch (err) {
+      if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
+      reportRpcError("briefing", err);
+    } finally {
+      if (mountedRef.current && reqId === reqSeqRef.current.briefing) {
+        setTabLoading("briefing", false);
+      }
+    }
+  }, [client, fetchAlarms, reportRpcError, setTabLoading]);
+
   const fetchAudit = useCallback(
     async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
@@ -469,6 +485,8 @@ export function SmartLightCanvasPane({
     if (!open || client.status !== "open") return;
     const hasUnconsumedFocus = focusSeq > consumedFocusSeqRef.current && focus !== null;
     if (hasUnconsumedFocus) {
+      setHistoryCode("");
+      setDirectory(null);
       consumedFocusSeqRef.current = focusSeq;
     }
 
@@ -493,7 +511,7 @@ export function SmartLightCanvasPane({
           cabinet_code: cabCode,
           scope_mode: focus.scope_mode ?? (cabCode && !focus.road ? "cabinet" : undefined),
         });
-      } else if (!loadedTabsRef.current.has("topology")) {
+      } else if (hasUnconsumedFocus || !loadedTabsRef.current.has("topology")) {
         void fetchTopology();
       }
       return;
@@ -532,8 +550,14 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "alarms") {
-      if (hasUnconsumedFocus && focus?.category === "cabinet") setAlarmFilter("cabinet");
-      if (hasUnconsumedFocus && (focus?.category === "alarm.dispose" || focus?.event_id)) setAlarmFilter("all");
+      if (hasUnconsumedFocus && focus && focus.category !== "work_orders") {
+        const kind = focus.category;
+        setAlarmFilter(!focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "disposed") ? kind : "all");
+        setAlarmKeyword(focus.event_id ? "" : [
+          focus.pole_code || focus.cabinet_code || focus.rtu_code || focus.device || focus.road,
+          focus.alarm_type,
+        ].filter(Boolean).join(" "));
+      }
       if (!loadedTabsRef.current.has("alarms")) {
         void fetchAlarms(briefingAlarmSnapshot.current);
       } else if (hasUnconsumedFocus && (focus?.category === "alarm.dispose"
@@ -545,6 +569,8 @@ export function SmartLightCanvasPane({
 
     if (activeTab === "audit") {
       if (hasUnconsumedFocus && focus) {
+        setAuditSearch(focus.cabinet_code || focus.rtu_code || focus.road || "");
+        setAuditDimension("all");
         const nextMode = focus.chart_mode ?? auditChartMode;
         const nextNode = focus.health_node ?? null;
         if (nextMode !== auditChartMode) {
@@ -575,15 +601,14 @@ export function SmartLightCanvasPane({
 
   const handleRefresh = useCallback(() => {
     void refreshWork();
-    if (activeTab !== "audit") void fetchBriefing();
+    void fetchBriefing();
     if (activeTab === "topology") {
       setMatrixRevision((v) => v + 1);
       void fetchTopology(lastTopologyQuery.current ?? undefined);
     } else if (activeTab === "control") {
       setPlansRevision((v) => v + 1);
       void fetchControlSim(lastControlQuery.current);
-    } else if (activeTab === "alarms" || (activeTab === "briefing" && loadedTabsRef.current.has("alarms"))) {
-      void fetchAlarms();
+
     } else if (activeTab === "audit") {
       void fetchCity();
       void fetchAudit(auditChartMode, auditHealthNode);
@@ -592,7 +617,6 @@ export function SmartLightCanvasPane({
     activeTab,
     auditChartMode,
     auditHealthNode,
-    fetchAlarms,
     fetchAudit,
     fetchBriefing,
     fetchControlSim,
@@ -671,7 +695,7 @@ export function SmartLightCanvasPane({
     ?? briefing?.kpis.actionable_events
     ?? ((briefing?.kpis.root_cause_clusters ?? 0) + (briefing?.kpis.isolated_faults ?? 0));
 
-  const anyLoading = loadingMap[activeTab];
+  const anyLoading = loadingMap[activeTab] || loadingMap.briefing || loadingMap.alarms;
 
   const directoryActions = {
     client, onClose: () => setDirectory(null), onHistory: openHistory,
@@ -865,7 +889,7 @@ export function SmartLightCanvasPane({
             onExportHandover={() => handleExportXlsx("shift_handover")}
             onNavigateTab={(tab, next) => {
               if (contentRef.current) contentRef.current.scrollTop = 0;
-              if (tab === "alarms") setAlarmFilter("all");
+              if (tab === "alarms") { setAlarmFilter("all"); setAlarmKeyword(""); }
               onSelectTab(tab, next);
             }}
             onSendPrompt={onSendPrompt}
@@ -916,6 +940,8 @@ export function SmartLightCanvasPane({
             key={focus?.event_id ? focusSeq : "alarms"}
             initialEvent={focus?.event_id}
             initialKeyword={focus?.event_id ? focus.alarm_type : undefined}
+            keyword={alarmKeyword}
+            onKeyword={setAlarmKeyword}
             data={alarms}
             loading={loadingMap.alarms}
             filter={alarmFilter}
@@ -940,6 +966,8 @@ export function SmartLightCanvasPane({
             onHistory={openHistory}
             loading={loadingMap.audit}
             chartMode={auditChartMode}
+            search={auditSearch} onSearch={setAuditSearch}
+            dimension={auditDimension} onDimension={setAuditDimension}
             focusHealth={focus?.category === "health_summary"}
             selectedHealthNode={auditHealthNode}
             onSelectChartMode={(nextMode) => {

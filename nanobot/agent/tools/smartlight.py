@@ -345,7 +345,7 @@ class SmartLightQueryPolesTool(_SmartLightTool):
     _plugin_discoverable = True
     name = "smartlight_query_poles"  # pyright: ignore[reportAssignmentType]
     description = (  # pyright: ignore[reportAssignmentType]
-        "查询灯杆及单灯实时运行状态（主道灯/辅道灯、在线状态、开关状态、调光值、实时功率、末次上报时间）。"
+        "查询灯杆及单灯实时运行状态（主道灯/辅道灯、在线状态、开关状态、调光值、末次巡测功率、末次上报时间）。"
         "白天常规回路断电时单灯离线属正常现象。只读查询。"
     )
 
@@ -394,7 +394,7 @@ class SmartLightRtuStatusTool(_SmartLightTool):
     _plugin_discoverable = True
     name = "smartlight_rtu_status"  # pyright: ignore[reportAssignmentType]
     description = (  # pyright: ignore[reportAssignmentType]
-        "查询控制箱与RTU实时运行状态，包括在线状态、各支路合分状态（含24h常电支路）、A相电压、总电流和当前报警。只读查询。"
+        "查询控制箱与RTU实时运行状态，包括在线状态、支路启用数量（含24h常电支路，不代表合闸）、A相电压、总电流和当前报警。只读查询。"
     )
 
     @property
@@ -465,7 +465,7 @@ class SmartLightDataHealthTool(_SmartLightTool):
     _plugin_discoverable = True
     name = "smartlight_data_health"  # pyright: ignore[reportAssignmentType]
     description = (  # pyright: ignore[reportAssignmentType]
-        "运行照明资产台账、巡测上报、日电量异常、功率偏差、关灯残留电流及保护参数完整性健康体检。只读查询。"
+        "运行照明资产台账、巡测上报、日电量异常、功率偏差、调光为零仍有电流及保护参数完整性健康体检。只读查询。"
     )
 
     @property

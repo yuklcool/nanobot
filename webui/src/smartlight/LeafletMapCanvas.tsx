@@ -139,8 +139,8 @@ function buildCabinetTooltipHtml(cab: CanvasCabinetNode): string {
   return [
     `<div style="font-weight:700">⚡ ${escapeHtml(cab.cabinet_code || cab.rtu_code)} ${escapeHtml(cab.name)}</div>`,
     `<div style="opacity:0.9">RTU ${escapeHtml(cab.rtu_code)} | ${escapeHtml(statusText)}</div>`,
-    `<div>${cab.status === "offline" || cab.status === "disabled" ? "历史 " : ""}${currentText(cab.total_current_a, cab.wiring?.outgoing_a)}</div>`,
-    `<div>A/B/C 相 ${[cab.u_a, cab.u_b, cab.u_c].map((v) => v.toFixed(1)).join(" / ")} V</div>`,
+    cab.status === "disabled" ? "" : `<div>${cab.status === "offline" ? "历史 " : ""}${currentText(cab.total_current_a, cab.wiring?.outgoing_a)}</div>`,
+    cab.status === "disabled" ? "" : `<div>${cab.status === "offline" ? "历史三相" : "A/B/C 相"} ${[cab.u_a, cab.u_b, cab.u_c].map((v) => v?.toFixed(1) ?? "暂无").join(" / ")} V</div>`,
     breakdownLine,
   ].join("");
 }

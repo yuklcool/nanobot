@@ -31,6 +31,7 @@ from nanobot.smartlight.directory import valid_hezhou_coord as _valid_hezhou_coo
 from nanobot.smartlight.electrical import (
     arm_readings,
     cabinet_wiring,
+    reading,
     relay_current,
     relay_label,
     relay_position,
@@ -897,13 +898,17 @@ class HezhouSmartLightService(LocalMaintenance):
                 {
                     "控制箱编号": str(r.get("rtu_code") or r.get("control_cabinet_code") or ""),
                     "道路": str(r.get("street_name") or "未标注"),
-                    "期间用电量(kWh)": round(_to_float(r.get("period_kwh")), 2),
+                    "期间用电量(kWh)": reading(r.get("period_kwh")),
                 },
             )
             for r in rows[:MAX_RECORDS]
         ]
-        total_kwh = round(sum(_to_float(r.get("period_kwh")) for r in rows), 2)
-        summary = f"近{span}天共统计{len(rows)}台控制箱（已按日去重），合计用电量{total_kwh}kWh。"
+        valid = [kwh for r in rows if (kwh := reading(r.get("period_kwh"))) is not None]
+        total = f"有效日结合计{sum(valid):.2f}kWh" if valid else "暂无有效日结"
+        end_date = rows[0].get("target_date") if rows else None
+        incomplete = sum(_to_int(r.get("days_reported")) < span for r in rows)
+        summary = (f"截至{end_date or '最近日结'}，近{span}天{len(rows)}台在用箱{total}，"
+                   f"{incomplete}台不足{span}天有效读数，缺测不代表零用电。")
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -928,17 +933,17 @@ class HezhouSmartLightService(LocalMaintenance):
             has_reading = bool(r.get("has_reading", True)) and r.get("daily_kwh") is not None
             if not has_reading:
                 kwh_val: float | None = None
-                st = "抄表未回传"
+                st = "日结读数待核" if r.get("invalid") else "抄表未回传"
             else:
                 kwh = round(_to_float(r.get("daily_kwh")), 2)
                 avg_kwh = _to_float(r.get("avg_kwh"))
                 kwh_val = kwh
-                if avg_kwh >= 5.0 and kwh <= avg_kwh * 0.5:
+                if avg_kwh < 5 or _to_int(r.get("positive_days"), 7) < 4:
+                    st = "回传零电量" if kwh == 0 else "历史基数或样本不足"
+                elif kwh <= avg_kwh * 0.5:
                     st = "骤降异常"
-                elif avg_kwh >= 5.0 and kwh >= avg_kwh * 1.5:
+                elif kwh >= avg_kwh * 1.5:
                     st = "偏高异常"
-                elif kwh == 0.0:
-                    st = "零度/待核查"
                 else:
                     st = "正常"
             records.append(
@@ -952,7 +957,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     },
                 )
             )
-        summary = f"查询到近{span}天共{len(rows)}条控制箱去重分日用电记录（展示前{len(records)}条）。"
+        summary = f"近{span}天在用箱分日用电，按日期从新到旧展示{len(records)}条，缺测不算零用电。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1002,7 +1007,7 @@ class HezhouSmartLightService(LocalMaintenance):
             has_coplog = bool(converted["has_coplog"])
             arms = _parse_arms(pole.get("arms"))
             for arm in arms:
-                eff_name = str(arm.get("lamp_effect_name") or "主道灯")
+                eff_name = str(arm.get("lamp_effect_name") or "未分类")
                 if eff_filter and eff_filter not in eff_name:
                     continue
                 live_online = _to_int(arm.get("is_online")) == 1
@@ -1019,8 +1024,8 @@ class HezhouSmartLightService(LocalMaintenance):
                     continue
 
                 if not has_coplog:
-                    online_str = "无单控远传(常规直供)"
-                    switch_str = "白天分闸" if is_daytime else "跟随箱变合闸"
+                    online_str = "暂无巡测"
+                    switch_str = "亮灭待核"
                 elif live_online:
                     online_str = "在线"
                     switch_str = "开" if was_lit else "关"
@@ -1028,13 +1033,13 @@ class HezhouSmartLightService(LocalMaintenance):
                     online_str = "离线"
                     switch_str = ("开" if was_lit else "关") + "（同秒历史巡测）"
                 elif is_daytime and was_lit:
-                    online_str = "离线(白天断电)"
+                    online_str = "离线（白天时段）"
                     switch_str = "开（末次巡测）"
                 else:
                     online_str = "离线"
                     switch_str = "开" if was_lit else "关"
 
-                if arm.get("has_power") is False:
+                if not has_coplog or arm.get("has_power") is False:
                     switch_str = "功率缺失，亮灭待核"
                 elif not was_lit and power_w > 0:
                     switch_str = "关灯位有功率，待核"
@@ -1053,14 +1058,14 @@ class HezhouSmartLightService(LocalMaintenance):
                                 "灯具": eff_name,
                                 "在线状态": online_str,
                                 "开关状态": switch_str,
-                                "调光值(%)": dim,
-                                "功率(W)": power_w if arm.get("has_power", True) else None,
+                                "调光值(%)": arm.get("measured_dimming", dim) if has_coplog else None,
+                                "功率(W)": power_w if has_coplog and arm.get("has_power", True) else None,
                                 "末次上报时间": str(arm.get("cop_date") or pole.get("last_telemetry_time") or "")[:19],
                             },
                         )
                     )
 
-        day_hint = "（白天断电时段，开关与功率取末次巡测，离线读数不代表当前供电）" if is_daytime else ""
+        day_hint = "（白天时段，开关与功率取末次巡测，离线读数不代表当前供电）" if is_daytime else ""
         summary = (
             f"巡测范围共{len(pole_rows)}杆，其中异常{fault_poles}杆。"
             f"匹配{total_matching}条单灯记录，展示前{len(records)}条{day_hint}。"
@@ -1122,11 +1127,11 @@ class HezhouSmartLightService(LocalMaintenance):
             rel_en = _to_int(r.get("relay_enabled_cnt"))
             ext_cnt = _to_int(r.get("ext_power_cnt"))
 
-            is_abn = state != "online" or alarm_cnt > 0 or (rel_total > 0 and rel_en < rel_total)
+            is_abn = state != "disabled" and (state == "offline" or alarm_cnt > 0)
             if only_abnormal and not is_abn:
                 continue
 
-            state_cn = {"online": "在线", "offline": "离线", "disabled": "停用"}.get(state, state)
+            state_cn = {"online": "在线", "offline": "离线，暂无实时电参", "disabled": "停用"}.get(state, state)
             ext_note = f"(含{ext_cnt}路常电)" if ext_cnt > 0 else ""
             relay_desc = f"启用{rel_en}/{rel_total}路{ext_note}" if rel_total > 0 else "未配置支路"
             matched.append(
@@ -1137,15 +1142,15 @@ class HezhouSmartLightService(LocalMaintenance):
                         "控制箱": cname or ccode,
                         "在线状态": state_cn,
                         "支路状态": relay_desc,
-                        "A相电压(V)": round(_to_float(r.get("u_a")), 1),
-                        "总电流(A)": round(_to_float(r.get("total_current_a")), 1),
+                        "A相电压(V)": reading(r.get("u_a")) if state == "online" else None,
+                        "总电流(A)": reading(r.get("total_current_a")) if state == "online" else None,
                         "当前报警": alarm_names if alarm_names else "无",
                         "末次上报时间": str(r.get("last_patrol_time") or "")[:19],
                     },
                 )
             )
         records = matched[:MAX_RECORDS]
-        summary = f"查询到{len(matched)}台贺州控制箱/RTU实时状态，展示前{len(records)}台。"
+        summary = f"查询到{len(matched)}台配电箱，展示前{len(records)}台。支路启用不代表合闸，离线不代表停电。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1160,9 +1165,13 @@ class HezhouSmartLightService(LocalMaintenance):
         district: str | None = None,
         cabinet_code: str | None = None,
     ) -> SmartLightReadResult:
-        topology = await self.get_canvas_topology(road=road, cabinet_code=cabinet_code)
+        topology = await self.get_canvas_topology(
+            road=road, cabinet_code=cabinet_code, scope_mode="cabinet" if cabinet_code and not road else "road",
+        )
         chain = topology["causal_chain"]
-        area = road or cabinet_code or topology["selected"]["road"] or "当前范围"
+        area = cabinet_code or road or topology["selected"]["road"] or "当前范围"
+        if road and cabinet_code:
+            area = f"{cabinet_code}（全箱）" if topology["scope_mode"] == "cabinet" else f"{road} / {cabinet_code}"
         evidence = "；".join(
             f"{node['layer']}：{node['subtitle']}" for node in chain["nodes"] if node["status"] != "ok"
         )
@@ -1176,78 +1185,21 @@ class HezhouSmartLightService(LocalMaintenance):
         return SmartLightReadResult(records=records, summary=summary, source_mode=self.source_mode, truncated=False)
 
     async def data_health(self, *, severity: str | None = None) -> SmartLightReadResult:
-        live_pages, energy_rows, cab_rows = await asyncio.gather(
-            self._diag.get_live_node_pages(),
-            self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id="tool-health-energy"),
-            self._sql.query(Q2_1_ALL_CABINETS, max_rows=150, request_id="tool-health-cabs"),
-        )
-        drop_spike_cnt = sum(
-            1 for r in energy_rows if str(r.get("energy_anomaly_type")) in {"DROP_GT_50PCT", "SPIKE_GT_50PCT"}
-        )
-        missing_upload_cnt = sum(
-            1 for r in energy_rows if str(r.get("energy_anomaly_type")) == "MISSING_METER_UPLOAD"
-        )
-        sql_coord_cnt = sum(1 for r in cab_rows if bool(r.get("coord_anomaly")))
-
-        def _live_total(node_key: str, fallback: int = 0) -> int:
-            page = live_pages.get(node_key)
-            return page[1] if page is not None else fallback
-
-        power_dev_cnt = _live_total("power_deviation", 0)
-        dim_zero_cnt = _live_total("dimming_zero", 0)
-        no_patrol_cnt = _live_total("lamppost_coplog", 0)
-        mutation_cnt = _live_total("electric_mutation", 0)
-        coords_page = live_pages.get("coords_quality")
-        coord_anom_cnt = coords_page[1] if coords_page is not None and coords_page[1] > 0 else sql_coord_cnt
-
-        energy_note = (
-            f"最新完整日去重抄表较前7日均值波动超过±50%共{drop_spike_cnt}台（另有{missing_upload_cnt}台待补抄未计入暴跌）"
-            if missing_upload_cnt > 0
-            else "最新完整日去重抄表电量较前7日均值波动超过±50%，需核查支路跳闸或白天常亮"
-        )
-
-        items = [
-            {
-                "体检项": "实测功率偏离额定值",
-                "异常数量": power_dev_cnt,
-                "严重程度": "高" if power_dev_cnt > 0 else "低",
-                "说明": "先核对开关反馈和调光值，再满亮复测，不能仅凭功率偏差判定光源衰减",
-            },
-            {
-                "体检项": "控制箱日用电量断崖跌落/激增",
-                "异常数量": drop_spike_cnt,
-                "严重程度": "高" if drop_spike_cnt > 0 else "低",
-                "说明": energy_note,
-            },
-            {
-                "体检项": "调光为零仍有电流",
-                "异常数量": dim_zero_cnt,
-                "严重程度": "高" if dim_zero_cnt >= 20 else ("中" if dim_zero_cnt > 0 else "低"),
-                "说明": "核对调光指令和开关状态，检查触点和回路绝缘",
-            },
-            {
-                "体检项": "单灯控制器近30天无巡测上报",
-                "异常数量": no_patrol_cnt,
-                "严重程度": "中" if no_patrol_cnt > 0 else "低",
-                "说明": "长期无巡测回传，建议分批核查通信模块与天线信号",
-            },
-            {
-                "体检项": "供电回路电流日间突变",
-                "异常数量": mutation_cnt,
-                "严重程度": "中" if mutation_cnt > 0 else "低",
-                "说明": "同一回路连续夜间巡测电流发生突变，提示负载变化或接线隐患",
-            },
-            {
-                "体检项": "控制箱空间坐标缺失或越界",
-                "异常数量": coord_anom_cnt,
-                "严重程度": "低",
-                "说明": "控制箱登记经纬度缺失或偏离贺州辖区范围，建议外业复核补录",
-            },
+        energy, cabinets, pages = await self._health_inputs(self._disposed_raw_ids(), source="tool-health")
+        cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages)
+        report = health_summary(cards)
+        levels = {"critical": "高", "high": "高", "medium": "中", "low": "低"}
+        records = [
+            make_record("smartlight_data_health", {
+                "体检项": card["title"], "异常数量": card["count"] if card["available"] else None,
+                "严重程度": levels[card["severity"]],
+                "说明": (f"本维度扣{card['deduction']}分。{card['advice']}" if card["available"] else "暂未取得数据，不能判定正常。"),
+            })
+            for card in cards if not severity or levels[card["severity"]] == severity
         ]
-        if severity in {"高", "中", "低"}:
-            items = [it for it in items if it["严重程度"] == severity]
-        records = [make_record("smartlight_data_health", it) for it in items]
-        summary = f"已完成贺州照明设备与台账实时亚健康体检，共输出{len(records)}项重点指标。"
+        score = "待评" if report["score"] is None else f"{report['score']}分"
+        summary = (f"全城照明健康{score}（{report['grade']}），已检{report['checked']}/{report['total']}项，"
+                   f"展示{len(records)}项。各项独立计数，不代表去重设备数。")
         return SmartLightReadResult(records=records, summary=summary, source_mode=self.source_mode, truncated=False)
 
     async def schedule(self, *, road: str | None = None) -> SmartLightReadResult:
@@ -1256,13 +1208,14 @@ class HezhouSmartLightService(LocalMaintenance):
             self._sql.query(build_q3_3_street_plans_sql(street_name=road), max_rows=200, request_id="tool-sched-plans"),
             self._sql.query(Q2_1_ALL_CABINETS, max_rows=150, request_id="tool-sched-cabs"),
         )
-        sunrise = _fmt_hhmm(sun_row.get("sunrise_time"), "07:15")
-        sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
+        sunrise = _fmt_hhmm(sun_row.get("sunrise_time"), "待核")
+        sunset = _fmt_hhmm(sun_row.get("sunset_time"), "待核")
 
         by_plan: dict[str, list[str]] = {}
         for r in plan_rows:
             pname = str(r.get("onoff_plan_name") or "夜间调光方案")
-            st_time = _format_plan_step_time(r, sunrise=sunrise, sunset=sunset)
+            base = {1: sunset, 2: sunrise}.get(_to_int(r.get("strat_time_type")))
+            st_time = "时间待核" if base == "待核" else _format_plan_step_time(r, sunrise=sunrise, sunset=sunset)
             effs = str(r.get("target_effects") or "照明灯具")
             act = str(r.get("action_label") or "")
             step_desc = f"{st_time} {effs}{act}".strip()
@@ -1271,14 +1224,14 @@ class HezhouSmartLightService(LocalMaintenance):
                 steps.append(step_desc)
 
         raw_records: list[dict[str, Any]] = []
-        for pname, steps in list(by_plan.items())[: MAX_RECORDS - 2]:
+        for pname, steps in by_plan.items():
             raw_records.append(
                 {
                     "对象": pname,
-                    "今日开灯": sunset,
-                    "今日关灯": sunrise,
+                    "今日开灯": "待核",
+                    "今日关灯": "待核",
                     "控制方式": clip("；".join(steps[:4]), 180) or "经纬度自动+分时调光",
-                    "状态": "启用执行中",
+                    "状态": "方案已启用，执行待核",
                 }
             )
 
@@ -1295,9 +1248,9 @@ class HezhouSmartLightService(LocalMaintenance):
             raw_records.append(
                 {
                     "对象": f"{cname}(24h外接电保护)",
-                    "今日开灯": "00:00",
-                    "今日关灯": "24:00",
-                    "控制方式": "24小时常电保护锁死",
+                    "今日开灯": "不适用",
+                    "今日关灯": "不适用",
+                    "控制方式": "外接电支路保持保护",
                     "状态": "常电保护",
                 }
             )
@@ -1305,21 +1258,22 @@ class HezhouSmartLightService(LocalMaintenance):
         if not raw_records:
             raw_records.append(
                 {
-                    "对象": f"{road or '贺州全城常规回路'}基础时控",
-                    "今日开灯": sunset,
-                    "今日关灯": sunrise,
-                    "控制方式": "日落合闸开灯、日出分闸断电",
-                    "状态": "自动计划",
+                    "对象": f"{road or '贺州全城常规回路'}",
+                    "今日开灯": "待核",
+                    "今日关灯": "待核",
+                    "控制方式": "未匹配调光方案",
+                    "状态": "待核",
                 }
             )
 
         records = [make_record("smartlight_schedule", r) for r in raw_records[:MAX_RECORDS]]
-        summary = f"贺州今日日落开灯{sunset}、日出关灯{sunrise}，共匹配{len(records)}条未过期生效方案。"
+        summary = (f"今日贺州日落{sunset}、日出{sunrise}，仅作参考。"
+                   f"匹配{len(by_plan)}个方案名称、{len(ext_cabs)}座含外接电保护的箱。计划时刻不代表实测开关时间。")
         return SmartLightReadResult(
             records=records,
             summary=summary,
             source_mode=self.source_mode,
-            truncated=len(by_plan) > MAX_RECORDS,
+            truncated=len(raw_records) > MAX_RECORDS,
         )
 
     async def propose_operation(
@@ -2079,7 +2033,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "detail": detail_txt,
                 "target_tab": "topology",
                 "focus": crit_focus,
-                "ask_prompt": f"帮我排查{crit_road}为什么大面积不亮，定位到具体配电箱支路并给出抢修方案",
+                "ask_prompt": f"{cockpit.get('open_rate_date') or '最近一期'} {crit_road}日报考核未亮 {crit_unlit} 盏，亮灯率 {crit_open}%。请按末次巡测逐杆核对箱、支路与单灯，区分缺测和实际熄灯。",
             }
         elif top_cluster:
             tc_rtu = str(top_cluster.get("rtu_code") or "")
@@ -2119,7 +2073,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "detail": rec_note,
                 "target_tab": "topology",
                 "focus": {"road": fallback_road},
-                "ask_prompt": f"帮我核查{fallback_road}今晚实时亮灯与剩余异常灯杆情况",
+                "ask_prompt": f"帮我核查{fallback_road}末次巡测亮灯记录与异常灯杆，区分缺测和关灯",
             }
 
         insight_saving: dict[str, Any] = {
@@ -2565,12 +2519,12 @@ class HezhouSmartLightService(LocalMaintenance):
                     "lng": lng,
                     "lat": lat,
                     "status": cab_status,
-                    "u_a": round(_to_float(c.get("u_a")), 1),
-                    "u_b": round(_to_float(c.get("u_b")), 1),
-                    "u_c": round(_to_float(c.get("u_c")), 1),
-                    "i_a": round(_to_float(c.get("i_a")), 2),
-                    "i_b": round(_to_float(c.get("i_b")), 2),
-                    "i_c": round(_to_float(c.get("i_c")), 2),
+                    "u_a": reading(c.get("u_a")),
+                    "u_b": reading(c.get("u_b")),
+                    "u_c": reading(c.get("u_c")),
+                    "i_a": reading(c.get("i_a")),
+                    "i_b": reading(c.get("i_b")),
+                    "i_c": reading(c.get("i_c")),
                     "total_current_a": c.get("total_current_a"),
                     "outgoing_a": c.get("outgoing_a"),
                     "alarm_count": rtu_alarms,
@@ -2798,6 +2752,8 @@ class HezhouSmartLightService(LocalMaintenance):
         # In multi-cabinet road mode, ONLY allow a cabinet to claim road power-outage root-cause if it actually feeds >=1 UNLIT pole on this road
         # (a lit_alarm pole like 星光路三G001 on 0037 is energized & lit, so 0037's loop alarm on another street cannot explain 星光路's unlit poles!).
         def _cab_eligible_for_root(c: dict[str, Any]) -> bool:
+            if c["status"] == "disabled":
+                return False
             if single_cab_mode and (scope_mode == "cabinet" or not c.get("is_cross_street")):
                 return True
             ck = str(c.get("rtu_code") or c.get("cabinet_code") or "")
@@ -2812,7 +2768,7 @@ class HezhouSmartLightService(LocalMaintenance):
         }
         eligible_rtu_codes.discard("")
 
-        offline_cabs = [c for c in cabinets if c["status"] in {"offline", "disabled"} and _cab_eligible_for_root(c)]
+        offline_cabs = [c for c in cabinets if c["status"] == "offline" and _cab_eligible_for_root(c)]
         alarm_cabs = [
             c
             for c in cabinets
@@ -2925,14 +2881,14 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_level = "unknown"
             verdict_title = f"未匹配到供电箱，已查到 {total_poles} 杆，其中 {fault_poles} 杆异常"
             verdict_detail = "请核对供电箱与灯杆的关联，暂无法判断上游供电状态。"
+        elif all(c["status"] == "disabled" for c in cabinets):
+            verdict_level = "disabled"
+            verdict_title = f"{cab_short if single_cab_mode else road_name}，台账停用"
+            verdict_detail = "历史电参不代表当前供电。请先核实投运状态。"
         elif has_cab_root:
             verdict_level = "cabinet_root_cause"
             if offline_cabs:
-                reason = (
-                    f"终端停用（{offline_cabs[0]['rtu_code']}）"
-                    if offline_cabs[0].get("status") == "disabled"
-                    else f"终端离线（{offline_cabs[0]['rtu_code']}）"
-                )
+                reason = "终端离线" if single_cab_mode else f"终端离线（{offline_cabs[0]['rtu_code']}）"
             elif circuit_alarms or relay_alarms:
                 alerts: list[str] = []
                 if relay_alarms:
@@ -3016,14 +2972,14 @@ class HezhouSmartLightService(LocalMaintenance):
             if disabled or offline:
                 terminal_summary = "停用" if disabled else "离线"
             else:
-                volts = "/".join(str(primary_cab.get(k, 0)) for k in ("u_a", "u_b", "u_c"))
+                volts = "/".join(str(primary_cab[k]) if primary_cab.get(k) is not None else "暂无" for k in ("u_a", "u_b", "u_c"))
                 terminal_summary = f"在线 / 三相 {volts}V"
         else:
             states = [(online, "在线"), (offline, "离线"), (disabled, "停用")]
             terminal_summary = (f"{box_count} 台均在线" if online == box_count else
                                 " / ".join(f"{n} {name}" for n, name in states if n))
         if alarming:
-            terminal_summary += f"，其中 {alarming} 台有告警"
+            terminal_summary += " / 有告警" if single_cab_mode else f"，其中 {alarming} 台有告警"
 
         active_alarm_count = sum(_to_int(p.get("alarm_count")) for p in poles)
         layer7_sub = f"正常亮灯记录 {lit_poles} 杆 / 异常 {fault_poles} 杆"
@@ -3073,13 +3029,13 @@ class HezhouSmartLightService(LocalMaintenance):
                 "layer": "2. 配电控制箱",
                 "title": cab_short if single_cab_mode else f"共 {box_count} 座配电箱",
                 "subtitle": "单箱诊断" if single_cab_mode else box_list,
-                "status": "fault" if offline or disabled else ("warn" if alarming else "ok"),
+                "status": "fault" if offline else ("warn" if alarming or disabled else "ok"),
             },
             {
                 "layer": "3. 智能终端 RTU",
                 "title": f"RTU {cab_rtu_str}" if single_cab_mode else f"共 {box_count} 台 RTU",
                 "subtitle": terminal_summary,
-                "status": "fault" if offline or disabled else ("warn" if alarming else "ok"),
+                "status": "fault" if offline else ("warn" if alarming or disabled else "ok"),
             },
             {
                 "layer": "4. 接触器支路",
@@ -3115,13 +3071,16 @@ class HezhouSmartLightService(LocalMaintenance):
                 "layer": "9. 双臂灯具光源",
                 "title": f"主/辅道灯具 {total_arms} 盏",
                 "subtitle": (
-                    "0 告警（无单灯终端故障）"
-                    if total_poles == 0 or active_alarm_count == 0
+                    "未挂载单灯杆" if total_poles == 0 else "0 告警（仅统计当前单灯告警）"
+                    if active_alarm_count == 0
                     else f"活跃单灯硬件告警 {active_alarm_count} 条"
                 ),
-                "status": "fault" if (has_cab_root and fault_poles > 0) else ("warn" if active_alarm_count > 0 else "ok"),
+                "status": "fault" if active_alarm_count else "ok",
             },
         ]
+        if verdict_level == "disabled":
+            for node in nodes:
+                node["status"] = "warn"
         if not cabinets:
             nodes = [nodes[0], *nodes[6:]]
         out: dict[str, Any] = {
@@ -3336,8 +3295,8 @@ class HezhouSmartLightService(LocalMaintenance):
             sb = _parse_json_list(c.get("street_breakdown"))
             fed_roads = [str(x.get("road") or "") for x in sb if x.get("road")]
             is_cross = len(fed_roads) > 1 or (len(fed_roads) == 1 and fed_roads[0] != reg_road)
-            if c_poles <= 0 and rcode != sel_target and ccode != sel_target:
-                continue
+            state = str(c.get("online_state") or "")
+            tag = {"disabled": "停用 / ", "offline": "离线 / "}.get(state, "")
             road_tag = f"跨{'/'.join(fed_roads[:2])}" if len(fed_roads) > 1 else (fed_roads[0] if fed_roads else reg_road)
             cabinets_catalog.append(
                 {
@@ -3349,7 +3308,7 @@ class HezhouSmartLightService(LocalMaintenance):
                     "registered_road": reg_road,
                     "is_cross_street": is_cross,
                     "value": rcode or ccode,
-                    "label": f"{ccode or rcode[-4:]} {cname}（{road_tag + ' / ' if road_tag else ''}{c_poles}杆 / {c_lamps}灯）",
+                    "label": f"{ccode or rcode[-4:]} {cname}（{tag}{road_tag + ' / ' if road_tag else ''}{c_poles}杆 / {c_lamps}灯）",
                     "poles": c_poles,
                     "lamps": c_lamps,
                 }
@@ -3396,6 +3355,11 @@ class HezhouSmartLightService(LocalMaintenance):
             {"time": sunrise, "main_pct": 0, "aux_pct": 0},
         ]
 
+        target_cab = sel_target if ttype == "cabinet" else (
+            str(effect_rows[0].get("rtu_code") or "") if ttype == "pole" and effect_rows else ""
+        )
+        target_state = next((c.get("online_state") for c in cab_rows if target_cab and
+                             target_cab in (c.get("rtu_code"), c.get("control_cabinet_code"))), None)
         return {
             "targets": targets_out,
             "streets": streets_catalog,
@@ -3403,6 +3367,7 @@ class HezhouSmartLightService(LocalMaintenance):
             "selected_target": {
                 "target_type": ttype,
                 "target": sel_target,
+                "cabinet_state": target_state,
                 "poles": poles_max,
                 "main_lamps": main_lamps,
                 "main_kw": main_kw,

@@ -79,7 +79,8 @@ function Timeline({ plan, sunset, sunrise }: { plan: CityPlans["plans"][number];
   );
 }
 
-export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, onSendPrompt }: {
+export function CityPlansTimelinePanel({ load, revision, initialGaps = false, onImport, onSendPrompt }: {
+  revision?: number;
   initialGaps?: boolean;
   load: () => Promise<unknown>;
   onImport: (road: string) => void;
@@ -94,14 +95,14 @@ export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, on
   useEffect(() => {
     let current = true;
     void load().then((raw) => {
-      if (current) setData(normalizePlansOverview(raw));
+      if (current) { setData(normalizePlansOverview(raw)); setFailed(false); }
     }).catch(() => {
       if (!current) return;
       setFailed(true);
       begin().show?.({ tone: "error", message: "节能方案加载失败，请稍后重试" });
     });
     return () => { current = false; };
-  }, [load, begin, retry]);
+  }, [load, begin, retry, revision]);
 
   if (failed) return <button type="button" className={pill} onClick={() => {
     setFailed(false); setRetry((v) => v + 1);
@@ -157,7 +158,7 @@ export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, on
                 <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground hover:opacity-90 disabled:opacity-50"
                   disabled={!g.aux_lamps} onClick={() => onImport(g.road)}>{g.aux_lamps ? "导入沙盘仿真" : "无辅道灯"}</button>
                 <button type="button" className="rounded-lg border border-border px-3 py-2 hover:bg-accent"
-                  onClick={() => onSendPrompt(`请为${g.road}定制夜间节能草案。该路未匹配有效节能方案，有主道灯${g.main_lamps}盏、辅道灯${g.aux_lamps}盏。${g.aux_lamps ? "评估22:30至日出主道100%、辅道50%的照度安全和节电收益。" : "没有辅道灯，请评估主道安全调光范围。"}请先核实当前运行情况，只给草案，不执行控灯。`)}>
+                  onClick={() => onSendPrompt(`请为${g.road}定制夜间节能草案。${g.unmatched ? "已有方案但未匹配灯臂，请先核对路侧与绑定" : "该路未匹配有效节能方案"}，有主道灯${g.main_lamps}盏、辅道灯${g.aux_lamps}盏。${g.aux_lamps ? "评估22:30至日出主道100%、辅道50%的照度安全和节电收益。" : "没有辅道灯，请评估主道安全调光范围。"}请先核实当前运行情况，无照度实测不判断达标，只给草案，不执行控灯。`)}>
                   让小羲定制节能草案
                 </button>
               </div>

@@ -26,6 +26,7 @@ import type {
 } from "./types";
 
 function verdictBadgeClass(level: string): string {
+  if (level === "disabled" || level === "unknown") return "bg-muted text-muted-foreground";
   if (level === "cabinet_root_cause") return "bg-destructive text-destructive-foreground";
   if (level === "isolated_lamp") return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
   if (level === "daytime_cut") return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
@@ -134,6 +135,7 @@ export function TopologySpatialView({
     setSelectedKey("");
     resetFilters();
     if (focus.category === "city_map") return;
+    if (focus.category === "fault_poles") setStatusFilter("fault");
     prevDatasetSigRef.current = "";
     const nextScope = focus.scope_mode ?? ((focus.cabinet_code || focus.rtu_code) && !focus.road ? "cabinet" : "road");
     setScopeMode(nextScope);

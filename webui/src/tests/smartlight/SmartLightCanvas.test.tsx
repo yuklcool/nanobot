@@ -1007,7 +1007,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       fireEvent.click(screen.getByRole("button", { name: /让小羲生成抢修方案/ }));
       await waitFor(() =>
         expect(
-          socket.sent.some((f) => f.type === "message" && String(f.content).includes("抢修派单方案")),
+          socket.sent.some((f) => f.type === "message" && String(f.content).includes("只给方案，不派单、不消警")),
         ).toBe(true),
       );
       await waitFor(() => expect(screen.queryByTestId("smartlight-view-alarms")).toBeNull());
@@ -1167,9 +1167,9 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(panel).toHaveTextContent("0.280 A / 功率因数 0.95");
       expect(panel).toHaveTextContent("北京时间）2026-12-27 21:00:00");
       expect(panel).toHaveTextContent("通信异常");
-      expect(within(panel).getAllByText(/满亮功率偏低/)).toHaveLength(1);
+      expect(within(panel).getAllByText(/调光 100% 时功率偏低/)).toHaveLength(1);
       fireEvent.click(within(panel).getByRole("button", { name: "让小羲深度诊断此杆电参" }));
-      expect(send).toHaveBeenCalledWith(expect.stringContaining("亮度 50%"));
+      expect(send).toHaveBeenCalledWith(expect.stringContaining("调光 50%"));
       fireEvent.click(within(panel).getByRole("button", { name: "送入控灯沙盘" }));
       expect(navigate).toHaveBeenCalledWith("control", expect.objectContaining({ target: first.pole_code }));
       fireEvent.click(screen.getByRole("button", { name: "显示全部灯杆" }));
@@ -1213,7 +1213,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       const inspector = screen.getByTestId("drawer-pinned-inspector");
       expect(inspector).toHaveTextContent("历史读数 2026-12-28 07:00:08");
       expect(inspector).toHaveTextContent("关灯与节能方案一致");
-      expect(inspector).not.toHaveTextContent("满亮功率偏低");
+      expect(inspector).not.toHaveTextContent("调光 100% 时功率偏低");
     } finally { view.unmount(); }
   });
 
@@ -1696,7 +1696,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(screen.getByTestId("map-unmapped-poles-note")).toHaveTextContent("（另 1 杆未录入坐标）");
       fireEvent.click(screen.getByTestId("drawer-pole-row-万宝街025"));
       expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent("万宝街025");
-      expect(screen.getByTestId("inspector-unmapped-pole-note")).toBeInTheDocument();
+      expect(screen.getByTestId("inspector-unmapped-pole-note")).toHaveTextContent("地图无法定位");
 
       // Switch to 配电箱 tab in drawer
       fireEvent.click(screen.getByTestId("drawer-tab-cabinets"));
@@ -2582,6 +2582,53 @@ describe("Lighting asset shortcuts", () => {
     </ClientProvider>);
     return { socket, close: () => { view.unmount(); client.close(); } };
   }
+
+  it("keeps precise AI focus across refresh and ignores broad follow-ups or locked turns", async () => {
+    const { socket, close } = workspace();
+    const push = (tab: string, focus: object, turn_id = "one") => act(() => socket.push({
+      event: "smartlight.canvas_focus", chat_id: "hz-chat-1", tab, focus, turn_id,
+    }));
+    const topo = () => socket.sent.filter((r) => r.action === "smartlight.canvas.topology");
+    try {
+      await screen.findByTestId("briefing-kpi-health");
+      push("topology", { road: "桃源路", cabinet_code: "07740084", scope_mode: "cabinet" });
+      await waitFor(() => expect(topo().at(-1)?.payload).toEqual({
+        road: "桃源路", cabinet_code: "07740084", scope_mode: "cabinet",
+      }));
+      push("briefing", {});
+      expect(screen.getByTestId("smartlight-view-topology")).toBeVisible();
+      push("topology", { pole_code: "建设路009" });
+      await waitFor(() => expect(topo().at(-1)?.payload).toEqual({ search: "建设路009" }));
+      const count = topo().length;
+      fireEvent.click(screen.getByLabelText("刷新照明工作台数据"));
+      await waitFor(() => expect(topo()).toHaveLength(count + 1));
+      expect(topo().at(-1)?.payload).toEqual({ search: "建设路009" });
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      push("control", { category: "plans_overview" });
+      expect(screen.getByTestId("smartlight-view-briefing")).toBeVisible();
+      push("alarms", { category: "cabinet", cabinet_code: "07740084", alarm_type: "欠电流" }, "two");
+      await screen.findByTestId("alarm-cluster-CAB-07740084");
+      expect(screen.getByLabelText("搜索告警")).toHaveValue("07740084 欠电流");
+      fireEvent.click(screen.getByLabelText("刷新照明工作台数据"));
+      fireEvent.click(screen.getByTestId("smartlight-tab-control"));
+      fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
+      expect(screen.getByLabelText("搜索告警")).toHaveValue("07740084 欠电流");
+      expect(screen.getByTestId("alarm-cluster-CAB-07740084")).toBeVisible();
+    } finally { close(); }
+  });
+
+  it("refreshes the active timeline without discarding the local query", async () => {
+    const { socket, close } = workspace();
+    try {
+      fireEvent.click(await screen.findByTestId("briefing-kpi-plans"));
+      await screen.findByText("双臂优化");
+      fireEvent.change(screen.getByLabelText("筛选节能方案或道路"), { target: { value: "景观" } });
+      fireEvent.click(screen.getByLabelText("刷新照明工作台数据"));
+      await waitFor(() => expect(socket.sent.filter((r) => r.action === "smartlight.canvas.plans_overview")).toHaveLength(2));
+      expect(await screen.findByLabelText("筛选节能方案或道路")).toHaveValue("景观");
+      expect(await screen.findByText("双臂优化")).toBeVisible();
+    } finally { close(); }
+  });
 
   it("opens the city map, timeline, orders and four-dimensional assessment from one briefing", async () => {
     const { socket, close } = workspace();

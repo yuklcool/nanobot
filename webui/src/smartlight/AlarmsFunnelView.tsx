@@ -77,6 +77,8 @@ export function AlarmsFunnelView({
   onRepair,
   initialEvent,
   initialKeyword,
+  keyword: savedKeyword,
+  onKeyword,
   onFilterChange,
   onDispose,
   onExportRepairXlsx,
@@ -91,6 +93,8 @@ export function AlarmsFunnelView({
   onRepair?: CreateRepair;
   initialEvent?: string;
   initialKeyword?: string;
+  keyword?: string;
+  onKeyword?: (value: string) => void;
   onFilterChange: (next: CanvasAlarmFilter) => void;
   onDispose: (payload: { event_ids?: string[]; recovered_only?: boolean }) => Promise<CanvasAlarmsDisposeResponse>;
   onExportRepairXlsx: () => Promise<CanvasExportXlsxResponse>;
@@ -100,8 +104,10 @@ export function AlarmsFunnelView({
   const orders = useMemo(() => new Map((board?.orders ?? []).filter((o) => o.source_kind === "alarm_cluster")
     .map((o) => [o.source_ref, o])), [board]);
   const beginAttempt = useToastAttempt("smartlight-alarms");
-  const [keyword, setKeyword] = useState(initialKeyword ?? "");
+  const [localKeyword, setLocalKeyword] = useState(initialKeyword ?? "");
   const [focusedEvent, setFocusedEvent] = useState(initialEvent);
+  const keyword = focusedEvent ? initialKeyword ?? "" : savedKeyword ?? localKeyword;
+  const setKeyword = onKeyword ?? setLocalKeyword;
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (focusedEvent && !loading) searchRef.current?.scrollIntoView?.({ block: "center" });
@@ -164,8 +170,8 @@ export function AlarmsFunnelView({
         return false;
       }
       if (focusedEvent) return c.event_id === focusedEvent;
-      return !query || [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
-        ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(query));
+      return !query || query.split(/\s+/).every((word) => [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
+        ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(word)));
     });
   }, [allClusters, filter, focusedEvent, keyword]);
 
@@ -336,7 +342,10 @@ export function AlarmsFunnelView({
             size="sm"
             variant="outline"
             onClick={() =>
-              onSendPrompt("请根据当前告警降噪后的配电箱告警与独立单灯告警，按紧急度和道路路线为我生成今晚现场抢修派单方案")
+              onSendPrompt(`全城待办 ${pending} 项，配电箱 ${pillCounts.cabinet} 项、独立单灯 ${pillCounts.lamp} 项。`
+                + (focusedEvent && filteredClusters[0] ? `重点核查 ${filteredClusters[0].title}，${filteredClusters[0].evidence}。`
+                  : keyword ? `请优先核查与“${keyword}”相关的待办。` : "")
+                + "请按安全风险和道路安排抢修顺序，漏电与过流单独核查。只给方案，不派单、不消警。")
             }
             className="h-8 gap-1 px-2.5 text-xs"
           >
@@ -429,7 +438,7 @@ export function AlarmsFunnelView({
 
       {focusedEvent && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
-          <span>当前仅查看指定告警</span>
+          <span>{!loading && !filteredClusters.length ? "指定告警已不在当前待办中" : "当前仅查看指定告警"}</span>
           <button type="button" className="font-medium text-primary underline underline-offset-2"
             onClick={() => handleSelectFilterPill("all")}>显示全部待办</button>
         </div>
