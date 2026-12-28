@@ -328,13 +328,14 @@ history_match AS MATERIALIZED (
     HAVING COUNT(*) = 1 AND BOOL_OR(h.voltage <> 0 OR h.lamp_isp <> 0 OR h.active_power <> 0
                                     OR h.power_factor <> 0 OR h.is_switch_on <> 0)
 ),
+-- A -1 telemetry sentinel is neither measured zero nor evidence of a power cut.
 lamp_readings AS NOT MATERIALIZED (
     SELECT lc.alone_lamp_id, lc.cop_date, lc.is_online, h.alone_lamp_id IS NOT NULL AS restored,
-           COALESCE(h.voltage, lc.voltage) AS voltage, COALESCE(h.lamp_isp, lc.lamp_isp) AS lamp_isp,
-           COALESCE(h.active_power, lc.active_power) AS active_power,
-           COALESCE(h.power_factor, lc.power_factor) AS power_factor,
+           NULLIF(COALESCE(h.voltage, lc.voltage), -1) AS voltage, NULLIF(COALESCE(h.lamp_isp, lc.lamp_isp), -1) AS lamp_isp,
+           NULLIF(COALESCE(h.active_power, lc.active_power), -1) AS active_power,
+           NULLIF(COALESCE(h.power_factor, lc.power_factor), -1) AS power_factor,
            COALESCE(h.is_switch_on, lc.is_switch_on) AS is_switch_on,
-           COALESCE(h.dimming_value, lc.dimming_value) AS dimming_value
+           NULLIF(COALESCE(h.dimming_value, lc.dimming_value), -1) AS dimming_value
     FROM sl.l_coplog lc
     LEFT JOIN history_match h ON h.alone_lamp_id = lc.alone_lamp_id AND h.cop_date = lc.cop_date
 )"""
@@ -449,7 +450,12 @@ pole_coplog_agg AS (
            MAX(lc.cop_date) AS max_cop_date,
            MAX(lc.cop_date) FILTER (WHERE lc.is_switch_on > 0) AS last_lit_date,
            COUNT(*) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW() AND lc.is_switch_on > 0) AS night_lit,
-           COUNT(*) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW() AND lc.is_switch_on = 0) AS night_off
+           COUNT(*) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW() AND lc.is_switch_on = 0
+                            AND lc.active_power = 0 AND lc.voltage >= 0) AS night_off,
+           BOOL_OR(lc.active_power > 0) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW()) AS has_watts,
+           BOOL_OR(lc.voltage > 0) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW()) AS has_volts,
+           BOOL_OR(lc.active_power IS NULL OR lc.voltage IS NULL OR lc.is_switch_on IS DISTINCT FROM 0)
+               FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW()) AS uncertain_off
     FROM sl.l_alonelamp al
     {"JOIN target_poles tp ON tp.lamp_post_id = al.lamp_post_id" if scoped else ""}
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
@@ -466,7 +472,7 @@ pole_obs_base AS (
            CASE WHEN NOT sw.is_daytime_cut AND pca.max_cop_date >= sw.sunset_ts THEN pca.night_lit
                 ELSE COALESCE(pca.lit_arms, 0) END AS lit_arms,
            COALESCE(cls.cab_state = 'offline', FALSE) AS box_offline,
-           pca.max_cop_date,
+           pca.max_cop_date, pca.has_watts, pca.has_volts, pca.uncertain_off,
            COALESCE(pha.active_hw_alarms, 0) AS active_hw_alarms,
            COALESCE(pha.has_dark_alarm, FALSE) AS has_dark_alarm,
            COALESCE(pha.has_daytime_fault, FALSE) AS has_daytime_fault,
@@ -527,7 +533,11 @@ pole_night_eval AS (
                        ELSE 'normal'
                    END
                WHEN NOT pob.has_coplog AND pob.active_hw_alarms > 0 THEN 'no_coplog_alarm'
-               WHEN pob.fresh_tonight AND pob.lit_arms = 0 THEN 'coplog_off'
+               WHEN pob.fresh_tonight AND pob.lit_arms = 0 THEN
+                   CASE WHEN pob.has_watts THEN 'off_with_power'
+                        WHEN pob.uncertain_off THEN 'invalid_reading'
+                        WHEN NOT pob.has_volts THEN 'no_voltage'
+                        ELSE 'coplog_off' END
                WHEN pob.box_offline THEN 'box_offline'
                WHEN NOT pob.upstream_energized THEN 'upstream_deenergized'
                WHEN pob.has_dark_alarm THEN 'dark_alarm'
@@ -894,7 +904,8 @@ streets AS (
     GROUP BY s.street_id, s.street_name ORDER BY LENGTH(s.street_name), s.street_name LIMIT {int(limit)}
 ), matched AS (
     SELECT p.lamp_post_code AS pole_code, s.street_name AS road, c.control_cabinet_code AS cabinet_code,
-           r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms
+           r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms, p.sub_status,
+           p.has_coplog, p.has_coplog AND NOT p.fresh_tonight AS historical_reading
     FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id
     LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = p.control_cabinet_id
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = p.control_cabinet_id
@@ -905,7 +916,7 @@ streets AS (
 WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query))},
 poles AS MATERIALIZED (
     SELECT pc.control_cabinet_id, pc.street_id, pc.pole_status
-           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code" if query else ""}
+           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code, pc.has_coplog, pc.sub_status, pc.fresh_tonight" if query else ""}
     FROM pole_classified pc
 ), coverage AS (
     SELECT p.control_cabinet_id, COUNT(*) AS downstream_poles,
@@ -1403,7 +1414,7 @@ mapped_loop_lamps AS (
            COUNT(DISTINCT al.alone_lamp_control_id) FILTER (WHERE COALESCE(lc.is_online, 0) = 1) AS online_controllers,
            COUNT(al.alone_lamp_id) AS downstream_lamps,
            COALESCE(SUM(al.lamp_power), 0)::float8 AS loop_rated_w,
-           COUNT(al.alone_lamp_id) FILTER (WHERE lc.alone_lamp_id IS NOT NULL AND COALESCE(lc.is_switch_on, 0) = 0) AS unlit_lamps,
+           COUNT(al.alone_lamp_id) FILTER (WHERE lc.is_switch_on = 0 AND lc.voltage = 0 AND lc.active_power = 0) AS unlit_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_alarm, FALSE)) AS alarm_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_power_or_dark, FALSE)) AS power_or_dark_alarm_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_fault, FALSE)) AS hw_fault_lamps
@@ -1422,7 +1433,7 @@ orphan_cab_lamps AS (
            COUNT(DISTINCT al.alone_lamp_control_id) FILTER (WHERE COALESCE(lc.is_online, 0) = 1) AS online_controllers,
            COUNT(al.alone_lamp_id) AS downstream_lamps,
            COALESCE(SUM(al.lamp_power), 0)::float8 AS loop_rated_w,
-           COUNT(al.alone_lamp_id) FILTER (WHERE lc.alone_lamp_id IS NOT NULL AND COALESCE(lc.is_switch_on, 0) = 0) AS unlit_lamps,
+           COUNT(al.alone_lamp_id) FILTER (WHERE lc.is_switch_on = 0 AND lc.voltage = 0 AND lc.active_power = 0) AS unlit_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_alarm, FALSE)) AS alarm_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_power_or_dark, FALSE)) AS power_or_dark_alarm_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_fault, FALSE)) AS hw_fault_lamps

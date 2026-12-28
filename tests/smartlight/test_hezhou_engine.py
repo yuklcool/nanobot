@@ -2974,6 +2974,21 @@ def test_offline_box_is_not_an_outage_during_evening_patrol() -> None:
         assert observe(at, last_telemetry_time="2026-12-28 23:00:49", active_hw_alarms=1)["status"] == "lit_alarm"
 
 
+def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:
+    sql = build_q2_2_poles_sql(road="光明大道")
+    assert "NULLIF(COALESCE(h.active_power, lc.active_power), -1)" in sql
+    causal = build_q2_3_causal_topology_sql(cabinet_codes=["0004"])
+    assert causal.count("lc.is_switch_on = 0 AND lc.voltage = 0 AND lc.active_power = 0") == 2
+    for reason in ("invalid_reading", "off_with_power", "no_voltage", "coplog_off"):
+        assert f"THEN '{reason}'" in sql
+        pole = _convert_pole_row(
+            {"pole_status": "unlit", "sub_status": reason, "fresh_tonight": True,
+             "has_coplog": True, "last_lit_arms": 0, "arm_count": 1},
+            fallback_road="光明大道", is_daytime=False,
+        )
+        assert pole["is_fault"] and pole["sub_status"] == reason and not pole["historical_reading"]
+
+
 async def test_dimmed_power_and_confirmed_scheduled_off_are_not_arm_faults() -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["request_id"] == "tool-poles-sun":

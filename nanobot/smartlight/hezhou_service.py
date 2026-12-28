@@ -366,6 +366,12 @@ def _convert_pole_row(
         partial_arm_dark=partial_arm_dark,
     )
 
+    # SQL compares only arms observed this night, before rounding or mixing in older readings.
+    if sub_status == "coplog_off" and fresh_tonight and p.get("sub_status") in {
+        "invalid_reading", "off_with_power", "no_voltage",
+    }:
+        sub_status = str(p["sub_status"])
+
     last_v = round(_to_float(p.get("last_energized_v")), 1)
     arms_out: list[dict[str, Any]] = []
     for arm in raw_arms:
@@ -1021,7 +1027,11 @@ class HezhouSmartLightService(LocalMaintenance):
                     online_str = "离线"
                     switch_str = "开" if was_lit else "关"
 
-                if arm.get("scheduled_off"):
+                if arm.get("has_power") is False:
+                    switch_str = "功率缺失，亮灭待核"
+                elif not was_lit and power_w > 0:
+                    switch_str = "关灯位有功率，待核"
+                elif arm.get("scheduled_off"):
                     switch_str = "关（与方案一致）"
                 if converted["sub_status"] == "patrol_pending":
                     switch_str += "（历史读数，巡测回传中）"
@@ -1037,7 +1047,7 @@ class HezhouSmartLightService(LocalMaintenance):
                                 "在线状态": online_str,
                                 "开关状态": switch_str,
                                 "调光值(%)": dim,
-                                "功率(W)": power_w,
+                                "功率(W)": power_w if arm.get("has_power", True) else None,
                                 "末次上报时间": str(arm.get("cop_date") or pole.get("last_telemetry_time") or "")[:19],
                             },
                         )
@@ -2878,7 +2888,11 @@ class HezhouSmartLightService(LocalMaintenance):
         faults = [p for p in poles if p["status"] in {"unlit", "lit_alarm", "alarm"}]
         no_report = sum(p.get("has_coplog") is False for p in faults)
         stale = sum(p.get("has_coplog") is True and p.get("recent_controllers") == 0 for p in faults)
-        fault_breakdown_txt = _format_fault_breakdown(unlit_only, lit_alarm_only, needs_check=bool(no_report or stale))
+        invalid = sum(p.get("sub_status") == "invalid_reading" for p in faults)
+        conflict = sum(p.get("sub_status") == "off_with_power" for p in faults)
+        fault_breakdown_txt = _format_fault_breakdown(
+            unlit_only, lit_alarm_only, needs_check=bool(no_report or stale or invalid or conflict),
+        )
 
         if not cabinets and not poles:
             verdict_level = "unknown"
@@ -2920,21 +2934,9 @@ class HezhouSmartLightService(LocalMaintenance):
                 verdict_detail = "终端离线不代表停电，灯杆亮灭以单灯巡测为准。" + verdict_detail
         elif fault_poles > 0:
             verdict_level = "isolated_lamp"
-            if single_cab_mode:
-                verdict_title = f"箱体供电正常·下游零散单灯异常：{cab_scope_title} 检出 {fault_poles} 杆异常（{fault_breakdown_txt}）"
-                verdict_detail = (
-                    f"配电箱（RTU {cab_rtu_str}）在线、三相电压正常且 0 终端告警；"
-                    f"下游共 {fault_poles} 杆异常（{fault_breakdown_txt}），局限在个别灯杆单灯控制器、驱动电源或线路绝缘。"
-                )
-            else:
-                fault_cab_parts = [
-                    f"{ck}({cnt}杆)"
-                    for ck, cnt in sorted(faults_by_cab.items(), key=lambda kv: (-kv[1], kv[0]))
-                    if cnt > 0
-                ]
-                cab_dist = f"（分布于 {', '.join(fault_cab_parts[:4])}）" if fault_cab_parts else ""
-                verdict_title = f"零散单灯硬件异常：上游配电箱供电正常，检出 {fault_poles} 杆异常（{fault_breakdown_txt}）"
-                verdict_detail = f"关联配电箱三相电压与接触器支路供电正常，异常局限在下游 {fault_poles} 杆{cab_dist}单灯控制器、驱动电源或光源模组。"
+            scope = cab_scope_title if single_cab_mode else (road_name or "当前路段")
+            verdict_title = f"{scope} 检出 {fault_poles} 杆异常（{fault_breakdown_txt}）"
+            verdict_detail = "未发现对应的上游告警，请核对单灯巡测和现场供电。"
         elif total_poles and unmonitored_poles == total_poles and not any(
             _to_float(c.get("total_current_a")) > 0.5 for c in cabinets
         ):
@@ -2980,6 +2982,10 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_level = "healthy"
             verdict_title = f"全链路供电健康：{road_name or '当前路段'} {lit_poles}/{total_poles} 杆正常运行"
             verdict_detail = "从配电箱三相进线、接触器支路、回路到双臂灯具全链路电参正常。"
+
+        if invalid or conflict:
+            issues = [f"{n} 杆{label}" for n, label in ((invalid, "巡测无效"), (conflict, "关灯位有功率")) if n]
+            verdict_detail += "其中" + "、".join(issues) + "，暂不能确认亮灭。"
 
         box_count = len(cabinets)
         codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)

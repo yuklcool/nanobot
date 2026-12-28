@@ -749,8 +749,8 @@ export function TopologySpatialView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
-            <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
             <h3 className="min-w-0 basis-full whitespace-normal break-words leading-5">
+              <Zap className="mr-1 inline-block h-3.5 w-3.5 text-primary" aria-hidden />
               {"AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> RTU -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）"}
             </h3>
             {allCabinets.length >= 2 && activeCabinet && !singlePole && (

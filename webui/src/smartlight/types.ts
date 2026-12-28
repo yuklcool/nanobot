@@ -1452,7 +1452,9 @@ export function normalizeSearch(raw: unknown) {
     poles: asArray(data.poles).map((v) => {
       const p = asRecord(v);
       return { pole_code: asStr(p.pole_code), road: asStr(p.road), cabinet_code: asStr(p.cabinet_code),
-        status: asStr(p.status), alarms: asStr(p.alarms) };
+        status: asStr(p.status), alarms: asStr(p.alarms), sub_status: asStr(p.sub_status),
+        has_coplog: typeof p.has_coplog === "boolean" ? p.has_coplog : undefined,
+        historical_reading: asBool(p.historical_reading) };
     }),
     alarms: asArray(data.alarms).map((v) => {
       const a = asRecord(v);

@@ -147,8 +147,13 @@ export function isPoleFaultStatus(status: CanvasPoleStatus): boolean {
   return status === "unlit" || status === "lit_alarm" || status === "alarm";
 }
 
+export function uncertainPoleReading(subStatus?: string): boolean {
+  return subStatus === "box_offline" || subStatus === "upstream_deenergized"
+    || subStatus === "invalid_reading" || subStatus === "off_with_power";
+}
+
 export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): string {
-  if (status === "unlit" && (subStatus === "box_offline" || subStatus === "upstream_deenergized")) return "#d97706";
+  if (status === "unlit" && uncertainPoleReading(subStatus)) return "#d97706";
   if (status === "unlit" || status === "alarm") return "#ef4444";
   if (status === "lit_alarm") return "#f59e0b";
   if (status === "unmonitored") {
@@ -176,6 +181,9 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
     if (pole.sub_status === "upstream_deenergized") return "上游供电待核";
     if (pole.has_coplog === false) return pole.alarm_count ? "仅告警待核" : "供电待核";
     if (pole.historical_reading || pole.recent_controllers === 0) return "旧记录待核";
+    if (pole.sub_status === "invalid_reading") return "巡测无效待核";
+    if (pole.sub_status === "off_with_power") return "关灯位有功率";
+    if (pole.sub_status === "no_voltage") return "未测到电压";
     if (pole.sub_status === "coplog_off") return "实测关灯";
     return pole.sub_status === "dark_alarm" ? "灭灯告警待核" : "亮灭待核";
   }

@@ -116,6 +116,7 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
     `<div style="font-weight:700">${escapeHtml(pole.pole_code)} <span style="opacity:0.8">[${escapeHtml(statusText)}]</span></div>`,
     `<div style="font-family:monospace;opacity:0.9">${escapeHtml(pole.road || "未标路段")} | 箱${escapeHtml((pole.cabinet_code || "未绑").slice(-4))}</div>`,
     pole.has_coplog === false ? "<div>暂无巡测，亮灭待核实</div>"
+      : pole.sub_status === "invalid_reading" ? "<div>暂无有效电参</div>"
       : `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,
     pole.last_report_at
       ? `<div>${pole.historical_reading ? "历史读数" : "末次回传"} ${escapeHtml(pole.last_report_at)}</div>` : "",

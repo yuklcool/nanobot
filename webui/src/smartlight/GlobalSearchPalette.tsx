@@ -4,10 +4,7 @@ import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
 import { cabinetGroup, cabinetLabels, normalizeSearch, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
-
-const poleLabels: Record<string, string> = {
-  lit: "正常点亮", lit_alarm: "带告警亮灯", unlit: "未亮", unmonitored: "暂无监测", daytime_off: "日间关灯",
-};
+import { poleStatusLabel } from "./map-geometry";
 
 interface Hit {
   group: string;
@@ -31,7 +28,9 @@ function hits(raw: unknown): Hit[] {
     })),
     ...data.poles.map((p) => ({
       group: "灯杆", title: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
-      detail: [p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, poleLabels[p.status] ?? "未知", p.alarms].filter(Boolean).join(" / "),
+      detail: [p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, p.status === "lit" || p.status === "lit_alarm"
+        || p.status === "unlit" || p.status === "unmonitored" || p.status === "daytime_off"
+        ? poleStatusLabel({ ...p, status: p.status }) : "未知", p.alarms].filter(Boolean).join(" / "),
     })),
     ...data.alarms.map((a) => ({
       group: "待办告警", title: a.title.replace(/\s*·\s*/g, " / "), focus: { event_id: a.event_id, alarm_type: a.title },

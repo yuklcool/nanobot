@@ -927,7 +927,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       const healthCard = await screen.findByTestId("health-card-power_deviation");
       fireEvent.click(healthCard);
       const detailPanel = await screen.findByTestId("health-detail-panel");
-      expect(detailPanel).toHaveTextContent("共检出 1,230 条，当前预览前 1 条");
+      await waitFor(() => expect(detailPanel).toHaveTextContent("共检出 1,230 条，当前预览前 1 条"));
       expect(detailPanel).toHaveTextContent("爱莲西路001");
 
       fireEvent.click(within(detailPanel).getByRole("button", { name: "导出整改台账 Excel" }));
@@ -1166,6 +1166,11 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       has_coplog: true, last_report_at: "2026-12-28 07:00:08" });
     expect(poleStatusLabel({ ...pole, sub_status: "coplog_off" })).toBe("旧记录待核");
     expect(poleStatusLabel({ ...pole, sub_status: "coplog_off", historical_reading: false })).toBe("实测关灯");
+    for (const [reason, label] of Object.entries({
+      invalid_reading: "巡测无效待核", off_with_power: "关灯位有功率", no_voltage: "未测到电压",
+    })) {
+      expect(poleStatusLabel({ ...pole, sub_status: reason, historical_reading: false })).toBe(label);
+    }
     expect(poleStatusLabel({ ...pole, sub_status: "no_coplog_alarm" })).toBe("仅告警待核");
     expect(poleStatusLabel({ ...pole, status: "unmonitored", sub_status: "patrol_pending" })).toBe("巡测回传中");
     expect(poleFillColor(pole.status, pole.sub_status)).not.toBe(poleFillColor("unlit"));
