@@ -580,7 +580,8 @@ export function TopologySpatialView({
 
       {singlePole && activeRoadName && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 p-2 text-xs">
-          <span>单杆检索，当前仅显示 {allPoles[0]?.pole_code}</span>
+          <span>单杆检索，当前仅显示 {allPoles[0]?.pole_code}
+            {!hasValidCoord(allPoles[0].lng, allPoles[0].lat) && "（无坐标，请看灯杆详情）"}</span>
           <Button size="sm" variant="outline" onClick={() => handleSwitchToRoadScope(activeRoadName)}>
             查看整条路（{activeRoadName}）全部灯杆
           </Button>

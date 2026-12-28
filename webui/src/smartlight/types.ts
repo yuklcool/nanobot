@@ -387,6 +387,7 @@ export interface CanvasAlarmFunnel {
 }
 
 export interface CanvasAlarmCluster {
+  has_pole?: boolean;
   lng?: number;
   lat?: number;
   event_id: string;
@@ -407,7 +408,7 @@ export interface CanvasAlarmCluster {
 }
 
 export interface CanvasAlarmsResponse {
-  offline_ledger?: Array<{ id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string }>;
+  offline_ledger?: Array<{ id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string; hours?: number }>;
   funnel: CanvasAlarmFunnel;
   clusters: CanvasAlarmCluster[];
 }
@@ -1213,6 +1214,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     const focusRoad = typeof rec.focus_road === "string" ? rec.focus_road : undefined;
     const rtuCode = asStr(rec.rtu_code);
     return {
+      has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       kind,
       severity,
@@ -1269,7 +1271,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     offline_ledger: asArray(data.offline_ledger).map((item) => {
       const r = asRecord(item);
       return { id: asStr(r.id), pole: asStr(r.pole), road: asStr(r.road), cabinet: asStr(r.cabinet),
-        effect: asStr(r.effect), name: asStr(r.name), since: asStr(r.since) };
+        effect: asStr(r.effect), name: asStr(r.name), since: asStr(r.since), hours: asOptNum(r.hours) };
     }),
     clusters,
   };

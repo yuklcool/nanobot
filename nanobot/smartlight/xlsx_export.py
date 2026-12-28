@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import re
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -108,12 +109,28 @@ def _build_with_openpyxl(sheets: _Workbook) -> bytes:
     header_fill = PatternFill(fill_type="solid", fgColor="1E293B")
     header_font = Font(name="Microsoft YaHei", size=10, bold=True, color="FFFFFF")
     body_font = Font(name="Microsoft YaHei", size=10)
+    centered = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    wrapped = Alignment(horizontal="general", vertical="center", wrap_text=True)
     thin = Side(border_style="thin", color="CBD5E1")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     for title, matrix in sheets:
         ws = wb.create_sheet(title)
+        widths = _widths(matrix)
+        wide = len(widths) > 8
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.orientation = "landscape" if len(widths) > 2 else "portrait"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A3 if wide else ws.PAPERSIZE_A4
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.print_title_rows = "1:1"
+        ws.oddFooter.center.text = "第 &P 页 / 共 &N 页"
         for r_idx, row_vals in enumerate(matrix, start=1):
+            lines = max(
+                sum(max(1, math.ceil(_display_width(line) / (width - 3))) for line in str(value).split("\n"))
+                for value, width in zip(row_vals, widths, strict=True)
+            )
+            ws.row_dimensions[r_idx].height = min(409, max(24, lines * 17 + 6))
             ws.append(row_vals)
             for col_idx in range(1, len(row_vals) + 1):
                 cell = ws.cell(row=r_idx, column=col_idx)
@@ -121,11 +138,9 @@ def _build_with_openpyxl(sheets: _Workbook) -> bytes:
                 cell.border = border
                 if r_idx == 1:
                     cell.fill = header_fill
-                cell.alignment = Alignment(
-                    horizontal="center" if r_idx == 1 else "general", vertical="center", wrap_text=True,
-                )
+                cell.alignment = centered if r_idx == 1 else wrapped
         ws.freeze_panes = "A2"
-        for idx, width in enumerate(_widths(matrix), start=1):
+        for idx, width in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(idx)].width = width
 
     buf = io.BytesIO()
@@ -156,8 +171,10 @@ def _sheet_xml(matrix: _Matrix) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'
         f"<cols>{widths}</cols>"
         f"<sheetData>{''.join(row_xml_parts)}</sheetData>"
+        '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
         "</worksheet>"
     )
 
@@ -228,8 +245,8 @@ def _build_with_stdlib_ooxml(sheets: _Workbook) -> bytes:
         '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
         "<cellXfs count=\"2\">"
-        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf>'
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment wrapText="1"/></xf>'
         "</cellXfs>"
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
         "</styleSheet>"

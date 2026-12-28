@@ -96,6 +96,7 @@ def _alarm_data() -> dict[str, Any]:
             {"alarm_id": "s", "bucket": "disabled"}, {"alarm_id": "a", "bucket": "recent"},
             {"alarm_id": "l", "bucket": "chronic", "hitch_name": "不在线", "occur_time": "2026-01-01"},
         ],
+        "recovered_cabinets": [],
         "recovered": [{"alarm_id": "LA-8001", "item_category": "SELF_RECOVERED", "hitch_name": "灯杆漏电"}],
     }
 
@@ -130,6 +131,46 @@ def test_alarm_attribution_requires_physical_evidence() -> None:
     boxes, lamps = correlate(cab, events, obs, set())
     assert len(lamps) == 10 and not boxes[0]["linked"]
     assert "互感器" in boxes[0]["evidence"] and "10条独立单灯待办" in boxes[0]["evidence"]
+
+
+async def test_midnight_recovered_circuit_and_unregistered_pole() -> None:
+    data = _alarm_data()
+    data["recovered_cabinets"] = [{
+        **data["cabinets"].pop(0), "conduct_statue": 0, "hitch_intro": "回路断路(2-A-4)",
+        "relay_patrol_fresh": True, "patrol_at": "2026-12-25 20:17:00",
+        "off_relay_ids": " 2,2,2", "relay_ids": "2", "relay_isps": "2.39",
+    }]
+    data["observations"][0]["powered"] = True
+    data["lamps"].extend([
+        {"alarm_id": "old", "bucket": "chronic", "hitch_name": "不在线", "occur_time": "2025-12-25", "elapsed_hours": 9000},
+        {"alarm_id": "removed", "has_pole": False, "lamp_post_code": "旧路1", "rtu_code": "07740085", "hitch_name": "欠流"},
+    ])
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+    ))
+    result = await svc.get_canvas_alarms()
+    assert result["offline_ledger"][0]["hours"] == 9000
+    assert result["funnel"]["self_recovered"] == 2 and result["funnel"]["clustered_lamp_alarms"] == 0
+    events = {c["event_id"]: c for c in result["clusters"]}
+    assert "第2支路A相第4回路" in events["REC-r1"]["evidence"]
+    assert "反馈分闸" in events["REC-r1"]["evidence"] and "1盏带电有功" in events["REC-r1"]["evidence"]
+    assert not events["LAMP-removed"]["sample_poles"]
+    assert "杆号未匹配" in events["LAMP-removed"]["evidence"]
+
+
+def test_alarm_excludes_live_circuit_and_contradictory_samples() -> None:
+    from nanobot.smartlight.alarm_evidence import cabinet_description, correlate
+
+    data = _alarm_data()
+    cab = data["cabinets"][0]
+    cab.update(relay_patrol_fresh=True, road_ids="1,4", road_isps="0,1", patrol_at="2026-12-25 20:17:00")
+    boxes, _ = correlate([cab], data["lamps"][:1], data["observations"], set())
+    assert not boxes[0]["linked"]
+    cab.update(road_isps="0,0", u_a=220, u_b=220, u_c=220, i_a=0, i_b=0, i_c=0, outgoing_a=3)
+    boxes, _ = correlate([cab], data["lamps"][:1], data["observations"], set())
+    assert not boxes[0]["linked"] and "进线为零" in boxes[0]["evidence"]
+    name, details = cabinet_description({"hitch_intro": "回路欠电流(1-A-1| 7.85/ 11.20,1-B-2|2/5)"})
+    assert name == "回路欠电流" and "告警时7.85A，基准11.20A" in details and "第2回路" in details
 
 
 def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
@@ -1258,11 +1299,11 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
         if export_kind == "repair_sheet":
             header, *rows = ws.values
             orders = [dict(zip(header, row, strict=True)) for row in rows]
-            order = next(r for r in orders if r["设备/RTU编号"] == "07740085")
+            order = next(r for r in orders if r["配电箱终端号"] == "07740085")
             assert order["GCJ-02经度"] == "111.551239"
             assert "江北路006" in order["关联灯杆"]
             assert order["备件建议"]
-            assert next(r for r in orders if r["设备/RTU编号"] == "建设路018")["GCJ-02经度"] is None
+            assert next(r for r in orders if r["关联灯杆"] == "建设路018")["GCJ-02经度"] is None
 
     svc_reopened.ledger.close()
 
@@ -2646,7 +2687,7 @@ async def test_disposal_batches_are_confirmed_before_archiving_and_new_events_re
         query = json.loads(request.content)["sql"]
         assert "cabinet_alarms" in query
         rows = [{"cabinets": [{"rtu_code": "07740001", "alarm_id": aid} for aid in current_ids],
-                 "observations": [], "recovered": [], "lamps": []}]
+                 "observations": [], "recovered": [], "recovered_cabinets": [], "lamps": []}]
         return httpx.Response(200, json={"ok": True, "rows": rows})
 
     def write(request: httpx.Request) -> httpx.Response:
@@ -2815,8 +2856,13 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     assert wb.sheetnames == ["值班总览与研判", "待处置配电箱与单灯", "能耗异动与缺抄表", "本班操作与消警台账", "抢修工单全量台账"]
     overview, repairs, energy, logs, orders = wb.worksheets
     assert "复核夜间抢修" in dict(overview.values)["重点 / 交接提醒"]
+    for ws in wb:
+        assert ws["A2"].alignment.wrap_text and ws.print_title_rows and ws.page_setup.fitToWidth == 1
+    assert dict(overview.values)["抢修工单待办（张）"] == 1
+    assert "在用配电箱在线率（%）" in dict(overview.values)
+    assert "单灯上线率（%）" in dict(overview.values)
     assert orders["B2"].value == "待派单" and orders["D2"].value == "补换驱动"
-    assert dict(overview.values)["待办数"] == repairs.max_row - 1
+    assert dict(overview.values)["告警待办（项）"] == repairs.max_row - 1
     assert dict(overview.values)["亮灯率（%）"] == 98.52
     assert energy.max_row == 3
     assert {r[0] for r in list(energy.values)[1:]} == {"电量骤降", "电量偏高"}

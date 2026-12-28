@@ -244,7 +244,7 @@ active_lamp_rep_dedup AS (
     WHERE COALESCE(lr.is_conduct, 0) = 0
       {lr_disp_filter}
     ORDER BY {report_key},
-             lr.last_date DESC NULLS LAST
+             lr.last_date DESC NULLS LAST, lr.lamp_hitch_alarm_id
 ),
 active_lamp_live_only AS (
     SELECT DISTINCT ON ({live_key})
@@ -286,7 +286,7 @@ active_lamp_live_only AS (
             )
       )
     ORDER BY {live_key},
-             la.last_date DESC NULLS LAST
+             la.last_date DESC NULLS LAST, la.hitch_alarm_id
 ),
 merged_active_lamp_alarms AS (
     SELECT * FROM active_lamp_rep_dedup
@@ -1877,20 +1877,27 @@ cabinet_alarms AS MATERIALIZED (
            c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
            r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
-           a.hitch_intro
+           a.hitch_intro, a.conduct_statue, p.cop_date AS patrol_at,
+           (p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()) IS TRUE AS relay_patrol_fresh,
+           p.road_ids, p.road_isps, p.road_realy_ids, p.road_power_types, p.road_rating_isps,
+           p.relay_ids, p.relay_isps, p.on_relay_ids, p.off_relay_ids,
+           p.rtu_scale_u1 AS u_a, p.rtu_scale_u2 AS u_b, p.rtu_scale_u3 AS u_c,
+           p.rtu_scale_isp1 AS i_a, p.rtu_scale_isp2 AS i_b, p.rtu_scale_isp3 AS i_c,
+           p.relay_current_sum AS outgoing_a
     FROM sl.r_hitch_alarm a
+    LEFT JOIN sl.r_coplog_phase p USING (rtu_id)
     LEFT JOIN sl.r_rtu r USING (rtu_id)
     LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
     LEFT JOIN sl.b_street s ON s.street_id = c.street_id
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = a.hitch_dic_id
-    WHERE a.conduct_statue = 1
+    WHERE a.conduct_statue IN (0, 1)
 ),
 circuits AS MATERIALIZED (
     SELECT DISTINCT a.alarm_id, a.occur_date, a.rtu_id, rd.rturoad_id,
            rl.rturelay_number AS branch, rd.power_type AS phase, rd.rturoad_number AS circuit
     FROM cabinet_alarms a
     JOIN sl.r_hitch_alarm_single sa ON sa.rtu_id = a.rtu_id AND sa.occur_date = a.occur_date
-        AND sa.hitch_dic_id = a.hitch_dic_id AND sa.conduct_statue = 1 AND sa.hitch_intro = a.hitch_name || '(' || sa.alarmnumber || ')'
+        AND sa.hitch_dic_id = a.hitch_dic_id AND sa.conduct_statue = a.conduct_statue AND sa.hitch_intro = a.hitch_name || '(' || sa.alarmnumber || ')'
     JOIN sl.r_rturoad rd ON rd.rturoad_id = sa.rtu_road_id
     JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id
     JOIN sl.r_rturelay rl ON rl.rturelay_id = rs.rturelay_id AND rl.rtu_id = a.rtu_id
@@ -1898,7 +1905,7 @@ circuits AS MATERIALIZED (
     JOIN sl.r_rtu r ON r.rtu_id = a.rtu_id AND r.control_cabinet_id = rs.control_cabinet_id
     WHERE a.hitch_name IN ('回路断路', '电源停电', '缺相') AND NOT a.disabled
       AND sa.alarmnumber = CONCAT(rl.rturelay_number, '-', rd.power_type, '-', rd.rturoad_number)
-      AND sa.alarmnumber = ANY(string_to_array(split_part(split_part(a.hitch_intro,'(',2),')',1), ','))
+      AND sa.alarmnumber = ANY(string_to_array(REPLACE(split_part(split_part(a.hitch_intro,'(',2),')',1),' ',''), ','))
 ),
 recent_samples AS MATERIALIZED (
     SELECT t.occur_date, h.*
@@ -1939,7 +1946,8 @@ lamp_items AS (
                     THEN 'chronic'
                 WHEN m.hitch_dic_id IN ('htch028','htch045') AND m.occur_date <= NOW() THEN 'recent'
                 ELSE 'active' END AS bucket,
-           head.alone_lamp_id
+           FLOOR(EXTRACT(EPOCH FROM (NOW() - m.occur_date))/3600)::int AS elapsed_hours,
+           lp.lamp_post_id IS NOT NULL AS has_pole, head.alone_lamp_id
     FROM merged_active_lamp_alarms m
     LEFT JOIN sl.r_rtu r ON r.rtu_id = m.resolved_rtu_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = m.resolved_lamp_post_id
@@ -1968,7 +1976,7 @@ self_recovered_lamp AS (
            COALESCE(r.rtu_name, '') AS rtu_name,
            la.alarm_add_date::text AS occur_time,
            COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time,
-           NULL::float8 AS gcj_lng, NULL::float8 AS gcj_lat
+           lp.lamp_post_id IS NOT NULL AS has_pole
     FROM sl.l_hitch_alarm la
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id
@@ -1976,35 +1984,15 @@ self_recovered_lamp AS (
     LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = la.lamp_effect_id
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = lp.transformer_id
     WHERE la.alarm_state = 0
-),
-self_recovered_rtu AS (
-    SELECT ra.hitch_alarm_id AS alarm_id,
-           'rtu'::text AS origin_tbl,
-           'SELF_RECOVERED'::text AS item_category,
-           COALESCE(ra.hitch_dic_id, '') AS hitch_dic_id,
-           COALESCE(d.hitch_name, '已恢复终端告警') AS hitch_name,
-           COALESCE(s.street_name, '') AS valid_street_name,
-           COALESCE(s.street_name, '') AS street_name,
-           COALESCE(r.rtu_code, '') AS lamp_post_code,
-           'RTU终端'::text AS lamp_effect_name,
-           COALESCE(r.rtu_code, '') AS rtu_code,
-           COALESCE(r.rtu_name, '') AS rtu_name,
-           ra.occur_date::text AS occur_time,
-           COALESCE(ra.conduct_date, ra.last_date)::text AS last_seen_time,
-           NULL::float8 AS gcj_lng, NULL::float8 AS gcj_lat
-    FROM sl.r_hitch_alarm ra
-    LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = ra.hitch_dic_id
-    LEFT JOIN sl.r_rtu r ON r.rtu_id = ra.rtu_id
-    LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
-    LEFT JOIN sl.b_street s ON s.street_id = c.street_id
-    WHERE ra.conduct_statue = 0
 )
 SELECT
-    (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a) AS cabinets,
+    (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
+     WHERE a.conduct_statue = 1) AS cabinets,
     (SELECT JSON_AGG(o) FROM observations o) AS observations,
     (SELECT JSON_AGG(m ORDER BY m.occur_time DESC, m.alarm_id) FROM lamp_items m) AS lamps,
-    (SELECT JSON_AGG(x ORDER BY x.last_seen_time DESC, x.alarm_id)
-     FROM (SELECT * FROM self_recovered_lamp UNION ALL SELECT * FROM self_recovered_rtu) x) AS recovered;
+    (SELECT JSON_AGG(x ORDER BY x.last_seen_time DESC, x.alarm_id) FROM self_recovered_lamp x) AS recovered,
+    (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
+     WHERE a.conduct_statue = 0) AS recovered_cabinets;
 """
 
 

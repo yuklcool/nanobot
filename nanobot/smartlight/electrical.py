@@ -115,7 +115,7 @@ def _csv(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(",")]
 
 
-def _numbered(keys: Any, measurements: Any) -> dict[str, float | None]:
+def numbered_readings(keys: Any, measurements: Any) -> dict[str, float | None]:
     ids, values = _csv(keys), _csv(measurements)
     if len(ids) != len(values):
         return {}
@@ -154,7 +154,7 @@ def _rating_periods(periods: list[dict[str, Any]], snapshot: dict[str, float | N
 
 
 def relay_current(cab: dict[str, Any], number: str) -> float | None:
-    return _numbered(cab.get("relay_ids"), cab.get("relay_isps")).get(number)
+    return numbered_readings(cab.get("relay_ids"), cab.get("relay_isps")).get(number)
 
 
 def relay_position(cab: dict[str, Any], number: str) -> str:
@@ -204,8 +204,8 @@ def _wiring_alarms(details: str) -> tuple[dict[tuple[str, str, str], list[str]],
 
 
 def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    currents = _numbered(cab.get("road_ids"), cab.get("road_isps"))
-    ratings = _numbered(cab.get("road_ids"), cab.get("road_rating_isps"))
+    currents = numbered_readings(cab.get("road_ids"), cab.get("road_isps"))
+    ratings = numbered_readings(cab.get("road_ids"), cab.get("road_rating_isps"))
     timed = bool(cab.get("time_based_rating"))
     faults, relay_faults = _wiring_alarms(str(cab.get("alarm_details") or ""))
     relays: dict[str, dict[str, Any]] = {}

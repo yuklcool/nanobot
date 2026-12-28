@@ -166,7 +166,7 @@ export function BriefingView({
             {kpis.open_rate_pct === null ? "暂无数据" : kpis.open_rate_pct.toFixed(2) + "%"}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            上线率 {kpis.online_report_date && kpis.online_report_date !== kpis.report_date && kpis.online_report_date + " "}{kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(1) + "%"}<br />共 {scale.lamps.toLocaleString()} 盏灯
+            上线率 {kpis.online_report_date && kpis.online_report_date !== kpis.report_date && kpis.online_report_date + " "}{kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(2) + "%"}<br />共 {scale.lamps.toLocaleString()} 盏灯
           </div>
         </button>
 
@@ -176,7 +176,7 @@ export function BriefingView({
           onClick={() => onNavigateTab("alarms")}
           className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
         >
-          <div className="text-xs text-muted-foreground">告警待办</div>
+          <div className="text-xs text-muted-foreground">全城告警</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums">
             <span className="block text-destructive">待处置 {actionableEvents} 项</span>
             <span className="text-xs font-normal text-muted-foreground">
@@ -184,10 +184,7 @@ export function BriefingView({
             </span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            {kpis.noise_reduction_pct === null ? "未提供告警归并统计" : (
-              <>配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项（较去重总量减少{" "}
-                {kpis.noise_reduction_pct.toFixed(1)}%）</>
-            )}
+            配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项
           </div>
         </button>
 

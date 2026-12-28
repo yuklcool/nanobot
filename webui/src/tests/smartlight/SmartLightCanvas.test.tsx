@@ -838,7 +838,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       );
       const funnel = screen.getByTestId("alarms-funnel-cards");
       expect(funnel).toHaveTextContent("398 条");
-      expect(funnel).toHaveTextContent("已恢复 120 / 停用箱排除 22 / 72h内离线 49");
+      expect(funnel).toHaveTextContent("已恢复 120 / 停用箱排除 22 / 离线不足72小时 49");
       expect(funnel).not.toHaveTextContent(/-398|断电瞬态|自愈/);
       expect(screen.getByTestId("alarm-body-CAB-07740084")).toHaveTextContent("研判依据");
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
@@ -2444,6 +2444,33 @@ describe("SmartLight shift operations", () => {
     await waitFor(() => expect(actControl).toHaveBeenCalledWith(expect.objectContaining({
       target_type: "cabinet", target: "07740088", operation_id: receipt.operation_id, step: "revert",
     })));
+    view.unmount();
+  });
+
+  it("labels unmatched poles, opens the registered box and filters offline rows by missing code", () => {
+    const data = normalizeAlarms(createFixtureRpcResponder()("smartlight.canvas.alarms", {}));
+    const jump = vi.fn(), create = vi.fn();
+    data.offline_ledger = [{ id: "a", pole: "工农南路001", cabinet: "", effect: "主道灯", road: "工农南路",
+      since: "2026-12-22 00:00:00", hours: 73, name: "不在线" }];
+    const lamp = data.clusters[1]!;
+    Object.assign(lamp, { has_pole: false, sample_poles: [], rtu_code: "07740009" });
+    const view = render(<ToastProvider>
+      <AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()} onRepair={create}
+        onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={jump} onSendPrompt={vi.fn()} />
+    </ToastProvider>);
+    fireEvent.click(screen.getByText("查看独立台账"));
+    expect(screen.getByText(/3天1小时/)).toBeVisible();
+    const search = screen.getByLabelText("筛选离线台账");
+    fireEvent.change(search, { target: { value: "0085" } });
+    expect(screen.getByText("没有匹配的离线记录。")).toBeVisible();
+    fireEvent.change(search, { target: { value: "箱号待核" } });
+    expect(screen.getByText(/工农南路001/)).toBeVisible();
+    fireEvent.click(screen.getByText("定位配电箱"));
+    expect(jump).toHaveBeenCalledWith("topology", expect.objectContaining({ cabinet_code: "07740009", scope_mode: "cabinet" }));
+    fireEvent.click(within(screen.getByTestId("alarm-cluster-LAMP-AL001")).getByText(/一键转抢修工单/));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ cabinet_code: "07740009", pole_code: undefined }));
+    fireEvent.click(screen.getByText("桃源路001"));
+    expect(jump).toHaveBeenLastCalledWith("topology", { pole_code: "桃源路001" });
     view.unmount();
   });
 

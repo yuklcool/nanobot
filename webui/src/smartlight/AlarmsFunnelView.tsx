@@ -19,17 +19,16 @@ const PAGE_SIZE = 30;
 
 function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: string; cls: string } {
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
-  if (severity === "high") return { label: "高优", cls: "bg-destructive/85 text-destructive-foreground" };
+  if (severity === "high") return { label: "高优先级", cls: "bg-destructive/85 text-destructive-foreground" };
   if (severity === "recovered") {
     return { label: "已恢复", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
   }
-  return { label: "中优", cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200" };
+  return { label: "中优先级", cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200" };
 }
 
 function kindLabel(kind: CanvasAlarmCluster["kind"]): string {
   if (kind === "cabinet") return "配电箱告警";
-  if (kind === "recovered") return "已恢复告警";
-  return "独立单灯故障";
+  return "独立单灯";
 }
 
 function resolveClusterValidRoad(cluster: CanvasAlarmCluster): string | undefined {
@@ -48,12 +47,13 @@ function buildTopologyFocusForCluster(cluster: CanvasAlarmCluster): SmartLightCa
   const validRoad = resolveClusterValidRoad(cluster);
   const isCabinetOrRtu =
     cluster.kind === "cabinet"
+    || cluster.has_pole === false
     || cluster.event_id.startsWith("CAB-")
     || (cluster.kind === "recovered" && !cluster.sample_poles.length && Boolean(cluster.rtu_code))
     || /^0774\d+$/.test(cluster.device_code.trim());
 
   if (isCabinetOrRtu) {
-    const cabCode = (cluster.rtu_code || cluster.device_code).trim();
+    const cabCode = (cluster.rtu_code || (cluster.has_pole === false ? "" : cluster.device_code)).trim();
     return {
       ...(validRoad ? { road: validRoad } : {}),
       ...(cabCode ? { cabinet_code: cabCode } : {}),
@@ -283,10 +283,10 @@ export function AlarmsFunnelView({
   }
 
   const funnel = data?.funnel;
-  const excluded = (funnel?.self_recovered ?? 0) + (funnel?.daytime_or_transient_filtered ?? 0);
+  const excluded = (funnel?.self_recovered ?? 0) + (funnel?.disabled_excluded ?? 0) + (funnel?.recent_offline ?? 0);
   const pending = funnel?.actionable_events ?? pillCounts.all_active;
   const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter((r) =>
-    [r.road, r.pole, r.cabinet].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
+    [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
   const filterPills: ReadonlyArray<{ id: CanvasAlarmFilter; label: string; count: number }> = [
     { id: "all", label: "全部待办", count: pillCounts.all_active },
     { id: "cabinet", label: "配电箱告警", count: pillCounts.cabinet },
@@ -302,7 +302,7 @@ export function AlarmsFunnelView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">告警核查与抢修处置台</h2>
           <p className="text-xs text-muted-foreground">
-            按回路、首次告警时间和巡测电参核查关联。漏电、过流及灯源故障独立处置。
+            漏电、过流和灯源故障单独核查。
           </p>
         </div>
 
@@ -329,7 +329,7 @@ export function AlarmsFunnelView({
             className="h-8 gap-1 px-2.5 text-xs"
           >
             <Download className="h-3.5 w-3.5" aria-hidden />
-            <span>{busyKey === "export-xlsx" ? "正在生成 Excel..." : "📋 导出 Excel 现场抢修单"}</span>
+            <span>{busyKey === "export-xlsx" ? "正在生成 Excel..." : "导出 Excel 现场抢修单"}</span>
           </Button>
           <Button
             type="button"
@@ -351,19 +351,19 @@ export function AlarmsFunnelView({
         <section className="rounded-xl border bg-muted/30 p-3">
           <h3 className="font-medium">① 当前告警总量（去重后）</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">未恢复单灯按杆号、告警类型跨表去重，用途已知时区分灯臂。另计箱体及已恢复记录。</p>
+          <p className="text-muted-foreground">未恢复单灯按杆号、类型跨表去重，已知用途分灯臂。含箱体和已恢复记录。</p>
         </section>
         <section className="rounded-xl border bg-muted/30 p-3">
           <h3 className="font-medium">② 已恢复与排除项</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel ? excluded.toLocaleString() : "…"} 条</p>
           {funnel && <p className="text-muted-foreground">
-            已恢复 {funnel.self_recovered} / 停用箱排除 {funnel.disabled_excluded ?? "待核"} / 72h内离线 {funnel.recent_offline ?? "待核"}
+            已恢复 {funnel.self_recovered} / 停用箱排除 {funnel.disabled_excluded ?? "待核"} / 离线不足72小时 {funnel.recent_offline ?? "待核"}
           </p>}
         </section>
         <section className="rounded-xl border bg-muted/30 p-3">
           <h3 className="font-medium">③ 长期离线独立建账</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.chronic_comm_offline.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">单灯不在线 ≥72h，按首次告警时间分离。</p>
+          <p className="text-muted-foreground">首次离线告警已满72小时。</p>
           {!!data?.offline_ledger?.length && (
             <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
               className="mt-1 font-medium text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
@@ -376,9 +376,8 @@ export function AlarmsFunnelView({
         </section>
       </div>
       {funnel && <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
-        全城核算：去重后 {funnel.raw_total} 条，扣除已恢复与排除项 {excluded} 条、长期离线 {funnel.chronic_comm_offline} 条、
-        未恢复已归档 {funnel.archived_active ?? 0} 条，另有 {funnel.clustered_lamp_alarms} 条单灯并入箱体待办，剩 {pending} 项。
-        归档中的已恢复记录不重复扣除。以下筛选仅影响列表。
+        未恢复已归档 {funnel.archived_active ?? 0} 条，单灯并入箱体 {funnel.clustered_lamp_alarms} 条。
+        已恢复记录只扣一次。筛选仅影响列表。
       </p>}
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -386,11 +385,14 @@ export function AlarmsFunnelView({
           <input aria-label="筛选离线台账" placeholder="搜索道路、箱号或杆号" value={ledgerQuery}
             onChange={(ev) => setLedgerQuery(ev.target.value)} className="h-8 w-48 max-w-full rounded-lg border bg-background px-2" />
         </div>
-        <p className="text-muted-foreground">按当前未恢复记录列示。告警持续时间不等于设备最后通信距今时长。</p>
-        <ul className="max-h-64 divide-y overflow-y-auto">
+        <p className="text-muted-foreground">按首次告警从早到晚排序，时长从首次告警算起。</p>
+        {!ledgerRows.length && <p>没有匹配的离线记录。</p>}
+        <ul key={ledgerQuery} className="max-h-64 divide-y overflow-y-auto">
           {ledgerRows.map((r) => <li className="flex flex-wrap justify-between gap-1 py-2" key={r.id}>
-            <span>{r.cabinet || "箱号待核"} / {r.road} {r.pole || "杆号待核"} {r.effect} {r.name}</span>
-            <span className="tabular-nums text-muted-foreground">首次 {r.since}</span>
+            <span className="break-words">{r.cabinet || "箱号待核"} / {r.road && !r.pole.startsWith(r.road) ? r.road + " " : ""}
+              {r.pole || "杆号待核"} {r.effect} {r.name === "不在线" ? "" : r.name}</span>
+            <span className="tabular-nums text-muted-foreground">首次 {r.since}
+              {r.hours != null && <strong> / {Math.floor(r.hours / 24)}天{r.hours % 24}小时</strong>}</span>
           </li>)}
         </ul>
       </section>}
@@ -489,7 +491,9 @@ export function AlarmsFunnelView({
               const order = orders.get(cluster.event_id);
               const sev = severityBadge(cluster.severity);
               const isExpanded = expandedIds.has(cluster.event_id);
-              const validRoad = resolveClusterValidRoad(cluster);
+              const target = buildTopologyFocusForCluster(cluster);
+              const related = cluster.related_poles?.length ? cluster.related_poles : cluster.sample_poles;
+              const unmatched = cluster.has_pole === false && cluster.kind === "lamp";
               return (
                 <div
                   key={cluster.event_id}
@@ -499,8 +503,8 @@ export function AlarmsFunnelView({
                     cluster.disposed && "opacity-60",
                   )}
                 >
-                  <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-start">
-                    <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap justify-between gap-2.5">
+                    <div className="min-w-0 flex-1 basis-72 space-y-1 [overflow-wrap:anywhere]">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         {!cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" && (
                           <input
@@ -517,10 +521,10 @@ export function AlarmsFunnelView({
                           />
                         )}
                         <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>
-                        <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
-                          {kindLabel(cluster.kind)} / {cluster.raw_count} 条告警
-                        </span>
-                        {cluster.road ? (
+                        {!cluster.recovered && <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
+                          {kindLabel(cluster.kind)}{cluster.raw_count > 1 ? " / " + cluster.raw_count + " 条告警" : ""}
+                        </span>}
+                        {cluster.road && !cluster.title.startsWith(cluster.road) ? (
                           <span className="rounded bg-secondary px-2 py-0.5 text-secondary-foreground">
                             {cluster.road}
                           </span>
@@ -542,7 +546,7 @@ export function AlarmsFunnelView({
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
                         )}
-                        <span className="min-w-0 break-words">{cluster.title}</span>
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{cluster.title}</span>
                       </button>
 
                       {cluster.recovered && cluster.title.includes("漏电") && (
@@ -550,19 +554,18 @@ export function AlarmsFunnelView({
                       )}
                       {isExpanded ? (
                         <div data-testid={`alarm-body-${cluster.event_id}`} className="space-y-1.5 pt-1 text-xs">
-                          {cluster.evidence && !(cluster.recovered && cluster.title.includes("漏电")) ? (
-                            <p className="text-muted-foreground">研判依据：{cluster.evidence}</p>
+                          {cluster.evidence && !(cluster.recovered && cluster.title.includes("漏电") && !cluster.evidence.includes("首次告警")) ? (
+                            <p className="text-muted-foreground">研判依据：{cluster.evidence.replace("涉漏电隐患仍建议现场复核安全。", "")}</p>
                           ) : null}
-                          {cluster.sample_poles.length > 0 ? (
+                          {related.length > 0 ? (
                             <div className="flex flex-wrap items-center gap-1">
                               <span className="text-[11px] text-muted-foreground">关联灯杆：</span>
-                              {cluster.sample_poles.map((poleCode) => (
+                              {related.map((poleCode) => (
                                 <button
                                   key={poleCode}
                                   type="button"
                                   onClick={() =>
                                     onNavigateTab("topology", {
-                                      ...(validRoad ? { road: validRoad } : {}),
                                       pole_code: poleCode,
                                     })
                                   }
@@ -577,17 +580,18 @@ export function AlarmsFunnelView({
                       ) : null}
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-col sm:items-stretch">
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
                         data-testid={`alarm-locate-${cluster.event_id}`}
-                        onClick={() => onNavigateTab("topology", buildTopologyFocusForCluster(cluster))}
+                        disabled={!target.cabinet_code && !target.pole_code}
+                        onClick={() => onNavigateTab("topology", target)}
                         className="h-7 gap-1 px-2 text-xs"
                       >
                         <Zap className="h-3 w-3" aria-hidden />
-                        <span>定位拓扑</span>
+                        <span>{!target.cabinet_code && !target.pole_code ? "无关联设备" : unmatched ? "定位配电箱" : "定位拓扑"}</span>
                       </Button>
                       {order ? (
                         <button type="button" className="rounded-lg bg-primary/10 p-1.5 text-xs text-primary"
@@ -597,13 +601,13 @@ export function AlarmsFunnelView({
                       ) : onRepair && !cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" ? (
                         <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
                           onClick={() => onRepair({
-                            source_kind: "alarm_cluster", source_ref: cluster.event_id, title: cluster.title.slice(0, 240),
-                            road: resolveClusterValidRoad(cluster), severity: cluster.severity,
+                            source_kind: "alarm_cluster", source_ref: cluster.event_id, title: cluster.title,
+                            road: resolveClusterValidRoad(cluster) ?? (cluster.road || undefined), severity: cluster.severity,
                             lng: cluster.lng, lat: cluster.lat,
                             cabinet_code: cluster.rtu_code || (cluster.kind === "cabinet" ? cluster.device_code : undefined),
-                            pole_code: cluster.kind === "lamp" ? cluster.sample_poles[0] || (cluster.rtu_code ? undefined : cluster.device_code) : undefined,
-                            diagnosis: [cluster.evidence, cluster.sample_poles.length ? "关联灯杆 " + cluster.sample_poles.join("、") : ""]
-                              .filter(Boolean).join("。").slice(0, 2000),
+                            pole_code: cluster.kind === "lamp" && !unmatched ? cluster.sample_poles[0] || (cluster.rtu_code ? undefined : cluster.device_code) : undefined,
+                            diagnosis: [cluster.evidence, cluster.kind === "cabinet" && related.length
+                              ? "关联灯杆 " + related.join("、") : ""].filter(Boolean).join("\n"),
                           })}>🔧 一键转抢修工单</Button>
                       ) : null}
                       {!cluster.disposed ? (

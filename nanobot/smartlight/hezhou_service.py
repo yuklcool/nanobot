@@ -1756,12 +1756,19 @@ class HezhouSmartLightService(LocalMaintenance):
         lamps = alarm_rows("lamps")
         recovered = alarm_rows("recovered")
         observations = alarm_rows("observations")
+        recovered_boxes, _ = correlate(alarm_rows("recovered_cabinets"), [], observations, set())
+        for box in recovered_boxes:
+            recovered.append({
+                **box, "item_category": "SELF_RECOVERED", "origin_tbl": "rtu",
+                "occur_time": box["occur_date"], "last_seen_time": box.get("last_date"),
+            })
+        recovered.sort(key=lambda r: str(r.get("last_seen_time") or "").replace("T", " "), reverse=True)
         disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
         raw_total = len(cabinets) + len(lamps) + len(recovered)
         disabled = sum(bool(c.get("disabled")) for c in cabinets)
         eligible: list[dict[str, Any]] = []
-        offline: list[dict[str, str]] = []
+        offline: list[dict[str, Any]] = []
         recent = 0
         for lamp in lamps:
             bucket = lamp.get("bucket")
@@ -1774,10 +1781,12 @@ class HezhouSmartLightService(LocalMaintenance):
                     "id": lamp["alarm_id"], "pole": lamp.get("lamp_post_code") or "",
                     "road": lamp.get("street_name") or "", "cabinet": lamp.get("rtu_code") or "",
                     "effect": lamp.get("lamp_effect_name") or "", "name": lamp["hitch_name"],
-                    "since": str(lamp["occur_time"])[:19],
+                    "since": str(lamp["occur_time"])[:19].replace("T", " "),
+                    "hours": lamp.get("elapsed_hours"),
                 })
             else:
                 eligible.append(lamp)
+        offline.sort(key=lambda row: (row["since"], row["id"]))
         cab_rows, independent = correlate(
             [c for c in cabinets if not c.get("disabled")], eligible, observations, disposed_raw,
         )
@@ -1792,7 +1801,7 @@ class HezhouSmartLightService(LocalMaintenance):
             rcode = str(r.get("rtu_code") or "")
             linked = cast(list[dict[str, Any]], r["linked"])
             cname = str(r.get("control_cabinet_name") or rcode or "未关联配电箱")
-            rtu_types = str(r.get("hitch_intro") or r.get("hitch_name") or "箱体告警")
+            rtu_types = r["alarm_name"]
             sev = "critical" if "漏电" in rtu_types or "过电流" in rtu_types else "high"
             samples = sorted({str(entry["lamp_post_code"]) for entry in linked})
             rtu_ids = [str(r["alarm_id"])]
@@ -1824,8 +1833,8 @@ class HezhouSmartLightService(LocalMaintenance):
                     "event_id": event_id,
                     "kind": "cabinet",
                     "severity": sev,
-                    "title": f"{cname}（{rcode}） / {rtu_types}",
-                    "road": valid_road or cname,
+                    "title": (f"{cname}（{rcode}）" if rcode and rcode != cname else cname) + f" / {rtu_types}",
+                    "road": valid_road,
                     "focus_road": valid_road,
                     "rtu_code": rcode,
                     "device_code": rcode,
@@ -1848,13 +1857,12 @@ class HezhouSmartLightService(LocalMaintenance):
             event_id = f"{prefix}-{aid}"
             rtu_code_val = str(it.get("rtu_code") or "")
             pcode = str(it.get("lamp_post_code") or "")
-            if not rtu_code_val and pcode.startswith("0774"):
-                rtu_code_val = pcode
+            has_pole = bool(pcode and it.get("has_pole", True) and origin_tbl != "rtu")
 
             is_disp = event_id in disposed_map or (not is_rec and aid in disposed_raw)
 
             if not is_rec and aid:
-                repair_details[event_id] = {"coord": _resolve_coord(it), "poles": [pcode] if pcode else []}
+                repair_details[event_id] = {"coord": _resolve_coord(it), "poles": [pcode] if has_pole else []}
                 underlying_by_event[event_id] = {
                     "rtu_ids": [aid] if origin_tbl == "rtu" else [],
                     "lamp_report_ids": [aid] if origin_tbl == "report" else [],
@@ -1869,7 +1877,15 @@ class HezhouSmartLightService(LocalMaintenance):
                 if "valid_street_name" in it
                 else (it.get("street_name") or "")
             ).strip()
-            road_display = valid_road or str(it.get("street_name") or "") or rname
+            road_display = valid_road or str(it.get("street_name") or "")
+            if origin_tbl == "rtu":
+                label = it.get("control_cabinet_name") or rname or "配电箱"
+                device = f"{label}（{rtu_code_val}）" if rtu_code_val else label
+                hname = it.get("alarm_name") or hname
+            else:
+                device = " ".join(filter(None, [pcode or "杆号待核", eff]))
+            when = str(it.get("occur_time") or "时间待核")[:19].replace("T", " ")
+            fallback = "杆号未匹配台账。" if not has_pole and origin_tbl != "rtu" else ""
             sev_item = "recovered" if is_rec else ("high" if ("漏电" in hname or "过流" in hname) else "medium")
 
             all_clusters.append(
@@ -1877,19 +1893,18 @@ class HezhouSmartLightService(LocalMaintenance):
                     "event_id": event_id,
                     "kind": "recovered" if is_rec else "lamp",
                     "severity": sev_item,
-                    "title": f"{pcode or rname} {eff} / {hname}".strip(),
+                    "title": f"{device} / {hname}",
                     "road": road_display,
                     "focus_road": valid_road,
                     "rtu_code": rtu_code_val,
-                    "device_code": pcode or rtu_code_val or aid,
+                    "device_code": pcode or rtu_code_val, "has_pole": has_pole,
                     "raw_count": 1,
                     "evidence": (
-                        "历史状态已恢复，涉漏电隐患仍建议现场复核安全。" if is_rec and "漏电" in hname
-                        else "来源系统标记为已恢复，归档仅记录本地处置。" if is_rec
-                        else f"首次告警 {str(it.get('occur_time') or '时间待核')[:19]}。"
-                             f"所属配电箱 {rtu_code_val or '待核实'}，未归入箱体告警，请单独核查。"
+                        str(it.get("evidence") or f"首次告警 {when}。")
+                        + ("涉漏电隐患仍建议现场复核安全。" if "漏电" in hname else "") if is_rec
+                        else f"首次告警 {when}。{fallback}配电箱 {rtu_code_val or '待核实'}。"
                     ),
-                    "sample_poles": [pcode] if (pcode and not pcode.startswith("0774")) else [],
+                    "sample_poles": [pcode] if has_pole else [],
                     "recovered": is_rec,
                     "disposed": is_disp,
                     "disposed_at": disposed_map.get(event_id) or disposed_map.get(aid),
@@ -2042,25 +2057,23 @@ class HezhouSmartLightService(LocalMaintenance):
                 sr_rtu = str(same_road_cluster.get("rtu_code") or "")
                 sr_title = str(same_road_cluster.get("title") or sr_rtu)
                 detail_txt = (
-                    f"日报显示：{crit_road}控制器在线率 {crit_online} 但成片未亮，同路配电箱「{sr_title}」"
-                    f"存在未处置告警（关联 {_to_int(same_road_cluster.get('raw_count'))} 条原始告警），请核对回路与异常灯杆的对应关系。"
+                    f"同路另有告警「{sr_title}」。请核对回路与异常灯杆是否对应。"
                 )
                 crit_focus: dict[str, Any] = {"road": crit_road, "cabinet_code": sr_rtu}
             else:
                 live_note = (
-                    f"最近巡测检出 {live_faults}/{live_poles} 杆异常，"
+                    f"最近巡测 {live_poles} 杆，{live_faults} 杆异常。"
                     if has_live_metrics and live_faults > 0
                     else ""
                 )
                 detail_txt = (
-                    f"日报显示：{crit_road}控制器在线率达 {crit_online}，{live_note}"
-                    "建议进入拓扑地图核查本路供电配电箱接触器支路与出线空开状态。"
+                    f"{live_note}请核对接触器和出线开关。"
                 )
                 crit_focus = {"road": crit_road}
             insight_crit = {
                 "id": "insight-critical-outage",
                 "level": "critical",
-                "badge": "重点 / 异常灭灯",
+                "badge": "日报未亮",
                 "title": f"{crit_road}日报考核未亮 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
                 "detail": detail_txt,
                 "target_tab": "topology",
@@ -2080,7 +2093,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "id": "insight-critical-cluster",
                 "level": "critical",
                 "badge": "待核查 / 配电箱告警",
-                "title": f"待核查告警：{tc_title}",
+                "title": tc_title,
                 "detail": f"{top_cluster.get('evidence') or ''} {rec_prefix}".strip(),
                 "target_tab": "topology",
                 "focus": {
@@ -3850,7 +3863,7 @@ class HezhouSmartLightService(LocalMaintenance):
         node: str | None = None,
     ) -> dict[str, Any]:
         """Tab 4 & 5: ``smartlight.canvas.export_xlsx`` (100% lossless full-table & full-page exports)."""
-        today_str = self._now().date().isoformat()
+        today_str = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
 
         if kind in {"repair_sheet", "shift_handover"}:
             handover = await self._briefing_snapshot() if kind == "shift_handover" else None
@@ -3867,7 +3880,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "故障层级",
                 "严重级别",
                 "所属道路",
-                "设备/RTU编号",
+                "配电箱终端号",
                 "故障标题",
                 "关联告警条数",
                 "关联灯杆",
@@ -3887,16 +3900,18 @@ class HezhouSmartLightService(LocalMaintenance):
                     "待办序号": idx,
                     "故障层级": kind_cn.get(str(c.get("kind")), "照明告警"),
                     "严重级别": sev_cn.get(str(c.get("severity")), "中"),
-                    "所属道路": c.get("road") or "",
-                    "设备/RTU编号": c.get("device_code") or "",
+                    "所属道路": c.get("road") or "道路待核",
+                    "配电箱终端号": c.get("rtu_code") or "箱号待核",
                     "故障标题": c.get("title") or "",
                     "关联告警条数": _to_int(c.get("raw_count"), 1),
-                    "关联灯杆": "、".join(detail.get("poles", [])),
+                    "关联灯杆": "、".join(detail.get("poles", [])) or (
+                        "未匹配台账" if c["kind"] == "lamp" else "未关联"
+                    ),
                     "GCJ-02经度": f"{lng:.6f}" if lng else "",
                     "GCJ-02纬度": f"{lat:.6f}" if lat else "",
                     "备件建议": (
-                        "先核对配电箱回路及保护器件规格，按检测结果备件" if c["kind"] == "cabinet"
-                        else "先核对灯具功率、驱动及控制器型号，按检测结果备件"
+                        "核对接触器、空开、互感器规格" if c["kind"] == "cabinet"
+                        else "核对驱动、光源、控制器型号"
                     ),
                     "研判依据与核查建议": c.get("evidence") or "",
                     "处置状态": "待处置",
