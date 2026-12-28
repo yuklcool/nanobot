@@ -785,7 +785,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       fireEvent.click(within(inspector).getByRole("button", { name: /送入控灯沙盘/ }));
       await screen.findByTestId("smartlight-view-control");
       await waitFor(() =>
-        expect(screen.getByText(/🔒 支路6 24h外接电保护 \(0002\)/)).toBeInTheDocument(),
+        expect(screen.getByTestId("relay-group-07740002")).toHaveTextContent("支路6（公安监控外接电）"),
       );
       expect(
         socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim").length,
@@ -1951,10 +1951,12 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       });
 
     const relays = Array.from({ length: 8 }, (_, idx) => ({
-      rtu_code: "07740088",
+      rtu_code: idx < 6 ? "07740088" : "07740089",
       relay_no: idx + 1,
-      name: `回路${idx + 1}`,
-      state: "合闸",
+      cabinet_code: idx < 6 ? "0088" : "0089",
+      cabinet_name: idx < 6 ? "星光路东" : "星光路西",
+      name: ["1", "支路2", "步道", "4", "5", "6", "7", "支路8（监控）"][idx]!,
+      state: ["当前合闸", "当前分闸", "台账停用", "合闸启用"][idx] ?? "当前分闸",
       protected_24h: idx === 7,
     }));
 
@@ -2011,12 +2013,28 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       // C-03: Unselected landscape lights must not be counted as main/aux targets.
       expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("目标范围 76 杆 / 预计命中 0 盏灯");
 
-      // C-04: Relay 8 (protected_24h) is sorted first even before expanding >6 relays!
-      expect(screen.getByText(/🔒 支路8 24h外接电保护 \(0088\)/)).toBeInTheDocument();
+      const panel = screen.getByTestId("control-relay-panel");
+      expect(panel).toHaveTextContent("共关联 2 座配电箱 / 8 路支路");
+      expect(panel).toHaveTextContent("24h 外接电支路自动保护");
+      expect(panel).not.toHaveTextContent(/excludeExtPower|合闸启用|支路1 1|支路2 支路2/);
+      expect(within(panel).getByText("支路1")).toBeVisible();
+      expect(within(panel).getByText("支路2")).toBeVisible();
+      expect(within(panel).getByText("支路3（步道）")).toBeVisible();
+      expect(within(panel).getByText("台账停用")).toBeVisible();
+      expect(within(panel).getByText("状态待回传")).toBeVisible();
+      expect(within(panel).getAllByTestId("relay-position")).toHaveLength(6);
+      const west = screen.getByTestId("relay-group-0089");
+      expect(west).toHaveTextContent("星光路西");
+      expect(west).toHaveTextContent("分闸 2");
+      expect(west).toHaveTextContent("支路8（监控）");
+      expect(west).toHaveTextContent("🔒 24h 外接电保护");
       const expandRelaysBtn = screen.getByTestId("control-relays-expand");
       expect(expandRelaysBtn).toHaveTextContent("展开其余 2 路支路");
       fireEvent.click(expandRelaysBtn);
-      expect(screen.getByText(/\[0088\] 支路7/)).toBeInTheDocument();
+      expect(within(west).getByText("支路7")).toBeVisible();
+      expect(within(panel).getAllByTestId("relay-position")).toHaveLength(8);
+      fireEvent.click(expandRelaysBtn);
+      expect(within(west).queryByText("支路7")).toBeNull();
 
       // Switch to 按配电箱控灯 -> selects 07740088
       fireEvent.click(screen.getByTestId("ctrl-mode-cabinet"));

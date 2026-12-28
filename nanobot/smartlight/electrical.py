@@ -75,8 +75,23 @@ def _csv(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(",")]
 
 
+def relay_position(cab: dict[str, Any], number: str) -> str:
+    """Accept a position only when a recent patrol names the relay on exactly one side."""
+    if cab.get("relay_patrol_fresh") is not True or not number:
+        return "未知"
+    on = number in _csv(cab.get("on_relay_ids"))
+    off = number in _csv(cab.get("off_relay_ids"))
+    return "未知" if on == off else ("合闸" if on else "分闸")
+
+
+def relay_label(number: int, name: Any) -> str:
+    label = f"支路{number}"
+    text = str(name or "").strip()
+    text = re.sub(rf"^支路\s*0*{number}(?!\d)", "", text).strip(" ：:()-（）")
+    return label if not text or re.fullmatch(rf"0*{number}", text) else f"{label}（{text}）"
+
+
 def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    on, off = set(_csv(cab.get("on_relay_ids"))), set(_csv(cab.get("off_relay_ids")))
     loads = dict(zip(_csv(cab.get("relay_ids")), _csv(cab.get("relay_isps")), strict=False))
     # Only attribute an alarm when the patrol identifies a specific relay, phase and road.
     faults = set(re.findall(r"(?a)\b(\d+)-[ABC]-(\d+)\b", str(cab.get("alarm_details") or "")))
@@ -87,7 +102,7 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         if key not in relays:
             relays[key] = {
                 "relay_no": key, "name": row.get("relay_name") or key,
-                "state": "未知" if (key in on) == (key in off) else ("合闸" if key in on else "分闸"),
+                "state": relay_position(cab, key),
                 "enabled": row.get("is_enabled") != 0, "protected_24h": row.get("external_power_flag") == 1,
                 "current_a": reading(loads.get(key)), "leak_ma": None, "alarm": False, "circuits": [],
             }

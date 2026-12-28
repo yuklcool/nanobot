@@ -31,7 +31,13 @@ from nanobot.smartlight import (
     sql_ilike_contains,
     sql_quote,
 )
-from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, phase_readings
+from nanobot.smartlight.electrical import (
+    arm_readings,
+    cabinet_wiring,
+    phase_readings,
+    relay_label,
+    relay_position,
+)
 from nanobot.smartlight.errors import SmartLightError, SmartLightOutcomeUnknownError
 from nanobot.smartlight.hezhou_service import (
     _extract_midnight_schedule_baseline,
@@ -327,6 +333,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "total_current_a": 0.0,
                             "a_power_factor": "0.96",
                             "alarm_details": "回路欠电流(2-C-6|4.69/7.71)",
+                            "relay_patrol_fresh": True,
                             "relay_ids": " 1,2", "relay_isps": " 10.0,4.69", "off_relay_ids": "2,2",
                             "last_patrol_time": "2026-12-26 13:15:00",
                             "pole_count": 61,
@@ -351,6 +358,9 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "gcj_lat": 0.0,
                             "coord_anomaly": True,
                             "online_state": "online",
+                            "relay_patrol_fresh": True,
+                            "on_relay_ids": " 4,4,4",
+                            "off_relay_ids": " 1,1,1",
                             "u_a": 222.8,
                             "u_b": 223.1,
                             "u_c": 222.5,
@@ -1082,7 +1092,10 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert sim["selected_target"]["main_kw"] == 39.03
     assert sim["selected_target"]["aux_kw"] == 38.97
     assert sim["simulation"]["nightly_saved_kwh"] > 0
-    assert any(r["protected_24h"] is True for r in sim["relays"])
+    first, protected = sim["relays"]
+    assert first["state"] == "当前分闸" and first["name"] == "支路1" and first["cabinet_code"] == "0001"
+    assert protected["state"] == "当前合闸" and protected["protected_24h"]
+    assert protected["name"] == "支路4（智慧合杆常电）"
     assert any("4景观大道22点关辅道" in p["plan_name"] for p in sim["existing_plans"])
 
     # 4. Control Act RPC (Rehearsal prepare -> confirm -> duplicate conflict -> revert)
@@ -2852,6 +2865,38 @@ def test_wiring_phase_loss_no_load_and_arm_reading_quality() -> None:
     assert arm["power_deviation_pct"] == -20 and arm["energized"] is True
     arm = arm_readings(rated=0, power=None, voltage=None, current=None, factor=None, last_at=None, alarms="")
     assert arm["power_deviation_pct"] is None and arm["energized"] is None and not arm["has_power_reading"]
+
+
+def test_relay_position_requires_recent_unambiguous_patrol() -> None:
+    cab: dict[str, Any] = {"on_relay_ids": " 1,1,1,3,10", "off_relay_ids": " 2,2,3"}
+    assert relay_position(cab, "1") == "未知"
+    cab["relay_patrol_fresh"] = False
+    assert relay_position(cab, "2") == "未知"
+    cab["relay_patrol_fresh"] = True
+    assert [relay_position(cab, str(i)) for i in range(1, 5)] == ["合闸", "分闸", "未知", "未知"]
+    assert "p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()" in Q2_1_ALL_CABINETS
+    for raw in ("1", " 01 ", "支路1", "支路 1", "", None):
+        assert relay_label(1, raw) == "支路1"
+    assert relay_label(1, "支路1（人行道）") == "支路1（人行道）"
+
+
+async def test_control_sim_separates_disabled_unknown_and_protected_contacts() -> None:
+    base, _ = _make_sql_mock()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        response = await base.handle_async_request(request)
+        doc = response.json()
+        if json.loads(request.content)["request_id"] == "canvas-sim-q32":
+            first, second = doc["rows"]
+            first.update(is_enabled=0)
+            second.update(rtu_id="no-patrol", rtu_code="07740002", control_cabinet_code="0002")
+        return httpx.Response(200, json=doc)
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(handler))
+    data = await svc.get_canvas_control_sim(target="景观大道")
+    disabled, stale = data["relays"]
+    assert disabled["state"] == "台账停用"
+    assert stale["state"] == "状态待回传" and stale["protected_24h"]
 
 
 async def test_topology_batches_wiring_and_keeps_patrol_readings_per_arm() -> None:

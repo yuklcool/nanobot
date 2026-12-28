@@ -27,7 +27,7 @@ from nanobot.smartlight.diagnosis_client import (
 from nanobot.smartlight.directory import cabinet_matrix, cabinet_state, search_results
 from nanobot.smartlight.directory import resolve_coord as _resolve_coord
 from nanobot.smartlight.directory import valid_hezhou_coord as _valid_hezhou_coord
-from nanobot.smartlight.electrical import arm_readings, cabinet_wiring
+from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, relay_label, relay_position
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
     SmartLightConflictError,
@@ -3198,20 +3198,30 @@ class HezhouSmartLightService(LocalMaintenance):
         inc_monthly_kwh = round(inc_nightly_kwh * 30.0, 1)
         inc_monthly_cny = round(inc_monthly_kwh * TARIFF_CNY_PER_KWH, 1)
 
-        relays_out = [
-            {
+        # The cabinet snapshot already includes the same patrol used by the wiring diagram.
+        patrols = {c["rtu_id"]: c for c in cab_rows if c.get("rtu_id")}
+        relays_out: list[dict[str, Any]] = []
+        for r in relay_rows:
+            if ttype == "pole" and (not effect_rows or r.get("rtu_code") != effect_rows[0].get("rtu_code")):
+                continue
+            cab = patrols.get(r.get("rtu_id"), {})
+            number = _to_int(r.get("rturelay_number"))
+            position = relay_position(cab, str(number))
+            state = "状态待回传" if position == "未知" else f"当前{position}"
+            relays_out.append({
                 "rtu_code": str(r.get("rtu_code") or ""),
-                "relay_no": _to_int(r.get("rturelay_number")),
-                "name": str(r.get("rturelay_name") or f"支路{_to_int(r.get('rturelay_number'))}"),
-                "state": "常电保护" if _to_int(r.get("external_power_flag")) == 1 else ("合闸启用" if _to_int(r.get("is_enabled"), 1) == 1 else "停用分闸"),
+                "cabinet_code": str(r.get("control_cabinet_code") or ""),
+                "cabinet_name": str(r.get("control_cabinet_name") or r.get("rtu_name") or ""),
+                "last_patrol_time": str(cab.get("last_patrol_time") or "")[:19],
+                "relay_no": number,
+                "name": relay_label(number, r.get("rturelay_name")),
+                "state": "台账停用" if _to_int(r.get("is_enabled"), 1) == 0 else state,
                 "protected_24h": _to_int(r.get("external_power_flag")) == 1,
                 "target_poles": _to_int(r.get("target_street_poles")),
                 "target_lamps": _to_int(r.get("target_street_lamps")),
                 "cross_street_poles": _to_int(r.get("cross_street_poles")),
                 "cross_street_names": str(r.get("cross_street_names") or ""),
-            }
-            for r in relay_rows
-        ]
+            })
 
         plans_grouped: dict[str, list[str]] = {}
         for pr in plan_rows:

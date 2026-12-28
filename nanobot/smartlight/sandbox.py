@@ -2222,15 +2222,17 @@ class DemoSmartLightService(LocalMaintenance):
             "relays": [
                 {
                     "rtu_code": c.rtu_code,
+                    "cabinet_code": c.cabinet_code,
+                    "cabinet_name": c.cabinet_name,
                     "relay_no": rel.number,
                     "name": rel.name,
-                    "state": "常电保护" if rel.external_power_flag else ("合闸" if rel.is_on else "分闸"),
+                    "state": ("合闸" if rel.is_on else "分闸") if c.online else "状态待回传",
                     "protected_24h": rel.external_power_flag,
                 }
                 for c in self._cabinets.values()
                 for rel in c.relays
-                if any(sel in rn for rn in c.road_names)
-            ][:10],
+                if any(lp.cabinet_code == c.cabinet_code for lp in matched)
+            ],
             "existing_plans": [{"plan_name": r.schedule_name, "steps_summary": r.control_mode} for r in self._roads if sel in r.name],
             "simulation": {
                 "sunrise": "06:30",

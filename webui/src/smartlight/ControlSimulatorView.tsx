@@ -9,6 +9,7 @@ import type {
   CanvasControlProposal,
   CanvasControlResult,
   CanvasControlReceipt,
+  CanvasControlRelay,
   CanvasControlSimResponse,
   CanvasControlTargetOption,
   CanvasControlTargetType,
@@ -46,6 +47,108 @@ function decodeTargetKey(encoded: string): { targetType: CanvasControlTargetType
     return { targetType: "street", value: encoded.slice(7) };
   }
   return { targetType: "street", value: encoded };
+}
+
+const RELAY_STATES = ["当前合闸", "当前分闸", "台账停用", "状态待回传"] as const;
+
+function relayState(value: string) {
+  if (value === "合闸" || value === "当前合闸") return "当前合闸";
+  if (value === "分闸" || value === "当前分闸") return "当前分闸";
+  if (value === "台账停用" || value === "停用分闸") return "台账停用";
+  return "状态待回传";
+}
+
+function relayLabel(relay: CanvasControlRelay) {
+  const label = "支路" + relay.relay_no;
+  const name = relay.name.trim();
+  if (!name || name === label || name === String(relay.relay_no)) return label;
+  if (name.startsWith(label + "（") && name.endsWith("）")) return name;
+  return label + "（" + name + "）";
+}
+
+function RelaySafetyPanel({ relays, loading }: { relays: CanvasControlRelay[]; loading: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const groups = new Map<string, CanvasControlRelay[]>();
+  const protectedCount = relays.filter((r) => r.protected_24h).length;
+  const hidden = relays.length - Math.max(6, protectedCount);
+  const visible = new Set([...relays].sort((a, b) =>
+    Number(b.protected_24h) - Number(a.protected_24h) || a.rtu_code.localeCompare(b.rtu_code) || a.relay_no - b.relay_no
+  ).slice(0, Math.max(6, protectedCount)));
+  for (const relay of relays) {
+    const key = relay.cabinet_code || relay.rtu_code;
+    const rows = groups.get(key);
+    if (rows) rows.push(relay);
+    else groups.set(key, [relay]);
+  }
+
+  return (
+    <section className="min-w-0 space-y-2 text-xs" data-testid="control-relay-panel" aria-label="关联配电箱支路安全锁">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <h3 className="whitespace-nowrap font-semibold">关联配电箱支路安全锁</h3>
+        <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-primary">
+          <ShieldCheck className="size-3.5" aria-hidden />24h 外接电支路自动保护
+        </span>
+      </div>
+      {relays.length ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="font-medium tabular-nums">共关联 {groups.size} 座配电箱 / {relays.length} 路支路</span>
+            {hidden > 0 && (
+              <button type="button" data-testid="control-relays-expand" aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)} className="whitespace-nowrap py-1 font-medium text-primary hover:underline">
+                {expanded ? "收起其余支路" : `展开其余 ${hidden} 路支路`}
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] leading-4 text-muted-foreground">合分闸按最近 2 小时巡测显示。缺报、超时或回传冲突时，状态待回传。</p>
+          {Array.from(groups, ([code, rows]) => {
+            const first = rows[0]!;
+            const shown = expanded ? rows : rows.filter((r) => visible.has(r));
+            return (
+              <section key={code} data-testid={"relay-group-" + code} className="min-w-0 space-y-1.5 border-t border-border/60 pt-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                  <h4 className="min-w-0 break-words font-medium">
+                    <span className="mr-1.5 inline-block rounded bg-secondary px-1.5 py-0.5 font-mono">{first.cabinet_code || code.slice(-4) || "箱号待核"}</span>
+                    {first.cabinet_name || "配电箱"}
+                  </h4>
+                  {first.last_patrol_time && <span className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground">
+                    巡测 {first.last_patrol_time}
+                  </span>}
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums text-muted-foreground">
+                  <span className="whitespace-nowrap">共 {rows.length} 路</span>
+                  {RELAY_STATES.map((state, i) => {
+                    const count = rows.filter((r) => relayState(r.state) === state).length;
+                    return count || i < 2 ? <span key={state} className="whitespace-nowrap">{state.replace("当前", "")} {count}</span> : null;
+                  })}
+                </div>
+                {shown.length > 0 && <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-1.5">
+                  {shown.map((relay) => {
+                    const state = relayState(relay.state);
+                    return (
+                      <div key={relay.rtu_code + "-" + relay.relay_no}
+                        className={cn("flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border px-2 py-1.5",
+                          relay.protected_24h ? "border-primary/40 bg-primary/5" : "border-border/60 bg-muted/30")}>
+                        <span className="min-w-0 break-words font-medium">{relayLabel(relay)}</span>
+                        <span data-testid="relay-position" className={cn("whitespace-nowrap text-[11px] font-medium",
+                          state === "当前合闸" ? "text-emerald-700 dark:text-emerald-400"
+                            : state === "当前分闸" ? "text-slate-600 dark:text-slate-300" : "text-muted-foreground")}>
+                          {state}
+                        </span>
+                        {relay.protected_24h && <span className="whitespace-nowrap rounded bg-primary/10 px-1 py-0.5 text-[11px] font-medium text-primary">
+                          🔒 24h 外接电保护
+                        </span>}
+                      </div>
+                    );
+                  })}
+                </div>}
+              </section>
+            );
+          })}
+        </>
+      ) : <p className="text-muted-foreground">{loading ? "正在读取关联支路保护状态..." : "未查到关联支路，请核对设备台账。"}</p>}
+    </section>
+  );
 }
 
 export function ControlSimulatorView({
@@ -100,7 +203,6 @@ export function ControlSimulatorView({
   const beginAttempt = useToastAttempt(
     JSON.stringify([focusSeq, targetType, targetValue, mainEnabled, mainDimming, auxEnabled, auxDimming]),
   );
-  const [showAllRelays, setShowAllRelays] = useState<boolean>(false);
 
   const debounceTimer = useRef<number | null>(null);
   const pendingAct = useRef(false);
@@ -238,19 +340,6 @@ export function ControlSimulatorView({
   const affectedLamps =
     (mainEnabled ? (sel?.main_lamps ?? 0) : 0) + (auxEnabled ? (sel?.aux_lamps ?? 0) : 0);
 
-  // Sort 24h protected relays first so external power locks are never hidden (C-04)
-  const sortedRelays = useMemo(() => {
-    if (!sel) return [];
-    return [...(data?.relays ?? [])].sort((a, b) => {
-      if (a.protected_24h !== b.protected_24h) return a.protected_24h ? -1 : 1;
-      const rtuCmp = a.rtu_code.localeCompare(b.rtu_code, "zh-CN");
-      return rtuCmp !== 0 ? rtuCmp : a.relay_no - b.relay_no;
-    });
-  }, [data?.relays, sel]);
-
-  const displayedRelays = showAllRelays ? sortedRelays : sortedRelays.slice(0, 6);
-  const hiddenRelayCount = Math.max(0, sortedRelays.length - 6);
-
   function handleSwitchTargetType(nextType: CanvasControlTargetType) {
     setTargetType(nextType);
     setStage({ kind: "draft" });
@@ -282,7 +371,6 @@ export function ControlSimulatorView({
       setTargetType("street");
       setTargetValue(road);
       setContextRoad(road);
-      setShowAllRelays(false);
       tabsRef.current?.scrollIntoView?.({ block: "nearest" });
     }
     setStage({ kind: "draft" });
@@ -691,57 +779,9 @@ export function ControlSimulatorView({
             </div>
           </div>
 
-          {/* RTU Relay 24h External Power Protection (C-04: Short RTU Code + Expand Toggle) */}
-          <div className="space-y-2 rounded-lg border border-border/70 bg-card p-2.5">
-            <div className="flex items-center justify-between text-xs font-medium">
-              <span className="text-foreground">🔌 关联配电箱支路安全锁</span>
-              <span className="font-mono text-[11px] text-muted-foreground">excludeExtPower=1</span>
-            </div>
-            {sortedRelays.length === 0 ? (
-              <div className="text-xs text-muted-foreground">
-                {loading ? "正在读取关联支路保护状态..." : "当前目标仅调节单灯控制器，不触碰配电箱总支路开关"}
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-3">
-                  {displayedRelays.map((relay) => {
-                    const shortRtu = relay.rtu_code ? relay.rtu_code.slice(-4) : "";
-                    return (
-                      <div
-                        key={`${relay.rtu_code}-${relay.relay_no}`}
-                        className={cn(
-                          "rounded border px-2 py-1.5",
-                          relay.protected_24h
-                            ? "border-primary/40 bg-secondary/70 font-medium text-foreground"
-                            : "border-border/70 bg-muted/30 text-foreground",
-                        )}
-                      >
-                        {relay.protected_24h ? (
-                          <span>
-                            🔒 支路{relay.relay_no} 24h外接电保护{shortRtu ? ` (${shortRtu})` : ""}
-                          </span>
-                        ) : (
-                          <span>
-                            {shortRtu ? `[${shortRtu}] ` : ""}支路{relay.relay_no} {relay.name}{" "}
-                            <span className="text-emerald-600 dark:text-emerald-400">●{relay.state}</span>
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                {hiddenRelayCount > 0 ? (
-                  <button
-                    type="button"
-                    data-testid="control-relays-expand"
-                    onClick={() => setShowAllRelays((v) => !v)}
-                    className="text-[11px] font-medium text-primary hover:underline"
-                  >
-                    {showAllRelays ? "收起其余支路" : `展开其余 ${hiddenRelayCount} 路支路`}
-                  </button>
-                ) : null}
-              </>
-            )}
+          <div className="min-w-0 space-y-2 rounded-lg border border-border/70 bg-card p-2.5">
+            <RelaySafetyPanel key={encodeTargetKey(targetType, effectiveTarget)}
+              relays={sel ? data?.relays ?? [] : []} loading={loading} />
 
             {sel && (data?.existing_plans ?? []).length > 0 ? (
               <div className="border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
@@ -911,8 +951,8 @@ export function ControlSimulatorView({
                 <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
                   <li>
                     命中范围：<strong className="text-foreground">{stage.proposal.target_count} 项受控目标</strong>
-                    （{mainEnabled ? `主道->${mainDimming}%` : "主道锁定不动"}；
-                    {auxEnabled ? `辅道->${auxDimming}%` : "辅道锁定不动"}）
+                    （{mainEnabled ? `主道调至 ${mainDimming}%` : "主道锁定不动"}；
+                    {auxEnabled ? `辅道调至 ${auxDimming}%` : "辅道锁定不动"}）
                   </li>
                   <li>{data?.live_control ? "确认后下发临时调光指令，不更改分时计划" : "确认后只记录预演，不改变现场照明"}</li>
                   {sim?.is_daytime_cut ? (

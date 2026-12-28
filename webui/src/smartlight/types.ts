@@ -268,6 +268,9 @@ export interface CanvasControlSelectedTarget {
 }
 
 export interface CanvasControlRelay {
+  cabinet_code?: string;
+  cabinet_name?: string;
+  last_patrol_time?: string;
   rtu_code: string;
   relay_no: number;
   name: string;
@@ -994,8 +997,11 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
     return {
       rtu_code: asStr(rec.rtu_code),
       relay_no: asNum(rec.relay_no, idx + 1),
-      name: asStr(rec.name, `支路${idx + 1}`),
-      state: asStr(rec.state, "合闸"),
+      name: asStr(rec.name),
+      cabinet_code: asStr(rec.cabinet_code),
+      cabinet_name: asStr(rec.cabinet_name),
+      last_patrol_time: asStr(rec.last_patrol_time),
+      state: asStr(rec.state, "状态待回传"),
       protected_24h: asBool(rec.protected_24h, false),
     };
   });
