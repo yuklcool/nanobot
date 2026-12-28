@@ -214,11 +214,11 @@ export function BriefingView({
           <div className="text-xs text-muted-foreground">全城辅道节电潜力</div>
           <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-primary">
             {kpis.saving_potential_kwh_month === null ? "暂无数据" : (
-              <>~{Math.round(kpis.saving_potential_kwh_month).toLocaleString()} <span className="text-xs font-normal">kWh/月</span></>
+              <>~{kpis.saving_potential_kwh_month.toLocaleString()} <span className="text-xs font-normal">kWh/月</span></>
             )}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            辅道灯下半夜调至 50%，与满亮比较
+            含空白道路，辅道 22:30 至日出调至 50%，对比满亮 30 晚
           </div>
         </button>
 

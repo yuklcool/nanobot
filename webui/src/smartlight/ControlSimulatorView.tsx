@@ -17,10 +17,10 @@ import type {
 } from "./types";
 
 const PRESETS = [
-  { label: "下半夜节能", main: 100, aux: 50 },
+  { label: "下半夜节能", main: 100, aux: 50, needsAux: true },
   { label: "迎检全亮", main: 100, aux: 100 },
   { label: "深夜极限省电", main: 70, aux: 0 },
-  { label: "仅调辅道", main: null, aux: 50 },
+  { label: "仅调辅道", main: null, aux: 50, needsAux: true },
 ];
 
 const RECEIPT_STATUS: Record<string, string> = {
@@ -67,10 +67,12 @@ function relayLabel(relay: CanvasControlRelay) {
   return label + "（" + name + "）";
 }
 
-function RelaySafetyPanel({ relays, loading }: { relays: CanvasControlRelay[]; loading: boolean }) {
+function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRelay[]; loading: boolean; lamps: number }) {
   const [expanded, setExpanded] = useState(false);
   const groups = new Map<string, CanvasControlRelay[]>();
   const protectedCount = relays.filter((r) => r.protected_24h).length;
+  const unbound = relays.every((r) => r.target_lamps != null)
+    ? lamps - relays.reduce((sum, r) => sum + (r.target_lamps ?? 0), 0) : 0;
   const hidden = relays.length - Math.max(6, protectedCount);
   const visible = new Set([...relays].sort((a, b) =>
     Number(b.protected_24h) - Number(a.protected_24h) || a.rtu_code.localeCompare(b.rtu_code) || a.relay_no - b.relay_no
@@ -87,9 +89,10 @@ function RelaySafetyPanel({ relays, loading }: { relays: CanvasControlRelay[]; l
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <h3 className="whitespace-nowrap font-semibold">关联配电箱支路安全锁</h3>
         <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-primary">
-          <ShieldCheck className="size-3.5" aria-hidden />24h 外接电支路自动保护
+          <ShieldCheck className="size-3.5" aria-hidden />24h 外接电支路自动保护（台账 {protectedCount} 路）
         </span>
       </div>
+      {unbound > 0 && <p className="text-muted-foreground">目标中 {unbound} 盏未匹配本箱支路</p>}
       {relays.length ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1">
@@ -136,6 +139,10 @@ function RelaySafetyPanel({ relays, loading }: { relays: CanvasControlRelay[]; l
                             : state === "当前分闸" ? "text-slate-600 dark:text-slate-300" : "text-muted-foreground")}>
                           {state}
                         </span>
+                        {relay.target_lamps != null && <span className="text-muted-foreground">目标 {relay.target_lamps} 盏</span>}
+                        {state === "分闸反馈待核" && <span className="text-orange-800 dark:text-orange-300">
+                          有电流{relay.current_a != null ? " " + relay.current_a + " A" : ""}，核对开关反馈
+                        </span>}
                         {relay.protected_24h && <span className="whitespace-nowrap rounded bg-primary/10 px-1 py-0.5 text-[11px] font-medium text-primary">
                           🔒 24h 外接电保护
                         </span>}
@@ -174,7 +181,7 @@ export function ControlSimulatorView({
     main_dimming: number;
     aux_enabled: boolean;
     aux_dimming: number;
-  }) => void;
+  }, debounce?: boolean) => void;
   loadPlans: () => Promise<unknown>;
   plansRevision?: number;
   onControlAct: (params: {
@@ -195,17 +202,16 @@ export function ControlSimulatorView({
   const [targetType, setTargetType] = useState<CanvasControlTargetType>("street");
   const [targetValue, setTargetValue] = useState<string>("");
   const [contextRoad, setContextRoad] = useState<string>("");
-  const [mainEnabled, setMainEnabled] = useState<boolean>(true);
+  const [mainChecked, setMainEnabled] = useState<boolean>(true);
   const [mainDimming, setMainDimming] = useState<number>(100);
-  const [auxEnabled, setAuxEnabled] = useState<boolean>(true);
+  const [auxChecked, setAuxEnabled] = useState<boolean>(true);
   const [auxDimming, setAuxDimming] = useState<number>(50);
   const [stage, setStage] = useState<ControlStage>({ kind: "draft" });
   const [busyStep, setBusyStep] = useState<"prepare" | "confirm" | "revert" | null>(null);
   const beginAttempt = useToastAttempt(
-    JSON.stringify([focusSeq, targetType, targetValue, mainEnabled, mainDimming, auxEnabled, auxDimming]),
+    JSON.stringify([focusSeq, targetType, targetValue, mainChecked, mainDimming, auxChecked, auxDimming]),
   );
 
-  const debounceTimer = useRef<number | null>(null);
   const pendingAct = useRef(false);
   const consumedLocalFocusSeqRef = useRef<number>(-1);
 
@@ -222,10 +228,6 @@ export function ControlSimulatorView({
   useEffect(() => {
     if (!focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
     consumedLocalFocusSeqRef.current = focusSeq;
-    if (debounceTimer.current !== null) {
-      window.clearTimeout(debounceTimer.current);
-      debounceTimer.current = null;
-    }
     const nextType: CanvasControlTargetType =
       focus.target_type
       ?? (focus.pole_code
@@ -248,15 +250,6 @@ export function ControlSimulatorView({
     }
   }, [focus, focusSeq, showPlans]);
 
-  useEffect(
-    () => () => {
-      if (debounceTimer.current !== null) {
-        window.clearTimeout(debounceTimer.current);
-      }
-    },
-    [],
-  );
-
   function scheduleSimulate(
     next: {
       target_type: CanvasControlTargetType;
@@ -269,18 +262,8 @@ export function ControlSimulatorView({
     immediate = false,
   ) {
     if (!next.target) return;
-    if (debounceTimer.current !== null) {
-      window.clearTimeout(debounceTimer.current);
-      debounceTimer.current = null;
-    }
-    if (immediate) {
-      onSimulate(next);
-      return;
-    }
-    debounceTimer.current = window.setTimeout(() => {
-      debounceTimer.current = null;
-      onSimulate(next);
-    }, 150);
+    if (immediate) onSimulate(next);
+    else onSimulate(next, true);
   }
 
   const streetOptions = useMemo(
@@ -336,10 +319,14 @@ export function ControlSimulatorView({
   const sel = data?.selected_target.target === effectiveTarget && data.selected_target.target_type === targetType
     ? data.selected_target : undefined;
 
+  const mainEnabled = mainChecked && !!sel?.main_lamps;
+  const auxEnabled = auxChecked && !!sel?.aux_lamps;
   const affectedLamps =
     (mainEnabled ? (sel?.main_lamps ?? 0) : 0) + (auxEnabled ? (sel?.aux_lamps ?? 0) : 0);
 
   function handleSwitchTargetType(nextType: CanvasControlTargetType) {
+    setMainEnabled(true);
+    setAuxEnabled(true);
     setTargetType(nextType);
     setContextRoad("");
     setStage({ kind: "draft" });
@@ -355,9 +342,9 @@ export function ControlSimulatorView({
         {
           target_type: nextType,
           target: nextDefault,
-          main_enabled: mainEnabled,
+          main_enabled: true,
           main_dimming: mainDimming,
-          aux_enabled: auxEnabled,
+          aux_enabled: true,
           aux_dimming: auxDimming,
         },
         true,
@@ -387,7 +374,7 @@ export function ControlSimulatorView({
 
   async function runStep(step: "prepare" | "confirm" | "revert", operationId?: string, receipt?: CanvasControlReceipt) {
     const target = receipt?.target ?? effectiveTarget;
-    if (pendingAct.current || !target) return;
+    if (pendingAct.current || !target || (step === "prepare" && (!affectedLamps || loading))) return;
     pendingAct.current = true;
     setBusyStep(step);
     const attempt = beginAttempt();
@@ -458,33 +445,19 @@ export function ControlSimulatorView({
   }
 
   const sim = sel ? data?.simulation : undefined;
-  const curvePoints = useMemo(() => {
-    const rawCurve = sim?.curve ?? [];
-    if (rawCurve.length >= 2) return rawCurve;
-    return [
-      { time: sim?.sunset || "17:53", main_pct: 100, aux_pct: 100 },
-      { time: "22:30", main_pct: mainEnabled ? mainDimming : 100, aux_pct: auxEnabled ? auxDimming : 100 },
-      { time: sim?.sunrise || "07:15", main_pct: 0, aux_pct: 0 },
-    ];
-  }, [auxDimming, auxEnabled, mainDimming, mainEnabled, sim]);
-
-  const { mainPolyline, auxPolyline } = useMemo(() => {
-    const xStart = 46;
-    const xEnd = 382;
-    const yZero = 106;
-    const yFull = 32;
-    const count = Math.max(2, curvePoints.length);
-    const mainPts: string[] = [];
-    const auxPts: string[] = [];
-    curvePoints.forEach((pt, idx) => {
-      const x = Math.round(xStart + (idx / (count - 1)) * (xEnd - xStart));
-      const my = Math.round(yZero - (Math.min(100, Math.max(0, pt.main_pct)) / 100) * (yZero - yFull));
-      const ay = Math.round(yZero - (Math.min(100, Math.max(0, pt.aux_pct)) / 100) * (yZero - yFull));
-      mainPts.push(`${x},${my}`);
-      auxPts.push(`${x},${ay}`);
-    });
-    return { mainPolyline: mainPts.join(" "), auxPolyline: auxPts.join(" ") };
-  }, [curvePoints]);
+  const sunset = sim?.sunset || "17:53";
+  const sunrise = sim?.sunrise || "07:15";
+  const minute = (time: string) => {
+    const [h, m] = time.split(":").map(Number);
+    return ((h ?? 0) + 12) % 24 * 60 + (m ?? 0);
+  };
+  const duration = minute(sunrise) - minute(sunset);
+  const change = duration > 0 ? Math.round(46 + (minute("22:30") - minute(sunset)) * 336 / duration) : 158;
+  const curvePoints = [{ time: sunset, x: 46 }, { time: "22:30", x: change }, { time: sunrise, x: 382 }];
+  const line = (level: number) => {
+    const y = Math.round(106 - 0.74 * level);
+    return `46,32 ${change},32 ${change},${y} 382,${y} 382,106`;
+  };
 
   const viewSwitch = (
     <div ref={tabsRef} className="flex flex-wrap gap-1.5" role="group" aria-label="控灯与策略视图">
@@ -497,7 +470,7 @@ export function ControlSimulatorView({
     </div>
   );
   if (plansOpen) return (
-    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-control">
+    <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
       <CityPlansTimelinePanel key={plansRevision + ":" + focus?.category} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
         onImport={(road) => applyPreset(100, 50, road)} />
@@ -505,17 +478,14 @@ export function ControlSimulatorView({
   );
 
   return (
-    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-control">
+    <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">人机共驾安全控灯 &amp; 夜间分时调光仿真沙盘</h2>
-          <p className="text-xs text-muted-foreground">
-            支持按道路 / 按配电箱 / 按单杆三级精准控灯 | 双臂防误关 | 24h外接电支路安全锁 | 先预览再确认
-          </p>
+          <h2 className="text-sm font-semibold text-foreground">夜间调光仿真</h2>
         </div>
         <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
-          {data?.live_control ? "实控授权已开启（确认后下发现场临时指令）" : "安全预演模式（仅记录预演，不动现场电闸）"}
+          {data?.live_control ? "实控授权已开启，确认后临时调光" : "安全预演，不改变现场亮度"}
         </span>
       </div>
 
@@ -524,14 +494,14 @@ export function ControlSimulatorView({
         <div className="sl-control-col-6 space-y-3 rounded-xl border border-border/70 bg-muted/30 p-3">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <label htmlFor="smartlight-ctrl-target" className="text-xs font-semibold text-foreground">
                   控制目标范围
                 </label>
                 <div
                   role="group"
                   aria-label="控灯目标粒度"
-                  className="ml-1 inline-flex rounded-md border border-border/70 bg-background p-0.5 text-[11px]"
+                  className="inline-flex flex-wrap rounded-md border border-border/70 bg-background p-0.5 text-[11px]"
                 >
                   <button
                     type="button"
@@ -582,10 +552,10 @@ export function ControlSimulatorView({
 
               {sel ? (
                 <span data-testid="control-target-breakdown" className="font-mono text-[11px] text-muted-foreground">
-                  {sel.poles}杆 | 主{sel.main_lamps}盏({sel.main_kw?.toFixed(1) ?? "暂无"}kW) | 辅{sel.aux_lamps}盏(
-                  {sel.aux_kw?.toFixed(1) ?? "暂无"}kW)
+                  {sel.poles}杆 | 主{sel.main_lamps}盏({sel.main_kw?.toLocaleString() ?? "暂无"}kW) | 辅{sel.aux_lamps}盏(
+                  {sel.aux_kw?.toLocaleString() ?? "暂无"}kW)
                   {sel.other_lamps > 0
-                    ? ` | 其他灯臂${sel.other_lamps}盏(${sel.other_kw.toFixed(1)}kW)`
+                    ? ` | 其他灯臂${sel.other_lamps}盏(${sel.other_kw.toLocaleString()}kW)`
                     : ""}
                 </span>
               ) : null}
@@ -596,7 +566,7 @@ export function ControlSimulatorView({
                 data-testid="control-cabinet-scope-note"
                 className="rounded-md border border-primary/35 bg-primary/10 px-2 py-1 text-[11px] text-foreground"
               >
-                当前按配电箱精准控灯（关联上下文路段：{contextRoad}，仅作用于该配电箱下辖单灯控制器，绝不扩大至整条道路其他箱变）
+                按本箱全辖范围控灯（来源道路：{contextRoad}）
               </div>
             ) : null}
 
@@ -607,6 +577,8 @@ export function ControlSimulatorView({
               onChange={(ev) => {
                 const decoded = decodeTargetKey(ev.target.value);
                 setContextRoad("");
+                setMainEnabled(true);
+                setAuxEnabled(true);
                 setTargetType(decoded.targetType);
                 setTargetValue(decoded.value);
                 setStage({ kind: "draft" });
@@ -614,15 +586,15 @@ export function ControlSimulatorView({
                   {
                     target_type: decoded.targetType,
                     target: decoded.value,
-                    main_enabled: mainEnabled,
+                    main_enabled: true,
                     main_dimming: mainDimming,
-                    aux_enabled: auxEnabled,
+                    aux_enabled: true,
                     aux_dimming: auxDimming,
                   },
                   true,
                 );
               }}
-              className="h-8 w-full rounded-lg border border-border/80 bg-card px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="h-8 w-full min-w-0 max-w-full rounded-lg border border-border/80 bg-card px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               {targetOptions.map((opt) => (
                 <option
@@ -636,19 +608,20 @@ export function ControlSimulatorView({
           </div>
 
           <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="常用调光场景">
-            {PRESETS.map(({ label, main, aux }) => (
+            {PRESETS.map(({ label, main, aux, needsAux }) => (
               <button
                 key={label}
                 type="button"
-                disabled={busyStep !== null || !effectiveTarget}
-                aria-pressed={(main === null ? !mainEnabled : mainEnabled && mainDimming === main)
-                  && auxEnabled && auxDimming === aux}
+                disabled={busyStep !== null || !sel || (!sel.main_lamps && !sel.aux_lamps) || (!sel.aux_lamps && needsAux)}
+                aria-pressed={!!affectedLamps && (!sel?.main_lamps ? main === null : (main === null ? !mainEnabled : mainEnabled && mainDimming === main))
+                  && (sel?.aux_lamps ? auxEnabled && auxDimming === aux : !needsAux)}
                 className="rounded-lg border border-border/70 bg-card p-2 text-left text-xs hover:bg-accent aria-pressed:border-primary disabled:opacity-50"
                 onClick={() => applyPreset(main, aux)}
               >
                 <span className="block font-medium">{label}</span>
                 <span className="text-muted-foreground">
-                  主{main === null ? "保持原状" : main + "%"} / 辅{aux}%
+                  {[sel?.main_lamps ? "主" + (main === null ? "不变" : main + "%") : "",
+                    sel?.aux_lamps ? "辅" + aux + "%" : ""].filter(Boolean).join(" / ")}
                 </span>
               </button>
             ))}
@@ -656,18 +629,19 @@ export function ControlSimulatorView({
 
           {/* Dual-Arm Independent Controls */}
           <div className="space-y-2.5 rounded-lg border border-border/70 bg-card p-2.5">
-            <div className="flex items-center justify-between text-xs font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-medium">
               <span className="text-foreground">💡 双臂灯头独立调光</span>
-              <span className="text-emerald-600 dark:text-emerald-400">✓ 未勾选灯臂保持原状防误关</span>
+              <span className="text-emerald-600 dark:text-emerald-400">仅调已勾选灯臂</span>
             </div>
 
             {/* Main Road Arm */}
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
                 <label className="flex cursor-pointer items-center gap-1.5 font-medium text-foreground">
                   <input
                     type="checkbox"
                     aria-label="勾选控制主道灯"
+                    disabled={!sel?.main_lamps}
                     checked={mainEnabled}
                     onChange={(ev) => {
                       const checked = ev.target.checked;
@@ -687,12 +661,12 @@ export function ControlSimulatorView({
                     }}
                     className="accent-primary"
                   />
-                  <span>主道灯（快车道臂）</span>
+                  <span>主道灯</span>
                 </label>
                 <span className="font-mono font-semibold tabular-nums text-foreground">
                   {mainEnabled
                     ? `${mainDimming}%（${mainDimming === 0 ? "关闭" : mainDimming === 100 ? "全亮" : "调光"}）`
-                    : "🔒 未勾选保持原状防误关"}
+                    : sel?.main_lamps ? "保持原状" : "无主道灯"}
                 </span>
               </div>
               <input
@@ -722,11 +696,12 @@ export function ControlSimulatorView({
 
             {/* Aux Road Arm */}
             <div className="space-y-1 border-t border-border/60 pt-2">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
                 <label className="flex cursor-pointer items-center gap-1.5 font-medium text-foreground">
                   <input
                     type="checkbox"
                     aria-label="勾选控制辅道灯"
+                    disabled={!sel?.aux_lamps}
                     checked={auxEnabled}
                     onChange={(ev) => {
                       const checked = ev.target.checked;
@@ -746,12 +721,12 @@ export function ControlSimulatorView({
                     }}
                     className="accent-primary"
                   />
-                  <span>辅道灯（慢车道/人行臂）</span>
+                  <span>辅道灯</span>
                 </label>
                 <span className="font-mono font-semibold tabular-nums text-foreground">
                   {auxEnabled
                     ? `${auxDimming}%（${auxDimming === 0 ? "关闭" : auxDimming === 100 ? "全亮" : "下半夜节能"}）`
-                    : "🔒 未勾选保持原状防误关"}
+                    : sel?.aux_lamps ? "保持原状" : "无辅道灯"}
                 </span>
               </div>
               <input
@@ -782,16 +757,17 @@ export function ControlSimulatorView({
 
           <div className="min-w-0 space-y-2 rounded-lg border border-border/70 bg-card p-2.5">
             <RelaySafetyPanel key={encodeTargetKey(targetType, effectiveTarget)}
-              relays={sel ? data?.relays ?? [] : []} loading={loading} />
+              relays={sel ? data?.relays ?? [] : []} loading={loading}
+              lamps={sel ? sel.main_lamps + sel.aux_lamps + sel.other_lamps : 0} />
 
             {sel && (data?.existing_plans ?? []).length > 0 ? (
-              <div className="border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
-                在运行既有分时方案：
+              <details className="border-t border-border/50 pt-1.5 text-xs text-muted-foreground">
+                <summary className="cursor-pointer text-primary">匹配 {data?.existing_plans.length} 套有效方案</summary>
                 {(data?.existing_plans ?? [])
                   .map((p) => `《${p.plan_name}》${p.steps_summary ? `(${p.steps_summary})` : ""}`)
                   .join("；")}
-              </div>
-            ) : null}
+              </details>
+            ) : sel && !loading ? <p className="text-xs text-muted-foreground">未匹配有效方案</p> : null}
           </div>
         </div>
 
@@ -800,29 +776,32 @@ export function ControlSimulatorView({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
               <span className="font-semibold text-foreground">
-                📈 夜间功率曲线仿真（{sim?.sunset || "17:53"} 日落 -&gt; {sim?.sunrise || "07:15"} 日出）
+                22:30 至日出 / 按 30 晚估算
               </span>
               <span
                 data-testid="control-savings-readout"
                 className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold text-primary"
               >
-                {sim && sim.nightly_saved_kwh !== null && sim.monthly_saved_kwh !== null && sim.monthly_saved_cny !== null ? (
+                {loading ? "正在测算..." : !affectedLamps ? "未选中可调灯臂" : sim && sim.nightly_saved_kwh !== null && sim.monthly_saved_kwh !== null && sim.monthly_saved_cny !== null ? (
                   <>
-                    较满亮每晚省 {sim.nightly_saved_kwh.toFixed(1)} kWh | 月省{" "}
-                    {Math.round(sim.monthly_saved_kwh).toLocaleString()} kWh (¥
-                    {Math.round(sim.monthly_saved_cny).toLocaleString()})
+                    较满亮每晚省 {sim.nightly_saved_kwh.toLocaleString()} kWh | 月省{" "}
+                    {sim.monthly_saved_kwh.toLocaleString()} kWh (¥
+                    {sim.monthly_saved_cny.toLocaleString()})
                   </>
                 ) : "缺少功率或时段数据，暂无法估算节电量"}
               </span>
             </div>
 
-            {sim && sim.incremental_saving_kwh_month !== undefined ? (
+            {!!affectedLamps && !loading && sim && sim.incremental_saving_kwh_month !== undefined ? (
               <div className="text-[11px] text-muted-foreground">
                 {sim.incremental_saving_kwh_month < 0 ? "较现行方案每月增加" : "较现行方案每月节省"}{" "}
                 <strong className="font-mono text-foreground">
-                  {Math.round(Math.abs(sim.incremental_saving_kwh_month)).toLocaleString()} kWh
+                  {Math.abs(sim.incremental_saving_kwh_month).toLocaleString()} kWh
                 </strong>
+                <p>按选中灯臂分时估算，未覆盖按满亮，隔杆按半数亮。</p>
               </div>
+            ) : affectedLamps && !loading && data?.existing_plans.length ? (
+              <p className="text-xs text-muted-foreground">所选灯臂无可比方案或指令冲突，暂不比较。</p>
             ) : null}
 
             <svg
@@ -839,7 +818,7 @@ export function ControlSimulatorView({
 
               {curvePoints.map((pt, idx) => {
                 const count = Math.max(2, curvePoints.length);
-                const x = Math.round(46 + (idx / (count - 1)) * (382 - 46));
+                const x = pt.x;
                 return (
                   <text
                     key={`${pt.time}-${idx}`}
@@ -858,14 +837,14 @@ export function ControlSimulatorView({
                 fill="none"
                 stroke="hsl(var(--primary))"
                 strokeWidth="2.8"
-                points={mainPolyline}
+                points={mainEnabled ? line(mainDimming) : ""}
               />
               <polyline
                 fill="none"
                 stroke="#f97316"
                 strokeWidth="2.4"
                 strokeDasharray="5 3"
-                points={auxPolyline}
+                points={auxEnabled ? line(auxDimming) : ""}
               />
 
               <text x="46" y="20" fill="hsl(var(--primary))" fontSize="11" fontWeight="bold">
@@ -882,13 +861,14 @@ export function ControlSimulatorView({
             data-testid="control-confirm-gate"
             className="space-y-2.5 rounded-xl border border-primary/50 bg-card p-3"
           >
-            {!mainEnabled && !auxEnabled ? (
+            {!affectedLamps ? (
               <p className="text-xs text-muted-foreground">
-                请至少勾选一侧要控制的灯臂（未勾选灯臂将严格锁定保持原状，不会下发任何指令）。
+                {!sel ? "请选择有效目标" : !sel.main_lamps && !sel.aux_lamps
+                  ? "该目标没有主道灯或辅道灯，无法预览" : "请勾选要控制的灯臂"}
               </p>
             ) : stage.kind === "draft" ? (
               <>
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
                   <span className="flex items-center gap-1.5 font-semibold text-foreground">
                     <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden />
                     <span>第 1 步：预览控灯影响范围</span>
@@ -900,13 +880,13 @@ export function ControlSimulatorView({
                 <p className="text-xs text-muted-foreground">
                   {data?.live_control
                     ? "预览不下发指令。确认后临时调光，解除后恢复既有分时方案。"
-                    : "场景仅用于曲线仿真。确认后生成预演回执，不改变现场亮度或分时方案。"}
+                    : "确认仅生成预演回执，不改变现场亮度或方案。"}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
                     size="sm"
-                    disabled={busyStep !== null || !effectiveTarget}
+                    disabled={busyStep !== null || loading || !affectedLamps}
                     onClick={() => { void runStep("prepare"); }}
                     className="h-8 flex-1 text-xs font-semibold"
                   >

@@ -41,7 +41,6 @@ from nanobot.smartlight.electrical import (
 from nanobot.smartlight.errors import SmartLightError, SmartLightOutcomeUnknownError
 from nanobot.smartlight.hezhou_service import (
     _convert_pole_row,
-    _extract_midnight_schedule_baseline,
     _filter_rows_by_exact_or_fuzzy_road,
     _resolve_coord,
 )
@@ -54,6 +53,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
     build_q3_1_target_effects_sql,
+    build_q3_2_relays_blast_sql,
     build_q3_3_street_plans_sql,
     build_wiring_sql,
 )
@@ -438,7 +438,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                 {"relay_no": 2, "circuit_no": 6, "phase": "C", "external_power_flag": 1, "rated_a": 7.71,
                  "current_a": 4.69, "pole_codes": ["桃源路001", "桃源路001"], "leak_ma": 0.55},
             ]}]})
-        if "JSON_AGG" in sql:
+        if "JSON_AGG" in sql and "matched_lamps" not in sql:
             return httpx.Response(
                 200,
                 json={
@@ -724,7 +724,8 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "step_index": 1,
                             "start_time": "22:00",
                             "strat_time_type": 0,
-                            "dimming_pct": 80,
+                            "dimming_pct": 80, "power_model": 2, "on_off_model": 0,
+                            "matched_lamps": [["80", "主道灯", 100]],
                             "action_label": "调光 80%",
                             "target_effects": "主道灯",
                         },
@@ -736,7 +737,8 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                             "step_index": 2,
                             "start_time": "22:30",
                             "strat_time_type": 0,
-                            "dimming_pct": 50,
+                            "dimming_pct": 50, "power_model": 2, "on_off_model": 0,
+                            "matched_lamps": [["50", "辅道灯", 100]],
                             "action_label": "调光 50%",
                             "target_effects": "辅道灯",
                         },
@@ -2320,14 +2322,14 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     cab_plans_sql = build_q3_3_street_plans_sql(cabinet_code="07740079")
     assert "rtu_filter" not in cab_plans_sql
     assert "lp.street_id = ts.street_id" in plans_sql and "lp.street_side_id = ANY" in plans_sql
-    assert "lp.lamp_post_number::text = ANY" in plans_sql and "al.lamp_effect_id = ANY" in plans_sql
+    assert "lp.lamp_post_number::text = ANY" in plans_sql and "lp.lamp_effect_id = ANY" in plans_sql
     assert "::numeric, 2)::float8 AS total_rated_kw" in effects_sql
-    assert "end_date IS NULL OR p.end_date >= CURRENT_DATE" in plans_sql
-    assert "end_date IS NULL OR end_date >= CURRENT_DATE" in Q1_1_COCKPIT_SUMMARY
+    assert "end_date IS NULL OR p.end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date" in plans_sql
+    assert "end_date IS NULL OR end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date" in Q1_1_COCKPIT_SUMMARY
     assert "WHEN u.on_off_model = 3 THEN '关灯'" in plans_sql
-    assert _extract_midnight_schedule_baseline(
-        [{"start_time": "22:00", "on_off_model": 3, "dimming_pct": 100, "action_label": "全亮 100%", "target_effects": "辅道灯"}]
-    ) == (100, 0)
+    assert "lp.transformer_id IN (SELECT control_cabinet_id" in cab_plans_sql
+    assert "lp.lamp_post_code = '建设路245'" in build_q3_3_street_plans_sql(street_name="建设路", pole_code="建设路245")
+    assert "lrm.rturelay_id IS NULL" not in build_q3_2_relays_blast_sql(cabinet_code="0079")
 
     # 3) MISSING_METER_UPLOAD SQL clause & service formatting
     assert "MISSING_METER_UPLOAD" in Q5_2_DEDUP_ENERGY_ANOMALIES
@@ -3302,7 +3304,7 @@ async def test_directory_shares_alarm_identity_and_scoped_pole_classification() 
 async def test_city_plan_night_order_scope_and_energy() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         sql = json.loads(request.content)["sql"]
-        assert "is_enable = 1 AND (end_date IS NULL OR end_date >= CURRENT_DATE)" in sql
+        assert "is_enable = 1 AND (end_date IS NULL OR end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date)" in sql
         assert "WHEN u.on_off_model = 3 THEN '关灯'" in sql and "strat_time_type" in sql
         assert "LIMIT 200" not in sql
         group = {"street_id": "a", "road": "甲", "side": "n", "number": "3", "effect": "辅道灯",
@@ -3316,8 +3318,9 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
                 {"plan_id": "p", "name": "跨路", "expiring": True, "end_date": "2026-12-31"},
                 {"plan_id": "q", "name": "单杆"},
             ],
-            "inventory": [group, dict(group, street_id="b", road="乙", poles=[2]), dict(group, side="s", poles=[3]),
-                          dict(group, street_id="c", road="丙", side="s", poles=[4]), dict(group, number="4", poles=[5])],
+            "as_of": "2026-12-29 00:30",
+            "inventory": [group, dict(group, street_id="b", road="乙", poles=[2], samples=[["00:15", 50]]), dict(group, side="s", poles=[3]),
+                          dict(group, street_id="c", road="丙", side="s", poles=[4]), dict(group, number="4", poles=[5], samples=[["00:05", 30]])],
             "steps": [dict(step, on_off_model=3, start_time="02:00", dimming_pct=100, action_label="全亮"),
                       step, dict(step, strat_time_type=1, start_adjust_min=15, dimming_pct=100),
                       dict(step, strat_time_type=2, on_off_model=3),
@@ -3345,7 +3348,8 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
     assert [s["time"] for s in plan["steps"]] == ["18:15", "22:00", "02:00", "06:00"]
     assert plan["steps"][2]["action"] == "关灯" and plan["steps"][2]["brightness"] == 0
     assert plan["monthly_kwh"] == 540 and plan["monthly_cny"] == 421.2
-    assert single["monthly_kwh"] == 60
+    assert plan["verification"] == {"same": 1, "different": 1, "uncertain": 1}
+    assert single["monthly_kwh"] == 180
     assert single["unmatched_roads"] == ["丙"] and result["gaps"][0]["unmatched"]
     assert result["gaps"][0]["road"] == "丙" and result["potential_kwh"] == 112.5
 
@@ -3382,3 +3386,33 @@ def test_health_scoring_bands_limits_and_unavailable_dimensions() -> None:
     assert summary["score"] == 85 and summary["grade"] == "良好"
     assert health_summary(cards * 20)["score"] == 0
     assert health_summary(cards[1:])["score"] is None
+
+
+def test_schedule_per_lamp_weighted_time_and_conflict() -> None:
+    from nanobot.smartlight.plans import schedule_baseline
+
+    one = {"clock": "22:00", "on_off_model": 0, "power_model": 2, "dimming_pct": 80,
+           "matched_lamps": [[1, "主道灯", 1000], [2, "辅道灯", 1000]]}
+    two = dict(one, clock="02:30", on_off_model=3, matched_lamps=[[2, "辅道灯", 1000]])
+    dawn = dict(two, clock="06:30", matched_lamps=one["matched_lamps"])
+    assert schedule_baseline([one, one, two, dawn], "06:30", True, True) == pytest.approx((0.2, 0.6))
+    assert schedule_baseline([one, two], "06:30", False, True) == pytest.approx((0, 0.6))
+    assert schedule_baseline([one, dict(one, dimming_pct=30)], "06:30", True, True) is None
+    assert schedule_baseline([two], "06:30", True, False) is None
+
+@pytest.mark.asyncio
+async def test_canvas_demo_control_never_substitutes_missing_arms(tmp_path: Path) -> None:
+    from nanobot.smartlight.sandbox import DemoSmartLightService
+
+    svc = DemoSmartLightService(data_dir=tmp_path)
+    empty = await svc.get_canvas_control_sim(target_type="pole", target="不存在")
+    assert empty["selected_target"]["poles"] == 0 and empty["simulation"]["monthly_saved_kwh"] is None
+    with pytest.raises(SmartLightError, match="没有所选灯臂"):
+        await svc.act_canvas_control(step="prepare", target="滨河路", main_enabled=False)
+    box = await svc.get_canvas_control_sim(target_type="cabinet", target="CAB-02")
+    assert box["selected_target"]["poles"] == 18
+    assert sum(relay["target_lamps"] for relay in box["relays"]) == 36
+    item = await svc.act_canvas_control(step="prepare", target_type="cabinet", target="CAB-02", aux_dimming=30)
+    assert item["proposal"]["target_count"] == 36 and "辅道30%" in item["proposal"]["summary"]
+    result = await svc.act_canvas_control(step="confirm", operation_id=item["proposal"]["operation_id"])
+    assert result["rehearsal"] and result["result"]["affected"] == 36

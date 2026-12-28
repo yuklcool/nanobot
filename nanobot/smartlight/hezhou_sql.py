@@ -710,10 +710,10 @@ plans AS (
     SELECT COUNT(*) AS total_plans,
            COUNT(*) FILTER (
                WHERE is_enable = 1
-                 AND (end_date IS NULL OR end_date >= CURRENT_DATE)
+                 AND (end_date IS NULL OR end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date)
            ) AS active_plans,
            COUNT(*) FILTER (
-               WHERE is_enable = 1 AND end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7
+               WHERE is_enable = 1 AND end_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai')::date AND (NOW() AT TIME ZONE 'Asia/Shanghai')::date + 7
            ) AS expiring_plans
     FROM sl.l_onoff_plan
 ),
@@ -1635,12 +1635,13 @@ ORDER BY lamp_count DESC;
 def build_q3_2_relays_blast_sql(
     *,
     street_name: str | None = None,
+    pole_code: str | None = None,
     cabinet_code: str | None = None,
 ) -> str:
-    """Build Q3.2 relay blast-radius query supporting street or cabinet targets with orphan rtu_road_id fallback."""
+    """Build Q3.2 relay blast-radius query supporting street or cabinet targets."""
     if cabinet_code and cabinet_code.strip():
         cab_where = sql_cabinet_match_expr("c", "r", cabinet_code)
-        target_pole_cond = "TRUE"
+        target_pole_cond = f"lp.lamp_post_code = {sql_quote(pole_code)}" if pole_code else "TRUE"
         where_cabs = f"WHERE {cab_where}"
     else:
         st = (street_name or "").strip()
@@ -1700,7 +1701,7 @@ FROM target_cabs tc
 JOIN sl.r_rturelay rl ON rl.rtu_id = tc.rtu_id
 LEFT JOIN lamp_relay_map lrm
        ON lrm.control_cabinet_id = tc.control_cabinet_id
-      AND (lrm.rturelay_id = rl.rturelay_id OR (lrm.rturelay_id IS NULL AND rl.rturelay_number = 1))
+      AND lrm.rturelay_id = rl.rturelay_id
 GROUP BY tc.rtu_id, tc.rtu_code, tc.rtu_name, tc.control_cabinet_id, tc.control_cabinet_code, tc.control_cabinet_name,
          rl.rturelay_id, rl.rturelay_number, rl.rturelay_name, rl.is_enabled, rl.external_power_flag
 ORDER BY tc.rtu_code, rl.rturelay_number
@@ -1714,8 +1715,8 @@ _PLAN_ACTION_SQL = """CASE
        END AS dimming_pct,
        CASE
            WHEN u.on_off_model = 3 THEN '关灯'
-           WHEN u.on_off_model = 1 AND COALESCE(u.change_light, 0) = 0 THEN '隔杆关灯'
-           WHEN u.on_off_model = 1 THEN '隔杆调光 ' || COALESCE(u.change_light, 50)::text || '%'
+           WHEN u.on_off_model = 1 THEN '隔一亮一 ' || COALESCE(u.change_light, 100)::text || '%'
+           WHEN u.on_off_model = 2 THEN '隔二亮一 ' || COALESCE(u.change_light, 100)::text || '%'
            WHEN COALESCE(u.on_off_model, 0) = 0 AND COALESCE(u.power_model, 0) <> 0 AND COALESCE(u.change_light, 100) = 0 THEN '关灯'
            WHEN COALESCE(u.power_model, 0) = 0 OR COALESCE(u.change_light, 100) >= 100 THEN '全亮 100%'
            ELSE '调光 ' || COALESCE(u.change_light, 0)::text || '%'
@@ -1725,9 +1726,10 @@ _PLAN_ACTION_SQL = """CASE
 _PLAN_CTES = f"""
 enabled AS (
     SELECT onoff_plan_id AS plan_id, onoff_plan_name AS name, end_date::text AS end_date,
-           (end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) IS TRUE AS expiring
+           end_date - (NOW() AT TIME ZONE 'Asia/Shanghai')::date AS days_left,
+           (end_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai')::date AND (NOW() AT TIME ZONE 'Asia/Shanghai')::date + 7) IS TRUE AS expiring
     FROM sl.l_onoff_plan
-    WHERE is_enable = 1 AND (end_date IS NULL OR end_date >= CURRENT_DATE)
+    WHERE is_enable = 1 AND (end_date IS NULL OR end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date)
 ), steps AS MATERIALIZED (
     SELECT p.plan_id, t.start_time, t.strat_time_type, COALESCE(t.start_adjust_time, 0) AS start_adjust_min,
            u.on_off_model, u.power_model,
@@ -1743,7 +1745,9 @@ enabled AS (
 )"""
 
 PLANS_OVERVIEW_SQL = f"""
-WITH {_PLAN_CTES}, poles AS (
+WITH {_PLAN_CTES}, local_time AS (
+    SELECT NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp
+), poles AS (
     SELECT lp.lamp_post_id, lp.street_id, lp.street_side_id, s.street_name AS road, ROW_NUMBER() OVER () AS pole,
            CASE WHEN (lp.street_id, lp.lamp_post_number::text) IN (
                SELECT street, UNNEST(numbers) FROM steps CROSS JOIN LATERAL UNNEST(streets) street WHERE numbers IS NOT NULL
@@ -1753,25 +1757,37 @@ WITH {_PLAN_CTES}, poles AS (
 ), inventory AS (
     SELECT p.street_id, p.road, p.street_side_id AS side, p.number, a.lamp_effect_id AS effect_id,
            e.lamp_effect_name AS effect, ARRAY_AGG(DISTINCT p.pole) AS poles, COUNT(*) AS lamps,
-           SUM(a.lamp_power)::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated
+           SUM(a.lamp_power)::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated,
+           JSON_AGG(JSON_BUILD_ARRAY(
+               TO_CHAR(lc.cop_date, 'HH24:MI'),
+               CASE WHEN lc.is_switch_on = 0 AND lc.active_power = 0 THEN 0
+                    WHEN lc.is_switch_on > 0 AND lc.active_power > 0 AND lc.dimming_value BETWEEN 1 AND 100
+                    THEN lc.dimming_value END
+           )) FILTER (WHERE lc.is_online = 1 AND lc.voltage > 100
+               AND lc.cop_date BETWEEN stamp - INTERVAL '1 hour' AND stamp) AS samples
     FROM poles p JOIN sl.l_alonelamp a USING (lamp_post_id)
     LEFT JOIN sl.b_alonelamp_effect e USING (lamp_effect_id)
+    LEFT JOIN sl.l_coplog lc USING (alone_lamp_id)
+    CROSS JOIN local_time
     GROUP BY 1,2,3,4,5,6
 )
-SELECT (SELECT JSON_AGG(enabled ORDER BY name) FROM enabled) AS plans,
+SELECT (SELECT TO_CHAR(stamp, 'YYYY-MM-DD HH24:MI') FROM local_time) AS as_of,
+       (SELECT JSON_OBJECT_AGG(lamp_effect_id,lamp_effect_name) FROM sl.b_alonelamp_effect) AS effects,
+       (SELECT JSON_AGG(enabled ORDER BY name) FROM enabled) AS plans,
        (SELECT JSON_AGG(steps) FROM steps) AS steps,
        (SELECT JSON_AGG(inventory) FROM inventory) AS inventory,
        (SELECT JSON_OBJECT_AGG(street_side_id,street_side_name) FROM sl.b_street_side) AS sides,
        (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable IS DISTINCT FROM 1) AS disabled,
-       (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable = 1 AND end_date < CURRENT_DATE) AS expired,
-       (SELECT sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1) AS sunset,
-       (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1) AS sunrise
+       (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable = 1 AND end_date < (NOW() AT TIME ZONE 'Asia/Shanghai')::date) AS expired,
+       (SELECT sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = (SELECT stamp::date FROM local_time) LIMIT 1) AS sunset,
+       (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date = (SELECT stamp::date FROM local_time) LIMIT 1) AS sunrise
 """
 
 
 def build_q3_3_street_plans_sql(
     *,
     street_name: str | None = None,
+    pole_code: str | None = None,
     cabinet_code: str | None = None,
 ) -> str:
     """Build Q3.3 active non-expired schedule query with exact road match & accurate on_off_model=3 OFF decoding."""
@@ -1793,7 +1809,6 @@ target_street AS (
 )
 """
         join_filter = "FROM target_street ts JOIN sl.control_unit_filter f ON ts.street_id = ANY(string_to_array(f.street_filter, ','))"
-        extra_where = ""
         sel_street = "ts.street_name"
     elif street_name and street_name.strip():
         st_match = sql_street_match_expr("street_name", street_name)
@@ -1806,24 +1821,39 @@ WITH target_street AS (
 )
 """
         join_filter = "FROM target_street ts JOIN sl.control_unit_filter f ON ts.street_id = ANY(string_to_array(f.street_filter, ','))"
-        extra_where = """
-  AND EXISTS (
-      SELECT 1 FROM sl.l_lamppost lp JOIN sl.l_alonelamp al USING (lamp_post_id)
-      WHERE lp.street_id = ts.street_id
-        AND (NULLIF(f.street_side_filter, '') IS NULL OR lp.street_side_id = ANY(string_to_array(f.street_side_filter, ',')))
-        AND (NULLIF(f.lamppost_number_filter, '') IS NULL OR lp.lamp_post_number::text = ANY(string_to_array(f.lamppost_number_filter, ',')))
-        AND (NULLIF(f.lamp_effect_filter, '') IS NULL OR al.lamp_effect_id = ANY(string_to_array(f.lamp_effect_filter, ',')))
-  )"""
         sel_street = "ts.street_name"
     else:
         street_cte = ""
         join_filter = "FROM sl.control_unit_filter f"
-        extra_where = ""
         sel_street = "''::text AS street_name"
+
+    matches = ""
+    matched_column = ""
+    if street_cte:
+        scope = "AND lp.transformer_id IN (SELECT control_cabinet_id FROM target_cab)" if cabinet_code else ""
+        if pole_code:
+            scope += f" AND lp.lamp_post_code = {sql_quote(pole_code)}"
+        street_cte += f""", scoped_lamps AS MATERIALIZED (
+    SELECT lp.street_id, lp.street_side_id, lp.lamp_post_number, al.lamp_effect_id, e.lamp_effect_name,
+           al.lamp_power, ROW_NUMBER() OVER () AS lamp
+    FROM sl.l_lamppost lp JOIN sl.l_alonelamp al USING (lamp_post_id)
+    JOIN target_street ts ON lp.street_id = ts.street_id
+    LEFT JOIN sl.b_alonelamp_effect e USING (lamp_effect_id)
+    WHERE TRUE {scope}
+)"""
+        matches = """
+JOIN LATERAL (
+    SELECT JSON_AGG(JSON_BUILD_ARRAY(lp.lamp, lp.lamp_effect_name, lp.lamp_power)) AS lamps
+    FROM scoped_lamps lp WHERE lp.street_id = ts.street_id
+      AND (NULLIF(f.street_side_filter, '') IS NULL OR lp.street_side_id = ANY(string_to_array(f.street_side_filter, ',')))
+      AND (NULLIF(f.lamppost_number_filter, '') IS NULL OR lp.lamp_post_number::text = ANY(string_to_array(f.lamppost_number_filter, ',')))
+      AND (NULLIF(f.lamp_effect_filter, '') IS NULL OR lp.lamp_effect_id = ANY(string_to_array(f.lamp_effect_filter, ',')))
+) hit ON hit.lamps IS NOT NULL"""
+        matched_column = "hit.lamps AS matched_lamps,"
 
     return f"""
 {street_cte}
-SELECT {sel_street},
+SELECT {sel_street}, {matched_column}
        p.onoff_plan_id,
        p.onoff_plan_name,
        p.is_enable,
@@ -1846,13 +1876,13 @@ SELECT {sel_street},
            WHERE e.lamp_effect_id = ANY(string_to_array(f.lamp_effect_filter, ','))
        ) AS target_effects
 {join_filter}
+{matches}
 JOIN sl.l_control_unit u ON u.filter_id = f.filter_id
 JOIN sl.l_onoff_time t ON t.onoff_time_id = u.onoff_time_id
 JOIN sl.l_onoff_plan p ON p.onoff_plan_id = t.onoff_plan_id
 WHERE p.is_enable = 1
-  AND (p.end_date IS NULL OR p.end_date >= CURRENT_DATE)
+  AND (p.end_date IS NULL OR p.end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date)
   AND COALESCE(t.is_enabled, 1) = 1
-  {extra_where}
 ORDER BY p.onoff_plan_name, t.index, u.index NULLS LAST
 LIMIT 200;
 """

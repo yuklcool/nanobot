@@ -84,7 +84,7 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
-from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, plans_overview
+from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, plans_overview, schedule_baseline
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.work_orders import LocalMaintenance
@@ -134,7 +134,7 @@ def _calc_midnight_hours(sunrise_hhmm: str, dim_start_hhmm: str = "22:30") -> fl
     start_min = _hhmm_to_minutes(dim_start_hhmm, 22 * 60 + 30)
     end_min = _hhmm_to_minutes(sunrise_hhmm, 7 * 60 + 15)
     span_min = (24 * 60 - start_min + end_min) if end_min <= start_min else (end_min - start_min)
-    return round(max(1.0, min(12.0, span_min / 60.0)), 2)
+    return span_min / 60.0
 
 
 def _parse_json_list(raw_val: Any) -> list[dict[str, Any]]:
@@ -2007,7 +2007,7 @@ class HezhouSmartLightService(LocalMaintenance):
         # Unified saving math shared with Tab 3 (50% midnight aux-arm dimming across city aux rated kW).
         aux_kw_city = _to_float(cockpit.get("aux_road_kw"))
         saving_kwh_month = (
-            round(aux_kw_city * 0.50 * midnight_hours * 30)
+            round(aux_kw_city * 0.50 * midnight_hours * 30, 1)
             if aux_kw_city > 0 and cockpit.get("sunrise_time") else None
         )
         reg_roads = _to_int(cockpit.get("street_total"), len(catalog_rows))
@@ -3188,15 +3188,18 @@ class HezhouSmartLightService(LocalMaintenance):
 
         relay_rows: list[dict[str, Any]] = []
         plan_rows: list[dict[str, Any]] = []
-        if ttype == "cabinet":
+        if ttype == "cabinet" or resolved_street:
+            pole = sel_target if ttype == "pole" else None
+            cab_code = sel_target if ttype == "cabinet" else (str(effect_rows[0].get("rtu_code") or "") if pole else None)
             relay_rows, plan_rows = await asyncio.gather(
-                self._sql.query(build_q3_2_relays_blast_sql(cabinet_code=sel_target), max_rows=200, request_id="canvas-sim-q32"),
-                self._sql.query(build_q3_3_street_plans_sql(cabinet_code=sel_target), max_rows=200, request_id="canvas-sim-q33"),
-            )
-        elif resolved_street:
-            relay_rows, plan_rows = await asyncio.gather(
-                self._sql.query(build_q3_2_relays_blast_sql(street_name=resolved_street), max_rows=200, request_id="canvas-sim-q32"),
-                self._sql.query(build_q3_3_street_plans_sql(street_name=resolved_street), max_rows=200, request_id="canvas-sim-q33"),
+                self._sql.query(
+                    build_q3_2_relays_blast_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole),
+                    max_rows=200, request_id="canvas-sim-q32",
+                ),
+                self._sql.query(
+                    build_q3_3_street_plans_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole),
+                    max_rows=200, request_id="canvas-sim-q33",
+                ),
             )
 
         distinct_poles = _to_int(effect_rows[0].get("total_target_poles")) if effect_rows else 0
@@ -3229,9 +3232,9 @@ class HezhouSmartLightService(LocalMaintenance):
                 other_w += w_val
 
         power_known = power_known and bool((main_enabled and main_lamps) or (aux_enabled and aux_lamps))
-        main_kw = round(main_w / 1000.0, 2)
-        aux_kw = round(aux_w / 1000.0, 2)
-        other_kw = round(other_w / 1000.0, 2)
+        main_kw = main_w / 1000.0
+        aux_kw = aux_w / 1000.0
+        other_kw = other_w / 1000.0
 
         sunrise = _fmt_hhmm(sun_row.get("sunrise_time"), "07:15")
         sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
@@ -3240,25 +3243,26 @@ class HezhouSmartLightService(LocalMaintenance):
         m_dim = max(0, min(100, int(main_dimming)))
         a_dim = max(0, min(100, int(aux_dimming)))
         low_traffic_hours = _calc_midnight_hours(sunrise)
-        cur_main_pct, cur_aux_pct = _extract_midnight_schedule_baseline(plan_rows)
+        for step in plan_rows:
+            step["clock"] = _format_plan_step_time(step, sunrise=sunrise, sunset=sunset)
+            if _hhmm_to_minutes(step["clock"], -1) < 0:
+                raise SmartLightError("有方案缺少有效的动作时间，请核对。")
+        plan_rows.sort(key=lambda step: (_hhmm_to_minutes(step["clock"], 0) - 720) % 1440)
+        baseline = schedule_baseline(plan_rows, sunrise, main_enabled, aux_enabled)
+        main_saved, aux_saved = baseline or (0.0, 0.0)
+        cur_main_pct = round(100 - main_saved * 100000 / main_w, 2) if main_w else 100
+        cur_aux_pct = round(100 - aux_saved * 100000 / aux_w, 2) if aux_w else 100
         eff_main_pct = m_dim if main_enabled else cur_main_pct
         eff_aux_pct = a_dim if aux_enabled else cur_aux_pct
-
-        full_saved_kw = 0.0
-        inc_saved_kw = 0.0
-        if main_enabled:
-            full_saved_kw += main_kw * max(0.0, (100 - m_dim) / 100.0)
-            inc_saved_kw += main_kw * (cur_main_pct - m_dim) / 100.0
-        if aux_enabled:
-            full_saved_kw += aux_kw * max(0.0, (100 - a_dim) / 100.0)
-            inc_saved_kw += aux_kw * (cur_aux_pct - a_dim) / 100.0
-
-        full_nightly_kwh = round(full_saved_kw * low_traffic_hours, 2)
-        full_monthly_kwh = round(full_nightly_kwh * 30.0, 1)
+        saved_kw = ((main_w * (100 - m_dim) if main_enabled else 0)
+                    + (aux_w * (100 - a_dim) if aux_enabled else 0)) / 100000
+        nightly = saved_kw * low_traffic_hours
+        incremental = (saved_kw - main_saved - aux_saved) * low_traffic_hours
+        full_nightly_kwh = round(nightly, 2)
+        full_monthly_kwh = round(nightly * 30, 1)
         full_monthly_cny = round(full_monthly_kwh * TARIFF_CNY_PER_KWH, 1)
-
-        inc_nightly_kwh = round(inc_saved_kw * low_traffic_hours, 2)
-        inc_monthly_kwh = round(inc_nightly_kwh * 30.0, 1)
+        inc_nightly_kwh = round(incremental, 2) or 0.0
+        inc_monthly_kwh = round(incremental * 30, 1) or 0.0
         inc_monthly_cny = round(inc_monthly_kwh * TARIFF_CNY_PER_KWH, 1)
 
         # The cabinet snapshot already includes the same patrol used by the wiring diagram.
@@ -3271,14 +3275,15 @@ class HezhouSmartLightService(LocalMaintenance):
             number = _to_int(r.get("rturelay_number"))
             position = relay_position(cab, str(number))
             state = "状态待回传" if position == "未知" else f"当前{position}"
-            if position == "分闸" and (relay_current(cab, str(number)) or 0) > 0:
+            current = relay_current(cab, str(number))
+            if position == "分闸" and (current or 0) > 0:
                 state = "分闸反馈待核"
             relays_out.append({
                 "rtu_code": str(r.get("rtu_code") or ""),
                 "cabinet_code": str(r.get("control_cabinet_code") or ""),
                 "cabinet_name": str(r.get("control_cabinet_name") or r.get("rtu_name") or ""),
                 "last_patrol_time": str(cab.get("last_patrol_time") or "")[:19],
-                "relay_no": number,
+                "relay_no": number, "current_a": current,
                 "name": relay_label(number, r.get("rturelay_name")),
                 "state": "台账停用" if _to_int(r.get("is_enabled"), 1) == 0 else state,
                 "protected_24h": _to_int(r.get("external_power_flag")) == 1,
@@ -3293,14 +3298,14 @@ class HezhouSmartLightService(LocalMaintenance):
             pname = str(pr.get("onoff_plan_name") or "")
             if not pname:
                 continue
-            st_time = _format_plan_step_time(pr, sunrise=sunrise, sunset=sunset)
-            step_txt = f"{st_time} {pr.get('target_effects') or ''}{pr.get('action_label') or ''}".strip()
+            effects = "、".join(sorted({lamp[1] or "其他" for lamp in pr.get("matched_lamps") or ()}))
+            step_txt = f"{pr['clock']} {effects or pr.get('target_effects') or ''}{pr.get('action_label') or ''}".strip()
             bucket = plans_grouped.setdefault(pname, [])
             if step_txt and step_txt not in bucket:
                 bucket.append(step_txt)
 
         existing_plans = [
-            {"plan_name": k, "steps_summary": " → ".join(v[:6])}
+            {"plan_name": k, "steps_summary": " → ".join(v)}
             for k, v in plans_grouped.items()
         ]
 
@@ -3383,10 +3388,9 @@ class HezhouSmartLightService(LocalMaintenance):
 
         curve = [
             {"time": sunset, "main_pct": 100, "aux_pct": 100},
-            {"time": "20:00", "main_pct": 100, "aux_pct": 100},
+            {"time": "22:30", "main_pct": 100, "aux_pct": 100},
             {"time": "22:30", "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
-            {"time": "02:00", "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
-            {"time": "05:30", "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
+            {"time": sunrise, "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
             {"time": sunrise, "main_pct": 0, "aux_pct": 0},
         ]
 
@@ -3416,9 +3420,9 @@ class HezhouSmartLightService(LocalMaintenance):
                 "monthly_saved_kwh": full_monthly_kwh if power_known else None,
                 "monthly_saved_cny": full_monthly_cny if power_known else None,
                 "full_baseline_saving_kwh_month": full_monthly_kwh if power_known else None,
-                "incremental_nightly_saved_kwh": inc_nightly_kwh if power_known and plan_rows else None,
-                "incremental_saving_kwh_month": inc_monthly_kwh if power_known and plan_rows else None,
-                "incremental_saving_cny_month": inc_monthly_cny if power_known and plan_rows else None,
+                "incremental_nightly_saved_kwh": inc_nightly_kwh if power_known and baseline else None,
+                "incremental_saving_kwh_month": inc_monthly_kwh if power_known and baseline else None,
+                "incremental_saving_cny_month": inc_monthly_cny if power_known and baseline else None,
                 "baseline_main_pct": cur_main_pct,
                 "baseline_aux_pct": cur_aux_pct,
                 "control_mode": "temporary_live_override",
@@ -4029,32 +4033,6 @@ def _format_plan_step_time(pr: dict[str, Any], *, sunrise: str, sunset: str) -> 
         norm_min = base_min % (24 * 60)
         return f"{norm_min // 60:02d}:{norm_min % 60:02d}"
     return raw_t
-
-
-def _extract_midnight_schedule_baseline(plan_rows: list[dict[str, Any]]) -> tuple[int, int]:
-    """Derive active midnight (>=22:00 or <=05:00) dimming baseline ``(main_pct, aux_pct)`` from active schedules."""
-    main_pct = 100
-    aux_pct = 100
-    for pr in plan_rows:
-        st_raw = str(pr.get("start_time") or "").strip()
-        hh = _hhmm_to_minutes(st_raw, -1) if st_raw else -1
-        is_midnight_step = hh < 0 or hh >= 21 * 60 + 30 or hh <= 5 * 60
-        if not is_midnight_step:
-            continue
-        act = str(pr.get("action_label") or "")
-        if _to_int(pr.get("on_off_model")) == 3 or act in {"关灯", "隔杆关灯"}:
-            pct = 0
-        else:
-            pct = max(0, min(100, _to_int(pr.get("dimming_pct"), 100)))
-        effs = str(pr.get("target_effects") or "")
-        if "主道" in effs:
-            main_pct = min(main_pct, pct)
-        if "辅道" in effs:
-            aux_pct = min(aux_pct, pct)
-        if not effs:
-            main_pct = min(main_pct, pct)
-            aux_pct = min(aux_pct, pct)
-    return main_pct, aux_pct
 
 
 def _health_checks(

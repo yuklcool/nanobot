@@ -1327,6 +1327,8 @@ class DemoSmartLightService(LocalMaintenance):
             r0 = matched_roads[0]
             scope_label = f"{r0.district}{r0.name}" if sum(1 for r in self._roads if r.name == r0.name) > 1 else r0.name
 
+        if params.get("canvas_aux") is not None:
+            targets = [lp for lp in targets if lp.effect in {"主道灯", "辅道灯"}]
         targets.sort(key=lambda lp: (lp.pole_code, lp.effect, lp.lamp_id))
         norm: dict[str, JsonValue] = {
             "scope": scope,
@@ -1489,6 +1491,11 @@ class DemoSmartLightService(LocalMaintenance):
                 action = "off"
 
             lamps, norm, scope_label = self._resolve_lamp_targets(params)
+            aux = params.get("canvas_aux")
+            if aux is not None:
+                if not isinstance(aux, int) or not 0 <= aux <= 100:
+                    raise SmartLightError("辅道调光值应在 0 到 100 之间。")
+                norm["canvas_aux"] = aux
             norm["action"] = action
             norm["dimming"] = dimming
 
@@ -1496,6 +1503,8 @@ class DemoSmartLightService(LocalMaintenance):
             offline_cnt = 0
             targets: list[OperationTarget] = []
             action_text = "关灯(0%)" if dimming == 0 else ("全亮(100%)" if dimming == 100 else f"调光至{dimming}%")
+            if aux is not None:
+                action_text = f"主道{dimming}%、辅道{aux}%"
             for lp in lamps:
                 online_label, is_online, is_lit, cur_dim, _ = self._lamp_runtime_state(lp, now)
                 if online_label == "离线(白天断电)":
@@ -1524,7 +1533,7 @@ class DemoSmartLightService(LocalMaintenance):
                 if sibling_poles > 0:
                     warnings.append(clip(f"仅控制指定灯具（{eff}），同杆其他灯具保持原状态不变", 120))
 
-            if (dimming == 0 and not daytime) or len(lamps) >= 30:
+            if ((dimming == 0 or aux == 0) and not daytime) or len(lamps) >= 30:
                 risk: Literal["low", "medium", "high"] = "high"
             elif norm["scope"] == "street" or len(lamps) >= 5 or dimming == 0:
                 risk = "medium"
@@ -1749,8 +1758,10 @@ class DemoSmartLightService(LocalMaintenance):
                         skipped += 1
                         continue
                     lp.manual_override = True
-                    lp.manual_switch_on = dimming > 0
-                    lp.manual_dimming = dimming
+                    aux = proposal.params.get("canvas_aux")
+                    level = aux if lp.effect == "辅道灯" and isinstance(aux, int) else dimming
+                    lp.manual_switch_on = level > 0
+                    lp.manual_dimming = level
                     lp.last_report_override = now_str
                     affected += 1
                 if affected == 0:
@@ -1764,7 +1775,7 @@ class DemoSmartLightService(LocalMaintenance):
                 skip_note = f"（跳过离线/断电{skipped}盏）" if skipped else ""
                 return OperationResult(
                     status="applied",
-                    message=clip(f"已成功对{affected}盏单灯执行控制，目标亮度{dimming}%{skip_note}。", 300),
+                    message=clip(f"已成功对{affected}盏单灯执行控制{skip_note}。", 300),
                     receipt_code=receipt_code,
                     executed_at=ts,
                     affected=affected,
@@ -2174,39 +2185,53 @@ class DemoSmartLightService(LocalMaintenance):
             },
         }
 
+    def _canvas_lamps(self, kind: str, target: str) -> list[_Lamp]:
+        if kind == "cabinet":
+            return [lp for lp in self._lamps if target in (lp.cabinet_code, lp.rtu_code)]
+        if kind == "pole":
+            return [lp for lp in self._lamps if lp.pole_code == target]
+        return [lp for lp in self._lamps if lp.road_id == target or lp.road_name == target]
+
     async def get_canvas_control_sim(
         self,
         *,
-        target_type: Literal["street", "pole"] = "street",
+        target_type: Literal["street", "cabinet", "pole"] = "street",
         target: str | None = None,
         main_enabled: bool = True,
         main_dimming: int = 100,
         aux_enabled: bool = True,
         aux_dimming: int = 50,
     ) -> dict[str, Any]:
-        sel = (target or "").strip() or ("迎宾大道001" if target_type == "pole" else "迎宾大道")
-        matched = [
-            lp for lp in self._lamps
-            if (lp.pole_code == sel if target_type == "pole" else sel in lp.road_name)
-        ] or self._lamps[:10]
+        sel = (target or "").strip()
+        if not sel:
+            if target_type == "pole":
+                raise SmartLightError("请选择具体灯杆编号。")
+            sel = next(iter(self._cabinets.values())).rtu_code if target_type == "cabinet" else "迎宾大道"
+        matched = self._canvas_lamps(target_type, sel)
+        other = [lp for lp in matched if lp.effect not in {"主道灯", "辅道灯"}]
         poles_cnt = len({lp.pole_code for lp in matched})
         main_l = [lp for lp in matched if lp.effect == "主道灯"]
         aux_l = [lp for lp in matched if lp.effect == "辅道灯"]
-        main_kw = round(sum(lp.rated_power_w for lp in main_l) / 1000.0, 2)
-        aux_kw = round(sum(lp.rated_power_w for lp in aux_l) / 1000.0, 2)
+        main_kw = sum(lp.rated_power_w for lp in main_l) / 1000.0
+        aux_kw = sum(lp.rated_power_w for lp in aux_l) / 1000.0
         eff_m = main_dimming if main_enabled else 100
         eff_a = aux_dimming if aux_enabled else 100
-        saved_night = round((main_kw * (100 - eff_m) / 100.0 + aux_kw * (100 - eff_a) / 100.0) * 8.0, 2)
+        eligible = bool((main_enabled and main_l) or (aux_enabled and aux_l))
+        saved_night = (main_kw * (100 - eff_m) / 100.0 + aux_kw * (100 - eff_a) / 100.0) * 8.0
         return {
             "targets": [
                 {
                     "target_type": "street",
-                    "value": r.name,
+                    "value": r.road_id if sum(rd.name == r.name for rd in self._roads) > 1 else r.name,
                     "label": f"{r.name}（{r.district}）",
                     "poles": len({lp.pole_code for lp in self._lamps if lp.road_id == r.road_id}),
                     "lamps": sum(1 for lp in self._lamps if lp.road_id == r.road_id),
                 }
                 for r in self._roads
+            ],
+            "cabinets": [
+                {"target_type": "cabinet", "value": c.rtu_code, "label": c.cabinet_code + " " + c.cabinet_name}
+                for c in self._cabinets.values()
             ],
             "selected_target": {
                 "target_type": target_type,
@@ -2216,8 +2241,8 @@ class DemoSmartLightService(LocalMaintenance):
                 "main_kw": main_kw,
                 "aux_lamps": len(aux_l),
                 "aux_kw": aux_kw,
-                "other_lamps": 0,
-                "other_kw": 0.0,
+                "other_lamps": len(other),
+                "other_kw": sum(lp.rated_power_w for lp in other) / 1000,
             },
             "relays": [
                 {
@@ -2228,19 +2253,24 @@ class DemoSmartLightService(LocalMaintenance):
                     "name": rel.name,
                     "state": ("合闸" if rel.is_on else "分闸") if c.online else "状态待回传",
                     "protected_24h": rel.external_power_flag,
+                    "target_lamps": sum(lp.cabinet_code == c.cabinet_code and lp.relay_number == rel.number for lp in matched),
                 }
                 for c in self._cabinets.values()
                 for rel in c.relays
                 if any(lp.cabinet_code == c.cabinet_code for lp in matched)
             ],
-            "existing_plans": [{"plan_name": r.schedule_name, "steps_summary": r.control_mode} for r in self._roads if sel in r.name],
+            "existing_plans": [
+                {"plan_name": r.schedule_name, "steps_summary": r.control_mode} for r in self._roads
+                if any(lp.road_id == r.road_id for lp in matched)
+                and ("节能" in r.schedule_name or "调光" in r.control_mode)
+            ],
             "simulation": {
                 "sunrise": "06:30",
                 "sunset": "18:15",
                 "is_daytime_cut": _is_daytime(self._now()),
-                "nightly_saved_kwh": saved_night,
-                "monthly_saved_kwh": round(saved_night * 30.0, 1),
-                "monthly_saved_cny": round(saved_night * 30.0 * 0.78, 1),
+                "nightly_saved_kwh": round(saved_night, 2) if eligible else None,
+                "monthly_saved_kwh": round(saved_night * 30.0, 1) if eligible else None,
+                "monthly_saved_cny": round(round(saved_night * 30.0, 1) * 0.78, 1) if eligible else None,
                 "curve": [
                     {"time": "18:15", "main_pct": 100, "aux_pct": 100},
                     {"time": "22:30", "main_pct": eff_m, "aux_pct": eff_a},
@@ -2255,7 +2285,7 @@ class DemoSmartLightService(LocalMaintenance):
         self,
         *,
         step: Literal["prepare", "confirm", "revert"],
-        target_type: Literal["street", "pole"] = "street",
+        target_type: Literal["street", "cabinet", "pole"] = "street",
         target: str = "",
         main_enabled: bool = True,
         main_dimming: int = 100,
@@ -2263,20 +2293,21 @@ class DemoSmartLightService(LocalMaintenance):
         aux_dimming: int = 50,
         operation_id: str | None = None,
     ) -> dict[str, Any]:
-        clean_t = target.strip() or ("迎宾大道001" if target_type == "pole" else "迎宾大道")
+        clean_t = target.strip()
         if step == "prepare":
+            matched = self._canvas_lamps(target_type, clean_t)
+            main_enabled = main_enabled and any(lp.effect == "主道灯" for lp in matched)
+            aux_enabled = aux_enabled and any(lp.effect == "辅道灯" for lp in matched)
             if not main_enabled and not aux_enabled:
-                raise SmartLightError("请至少勾选一路受控灯臂。")
-            district = "城中区" if clean_t == "人民路" else None
+                raise SmartLightError("目标没有所选灯臂，请重新选择。")
             eff = "主道灯" if (main_enabled and not aux_enabled) else ("辅道灯" if (aux_enabled and not main_enabled) else None)
             dim = main_dimming if main_enabled else aux_dimming
             prop = await self.propose_operation(
                 "lamp.control",
                 {
-                    "scope": target_type,
-                    "street": clean_t if target_type == "street" else None,
-                    "district": district,
-                    "pole_codes": [clean_t] if target_type == "pole" else None,
+                    "scope": "pole",
+                    "pole_codes": sorted({lp.pole_code for lp in matched}),
+                    "canvas_aux": aux_dimming if main_enabled and aux_enabled else None,
                     "lamp_effect": eff,
                     "action": "dim" if dim > 0 else "off",
                     "dimming": dim,

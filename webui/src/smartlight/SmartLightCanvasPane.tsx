@@ -355,17 +355,25 @@ export function SmartLightCanvasPane({
       params: {
         target_type?: CanvasControlTargetType;
         target?: string;
+        road?: string;
         main_enabled?: boolean;
         main_dimming?: number;
         aux_enabled?: boolean;
         aux_dimming?: number;
       } = {},
+      debounce = false,
     ) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
-      lastControlQuery.current = params;
+      const previous = lastControlQuery.current;
+      lastControlQuery.current = params.target && params.target === previous.target && params.target_type === previous.target_type
+        ? { road: previous.road, ...params } : params;
       const reqId = ++reqSeqRef.current.control;
       setTabLoading("control", true);
       try {
+        if (debounce) {
+          await new Promise((resolve) => window.setTimeout(resolve, 150));
+          if (!mountedRef.current || reqId !== reqSeqRef.current.control) return;
+        }
         const payload: Record<string, unknown> = {};
         if (params.target_type) payload.target_type = params.target_type;
         if (params.target) payload.target = params.target;
@@ -379,6 +387,7 @@ export function SmartLightCanvasPane({
         loadedTabsRef.current.add("control");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.control) return;
+        setControlSim(null);
         reportRpcError("control", err);
       } finally {
         if (mountedRef.current && reqId === reqSeqRef.current.control) {
@@ -507,6 +516,7 @@ export function SmartLightCanvasPane({
         void fetchControlSim({
           target_type: inferredType,
           target: inferredTarget,
+          road: focus.road,
           main_enabled: focus.main_enabled,
           main_dimming: focus.main_dimming,
           aux_enabled: focus.aux_enabled,
@@ -889,7 +899,7 @@ export function SmartLightCanvasPane({
             focus={focusSeq <= lastOtherTabSeq ? lastControlQuery.current
               : isPlanFocus ? { ...lastControlQuery.current, category: focus?.category } : focus ?? lastControlQuery.current}
             focusSeq={focusSeq}
-            onSimulate={(params) => { void fetchControlSim(params); }}
+            onSimulate={(params, debounce) => { void fetchControlSim(params, debounce); }}
             onControlAct={handleControlAct}
             onSendPrompt={onSendPrompt}
           />

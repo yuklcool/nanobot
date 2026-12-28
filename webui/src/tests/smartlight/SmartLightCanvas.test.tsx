@@ -449,6 +449,7 @@ function createFixtureRpcResponder() {
           sunset: "18:00", sunrise: "06:30", disabled: 2, expired: 1,
           total_roads: 2, covered_roads: 1, total_lamps: 200, covered_lamps: 150, potential_kwh: 240,
           plans: [{ plan_id: "p", name: "双臂优化", roads: ["景观大道"], overlap_roads: ["景观大道"],
+            days_left: 0, verification: { same: 60, different: 5, uncertain: 80 },
             end_date: "2026-12-31", expiring: true, effects: ["辅道灯"], lamps: 150, poles: 150,
             segments: [{ minutes: 240, brightness: 100 }, { minutes: 510, brightness: 0 }],
             steps: [{ time: "22:00", action: "关灯", effects: ["辅道灯"], sides: ["北侧"], lamps: 150 }] }],
@@ -803,7 +804,8 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
 
       const mainCheckbox = screen.getByRole("checkbox", { name: "勾选控制主道灯" });
       fireEvent.click(mainCheckbox);
-      expect(screen.getByText("🔒 未勾选保持原状防误关")).toBeInTheDocument();
+      expect(mainCheckbox).not.toBeChecked();
+      await waitFor(() => expect(screen.getByRole("button", { name: "① 预览影响范围" })).toBeEnabled());
 
       fireEvent.click(screen.getByRole("button", { name: "① 预览影响范围" }));
       const confirmBtn = await screen.findByRole("button", { name: "② 确认执行" });
@@ -2079,7 +2081,8 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       cabinet_code: idx < 6 ? "0088" : "0089",
       cabinet_name: idx < 6 ? "星光路东" : "星光路西",
       name: ["1", "支路2", "步道", "5", "5", "6", "7", "支路8（监控）"][idx]!,
-      state: ["当前合闸", "当前分闸", "台账停用", "合闸启用"][idx] ?? "当前分闸",
+      current_a: idx === 4 ? 2.65 : 0, target_lamps: 5,
+      state: ["当前合闸", "当前分闸", "台账停用", "合闸启用", "分闸反馈待核"][idx] ?? "当前分闸",
       protected_24h: idx === 7,
     }));
 
@@ -2134,7 +2137,12 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
 
     try {
       // C-03: Unselected landscape lights must not be counted as main/aux targets.
-      expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("目标范围 76 杆 / 预计命中 0 盏灯");
+      expect(screen.getByTestId("control-confirm-gate")).toHaveTextContent("该目标没有主道灯或辅道灯");
+      expect(screen.getByLabelText("勾选控制主道灯")).toBeDisabled();
+      expect(screen.getByLabelText("勾选控制辅道灯")).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "① 预览影响范围" })).toBeNull();
+      expect(screen.getByText(/有电流 2.65 A，核对开关反馈/)).toBeVisible();
+      expect(screen.getByText(/28 盏未匹配本箱支路/)).toBeVisible();
 
       const panel = screen.getByTestId("control-relay-panel");
       expect(panel).toHaveTextContent("共关联 2 座配电箱 / 8 路支路");
@@ -2166,6 +2174,16 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
         expect.objectContaining({ target_type: "cabinet", target: "07740088" }),
       );
 
+      expect(screen.queryByRole("button", { name: "① 预览影响范围" })).toBeNull();
+      expect(onControlAct).not.toHaveBeenCalled();
+      const box = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim",
+        { target_type: "cabinet", target: "07740088" }));
+      box.selected_target.aux_lamps = 0;
+      view.rerender(<ToastProvider><ControlSimulatorView loadPlans={vi.fn()} data={box} loading={false}
+        focus={null} focusSeq={0} onSimulate={onSimulate} onControlAct={onControlAct} onSendPrompt={vi.fn()} />
+      </ToastProvider>);
+      expect(screen.getByLabelText("勾选控制辅道灯")).not.toBeChecked();
+      expect(screen.getByRole("button", { name: /仅调辅道/ })).toBeDisabled();
       // Prepare -> Confirm returns stage="conflict" -> resets to draft with error, NEVER shows green ✓!
       fireEvent.click(screen.getByRole("button", { name: "① 预览影响范围" }));
       const confirmBtn = await screen.findByRole("button", { name: "② 确认执行" });
@@ -2395,13 +2413,13 @@ describe("SmartLight shift operations", () => {
       focusSeq={seq} data={data} loading={false} focus={{ target_type: "cabinet", target: "07740088", road: "旧路" }}
       onSimulate={vi.fn()} onControlAct={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
     const view = render(renderTarget(1));
-    expect(screen.getByText(/关联上下文路段：旧路/)).toBeVisible();
+    expect(screen.getByText(/来源道路：旧路/)).toBeVisible();
     fireEvent.change(screen.getByLabelText("控制目标范围"), { target: { value: "cabinet:07740089" } });
-    expect(screen.queryByText(/关联上下文路段：旧路/)).toBeNull();
+    expect(screen.queryByText(/来源道路：旧路/)).toBeNull();
     view.rerender(renderTarget(2));
     fireEvent.click(screen.getByTestId("ctrl-mode-street"));
     fireEvent.click(screen.getByTestId("ctrl-mode-cabinet"));
-    expect(screen.queryByText(/关联上下文路段：旧路/)).toBeNull();
+    expect(screen.queryByText(/来源道路：旧路/)).toBeNull();
     view.unmount();
   });
 
@@ -2776,7 +2794,9 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(toggle);
       await screen.findByText("双臂优化");
       expect(screen.getByText("75%")).toBeVisible();
-      expect(screen.getByText(/临期/, { selector: "span" })).toBeVisible();
+      expect(screen.getByText(/到期（今天）/)).toBeVisible();
+      expect(screen.getByText("档位相符 60 盏")).toBeVisible();
+      expect(screen.getByText("暂无可比巡测 5 盏")).toBeVisible();
       expect(screen.getByText(/多方案共路/)).toBeVisible();
       const search = screen.getByLabelText("筛选节能方案或道路");
       fireEvent.change(search, { target: { value: "其他" } });
@@ -2797,6 +2817,12 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.getByLabelText("控制目标范围")).toHaveValue("street:潇贺大道西段");
       expect(socket.sent.some((f) => f.action === "smartlight.canvas.control_act")).toBe(false);
       expect(socket.sent.filter((f) => f.action === "smartlight.canvas.plans_overview")).toHaveLength(1);
+      fireEvent.change(screen.getByLabelText("辅道灯调光百分比"), { target: { value: "30" } });
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      fireEvent.click(screen.getByTestId("smartlight-tab-control"));
+      expect(screen.getByLabelText("控制目标范围")).toHaveValue("street:潇贺大道西段");
+      expect(screen.getByLabelText("辅道灯调光百分比")).toHaveValue("30");
+      await waitFor(() => expect(sims().at(-1)?.payload).toMatchObject({ aux_dimming: 30 }));
     } finally { close(); }
   });
 

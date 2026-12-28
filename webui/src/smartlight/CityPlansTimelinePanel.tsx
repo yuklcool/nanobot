@@ -10,6 +10,7 @@ const card = "min-w-0 space-y-2 rounded-xl border border-border/80 bg-card p-3";
 const warning = "rounded-md bg-orange-500/10 px-2 py-1 text-orange-800 dark:text-orange-300";
 
 function Timeline({ plan, sunset, sunrise }: { plan: CityPlans["plans"][number]; sunset: string; sunrise: string }) {
+  const missing = plan.lamps - plan.same - plan.different - plan.uncertain;
   const moments = new Map<string, Set<string>>();
   for (const step of plan.steps) {
     const actions = moments.get(step.time) ?? new Set<string>();
@@ -21,7 +22,8 @@ function Timeline({ plan, sunset, sunrise }: { plan: CityPlans["plans"][number];
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <h4 className="text-sm font-semibold">{plan.name}</h4>
         <span className={plan.expiring ? warning : "text-muted-foreground"}>
-          {plan.expiring && "临期 / "}{plan.end_date ? plan.end_date + " 到期" : "长期有效"}
+          {plan.end_date ? plan.end_date + " 到期" : "长期有效"}
+          {plan.expiring && (plan.days_left === 0 ? "（今天）" : plan.days_left == null ? "（临期）" : "（临期，余 " + plan.days_left + " 天）")}
         </span>
       </div>
       <p className="text-muted-foreground">{plan.roads.join("、") || "未匹配道路"}</p>
@@ -33,7 +35,14 @@ function Timeline({ plan, sunset, sunrise }: { plan: CityPlans["plans"][number];
             `月省 ${fmt(plan.monthly_kwh)} kWh / ${fmt(plan.monthly_cny)} 元`}
         </strong>
       </div>
-      {plan.unmatched_roads.length > 0 && <p className={warning}>已选道路但未匹配灯具 / {plan.unmatched_roads.join("、")}</p>}
+      {plan.lamps > 0 && <p className="flex flex-wrap gap-x-3 gap-y-1">
+        <span>档位相符 {plan.same} 盏</span>
+        <span className={plan.different ? "font-semibold text-orange-800 dark:text-orange-300" : ""}>不符 {plan.different} 盏</span>
+        {plan.uncertain > 0 && <span>隔杆或重叠待核 {plan.uncertain} 盏</span>}
+        {missing > 0 && <span>暂无可比巡测 {missing} 盏</span>}
+      </p>}
+      {plan.conflicts && <p className={warning}>同灯同刻指令不同，暂不估算</p>}
+      {plan.unmatched_effects.length > 0 ? <p className={warning}>未匹配灯臂 / {plan.unmatched_effects.join("、")}</p> : plan.unmatched_roads.length > 0 && <p className={warning}>已选道路但未匹配灯具 / {plan.unmatched_roads.join("、")}</p>}
       {plan.overlap_roads.length > 0 && <p className={warning}>多方案共路，请核对控制范围 / {plan.overlap_roads.join("、")}</p>}
       <div>
         <div className="mb-1 flex justify-between text-[11px] text-muted-foreground">
@@ -105,7 +114,7 @@ export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, on
     ["有效方案", data.plans.length + " 套", `停用 ${data.disabled} / 过期 ${data.expired}`],
     ["道路覆盖", ratio(data.covered_roads, data.total_roads), `${data.covered_roads} / ${data.total_roads} 条`],
     ["灯具覆盖", ratio(data.covered_lamps, data.total_lamps), `${fmt(data.covered_lamps)} / ${fmt(data.total_lamps)} 盏`],
-    ["高潜空白道路", data.gaps.length + " 条", "月可省 " + fmt(data.potential_kwh) + " kWh"],
+    ["高潜空白道路", data.gaps.length + " 条", "月可省 " + fmt(data.potential_kwh) + " kWh" + (data.potential_cny == null ? "" : " / " + fmt(data.potential_cny) + " 元")],
   ];
   return (
     <section aria-label="节能策略全景" className="space-y-3 text-xs leading-relaxed tabular-nums [overflow-wrap:anywhere]">
@@ -132,21 +141,21 @@ export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, on
       {gaps ? (
         <>
           <p className="text-muted-foreground">
-            未匹配有效方案且有辅道灯或额定功率至少 {data.gap_min_kw} kW。按满亮基准估算主道 100%、辅道 22:30 至日出降至 50% 的 30 晚收益，未核实现场亮度。缺功率项不计入总量。
+            未覆盖且有辅道灯或额定至少 {data.gap_min_kw} kW。辅道 22:30 至日出调至 50%，比满亮省，按 30 晚、每度 {data.tariff} 元估算。已含在总览全城潜力中。
           </p>
           {roads.map((g) => (
             <article key={g.road} className={card}>
               <div className="flex flex-wrap items-center justify-between gap-1">
                 <h4 className="text-sm font-semibold">{g.road}</h4>
                 <strong className="text-emerald-800 dark:text-emerald-300">
-                  {!g.aux_lamps ? "无辅道灯，建议另拟方案" : g.monthly_kwh == null ? "暂无法估算" : `月可省 ${fmt(g.monthly_kwh)} kWh`}
+                  {!g.aux_lamps ? "无辅道灯，建议另拟方案" : g.monthly_kwh == null ? "暂无法估算" : `月可省 ${fmt(g.monthly_kwh)} kWh${g.monthly_cny == null ? "" : " / " + fmt(g.monthly_cny) + " 元"}`}
                 </strong>
               </div>
               {g.unmatched && <p className={warning}>方案已选该路，但未匹配灯具。请核对路侧、杆序和灯具用途。</p>}
               <p>{g.poles} 杆 / 主道 {g.main_lamps} 盏 / 辅道 {g.aux_lamps} 盏 / {g.kw == null ? "额定功率待核实" : g.kw + " kW"}</p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground hover:opacity-90"
-                  onClick={() => onImport(g.road)}>导入沙盘仿真</button>
+                <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                  disabled={!g.aux_lamps} onClick={() => onImport(g.road)}>{g.aux_lamps ? "导入沙盘仿真" : "无辅道灯"}</button>
                 <button type="button" className="rounded-lg border border-border px-3 py-2 hover:bg-accent"
                   onClick={() => onSendPrompt(`请为${g.road}定制夜间节能草案。该路未匹配有效节能方案，有主道灯${g.main_lamps}盏、辅道灯${g.aux_lamps}盏。${g.aux_lamps ? "评估22:30至日出主道100%、辅道50%的照度安全和节电收益。" : "没有辅道灯，请评估主道安全调光范围。"}请先核实当前运行情况，只给草案，不执行控灯。`)}>
                   让小羲定制节能草案
@@ -159,7 +168,10 @@ export function CityPlansTimelinePanel({ load, initialGaps = false, onImport, on
       ) : (
         <>
           <p className="text-muted-foreground">
-            按当日日落至日出与满亮对比，每月按 30 晚、每度 {data.tariff} 元估算。首个动作前按满亮，隔杆按半数执行。共路方案独立测算，不可相加。7 天内到期标为临期。
+            {data.as_of && <>北京时间 {data.as_of}。只比对最近一小时、夜间动作后的有效巡测。档位不符需复核。</>}
+          </p>
+          <p className="text-muted-foreground">
+            对比满亮，按 30 晚、每度 {data.tariff} 元估算。首个动作前按满亮，隔一亮一按半数亮。共路方案勿相加。
           </p>
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
             {["关灯", "至 40%", "至 65%", "至 85%", "至 100%"].map((label, i) => (

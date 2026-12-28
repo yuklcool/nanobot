@@ -278,6 +278,8 @@ export interface CanvasControlSelectedTarget {
 }
 
 export interface CanvasControlRelay {
+  current_a?: number;
+  target_lamps?: number;
   cabinet_code?: string;
   cabinet_name?: string;
   last_patrol_time?: string;
@@ -1035,6 +1037,7 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
       cabinet_name: asStr(rec.cabinet_name),
       last_patrol_time: asStr(rec.last_patrol_time),
       state: asStr(rec.state, "状态待回传"),
+      current_a: asOptNum(rec.current_a), target_lamps: asOptNum(rec.target_lamps),
       protected_24h: asBool(rec.protected_24h, false),
     };
   });
@@ -1517,10 +1520,14 @@ export function normalizePlansOverview(raw: unknown) {
     sunset: asStr(data.sunset), sunrise: asStr(data.sunrise), disabled: asNum(data.disabled), expired: asNum(data.expired),
     total_roads: asNum(data.total_roads), covered_roads: asNum(data.covered_roads),
     total_lamps: asNum(data.total_lamps), covered_lamps: asNum(data.covered_lamps),
+    as_of: asStr(data.as_of), potential_cny: asOptNum(data.potential_cny),
     potential_kwh: asNum(data.potential_kwh), gap_min_kw: asNum(data.gap_min_kw), tariff: asNum(data.tariff),
     plans: asArray(data.plans).map((value) => {
       const p = asRecord(value);
+      const check = asRecord(p.verification);
       return {
+        days_left: asOptNum(p.days_left), conflicts: asBool(p.conflicts), unmatched_effects: strings(p.unmatched_effects),
+        same: asNum(check.same), different: asNum(check.different), uncertain: asNum(check.uncertain),
         plan_id: asStr(p.plan_id), name: asStr(p.name), end_date: asStr(p.end_date), expiring: asBool(p.expiring),
         effects: strings(p.effects), roads: strings(p.roads), overlap_roads: strings(p.overlap_roads),
         unmatched_roads: strings(p.unmatched_roads),
@@ -1542,7 +1549,7 @@ export function normalizePlansOverview(raw: unknown) {
     gaps: asArray(data.gaps).map((value) => {
       const g = asRecord(value);
       return { road: asStr(g.road), unmatched: asBool(g.unmatched), poles: asNum(g.poles), main_lamps: asNum(g.main_lamps),
-        aux_lamps: asNum(g.aux_lamps), kw: asOptNum(g.kw), monthly_kwh: asOptNum(g.monthly_kwh) };
+        aux_lamps: asNum(g.aux_lamps), kw: asOptNum(g.kw), monthly_cny: asOptNum(g.monthly_cny), monthly_kwh: asOptNum(g.monthly_kwh) };
     }),
   };
 }
