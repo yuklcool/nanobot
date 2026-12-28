@@ -110,6 +110,7 @@ class CanvasControlActRequest(BaseModel):
 
 
 class CanvasAlarmsRequest(BaseModel):
+    snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     model_config = ConfigDict(extra="forbid", strict=True)
 
     filter: Literal["all", "cabinet", "lamp", "recovered"] | None = None
@@ -320,7 +321,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         method = getattr(service, "get_canvas_alarms", None)
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通告警降噪工作台功能。")
-        kwargs = {"filter": req.filter} if req.filter is not None else {}
+        kwargs = req.model_dump(exclude_none=True)
         return await _invoke_service_method(
             cast("Callable[..., Awaitable[Any]]", method),
             kwargs,

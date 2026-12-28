@@ -622,6 +622,7 @@ async def test_all_eight_canvas_actions_strict_schemas_and_error_redaction(tmp_p
             ("smartlight.canvas.control_act", {"step": "revert", "target": "某路"}),
             ("smartlight.canvas.control_act", {"step": "prepare", "target_type": "street", "target": "   "}),
             ("smartlight.canvas.alarms", {"filter": "unknown"}),
+            ("smartlight.canvas.alarms", {"snapshot_id": "bad"}),
             ("smartlight.canvas.alarms_dispose", {}),
             ("smartlight.canvas.alarms_dispose", {"event_ids": [], "recovered_only": False}),
             ("smartlight.canvas.export_xlsx", {"kind": "unknown_sheet"}),

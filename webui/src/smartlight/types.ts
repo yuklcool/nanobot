@@ -65,6 +65,7 @@ export interface CanvasInsight {
 }
 
 export interface CanvasBriefingResponse {
+  alarm_snapshot_id?: string;
   source_mode: "live" | "demo";
   live_control: boolean;
   clock: CanvasClock;
@@ -644,6 +645,7 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
   const relays = asOptNum(scale.relays);
 
   return {
+    alarm_snapshot_id: asStr(data.alarm_snapshot_id) || undefined,
     source_mode: data.source_mode === "demo" ? "demo" : "live",
     live_control: asBool(data.live_control, false),
     health_summary: normalizeHealthSummary(data.health_summary),

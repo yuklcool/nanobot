@@ -1035,7 +1035,7 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
 
 
 async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch(tmp_path: Path) -> None:
-    sql_transport, _ = _make_sql_mock()
+    sql_transport, requests = _make_sql_mock()
     diag_transport, diag_urls = _make_diag_mock()
     smartweb_writes: list[tuple[str, dict[str, str]]] = []
 
@@ -1057,6 +1057,12 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
 
     # 1. Briefing RPC
     brief = await svc.get_canvas_briefing()
+    before = len(requests)
+    aligned = await svc.get_canvas_alarms(snapshot_id=brief["alarm_snapshot_id"])
+    assert aligned["funnel"]["actionable_events"] == brief["kpis"]["actionable_events"]
+    assert len(requests) == before
+    await svc.get_canvas_alarms(snapshot_id="0" * 32)
+    assert len(requests) == before + 1
     assert brief["source_mode"] == "live"
     assert brief["live_control"] is False
     assert brief["clock"] == {"date": "2026-12-26", "sunrise": "07:15", "sunset": "17:53", "is_daytime_cut": True}
@@ -1146,6 +1152,7 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert disp_cab["raw_archived"] == 53
     assert disp_cab["alarms"]["funnel"]["archived_active"] == 53
     assert disp_cab["alarms"]["funnel"]["actionable_events"] == 2
+    assert (await svc.get_canvas_alarms(snapshot_id=brief["alarm_snapshot_id"]))["funnel"]["actionable_events"] == 2
     assert not (await svc.get_canvas_alarms(filter="recovered"))["clusters"]
     svc.ledger.close()
 

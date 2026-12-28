@@ -475,7 +475,7 @@ class HezhouSmartLightService(LocalMaintenance):
             timeout_seconds=min(config.timeout_seconds, 6.0),
             transport=diagnosis_transport,
         )
-        self._search_alarms: tuple[float, set[str], list[dict[str, Any]]] | None = None
+        self._alarm_read_cache: tuple[float, set[str], dict[str, Any]] | None = None
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
@@ -1866,8 +1866,6 @@ class HezhouSmartLightService(LocalMaintenance):
             if details and _valid_hezhou_coord(*details["coord"]):
                 cluster["lng"], cluster["lat"] = details["coord"]
 
-        # Reuse only for search. The funnel and all writes always read the source again.
-        self._search_alarms = (time.monotonic(), set(disposed_map), [c for c in all_clusters if not c["recovered"]])
         cabinet_undisposed = sum(1 for c in all_clusters if c["kind"] == "cabinet" and not c["disposed"])
         lamp_undisposed = sum(1 for c in all_clusters if c["kind"] == "lamp" and not c["disposed"])
         recovered_undisposed = sum(1 for c in all_clusters if c["kind"] == "recovered" and not c["disposed"])
@@ -1900,18 +1898,24 @@ class HezhouSmartLightService(LocalMaintenance):
             "actionable_events": actionable_events,
             "category_counts": category_counts,
         }
-        return {
+        # Share only the read model. Disposal always verifies fresh source rows.
+        snapshot = {
+            "snapshot_id": uuid.uuid4().hex,
             "funnel": funnel,
             "category_counts": category_counts,
             "offline_ledger": offline,
             "all_clusters": all_clusters,
+        }
+        self._alarm_read_cache = (time.monotonic(), set(disposed_map), snapshot)
+        return {
+            **snapshot,
             "underlying_by_event": underlying_by_event,
             "repair_details": repair_details,
         }
 
     async def get_canvas_briefing(self) -> dict[str, Any]:
-        briefing, _, _ = await self._briefing_snapshot()
-        return briefing
+        briefing, alarms, _ = await self._briefing_snapshot()
+        return {**briefing, "alarm_snapshot_id": alarms["snapshot_id"]}
 
     async def _briefing_snapshot(self) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
         """The briefing and handover details must use the same alarms and meter readings."""
@@ -2484,7 +2488,8 @@ class HezhouSmartLightService(LocalMaintenance):
             )
 
             target_road_for_counts = sel_road or (street_breakdown[0]["road"] if street_breakdown else reg_road)
-            if cab_key in loaded_by_cab_road and target_road_for_counts in loaded_by_cab_road[cab_key]:
+            # One search hit is not the complete road served by this box.
+            if not sel_pole and cab_key in loaded_by_cab_road and target_road_for_counts in loaded_by_cab_road[cab_key]:
                 road_poles = loaded_by_cab_road[cab_key][target_road_for_counts]["poles"]
                 road_fault_poles = loaded_by_cab_road[cab_key][target_road_for_counts]["fault_poles"]
             else:
@@ -3583,9 +3588,12 @@ class HezhouSmartLightService(LocalMaintenance):
         self,
         *,
         filter: Literal["all", "cabinet", "lamp", "recovered"] = "all",
+        snapshot_id: str | None = None,
     ) -> dict[str, Any]:
         """Tab 4: ``smartlight.canvas.alarms`` (filter-invariant funnel + full cluster metadata)."""
-        snap = await self._load_full_alarms_snapshot()
+        snap = self._recent_alarm_snapshot() if snapshot_id else None
+        if not snap or snap["snapshot_id"] != snapshot_id:
+            snap = await self._load_full_alarms_snapshot()
         all_clusters = cast(list[dict[str, Any]], snap["all_clusters"])
         if filter in {"cabinet", "lamp", "recovered"}:
             visible_clusters = [c for c in all_clusters if c["kind"] == filter and not c["disposed"]]
@@ -3681,12 +3689,15 @@ class HezhouSmartLightService(LocalMaintenance):
         result = await self._sql.query_one(build_directory_sql(self._disposed_raw_ids()), request_id="canvas-matrix")
         return cabinet_matrix(_parse_json_list(result.get("cabinets")))
 
-    async def _active_search_clusters(self) -> list[dict[str, Any]]:
-        cached = self._search_alarms
+    def _recent_alarm_snapshot(self) -> dict[str, Any] | None:
+        cached = self._alarm_read_cache
         if cached and time.monotonic() - cached[0] < 30:
             if cached[1] == set(self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)):
                 return cached[2]
-        snap = await self._load_full_alarms_snapshot("search-alarms")
+        return None
+
+    async def _active_search_clusters(self) -> list[dict[str, Any]]:
+        snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("search-alarms")
         return snap["all_clusters"]
 
     async def get_canvas_global_search(self, *, query: str, limit: int = 8) -> dict[str, Any]:

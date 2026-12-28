@@ -276,8 +276,9 @@ export function SmartLightCanvasPane({
       event.preventDefault();
       setDirectory("search");
     }
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
+    // Claim the workspace shortcut before the app's session search handles the bubble phase.
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
   }, [open, directory, historyCode]);
 
   function openHistory(code: string) {
@@ -286,6 +287,7 @@ export function SmartLightCanvasPane({
     setHistoryCode(code);
   }
 
+  const briefingAlarmSnapshot = useRef<string | undefined>(undefined);
   const fetchBriefing = useCallback(async () => {
     if (typeof client.requestMutation !== "function" || client.status !== "open") return;
     const reqId = ++reqSeqRef.current.briefing;
@@ -293,7 +295,9 @@ export function SmartLightCanvasPane({
     try {
       const raw = await client.requestMutation("smartlight.canvas.briefing", {});
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
-      setBriefing(normalizeBriefing(raw));
+      const result = normalizeBriefing(raw);
+      briefingAlarmSnapshot.current = result.alarm_snapshot_id;
+      setBriefing(result);
       loadedTabsRef.current.add("briefing");
     } catch (err) {
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
@@ -386,13 +390,15 @@ export function SmartLightCanvasPane({
   );
 
   const fetchAlarms = useCallback(
-    async () => {
+    async (snapshotId?: string) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
       const reqId = ++reqSeqRef.current.alarms;
       setTabLoading("alarms", true);
       try {
         // Always load full unfiltered cluster set so client-side filter pills switch in 0ms without mutating global badge
-        const raw = await client.requestMutation("smartlight.canvas.alarms", { filter: "all" });
+        const raw = await client.requestMutation("smartlight.canvas.alarms", {
+          filter: "all", ...(snapshotId && { snapshot_id: snapshotId }),
+        });
         if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
         setAlarms(normalizeAlarms(raw));
         loadedTabsRef.current.add("alarms");
@@ -515,7 +521,10 @@ export function SmartLightCanvasPane({
     if (activeTab === "alarms") {
       if (hasUnconsumedFocus && focus?.category === "cabinet") setAlarmFilter("cabinet");
       if (hasUnconsumedFocus && (focus?.category === "alarm.dispose" || focus?.event_id)) setAlarmFilter("all");
-      if (!loadedTabsRef.current.has("alarms") || hasUnconsumedFocus) {
+      if (!loadedTabsRef.current.has("alarms")) {
+        void fetchAlarms(briefingAlarmSnapshot.current);
+      } else if (hasUnconsumedFocus && (focus?.category === "alarm.dispose"
+        || (focus?.event_id && !alarms?.clusters.some((c) => c.event_id === focus.event_id)))) {
         void fetchAlarms();
       }
       return;
@@ -536,6 +545,7 @@ export function SmartLightCanvasPane({
     }
   }, [
     activeTab,
+    alarms,
     auditChartMode,
     auditHealthNode,
     client.status,

@@ -158,6 +158,7 @@ function createFixtureRpcResponder() {
         const activeClusters = singleClusterDisposed ? 65 : 66;
         return {
           source_mode: "live",
+          alarm_snapshot_id: "a".repeat(32),
           live_control: false,
           clock: {
             date: "2026-12-26",
@@ -2483,10 +2484,21 @@ describe("Lighting asset shortcuts", () => {
   });
 
   it("debounces global search, handles keyboard navigation and locates the exact alarm", async () => {
+    const sessionSearch = vi.fn();
+    const appKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.key === "k" && !event.defaultPrevented) sessionSearch();
+    };
+    window.addEventListener("keydown", appKey);
     const { socket, close } = workspace();
     try {
-      await screen.findByTestId("briefing-kpi-rtu");
-      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const workspaceButton = await screen.findByTestId("briefing-kpi-rtu");
+      const composer = document.createElement("textarea");
+      document.body.append(composer);
+      fireEvent.keyDown(composer, { key: "k", ctrlKey: true });
+      composer.remove();
+      expect(sessionSearch).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(workspaceButton, { key: "k", ctrlKey: true });
+      expect(sessionSearch).toHaveBeenCalledTimes(1);
       const field = await screen.findByLabelText("搜索道路、配电箱、灯杆或告警");
       fireEvent.change(field, { target: { value: "欠" } });
       fireEvent.change(field, { target: { value: "欠流" } });
@@ -2497,6 +2509,8 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("alarm-cluster-CAB-07740084");
       expect(screen.queryByTestId("alarm-cluster-LAMP-AL001")).toBeNull();
       expect((screen.getByLabelText("搜索告警") as HTMLInputElement).value).toContain("欠电流");
+      expect(socket.sent.find((x) => x.action === "smartlight.canvas.alarms")?.payload)
+        .toEqual({ filter: "all", snapshot_id: "a".repeat(32) });
       expect(screen.getByText("当前仅查看指定告警")).toBeVisible();
       fireEvent.click(screen.getByText("显示全部待办"));
       expect(screen.getByLabelText("搜索告警")).toHaveValue("");
@@ -2514,7 +2528,14 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("smartlight-view-topology");
       await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
-    } finally { close(); }
+      act(() => socket.push({ event: "smartlight.canvas_focus", chat_id: "hz-chat-1", tab: "topology",
+        focus: { pole_code: "建设路033", cabinet_code: "07740084", road: "桃源路" }, turn_id: "pole-1" }));
+      await waitFor(() => expect(socket.sent.filter((x) => x.action === "smartlight.canvas.topology").at(-1)?.payload)
+        .toEqual({ search: "建设路033" }));
+    } finally {
+      window.removeEventListener("keydown", appKey);
+      close();
+    }
   });
 
   it("filters checks locally and opens the existing corrective order without recreating it", async () => {
