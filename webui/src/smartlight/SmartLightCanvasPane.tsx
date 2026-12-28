@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { useTranslation } from "react-i18next";
 import { Columns2, PanelRightClose, RefreshCw, Search, Sparkles, X } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { useRegisterSidebarPanel } from "@/components/ui/sidebar-panel";
 import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { HoverHint } from "@/components/ui/tooltip";
@@ -153,6 +154,7 @@ export function SmartLightCanvasPane({
   onClose: () => void;
   onSendPrompt: (prompt: string) => void;
 }) {
+  useRegisterSidebarPanel(mode === "docked" && open);
   const { width, panelRef, startResize } = useSmartLightCanvasResize(shellRef, mode === "docked" && open);
   const beginAttempt = useToastAttempt("smartlight-canvas-rpc");
 

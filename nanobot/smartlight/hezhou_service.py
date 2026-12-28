@@ -1208,10 +1208,10 @@ class HezhouSmartLightService(LocalMaintenance):
 
         items = [
             {
-                "体检项": "满亮有功功率严重偏离额定值",
+                "体检项": "实测功率偏离额定值",
                 "异常数量": power_dev_cnt,
                 "严重程度": "高" if power_dev_cnt > 0 else "低",
-                "说明": "100%满亮指令下实测有功功率大幅低于额定值（如驱动电源或灯珠模组衰减）",
+                "说明": "先核对开关反馈和调光值，再满亮复测，不能仅凭功率偏差判定光源衰减",
             },
             {
                 "体检项": "控制箱日用电量断崖跌落/激增",
@@ -2164,7 +2164,7 @@ class HezhouSmartLightService(LocalMaintenance):
             "detail": f"{power_note}{missing_note}",
             "target_tab": "audit",
             "focus": health_focus,
-            "ask_prompt": "帮我梳理贺州全城日电量异常波动的控制箱和满亮功率严重衰减的单灯亚健康清单",
+            "ask_prompt": "帮我梳理贺州全城日电量异常波动的控制箱和实测功率偏离额定值的单灯清单，区分开关反馈异常和实际功率衰减",
         }
 
         return {

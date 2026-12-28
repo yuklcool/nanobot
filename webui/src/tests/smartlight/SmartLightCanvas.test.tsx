@@ -6,6 +6,7 @@ import {
   openUICapability,
   parseSmartLightCanvasFocus,
 } from "../../../../packages/client-events/openui";
+import { useHasOpenSidebarPanel } from "../../components/ui/sidebar-panel";
 import { ToastProvider } from "../../components/ui/toast";
 import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
@@ -720,8 +721,12 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       preview: "",
     };
 
+    function PanelState() {
+      return <output data-testid="docked-state">{String(useHasOpenSidebarPanel())}</output>;
+    }
     const view = render(
       <ClientProvider client={client} token="tok">
+        <PanelState />
         <ThreadShell session={session} title="智慧照明值班" onToggleSidebar={() => {}} />
       </ClientProvider>,
     );
@@ -729,6 +734,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
     try {
       const pane = await screen.findByTestId("smartlight-canvas-pane");
       expect(pane).toBeVisible();
+      expect(screen.getByTestId("docked-state")).toHaveTextContent("true");
       const previewSection = view.container.querySelector(".thread-preview-layout");
       expect(previewSection).not.toHaveAttribute("data-preview-open");
 

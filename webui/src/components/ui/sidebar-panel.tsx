@@ -21,6 +21,19 @@ export function useHasOpenSidebarPanel(): boolean {
   return useSyncExternalStore(subscribeSidebarPanels, hasOpenSidebarPanel, () => false);
 }
 
+export function useRegisterSidebarPanel(active: boolean) {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const token = Symbol();
+    openSidebarPanels.add(token);
+    notifySidebarPanels();
+    return () => {
+      openSidebarPanels.delete(token);
+      notifySidebarPanels();
+    };
+  }, [active]);
+}
+
 interface SidebarPanelProps extends HTMLAttributes<HTMLElement> {
   header?: ReactNode;
   width: number;
@@ -39,16 +52,7 @@ export const SidebarPanel = forwardRef<HTMLElement, SidebarPanelProps>(function 
   const [present, setPresent] = useState(open);
   const panel = useRef<HTMLElement | null>(null);
   const active = Boolean(open && !isClosing);
-  useLayoutEffect(() => {
-    if (!active) return;
-    const token = Symbol();
-    openSidebarPanels.add(token);
-    notifySidebarPanels();
-    return () => {
-      openSidebarPanels.delete(token);
-      notifySidebarPanels();
-    };
-  }, [active]);
+  useRegisterSidebarPanel(active);
   const setPanel = useCallback((node: HTMLElement | null) => {
     panel.current = node;
     if (typeof ref === "function") ref(node);

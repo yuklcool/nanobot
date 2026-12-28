@@ -62,7 +62,7 @@ def _rule(node: str, path: str, title: str, severity: str, category: str, advice
 
 
 FAST_DIAGNOSIS_NODES = (
-    _rule("power_deviation", "power/deviation", "满亮有功功率严重偏离额定值", "high", "hardware", "核对额定功率，复测满亮功率并检查驱动电源和灯珠。"),
+    _rule("power_deviation", "power/deviation", "实测功率偏离额定值", "high", "hardware", "先核对开关反馈和调光值，再满亮复测，检查驱动电源和灯珠。"),
     _rule("dimming_zero", "ops/dimming-zero", "调光为零仍有电流", "high", "safety", "核对调光指令和开关状态，排查触点粘连和线路漏电。"),
     _rule("lamppost_coplog", "audit/lamppost-coplog?type=2", "单灯控制器长期无巡测上报", "medium", "records", "检查近30天沉默控制器的供电、通信卡和天线。"),
     _rule("rtu_energy", "", "配电箱日用电量剧烈异动", "high", "meter", "与前七日均值比对，复核倍率、跳闸和白天常亮。"),
@@ -266,7 +266,8 @@ class HezhouDiagnosisClient:
 
             async def bounded(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
                 try:
-                    return await asyncio.wait_for(fetch(spec), timeout=2.8)
+                    # Include queue time, allowing the power scan to finish during concurrent refreshes.
+                    return await asyncio.wait_for(fetch(spec), timeout=min(self._timeout, 4.5))
                 except asyncio.TimeoutError:
                     return None
 
