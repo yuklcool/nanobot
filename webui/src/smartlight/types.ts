@@ -186,6 +186,7 @@ export interface CanvasPoleArm {
   last_energized_at?: string;
   effect: string;
   rated_w: number;
+  reference_w?: number;
   active_w: number;
   switch_on: boolean;
   dimming: number;
@@ -366,7 +367,7 @@ export type CanvasControlActResponse =
   | { stage: "conflict" | "failed"; message: string; result?: CanvasControlResult };
 
 export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed" | "plan_false";
-export type AlarmRuleKey = "under05" | "rating" | "timing";
+export type AlarmRuleKey = "under05" | "rating" | "timing" | "lit_stale" | "overcurrent_mismatch" | "empty_circuit";
 export type AlarmCalibration = { action: "calibrate" | "restore"; rule_key: AlarmRuleKey | "all" };
 export interface AlarmRule {
   rule_key: AlarmRuleKey;
@@ -384,6 +385,7 @@ export interface CanvasAlarmCategoryCounts {
 }
 
 export interface CanvasAlarmFunnel {
+  non_dispatch?: number;
   plan_total?: number;
   plan_calibrated?: number;
   unrated_boxes?: number;
@@ -927,6 +929,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         alarm_names: asStr(a.alarm_names),
         last_energized_at: asStr(a.last_energized_at),
         rated_w: asNum(a.rated_w, 0),
+        reference_w: asOptNum(a.reference_w),
         active_w: asNum(a.active_w, 0),
         switch_on: asBool(a.switch_on, false),
         dimming: asNum(a.dimming, 100),
@@ -1234,7 +1237,8 @@ export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
 }
 
 function alarmRuleKey(value: unknown): AlarmRuleKey | undefined {
-  return value === "under05" || value === "rating" || value === "timing" ? value : undefined;
+  return value === "under05" || value === "rating" || value === "timing" || value === "lit_stale"
+    || value === "overcurrent_mismatch" || value === "empty_circuit" ? value : undefined;
 }
 
 export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
@@ -1290,6 +1294,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     funnel: {
       raw_total: asNum(funnel.raw_total, 0),
       plan_total: asNum(funnel.plan_total),
+      non_dispatch: asOptNum(funnel.non_dispatch),
       plan_calibrated: asNum(funnel.plan_calibrated),
       unrated_boxes: asOptNum(funnel.unrated_boxes),
       unrated_disabled: asOptNum(funnel.unrated_disabled),

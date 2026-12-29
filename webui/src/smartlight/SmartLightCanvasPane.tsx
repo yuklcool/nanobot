@@ -663,7 +663,10 @@ export function SmartLightCanvasPane({
     reqSeqRef.current.alarms++;
     setTabLoading("alarms", false);
     setAlarms(normalizeAlarms(raw));
-  }, [client, setTabLoading]);
+    if ((payload.rule_key === "all" || payload.rule_key === "overcurrent_mismatch") && lastTopologyQuery.current) {
+      void fetchTopology(lastTopologyQuery.current);
+    }
+  }, [client, fetchTopology, setTabLoading]);
 
   const handleAlarmsDispose = useCallback(
     async (payload: { event_ids?: string[]; recovered_only?: boolean; local_pole?: string }): Promise<CanvasAlarmsDisposeResponse> => {

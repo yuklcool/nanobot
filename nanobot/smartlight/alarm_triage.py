@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, time, timedelta, timezone
+from statistics import median
 from typing import Any
 
 from nanobot.smartlight.alarm_evidence import cabinet_description
 from nanobot.smartlight.electrical import reading
 
-RULES = ("under05", "rating", "timing")
+RULES = ("under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit")
 Row = dict[str, Any]
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -22,6 +23,155 @@ def _stamp(value: Any) -> datetime | None:
     return stamp.astimezone(_BEIJING).replace(tzinfo=None) if stamp.tzinfo else stamp
 
 
+_STALE = {
+    "htch007": "灯源异常灭灯", "htch019": "灯源故障", "htch074": "进缆无电故障",
+    "htch075": "超欠压故障", "htch028": "不在线", "htch045": "不在线（连续）",
+}
+_BLOCKED = {"htch006", "htch052", "htch047", "htch049", "htch050"}
+
+
+def _lit_stale(row: Row, first: datetime) -> tuple[str, str] | None:
+    kind = row.get("hitch_dic_id")
+    if row.get("origin_tbl") != "report" or kind not in _STALE or _STALE[kind] != row.get("hitch_name"):
+        return None
+    at = _stamp(row.get("sample_at"))
+    start, end = _stamp(row.get("night_start")), _stamp(row.get("night_end"))
+    v, w = reading(row.get("voltage")), reading(row.get("active_power"))
+    if (not at or not start or not end or not start <= at <= end or at <= first
+            or not row.get("alone_lamp_id") or row.get("dark_arm") is not False
+            or not v or not (195 if kind == "htch075" else 180) <= v <= 255 or not w or w < 5
+            or (reading(row.get("is_switch_on")) or 0) <= 0):
+        return None
+    if kind in {"htch028", "htch045"} and row.get("is_online") != 1:
+        return None
+    return "lit_stale", f"同臂 {at:%Y-%m-%d %H:%M:%S} 已亮灯，{v:g}V / {w:g}W。建议按亮灯证据核销旧告警。"
+
+
+def _series(row: Row, first: datetime) -> tuple[list[Row], list[Row]]:
+    start, end = _stamp(row.get("night_start")), _stamp(row.get("night_end"))
+    if not start or not end:
+        return [], []
+    recent: dict[datetime, Row] = {}
+    prior: list[Row] = []
+    for p in row.get("samples", []):
+        at = _stamp(p.get("cop_date"))
+        if at and max(start, first) <= at <= end:
+            if at in recent and recent[at] != p:
+                return [], []
+            recent[at] = p
+        elif at and at < start:
+            prior.append(p)
+    times = sorted(recent)[-3:]
+    if (len(times) < 3 or times[-1] - times[0] < timedelta(minutes=10)
+            or end - times[-1] > timedelta(minutes=45)):
+        return [], []
+    return [recent[t] for t in times], prior
+
+
+def _steady_lamp(row: Row, first: datetime) -> tuple[str, str] | None:
+    # A different arm's zero-watt fault remains independently actionable.
+    if row.get("hitch_dic_id") != "htch002" or row.get("hitch_name") != "过流报警":
+        return None
+    samples, _ = _series(row, first)
+    rated = reading(row.get("rated_w"))
+    if not samples or not rated or rated <= 0 or not row.get("alone_lamp_id"):
+        return None
+    if _stamp(row.get("sample_at")) != _stamp(samples[-1]["cop_date"]):
+        return None
+    watts: list[float] = []
+    amps: list[float] = []
+    for p in [*samples, row]:
+        v = reading(p.get("voltage")) or 0
+        a = reading(p.get("lamp_isp")) or 0
+        w = reading(p.get("active_power")) or 0
+        if (not 180 <= v <= 255 or a <= 0 or not 0.75 <= w / (v * a) <= 1.05
+                or w < 1.5 * rated or (reading(p.get("is_switch_on")) or 0) <= 0):
+            return None
+        watts.append(w)
+        amps.append(a)
+    if max(watts) > min(watts) * 1.15 or max(amps) > min(amps) * 1.15:
+        return None
+    dim = reading(samples[-1].get("dimming"))
+    if not dim or not 0 < dim <= 100 or any(s.get("dimming") != dim for s in samples):
+        return None
+    full = median(watts[:3]) * 100 / dim
+    multiples = round(full / rated)
+    if not 2 <= multiples <= 6 or abs(full / (multiples * rated) - 1) > 0.15:
+        return None
+    reference = multiples * rated
+    row["reference_w"] = reference
+    at = str(row["sample_at"])[:19].replace("T", " ")
+    return "overcurrent_mismatch", (
+        f"近 3 次负载稳定，调光 {dim:g}%，{at} 实测 {row['voltage']}V / {amps[-1]:g}A / {watts[-1]:g}W。"
+        f"台账 {rated:g}W，折算接近 {multiples} 倍。推荐参考功率 {reference:g}W，请核对共控灯头数。"
+    )
+
+
+def _circuit_sample(sample: Row, address: str) -> tuple[float, float] | None:
+    branch, phase, number = address.split("-")
+    columns = [str(sample.get(k) or "").split(",") for k in (
+        "road_ids", "road_realy_ids", "road_power_types", "road_isps", "road_rating_isps",
+    )]
+    if len({len(c) for c in columns}) != 1:
+        return None
+    hits = [(reading(i), reading(r)) for n, b, ph, i, r in zip(*columns, strict=True)
+            if (n.strip(), b.strip(), ph.strip()) == (number, branch, phase)]
+    if len(hits) != 1 or not 180 <= (reading(sample.get("u_" + phase.lower())) or 0) <= 255:
+        return None
+    amps, rated = hits[0]
+    return (amps, rated) if amps is not None and amps >= 0 and rated is not None else None
+
+
+def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str] | None:
+    kind = row.get("hitch_dic_id")
+    if kind not in {"htch017", "htch068", "htch069"}:
+        return None
+    name = {"htch017": "回路断路", "htch068": "回路过电流", "htch069": "回路欠电流"}[kind]
+    intro = str(row.get("hitch_intro") or "").replace("（", "(").replace("）", ")")
+    if row.get("hitch_name") != name or not intro.startswith(name + "(") or not intro.endswith(")"):
+        return None
+    recent, prior = _series(row, first)
+    notes: list[str] = []
+    for part in re.split("[,，]", intro[len(name) + 1:-1]):
+        match = re.fullmatch(r"\s*(\d+-[ABC]-\d+)\s*(?:\|\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?))?\s*", part)
+        if not match:
+            return None
+        address = match[1]
+        targets = [r for r in loads if r["address"] == address]
+        if len(targets) != 1 or targets[0].get("lost"):
+            return None
+        load = targets[0]
+        heads, lit = load["heads"], load["lit"]
+        if heads and kind != "htch068":
+            if lit * 5 < 4 * heads or load.get("dark"):
+                return None
+            notes.append(f"{address} 告警后 {lit}/{heads} 盏亮灯，请复核采样和回路对应关系")
+            continue
+        measurements = [_circuit_sample(s, address) for s in recent]
+        if row.get("relay_patrol_fresh"):
+            measurements.append(_circuit_sample(row, address))
+        if not recent or None in measurements:
+            return None
+        amps = [x[0] for x in measurements if x]
+        if kind == "htch068":
+            if not match[2] or not 0 < float(match[3]) < float(match[2]) or load.get("dark"):
+                return None
+            rated = float(match[3])
+            if (min(amps) < rated * 1.3 or max(amps) > min(amps) * 1.15
+                    or any(x and abs(x[1] - rated) > 0.01 for x in measurements)):
+                return None
+            notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，建议按 {median(amps[:3]) * 1.2:.1f}A 核对回路基准")
+        else:
+            if load.get("declared_heads") or load.get("declared_poles") or any(amps):
+                return None
+            # Missing lamp bindings are common. Do not mask a line that was recently carrying load.
+            previous = [_circuit_sample(p, address) for p in prior]
+            if len(previous) < 2 or any(not p or p[0] != 0 for p in previous):
+                return None
+            notes.append(f"{address} 未挂灯，近 3 次及前夜同期均为 0A，建议核对备用回路并屏蔽空载告警")
+    return ("overcurrent_mismatch" if kind == "htch068" else "empty_circuit"), "。".join(notes) + "。"
+
+
 def _lamp(row: Row, start: datetime, now: datetime) -> tuple[str, str] | None:
     sample = _stamp(row.get("sample_at"))
     volts = reading(row.get("voltage"))
@@ -29,7 +179,7 @@ def _lamp(row: Row, start: datetime, now: datetime) -> tuple[str, str] | None:
     amps = reading(row.get("lamp_isp"))
     rated = reading(row.get("rated_w"))
     # Low nameplate power alone cannot prove that a lamp was on.
-    if (not sample or not start <= sample <= now or not volts or not 100 < volts < 300
+    if (not sample or not start <= sample <= now or not volts or not 180 <= volts <= 255
             or not amps or not 0 < amps < 0.5 or not watts or watts <= 5
             or (reading(row.get("is_switch_on")) or 0) <= 0):
         return None
@@ -68,7 +218,9 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
         if (len(addr) == 1) != (name == "相欠电流"):
             return None
         linked = [r for r in loads if r["address"] == addr or f"-{addr}-" in r["address"]]
-        if any(r["lost"] for r in linked):
+        if any(r["lost"] or (r.get("dark") or 0) * 2 >= max(1, r["heads"]) for r in linked):
+            return None
+        if row.get("night_start") and not transition and any(r["heads"] and not r["lit"] for r in linked):
             return None
         if not linked or any(r["lit"] * 2 <= r["heads"] for r in linked):
             lit_majority = False
@@ -94,18 +246,28 @@ def separate_plan_alarms(
         start = _stamp(row.get("occur_date" if cabinet else "occur_time"))
         code = str(row.get("rtu_code") or "")
         name = row.get("hitch_name")
-        if (not now or not start or start > now or row.get("disabled") or not code
+        if (not now or not start or start > now or row.get("disabled") or not code or row.get("bucket") == "disabled"
+                or row.get("hitch_dic_id") in _BLOCKED or "漏电" in str(name) or "异常亮灯" in str(name)
                 or aid in archived or (periodic and (f"REC-{aid}" in archived or now - start > timedelta(hours=36)))):
             remaining.append(row)
             continue
         # A later daytime outage cannot explain an earlier, already inactive night record.
         end = max(start, _stamp(row.get("last_seen_time") or row.get("last_date")) or start) if periodic else now
-        if any((_stamp(c.get("occur_date")) or start) <= end for c in outages.get(code, [])):
+        others = [c for c in outages.get(code, []) if c["alarm_id"] != aid
+                  and (_stamp(c.get("occur_date")) or start) <= end]
+        if any(c["hitch_name"] != "回路断路" for c in others):
             remaining.append(row)
             continue
         if cabinet:
-            hit = _box(row, start, loads.get(aid, []))
-        elif name == "欠流报警" and (not periodic or start.hour >= 17 or start.hour < 8):
+            hit = _circuit_rule(row, start, loads.get(aid, []))
+            if not hit and not others and row.get("hitch_dic_id") in {None, "htch069", "htch057"}:
+                hit = _box(row, start, loads.get(aid, []))
+        elif not periodic and row.get("hitch_dic_id") in _STALE:
+            hit = _lit_stale(row, start)
+        elif not periodic and name == "过流报警":
+            hit = _steady_lamp(row, start)
+        elif (not others and name == "欠流报警" and row.get("hitch_dic_id") in {None, "htch003"}
+              and (not periodic or start.hour >= 17 or start.hour < 8)):
             hit = _lamp(row, start, now)
         else:
             hit = None
@@ -113,6 +275,9 @@ def separate_plan_alarms(
             remaining.append(row)
             continue
         key, evidence = hit
+        if key == "overcurrent_mismatch" and row.get("unsafe_box"):
+            remaining.append(row)
+            continue
         road = row.get("valid_street_name") or row.get("street_name") or ""
         pole = row.get("lamp_post_code") or ""
         device = (row.get("control_cabinet_name") or "配电箱") if cabinet else (
@@ -124,5 +289,6 @@ def separate_plan_alarms(
             "has_pole": bool(pole), "sample_poles": [pole] if pole else [], "road": road, "focus_road": road,
             "evidence": f"首次告警 {start:%Y-%m-%d %H:%M:%S}。{evidence}",
             "raw_count": 1, "disposed": False, "recovered": False,
+            **({"reference_w": row["reference_w"], "alone_lamp_id": row["alone_lamp_id"]} if row.get("reference_w") else {}),
         })
     return remaining

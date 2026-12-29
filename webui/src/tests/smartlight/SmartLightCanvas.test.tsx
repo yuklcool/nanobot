@@ -877,8 +877,10 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
         expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("1,209 条"),
       );
       const funnel = screen.getByTestId("alarms-funnel-cards");
-      expect(funnel).toHaveTextContent("398 条");
-      expect(funnel).toHaveTextContent("非当前 120 / 停用箱排除 22 / 离线不足72小时 49");
+      expect(funnel).toHaveTextContent("离线不足 72 小时 49 / 长期离线 398");
+      expect(funnel).toHaveTextContent("非当前 120 / 停用 22 / 已归档 0");
+      expect(funnel).toHaveTextContent("③ 上游断电连带");
+      expect(screen.getByText(/1209 - 589 - 452 - 2 = 166/)).toBeVisible();
       expect(funnel).not.toHaveTextContent(/-398|断电瞬态|自愈/);
       expect(screen.getByTestId("alarm-body-CAB-07740084")).toHaveTextContent("研判依据");
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
@@ -2793,6 +2795,43 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("keeps all six rules auditable and the five stages balanced after applying or restoring every rule", async () => {
+    const calibrate = vi.fn().mockResolvedValue(undefined);
+    const verify = vi.fn();
+    const renderPanel = (enabled: boolean) => {
+      const data = normalizeAlarms({
+        funnel: { raw_total: 150, non_dispatch: 90, clustered_lamp_alarms: 3, plan_total: 20,
+          active_clusters: 7, isolated_faults: 30, actionable_events: 37, plan_calibrated: enabled ? 20 : 0 },
+        plan_rules: ["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit"]
+          .map((rule_key) => ({ rule_key, active: rule_key === "overcurrent_mismatch" ? 20 : 0, calibrated: enabled })),
+        clusters: [{ kind: "plan_false", event_id: "PLAN-O", rule_key: "overcurrent_mismatch", has_pole: true,
+          device_code: "城西路三G001", title: "城西路三G001 过流报警", evidence: "推荐参考功率 360W" }],
+      });
+      return <ToastProvider><AlarmsFunnelView data={data} loading={false} filter="plan_false" onFilterChange={vi.fn()}
+        onDispose={vi.fn()} onCalibrate={calibrate} onPatrol={verify} onExportRepairXlsx={vi.fn()}
+        onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    };
+    const view = render(renderPanel(false));
+    expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
+    expect(screen.getAllByTestId(/^alarm-rule-/)).toHaveLength(6);
+    expect(screen.getByText("一键启用亮灯自愈核销配置")).toBeEnabled();
+    fireEvent.click(within(screen.getByTestId("alarm-rule-overcurrent_mismatch")).getByText("查看本类明细"));
+    expect(screen.getByText(/推荐参考功率 360W/)).toBeVisible();
+    fireEvent.click(screen.getByText("核验巡测"));
+    expect(verify).toHaveBeenCalledWith({ pole_code: "城西路三G001", event: "PLAN-O" });
+    fireEvent.click(screen.getByText("一键应用全部推荐降噪配置"));
+    await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "calibrate" }));
+    view.rerender(renderPanel(true));
+    expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
+    expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(0)");
+    expect(screen.queryByTestId("alarm-cluster-PLAN-O")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/含已校准明细/));
+    expect(screen.getByTestId("alarm-cluster-PLAN-O")).toBeVisible();
+    fireEvent.click(screen.getByText("全部恢复默认"));
+    await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "restore" }));
+    view.unmount();
+  });
+
   it("separates threshold records, calibrates and restores without changing true fault counts", async () => {
     const { socket, close } = workspace();
     try {
@@ -2800,10 +2839,10 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("alarm-cluster-CAB-07740084");
       expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
       expect(screen.getByTestId("alarms-funnel-cards").children).toHaveLength(5);
-      fireEvent.click(screen.getByText("④ 方案调光与阈值假警"));
+      fireEvent.click(screen.getByText("④ 配置与阈值降噪"));
       expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)");
       expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("127 座配电箱");
-      expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("昨夜周期记录 1 条");
+      expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("近 36 小时周期记录 1 条");
       expect(screen.queryByText("本页全选")).toBeNull();
       const search = screen.getByLabelText("搜索告警");
       fireEvent.change(search, { target: { value: "测试路" } });

@@ -23,9 +23,21 @@ const ruleTitles = {
   under05: "小功率或调光灯欠流",
   rating: "调光后回路欠流",
   timing: "开关灯过渡欠流",
+  lit_stale: "巡测已亮灯，旧告警未消",
+  overcurrent_mismatch: "稳态过流，额定值偏小",
+  empty_circuit: "空回路或回路对应异常",
+};
+
+const ruleActions: Partial<Record<AlarmRuleKey, string>> = {
+  lit_stale: "一键启用亮灯自愈核销配置",
+  overcurrent_mismatch: "一键校准额定功率与过流阈值",
+  empty_circuit: "一键启用空载与回路核验",
 };
 
 function ruleExplanation(key: AlarmRuleKey, boxes?: number, disabled?: number) {
+  if (key === "lit_stale") return "告警后同一灯臂在最近一夜有亮灯实测，同杆未发现带电零功率灯臂。";
+  if (key === "overcurrent_mismatch") return "近 3 次电压正常、负载稳定。按调光折算共控功率，回路按电流中位数上浮 20% 供复核。";
+  if (key === "empty_circuit") return "未挂灯且连续两夜空载，或告警后至少八成灯仍亮。核对备用回路和接线。";
   if (key === "under05") return "末次巡测有电，亮灯功率超过 5W，电流低于 0.5A。请核对小功率灯具或调光后的欠流阈值。";
   if (key === "timing") return "06:53 至 07:10 或日落前后 10 分钟内出现欠流。请核对单灯与接触器的开关时间差。";
   const coverage = boxes === undefined ? "" : `全城 ${boxes} 座配电箱未配分时段额定电流${disabled ? "（含停用 " + disabled + " 座）" : ""}。`;
@@ -272,7 +284,7 @@ export function AlarmsFunnelView({
     }
   }
 
-  async function calibrate(rule_key: AlarmRuleKey, restore: boolean) {
+  async function calibrate(rule_key: AlarmRuleKey | "all", restore: boolean) {
     if (busyKey || !onCalibrate) return;
     setBusyKey(rule_key);
     const attempt = beginAttempt();
@@ -338,7 +350,8 @@ export function AlarmsFunnelView({
   }
 
   const funnel = data?.funnel;
-  const excluded = (funnel?.self_recovered ?? 0) + (funnel?.disabled_excluded ?? 0) + (funnel?.recent_offline ?? 0);
+  const excluded = funnel?.non_dispatch ?? ((funnel?.self_recovered ?? 0) + (funnel?.daytime_or_transient_filtered ?? 0)
+    + (funnel?.chronic_comm_offline ?? 0) + (funnel?.archived_active ?? 0));
   const pending = funnel?.actionable_events ?? pillCounts.all_active;
   const resolved = funnel?.plan_calibrated ?? 0;
   const planPending = (funnel?.plan_total ?? 0) - resolved;
@@ -348,7 +361,7 @@ export function AlarmsFunnelView({
     { id: "all", label: "全部真故障待办", count: pillCounts.all_active },
     { id: "cabinet", label: "配电箱真故障", count: pillCounts.cabinet },
     { id: "lamp", label: "独立单灯真故障", count: pillCounts.lamp },
-    { id: "plan_false", label: "🎛️ 方案调光与阈值引起", count: planPending },
+    { id: "plan_false", label: "配置降噪待治理", count: planPending },
     { id: "recovered", label: "非当前", count: pillCounts.recovered },
     { id: "disposed", label: "已归档", count: pillCounts.disposed },
   ];
@@ -360,7 +373,7 @@ export function AlarmsFunnelView({
         <div>
           <h2 className="text-sm font-semibold text-foreground">告警降噪处置台</h2>
           <p className="text-xs text-muted-foreground">
-            漏电、过流和灯源故障单独核查。
+            漏电、低压过流和真实失电优先核查。
           </p>
         </div>
 
@@ -409,31 +422,32 @@ export function AlarmsFunnelView({
 
       <div className="sl-funnel-grid text-xs leading-5" data-testid="alarms-funnel-cards">
         <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">① 当前告警总量（去重后）</h3>
+          <h3 className="font-medium">① 原始告警总数</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">含箱体和非当前记录。当前单灯按杆号、类型和已知灯臂跨表去重。</p>
+          <p className="text-muted-foreground">含非当前记录，单灯按杆号、类型和灯臂去重。</p>
         </section>
         <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">② 非当前与排除项</h3>
+          <h3 className="font-medium">② 非当前与单独建账</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel ? excluded.toLocaleString() : "…"} 条</p>
           {funnel && <p className="text-muted-foreground">
-            非当前 {funnel.self_recovered} / 停用箱排除 {funnel.disabled_excluded ?? "待核"} / 离线不足72小时 {funnel.recent_offline ?? "待核"}
+            非当前 {funnel.self_recovered} / 停用 {funnel.disabled_excluded ?? 0} / 已归档 {funnel.archived_active ?? 0}
+            <br />离线不足 72 小时 {funnel.recent_offline ?? 0} / 长期离线 {funnel.chronic_comm_offline}
           </p>}
-        </section>
-        <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">③ 长期离线独立建账</h3>
-          <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.chronic_comm_offline.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">单灯首次离线满 72 小时</p>
           {!!data?.offline_ledger?.length && (
             <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
               className="mt-1 font-medium text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
           )}
         </section>
+        <section className="rounded-xl border bg-muted/30 p-3">
+          <h3 className="font-medium">③ 上游断电连带</h3>
+          <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.clustered_lamp_alarms.toLocaleString() ?? "…"} 条</p>
+          <p className="text-muted-foreground">并入对应箱体故障，不重复派单。</p>
+        </section>
         <button type="button" onClick={() => handleSelectFilterPill("plan_false")} aria-pressed={filter === "plan_false"}
           className="flex flex-col items-start rounded-xl border border-orange-500/50 bg-orange-500/5 p-3 text-left hover:bg-orange-500/10 aria-pressed:ring-2 aria-pressed:ring-orange-500">
-          <span className="font-medium text-orange-800 dark:text-orange-300">④ 方案调光与阈值假警</span>
-          <strong className="my-1 text-lg tabular-nums">{funnel ? planPending.toLocaleString() : "…"} 条</strong>
-          <span className="text-muted-foreground">{resolved ? "已校准消解 " + resolved + " 条" : "未校准，查看三类成因"}</span>
+          <span className="font-medium text-orange-800 dark:text-orange-300">④ 配置与阈值降噪</span>
+          <strong className="my-1 text-lg tabular-nums">{funnel ? (funnel.plan_total ?? 0).toLocaleString() : "…"} 条</strong>
+          <span className="text-muted-foreground">待治理 {planPending} / 已校准 {resolved}</span>
         </button>
         <button type="button" onClick={() => handleSelectFilterPill("all")} aria-pressed={filter === "all"}
           className="flex flex-col items-start rounded-xl border border-destructive/40 bg-destructive/5 p-3 text-left hover:bg-destructive/10 aria-pressed:ring-2 aria-pressed:ring-destructive/60">
@@ -443,10 +457,9 @@ export function AlarmsFunnelView({
         </button>
       </div>
       {funnel && <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
-        <strong className="mr-2 text-foreground">全城核算</strong>总量 {funnel.raw_total} = 非当前与排除 {excluded} + 长期离线 {funnel.chronic_comm_offline}
-        {" + "}待校准 {planPending} + 已校准 {resolved} + 当前已归档 {funnel.archived_active ?? 0}
-        {" + "}单灯并入箱体 {funnel.clustered_lamp_alarms} + 待办 {pending}。
-        非当前含已归档 {funnel.self_recovered - pillCounts.recovered} 条，退出告警不代表已修复。
+        <strong className="mr-2 text-foreground">全城核算</strong>
+        {funnel.raw_total} - {excluded} - {funnel.clustered_lamp_alarms} - {funnel.plan_total ?? 0} = {pending} 项待办
+        （配电箱 {funnel.active_clusters} + 单灯 {funnel.isolated_faults}）。非当前不代表已修复。
       </p>}
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -547,7 +560,15 @@ export function AlarmsFunnelView({
       {filter === "plan_false" && (
         <section aria-label="成因校准" className="space-y-2 text-xs leading-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold">全城成因校准</h3>
+            <h3 className="font-semibold">全城降噪配置</h3>
+            {!!data?.plan_rules?.length && <div className="flex max-w-full flex-wrap gap-1.5">
+              <Button type="button" size="sm" className="h-8 text-xs"
+                disabled={!onCalibrate || loading || busyKey !== null || calibrated.size === data.plan_rules.length}
+                onClick={() => void calibrate("all", false)}>一键应用全部推荐降噪配置</Button>
+              <Button type="button" size="sm" variant="outline" className="h-8 text-xs"
+                disabled={!onCalibrate || loading || busyKey !== null || !calibrated.size}
+                onClick={() => void calibrate("all", true)}>全部恢复默认</Button>
+            </div>}
             {resolved > 0 && (
               <label className="inline-flex items-center gap-1.5">
                 <input type="checkbox" checked={showCalibrated} onChange={(e) => {
@@ -559,9 +580,9 @@ export function AlarmsFunnelView({
             )}
           </div>
           <p className="text-muted-foreground">
-            按实测和时段筛查，周期记录取近 36 小时已退出当前告警的夜间及开关灯记录。搜索只筛明细，校准对全城同类记录生效，仅在本地消解，不改现场参数。
+            仅在本地应用，搜索不限制配置范围。校准不改现场保护值，过流仍须核对线路容量。
           </p>
-          <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
+          <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
             {data?.plan_rules?.map((rule) => {
               const count = rule.active + rule.periodic;
               const key = rule.rule_key;
@@ -576,12 +597,12 @@ export function AlarmsFunnelView({
                       {rule.calibrated ? "✓ 已校准 " : "命中 "}{count} 条
                     </strong>
                   </div>
-                  <p className="tabular-nums">当前活跃 {rule.active} 条 / 昨夜周期记录 {rule.periodic} 条</p>
+                  <p className="tabular-nums">当前活跃 {rule.active} 条 / 近 36 小时周期记录 {rule.periodic} 条</p>
                   <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled)}</p>
                   <Button type="button" size="sm" variant={rule.calibrated ? "outline" : "default"}
-                    className="h-8 px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null || (!rule.calibrated && !count)}
+                    className="h-auto min-h-8 whitespace-normal px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null}
                     onClick={() => void calibrate(key, rule.calibrated)}>
-                    {busyKey === key ? "正在更新..." : rule.calibrated ? "撤销校准" : "🛠️ 一键校准并消解"}
+                    {busyKey === key ? "正在更新..." : rule.calibrated ? "撤销校准" : ruleActions[key] ?? "一键校准并消解"}
                   </Button>
                   <button type="button" className="h-7 rounded text-primary hover:underline aria-pressed:bg-primary/10"
                     aria-pressed={detailRule === key} disabled={!count} onClick={() => {

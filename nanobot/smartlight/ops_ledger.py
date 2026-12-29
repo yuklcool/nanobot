@@ -28,12 +28,16 @@ _BEIJING = timezone(timedelta(hours=8))
 _STATES = ("pending", "in_progress", "verified", "closed")
 LEDGER_FILENAME = "smartlight_ops.sqlite3"
 
-_SCHEMA_SQL = """
+_CALIBRATIONS = """
 CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
-    rule_key TEXT PRIMARY KEY CHECK(rule_key IN ('under05', 'rating', 'timing')),
+    rule_key TEXT PRIMARY KEY CHECK(rule_key IN (
+        'under05', 'rating', 'timing', 'lit_stale', 'overcurrent_mismatch', 'empty_circuit'
+    )),
     calibrated_at TEXT NOT NULL
 );
+"""
 
+_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS repair_orders (
     serial INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id TEXT UNIQUE NOT NULL,
@@ -144,6 +148,17 @@ class SmartLightOpsLedger:
                 self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
             self._conn.executescript(_SCHEMA_SQL)
+            # SQLite cannot widen a CHECK in place. Preserve the original switch times atomically.
+            with self._conn as db:
+                db.execute("BEGIN IMMEDIATE")
+                old = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='local_alarm_calibrations'").fetchone()
+                migrate = old and "lit_stale" not in old[0]
+                if migrate:
+                    db.execute("ALTER TABLE local_alarm_calibrations RENAME TO previous_calibrations")
+                db.execute(_CALIBRATIONS)
+                if migrate:
+                    db.execute("INSERT INTO local_alarm_calibrations SELECT rule_key, calibrated_at FROM previous_calibrations")
+                    db.execute("DROP TABLE previous_calibrations")
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()

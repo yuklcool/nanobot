@@ -1900,6 +1900,20 @@ LIMIT 200;
 Q4_ALARM_SNAPSHOT = f"""
 WITH {build_dedup_active_lamp_alarms_ctes_sql()},
 {_lamp_readings()},
+{_SUN_CTES},
+night AS MATERIALIZED (
+    SELECT CASE WHEN stamp::time >= sunset_t THEN today + sunset_t
+                ELSE today - 1 + COALESCE((SELECT sunset_time::time FROM sl.b_sunrise_set
+                                           WHERE sunrise_set_date = today - 1 LIMIT 1), sunset_t) END AS starts,
+           CASE WHEN stamp::time >= sunset_t THEN stamp ELSE LEAST(stamp,today + sunrise_t) END AS ends
+    FROM sun_today
+),
+dark_posts AS MATERIALIZED (
+    SELECT DISTINCT al.lamp_post_id
+    FROM sl.l_alonelamp al JOIN lamp_readings lc USING (alone_lamp_id)
+    CROSS JOIN night n
+    WHERE lc.cop_date BETWEEN n.starts AND n.ends AND lc.voltage > 100 AND lc.active_power = 0
+),
 rating_status AS MATERIALIZED (
     SELECT r.rtu_id, EXISTS (SELECT 1 FROM sl.r_road_rating_set t WHERE t.rtu_id = r.rtu_id) AS configured,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled
@@ -1958,18 +1972,23 @@ recent_samples AS MATERIALIZED (
 ),
 underload AS (
     SELECT a.alarm_id, CONCAT(rl.rturelay_number, '-', rd.power_type, '-', rd.rturoad_number) AS address,
-           COUNT(*) AS heads,
-           COUNT(*) FILTER (WHERE lc.voltage > 100 AND lc.active_power > 5 AND lc.is_switch_on > 0) AS lit,
-           BOOL_OR(lc.voltage = 0 AND lc.active_power = 0) AS lost
+           COUNT(al.alone_lamp_id) AS heads, MAX(rd.lamp_count) AS declared_heads,
+           MAX(rd.lamp_post_count) AS declared_poles,
+           COUNT(*) FILTER (WHERE lc.voltage BETWEEN 180 AND 255 AND lc.active_power >= 5 AND lc.is_switch_on > 0
+                            AND lc.cop_date >= n.ends - INTERVAL '60 minutes') AS lit,
+           BOOL_OR(lc.voltage = 0 AND lc.active_power = 0) AS lost,
+           COUNT(*) FILTER (WHERE lc.active_power=0 OR lc.voltage < 100) AS dark
     FROM cabinet_alarms a
     JOIN sl.r_rturelay rl ON rl.rtu_id = a.rtu_id
     JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id
     JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
-    JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
-    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id AND lc.cop_date BETWEEN a.occur_date AND NOW()
-    WHERE a.hitch_name IN ('回路欠电流','相欠电流')
+    CROSS JOIN night n
+    LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
+        AND lc.cop_date BETWEEN GREATEST(a.occur_date,n.starts) AND n.ends
+    WHERE a.hitch_name IN ('回路欠电流','相欠电流','回路断路','回路过电流')
       AND (a.conduct_statue = 0 OR a.occur_date >= NOW() - INTERVAL '36 hours')
-    GROUP BY a.alarm_id, 2
+    GROUP BY a.alarm_id, 2, rd.rturoad_id
 ),
 observations AS (
     SELECT c.alarm_id, c.rturoad_id, c.branch, c.phase, c.circuit, al.alone_lamp_id,
@@ -1998,6 +2017,7 @@ lamp_items AS (
                 ELSE 'active' END AS bucket,
            FLOOR(EXTRACT(EPOCH FROM (NOW() - m.occur_date))/3600)::int AS elapsed_hours,
            lp.lamp_post_id IS NOT NULL AS has_pole, head.alone_lamp_id,
+           dark.lamp_post_id IS NOT NULL AS dark_arm, lc.is_online, lc.dimming_value,
            rated.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM merged_active_lamp_alarms m
     LEFT JOIN sl.r_rtu r ON r.rtu_id = m.resolved_rtu_id
@@ -2012,7 +2032,8 @@ lamp_items AS (
                AND (NULLIF(rep.lamp_code,'') IS NULL OR al.alone_lamp_code=rep.lamp_code)))
         HAVING COUNT(*) = 1
     ) head ON TRUE
-    LEFT JOIN sl.l_alonelamp rated ON rated.alone_lamp_id = head.alone_lamp_id AND m.hitch_name = '欠流报警'
+    LEFT JOIN dark_posts dark ON dark.lamp_post_id = lp.lamp_post_id
+    LEFT JOIN sl.l_alonelamp rated ON rated.alone_lamp_id = head.alone_lamp_id
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = rated.alone_lamp_id
 ),
 self_recovered_lamp AS (
@@ -2044,6 +2065,7 @@ self_recovered_lamp AS (
 )
 SELECT
     (NOW() AT TIME ZONE 'Asia/Shanghai')::text AS snapshot_at,
+    (SELECT starts::text FROM night) AS night_start, (SELECT ends::text FROM night) AS night_end,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured) AS unrated_boxes,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured AND disabled) AS unrated_disabled,
     (SELECT JSON_AGG(u) FROM underload u) AS underload,
@@ -2157,6 +2179,30 @@ FROM calendar CROSS JOIN targets t
 LEFT JOIN daily d ON d.rtu_id = t.rtu_id AND d.dt = TO_CHAR(day, 'YYYY-MM-DD')
 GROUP BY day ORDER BY day
 """
+
+
+def build_alarm_patrol_sql(lamps: set[str], boxes: set[str], start: datetime, end: datetime) -> str:
+    """Only candidate assets. Literal local bounds allow static history partition pruning."""
+    since = max(start, end - timedelta(minutes=90))
+    heads = "NULL"
+    phases = "NULL"
+    if lamps:
+        heads = f"""(SELECT JSON_AGG(h ORDER BY h.cop_date) FROM (
+            SELECT alone_lamp_id, cop_date, voltage, lamp_isp, active_power, is_switch_on, NULLIF(dimming_value,-1) AS dimming
+            FROM sl.l_his_coplog
+            WHERE alone_lamp_id IN ({_clean_disposed_sql_list(lamps)})
+              AND cop_date BETWEEN TIMESTAMP '{since}' AND TIMESTAMP '{end}'
+        ) h)"""
+    if boxes:
+        phases = f"""(SELECT JSON_AGG(p ORDER BY p.cop_date) FROM (
+            SELECT rtu_id, cop_date, road_ids, road_realy_ids, road_power_types, road_isps,
+                   road_rating_isps, rtu_scale_u1 AS u_a, rtu_scale_u2 AS u_b, rtu_scale_u3 AS u_c
+            FROM sl.r_his_coplog_phase
+            WHERE rtu_id IN ({_clean_disposed_sql_list(boxes)}) AND is_succeeded=1
+              AND (cop_date BETWEEN TIMESTAMP '{since}' AND TIMESTAMP '{end}'
+                OR cop_date BETWEEN TIMESTAMP '{since - timedelta(days=1)}' AND TIMESTAMP '{end - timedelta(days=1)}')
+        ) p)"""
+    return f"SELECT {heads} AS heads, {phases} AS phases"
 
 
 def build_pole_patrol_sql(post_id: str, windows: list[tuple[datetime, datetime]]) -> str:

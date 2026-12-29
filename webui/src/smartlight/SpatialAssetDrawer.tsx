@@ -809,14 +809,16 @@ function armDetail(arm: CanvasPoleArm) {
 function ArmReadings({ arm, verify }: { arm: CanvasPoleArm; verify?: (name: string) => void }) {
   const delta = arm.power_deviation_pct;
   const dimmed = arm.dimming_measured !== false && arm.switch_on && arm.dimming > 0 && arm.dimming < 100;
-  const reference = dimmed && arm.rated_w > 0 ? arm.rated_w * arm.dimming / 100 : null;
+  const rated = arm.reference_w ?? arm.rated_w;
+  const reference = dimmed && rated > 0 ? rated * arm.dimming / 100 : null;
   const low = arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
   return (
     <div className="space-y-1 rounded-lg border border-border/60 bg-background p-2 text-[11px] tabular-nums">
       <div className="flex flex-wrap justify-between gap-x-1 font-medium">
-        <span>{arm.effect}（额定 {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
+        <span>{arm.effect}（{arm.reference_w ? "台账" : "额定"} {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
         <span>实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
       </div>
+      {arm.reference_w && <p className="font-medium text-primary">本地校准参考 {arm.reference_w}W</p>}
       {reference !== null ? (
         <p className="text-muted-foreground">按调光比例估算约 {Number(reference.toFixed(1))}W</p>
       ) : arm.dimming_measured !== false && arm.switch_on && (
