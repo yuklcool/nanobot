@@ -277,7 +277,7 @@ export function BriefingView({
         <strong className="text-primary">一键配置治理 →</strong>
         <span>待核销噪声 {governance.pending_noise ?? "待核"} 条</span>
         {governance.domains.filter(d => d.domain !== "alarms").map(d => <span key={d.domain}>
-          {({ alarms: "告警", coords: "坐标", circuits: "回路整定", bindings: "灯具补绑", plans: "方案" })[d.domain]}
+          {({ alarms: "告警", coords: "坐标", circuits: "回路整定", bindings: "灯具补绑", plans: "方案", power: "灯臂瓦数" })[d.domain]}
           可配 <strong>{d.automatic}</strong>
         </span>)}
       </button>}

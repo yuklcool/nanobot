@@ -16,7 +16,13 @@ from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.alarm_evidence import correlate
-from nanobot.smartlight.alarm_triage import RULES, separate_plan_alarms
+from nanobot.smartlight.alarm_triage import (
+    OFFLINE_RULE,
+    RULES,
+    cut_window,
+    maintenance_eligible,
+    separate_plan_alarms,
+)
 from nanobot.smartlight.circuit_governance import configured_alarms
 from nanobot.smartlight.client import SmartWebClient
 from nanobot.smartlight.coord_governance import overlay, valid_point
@@ -48,7 +54,7 @@ from nanobot.smartlight.errors import (
 from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.hezhou_sql import (
     COORDINATE_ROADS,
-    PLANS_OVERVIEW_SQL,
+    NIGHT_CLOCK_SQL,
     Q1_2_STREET_RATES,
     Q2_1_ALL_CABINETS,
     Q4_ALARM_SNAPSHOT,
@@ -61,12 +67,14 @@ from nanobot.smartlight.hezhou_sql import (
     build_alarm_snapshot_sql,
     build_alarm_summary_sql,
     build_circuit_governance_sql,
+    build_cut_samples_sql,
     build_daily_energy_sql,
     build_dimming_lookup_sql,
     build_directory_sql,
     build_energy_period_sql,
     build_hourly_current_sql,
     build_past_undercurrent_sql,
+    build_plans_overview_sql,
     build_pole_patrol_sql,
     build_q1_1_cockpit_summary_sql,
     build_q2_1_cabinets_sql,
@@ -86,6 +94,7 @@ from nanobot.smartlight.hezhou_sql import (
     sql_cabinet_match_expr,
     sql_quote,
 )
+from nanobot.smartlight.lamp_power import power_expr, power_sql, recommend
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
 from nanobot.smartlight.operations import (
     OperationKind,
@@ -106,7 +115,7 @@ from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.work_orders import LocalMaintenance
-from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
+from nanobot.smartlight.xlsx_export import encode_workbook, encode_xlsx_export_payload
 
 PoleStatus = Literal["lit", "lit_alarm", "unlit", "unmonitored", "daytime_off"]
 NightPoleStatus = Literal["lit", "lit_alarm", "unlit", "unmonitored"]
@@ -425,6 +434,8 @@ def _convert_pole_row(
                 ),
                 "rated_w": round(_to_float(arm.get("rated_w")), 1),
                 "reference_w": arm.get("reference_w"),
+                "alone_lamp_id": arm.get("alone_lamp_id"),
+                "power_config": arm.get("power_config"),
                 "active_w": round(_to_float(arm.get("active_power_w")), 1),
                 "switch_on": _to_int(arm.get("is_switch_on")) > 0,
                 "restored": bool(arm.get("restored")),
@@ -538,6 +549,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         self._dispatch_sheets: dict[str, tuple[float, set[str], dict[str, Any]]] = {}
         self._line_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._line_read_lock = asyncio.Lock()
+        self._power_lock = asyncio.Lock()
+        self._power_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
@@ -1766,6 +1779,29 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             return
         unsafe = {r.get("rtu_code") for r in cabinets + lamps if r.get("hitch_dic_id") in {"htch047", "htch049", "htch050"}
                   or any(s in str(r.get("hitch_name")) for s in ("漏电", "短路", "跳闸", "缺相", "电源停电"))}
+        now = _parse_timestamp(result.get("snapshot_at"))
+        if now:
+            pending = [(r, last) for r in lamps if (last := cut_window(r, now))]
+            if pending:
+                ids = {str(r["alone_lamp_id"]) for r, _ in pending}
+                times = [last for _, last in pending]
+                samples = await self._sql.query_one(
+                    build_cut_samples_sql(ids, min(times)-timedelta(minutes=25), max(end, max(times))),
+                    request_id="alarm-cut",
+                )
+                cuts: dict[str, list[dict[str, Any]]] = {}
+                for sample in _parse_json_list(samples.get("samples")):
+                    cuts.setdefault(sample["alone_lamp_id"], []).append(sample)
+                hazardous = {r.get("lamp_post_code") for r in lamps if r.get("hitch_dic_id") in
+                             {"htch047", "htch049", "htch050", "htch042", "htch075", "htch007", "htch019"}}
+                for row, last in pending:
+                    points = cuts.get(row["alone_lamp_id"], [])
+                    row["safety_block"] = row.get("lamp_post_code") in hazardous or row.get("rtu_code") in unsafe
+                    row["cut_samples"] = points
+                    row["later_dark"] = any(
+                        _to_float(p.get("voltage")) >= 100 and p.get("active_power") == 0
+                        and (at := _parse_timestamp(p["cop_date"])) and max(last, start) < at <= end for p in points
+                    )
         heads = {str(r["alone_lamp_id"]) for r in lamps if r.get("hitch_dic_id") == "htch002" and r.get("alone_lamp_id")}
         boxes = {str(r["rtu_id"]) for r in cabinets + past_boxes if r.get("rtu_id")
                  and r.get("hitch_dic_id") in {"htch017", "htch068", "htch069"}}
@@ -1849,6 +1885,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         eligible: list[dict[str, Any]] = []
         offline: list[dict[str, Any]] = []
         recent = 0
+        maintenance = OFFLINE_RULE in self._ledger.alarm_calibrations()
+        blocked = {r["lamp_post_code"] for r in lamps if r.get("lamp_post_code")
+                   and r.get("hitch_dic_id") not in {"htch028", "htch045"}}
+        now = _parse_timestamp(result.get("snapshot_at"))
         for lamp in separate(lamps, cabinet=False, periodic=False):
             bucket = lamp.get("bucket")
             if bucket == "disabled":
@@ -1856,7 +1896,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             elif bucket == "recent":
                 recent += 1
             elif bucket == "chronic":
+                movable = (maintenance_eligible(lamp, now, blocked) and str(lamp["alarm_id"]) not in archived
+                           and "LAMP-" + str(lamp["alarm_id"]) not in archived)
+                moved = movable and maintenance
+                if not moved:
+                    eligible.append(lamp)
                 offline.append({
+                    "movable": movable, "moved": moved,
                     "id": lamp["alarm_id"], "pole": lamp.get("lamp_post_code") or "",
                     "road": lamp.get("street_name") or "", "cabinet": lamp.get("rtu_code") or "",
                     "effect": lamp.get("lamp_effect_name") or "", "name": lamp["hitch_name"],
@@ -1871,9 +1917,27 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             separate(active_boxes, cabinet=True, periodic=False),
             eligible, observations, disposed_raw,
         )
+        power = self._ledger.lamp_power_configs()
+        heads = {str(r["alarm_id"]): r for r in lamps}
+        for match in matches:
+            config = power.get(str(match.get("alone_lamp_id")))
+            if (not config or match["periodic"] or match["rule_key"] not in {"under05", "overcurrent_mismatch"}
+                    or config["pole_code"] != match["device_code"] or config["catalog_w"] != match.get("rated_w")):
+                continue
+            watts = config["calibrated_w"]
+            match["evidence"] += f" 工作台参考已从 {config['catalog_w']:g}W 校准为 {watts:g}W。"
+            actual = _to_float(match.get("reference_w"))
+            if match["rule_key"] == "under05":
+                row = heads[match["event_id"].removeprefix("PLAN-")]
+                dim = _to_float(row.get("dimming_value"))
+                if 50 <= dim <= 100 and 195 <= _to_float(row.get("voltage")) <= 255:
+                    actual = _to_float(row.get("active_power")) * 100 / dim
+            if abs(actual - watts) <= watts * 0.1:
+                match["circuit_resolved"] = True
         matches.sort(key=lambda item: item["periodic"])
         # Independent electrical safety alerts precede ordinary faults, even in a large city list.
-        independent.sort(key=lambda item: not any(k in item["hitch_name"] for k in ("漏电", "过流", "接地不良")))
+        independent.sort(key=lambda item: (item.get("bucket") == "chronic",
+                                            not any(k in item["hitch_name"] for k in ("漏电", "过流", "接地不良"))))
         item_rows = independent + recovered
         all_clusters: list[dict[str, Any]] = []
         underlying_by_event: dict[str, dict[str, list[str]]] = {}
@@ -1919,6 +1983,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 {
                     "event_id": event_id,
                     "kind": "cabinet",
+                    "nature": "urgent",
                     "severity": sev,
                     "title": (f"{cname}（{rcode}）" if rcode and rcode != cname else cname) + f" / {rtu_types}",
                     "road": valid_road,
@@ -1989,6 +2054,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 {
                     "event_id": event_id,
                     "kind": "recovered" if is_rec else "lamp",
+                    "nature": "communication" if it.get("bucket") == "chronic" else
+                              "urgent" if "漏电" in hname or it.get("hitch_dic_id") in {"htch047", "htch049", "htch050"}
+                              else "hardware",
                     "severity": sev_item,
                     "title": f"{device} / {hname}",
                     "road": road_display,
@@ -2030,7 +2098,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         archived_active = sum(c["raw_count"] for c in all_clusters if c["disposed"] and not c["recovered"])
         linked_total = sum(c["raw_count"] - 1 for c in all_clusters if c["kind"] == "cabinet" and not c["disposed"])
-        excluded = len(recovered) + disabled + recent + len(offline) + archived_active
+        moved_count = sum(r["moved"] for r in offline)
+        excluded = len(recovered) + disabled + recent + moved_count + archived_active
         if raw_total - excluded - linked_total - len(matches) != actionable_events:
             raise SmartLightError("告警分类数量不一致，请刷新后重试。")
         funnel = {
@@ -2043,6 +2112,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "disabled_excluded": disabled,
             "recent_offline": recent,
             "chronic_comm_offline": len(offline),
+            "maintenance_enabled": maintenance,
+            "maintenance_eligible": sum(r["movable"] for r in offline),
+            "maintenance_count": moved_count,
             "self_recovered": len(recovered),
             "archived_active": archived_active,
             "clustered_lamp_alarms": linked_total,
@@ -2064,7 +2136,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if not code or owner in disposed_map or aid in disposed_raw or (past and aid not in plans):
                 continue
             by_pole.setdefault(code, []).append({
-                **{k: v for k, v in item.items() if k != "samples"}, "event_id": owner, "historical": past,
+                **{k: v for k, v in item.items() if k not in {"samples", "cut_samples"}}, "event_id": owner, "historical": past,
                 "archivable": bool(owner and not past and not owner.startswith("CAB-") and not self._config.allow_live_control),
             })
         # Share only the read model. Disposal always verifies fresh source rows.
@@ -2098,7 +2170,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             alarms_snap,
             (energy_rows, cab_rows, live_pages, native),
         ) = await asyncio.gather(
-            self._sql.query_one(build_q1_1_cockpit_summary_sql(disposed_raw), request_id="canvas-brief-q11"),
+            self._sql.query_one(build_q1_1_cockpit_summary_sql(
+                disposed_raw, watts=power_expr("al", self._ledger.lamp_power_configs()),
+            ), request_id="canvas-brief-q11"),
             self._sql.query(Q1_2_STREET_RATES, max_rows=20, request_id="canvas-brief-q12"),
             self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-brief-streets"),
             self._load_full_alarms_snapshot(),
@@ -2260,7 +2334,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 f"辅道灯下半夜调至 50%，较满亮每月约少用 {saving_kwh_month:,} kWh"
                 if saving_kwh_month is not None else "缺少辅道灯功率或日出数据，暂无法估算"
             ),
-            "detail": "按额定功率和 30 天估算。实际增减用电还需对照现行时控方案与照度要求。",
+            "detail": "按工作台参考额定功率和 30 天估算。实际增减用电还需对照现行时控方案与照度要求。",
             "target_tab": "control",
             "focus": {},
             "ask_prompt": "请根据现行时控方案，找出适合下半夜辅道灯调光的道路并测算节电收益",
@@ -2569,6 +2643,21 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     if reference and "过流报警" in str(arm.get("alarm_names")):
                         arm["reference_w"] = reference
                         pole["arms"] = arms
+        saved_power = self._ledger.lamp_power_configs()
+        cached = self._power_cache
+        proposals = {r["alone_lamp_id"]: r for r in cached[1]} if cached and time.monotonic()-cached[0] < 90 else {}
+        if saved_power or proposals:
+            for pole in pole_rows:
+                arms = _parse_arms(pole.get("arms"))
+                for arm in arms:
+                    key = str(arm.get("alone_lamp_id"))
+                    config = saved_power.get(key) or proposals.get(key)
+                    if (config and config["pole_code"] == pole.get("lamp_post_code")
+                            and config["effect"] == arm.get("lamp_effect_name") and config["catalog_w"] == arm.get("rated_w")):
+                        arm["power_config"] = dict(config, applied=key in saved_power)
+                        if key in saved_power:
+                            arm["reference_w"] = config["calibrated_w"]
+                pole["arms"] = arms
         poles_out: list[dict[str, Any]] = [
             _convert_pole_row(
                 p,
@@ -3350,8 +3439,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if not sel_target:
             raise SmartLightNotFoundError("台账没有可用的控制目标。")
 
+        power = self._ledger.lamp_power_configs()
+        watts = power_expr("al", power)
         effect_rows = await self._sql.query(
-            build_q3_1_target_effects_sql(target_type=ttype, target=sel_target),
+            build_q3_1_target_effects_sql(target_type=ttype, target=sel_target, watts=watts),
             max_rows=50,
             request_id="canvas-sim-q31",
         )
@@ -3370,11 +3461,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             cab_code = sel_target if ttype == "cabinet" else (str(effect_rows[0].get("rtu_code") or "") if pole else None)
             relay_rows, plan_rows = await asyncio.gather(
                 self._sql.query(
-                    build_q3_2_relays_blast_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole),
+                    build_q3_2_relays_blast_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole, watts=watts),
                     max_rows=200, request_id="canvas-sim-q32",
                 ),
                 self._sql.query(
-                    include_renewed(build_q3_3_street_plans_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole),
+                    include_renewed(build_q3_3_street_plans_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole, watts=watts),
                                     [k for k, v in overrides.items() if (v["renewed_end_date"] or "") >= today], "p."),
                     max_rows=200, request_id="canvas-sim-q33",
                 ),
@@ -3443,7 +3534,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     where += " AND lp.lamp_post_code=" + sql_quote(sel_target)
                 local_groups = await self._sql.query(f"""
                     SELECT street_name, json_agg(json_build_array(num, effect, watts)) AS lamps
-                    FROM (SELECT s.street_name, -row_number() OVER () AS num, e.lamp_effect_name AS effect, a.lamp_power AS watts
+                    FROM (SELECT s.street_name, -row_number() OVER () AS num, e.lamp_effect_name AS effect, {power_expr("a", power)} AS watts
                       FROM sl.l_lamppost lp JOIN sl.b_street s USING(street_id)
                       JOIN sl.l_alonelamp a USING(lamp_post_id) JOIN sl.l_coplog lc USING(alone_lamp_id)
                       JOIN sl.b_alonelamp_effect e ON e.lamp_effect_id=a.lamp_effect_id
@@ -3888,6 +3979,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if cached and cached[2]["snapshot_id"] == snap["snapshot_id"]:
             self._dispatch_sheets[snap["snapshot_id"]] = (cached[0], cached[1], {
                 "funnel": snap["funnel"], "all_clusters": all_clusters, "repair_details": snap["repair_details"],
+                "offline_ledger": snap["offline_ledger"],
             })
             while len(self._dispatch_sheets) > 4:
                 self._dispatch_sheets.pop(next(iter(self._dispatch_sheets)))
@@ -3901,10 +3993,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         }
 
     async def calibrate_canvas_alarms(self, *, action: str, rule_key: str) -> dict[str, Any]:
-        if action not in {"calibrate", "restore"} or rule_key not in (*RULES, "all"):
+        if action not in {"calibrate", "restore"} or rule_key not in (*RULES, OFFLINE_RULE, "all"):
             raise SmartLightError("请选择有效的校准操作和成因。")
         # Only the local review state changes. Never dispose upstream alerts or adjust live thresholds.
-        self._ledger.set_alarm_calibrations(RULES if rule_key == "all" else (rule_key,), restore=action == "restore")
+        keys = (*RULES, OFFLINE_RULE) if action == "restore" else RULES
+        selected = keys if rule_key == "all" else (rule_key,)
+        self._ledger.set_alarm_calibrations(selected, restore=action == "restore")
+        if OFFLINE_RULE in selected:
+            self._circuits_changed()
         recent = self._recent_alarm_snapshot()
         return await self.get_canvas_alarms(snapshot_id=recent["snapshot_id"] if recent else None)
 
@@ -3990,7 +4086,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         }
 
     async def _plan_data(self, renewed: list[str]) -> dict[str, Any]:
-        data = await self._sql.query_one(include_renewed(PLANS_OVERVIEW_SQL, renewed), request_id="canvas-plans")
+        watts = power_expr("a", self._ledger.lamp_power_configs())
+        query = build_plans_overview_sql(watts)
+        data = await self._sql.query_one(include_renewed(query, renewed), request_id="canvas-plans")
         sunrise = data["sunrise"] = _fmt_hhmm(data.get("sunrise"), "")
         sunset = data["sunset"] = _fmt_hhmm(data.get("sunset"), "")
         if not sunrise or not sunset:
@@ -4015,6 +4113,21 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     async def _active_search_clusters(self) -> list[dict[str, Any]]:
         snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("search-alarms")
         return snap["all_clusters"]
+
+    async def _power_candidates(self, *, refresh: bool = False) -> list[dict[str, Any]]:
+        async with self._power_lock:
+            if not refresh and self._power_cache and time.monotonic()-self._power_cache[0] < 90:
+                return self._power_cache[1]
+            night = await self._sql.query_one(NIGHT_CLOCK_SQL, request_id="power-clock")
+            start, end = _parse_timestamp(night.get("starts")), _parse_timestamp(night.get("ends"))
+            if not start or not end or start > end:
+                raise SmartLightError("缺少夜间巡测时段，请刷新后重试。")
+            raw = await self._sql.query_one(power_sql(start, end), request_id="lamp-power")
+            if "items" not in raw:
+                raise SmartLightError("未取得灯臂巡测，请刷新后重试。")
+            rows = [item for r in _parse_json_list(raw["items"]) if (item := recommend(r))]
+            self._power_cache = (time.monotonic(), rows)
+            return rows
 
     async def _circuit_rows(self, *, refresh: bool = False) -> list[dict[str, Any]]:
         async with self._line_read_lock:
@@ -4317,6 +4430,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "GCJ-02纬度": f"{lat:.6f}" if lat else "",
                     "备件建议": (
                         "核对接触器、空开、互感器规格" if c["kind"] == "cabinet"
+                        else "核查通信卡、模块与供电" if c.get("nature") == "communication"
                         else "核对驱动、光源、控制器型号"
                     ),
                     "研判依据与核查建议": c.get("evidence") or "",
@@ -4328,6 +4442,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     day=briefing["clock"]["date"], briefing=briefing, repair_columns=columns, repairs=rows,
                     readings=[_format_energy_anomaly_row(r) for r in energy], ledger=self._ledger, city="贺州",
                 )
+            moved = [[r["cabinet"], r["road"], r["pole"], r["effect"], r["name"], r["since"], r["hours"]]
+                     for r in snapshot.get("offline_ledger", []) if r["moved"]]
+            if moved:
+                return encode_workbook(f"贺州照明现场抢修单_{today_str}.xlsx", [
+                    ("贺州照明现场抢修单", columns, rows),
+                    ("通信维保专账", ["箱号", "道路", "杆号", "灯臂", "告警", "首次告警", "告警时长(小时)"], moved),
+                ])
             return encode_xlsx_export_payload(
                 filename=f"贺州照明现场抢修单_{today_str}.xlsx",
                 sheet_title="贺州照明现场抢修单",
@@ -4489,6 +4610,8 @@ def _health_checks(
     domains = {"pole_coords": "coords", "rating_isp": "circuits", "cabinet_alarm": "alarms"}
     for card in health_cards:
         key = card["node"]
+        if key == "power_deviation" and card["available"]:
+            card["governance_domain"] = "power"
         if key in domains and card["available"]:
             original = (native or {}).get(key, card["count"])
             pending = card["count"]

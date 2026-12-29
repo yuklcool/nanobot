@@ -20,6 +20,7 @@ import {
 } from "./map-geometry";
 import type {
   CanvasCabinetNode,
+  PowerActions,
   CanvasPoleNode,
   CanvasStreetOption,
   CanvasTopologyResponse,
@@ -69,6 +70,7 @@ export function TopologySpatialView({
   onRepair,
   onHistory,
   onPatrol,
+  power,
   onNavigateTab,
   onSendPrompt,
 }: {
@@ -86,6 +88,7 @@ export function TopologySpatialView({
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   onPatrol?: (target: PatrolTarget) => void;
+  power?: PowerActions;
   onQuery: (params: {
     road?: string;
     cabinet_code?: string;
@@ -875,6 +878,7 @@ export function TopologySpatialView({
             onRepair={onRepair}
             onHistory={onHistory}
             onPatrol={onPatrol}
+            power={power}
             onAskAi={onSendPrompt}
           />
         </div>

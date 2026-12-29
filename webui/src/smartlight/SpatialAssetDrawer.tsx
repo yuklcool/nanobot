@@ -17,6 +17,7 @@ import {
 } from "./map-geometry";
 import type {
   CanvasCabinetNode,
+  PowerActions,
   CanvasPoleArm,
   CanvasPoleNode,
   CanvasTopologyScopeMode,
@@ -87,6 +88,7 @@ export function SpatialAssetDrawer({
   onRepair,
   onHistory,
   onPatrol,
+  power,
   onSwitchToCabinetScope,
   onSendCabinetToControl,
   onSendPoleToControl,
@@ -112,6 +114,7 @@ export function SpatialAssetDrawer({
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   onPatrol?: (target: PatrolTarget) => void;
+  power?: PowerActions;
   onSwitchToCabinetScope: (cabinet: CanvasCabinetNode) => void;
   onSendCabinetToControl: (cabinet: CanvasCabinetNode) => void;
   onSendPoleToControl: (pole: CanvasPoleNode) => void;
@@ -592,6 +595,7 @@ export function SpatialAssetDrawer({
             coordinates={coordinates}
             pole={selectedEntity.item}
             onPatrol={onPatrol}
+            power={power}
             onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
             onAskAi={() =>
               onAskAi(
@@ -797,7 +801,8 @@ function poleContext(pole: CanvasPoleNode) {
 }
 
 function armMeasurement(arm: CanvasPoleArm) {
-  const rated = arm.rated_w > 0 ? arm.rated_w + "W" : "暂无";
+  const rated = arm.power_config?.applied ? arm.power_config.calibrated_w + "W（工作台校准，原台账 " + arm.rated_w + "W）"
+    : arm.rated_w > 0 ? arm.rated_w + "W" : "暂无";
   const measured = arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W";
   return `额定 ${rated}，实测 ${measured}`;
 }
@@ -813,7 +818,25 @@ function armDetail(arm: CanvasPoleArm) {
   return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
 }
 
-function ArmReadings({ arm, verify }: { arm: CanvasPoleArm; verify?: (name: string) => void }) {
+function ArmReadings({ arm, verify, power, pole }: {
+  arm: CanvasPoleArm; verify?: (name: string) => void; power?: PowerActions; pole: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const config = arm.power_config ?? power?.items?.find(r => r.alone_lamp_id === arm.alone_lamp_id &&
+    r.pole_code === pole && r.effect === arm.effect && r.catalog_w === arm.rated_w);
+  async function calibrate() {
+    if (!power || !config || busy) return;
+    setBusy(true);
+    setError(false);
+    try {
+      await power.apply(config);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
   const delta = arm.power_deviation_pct;
   const dimmed = arm.dimming_measured !== false && arm.switch_on && arm.dimming > 0 && arm.dimming < 100;
   const rated = arm.reference_w ?? arm.rated_w;
@@ -825,7 +848,17 @@ function ArmReadings({ arm, verify }: { arm: CanvasPoleArm; verify?: (name: stri
         <span>{arm.effect}（{arm.reference_w ? "台账" : "额定"} {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
         <span>实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
       </div>
-      {arm.reference_w && <p className="font-medium text-primary">本地校准参考 {arm.reference_w}W</p>}
+      {config?.applied ? <p className="font-medium text-primary">
+        {config.calibrated_w}W（已校准，原台账 {arm.rated_w}W）
+      </p> : arm.reference_w && <p className="font-medium text-primary">本地校准参考 {arm.reference_w}W</p>}
+      {config && power && <>
+        <p className="leading-4 text-muted-foreground">{config.basis}</p>
+        <Button type="button" size="sm" variant="outline" className="h-auto w-full whitespace-normal px-1 py-1 text-xs text-primary"
+          disabled={busy} onClick={() => void calibrate()}>
+          {busy ? "正在复核…" : config.applied ? "撤销校准" : "一键按稳态实测校准参考瓦数 → " + config.calibrated_w + "W"}
+        </Button>
+        {error && <p role="alert" className="text-destructive">校准未确认，请刷新后复核最新巡测。</p>}
+      </>}
       {reference !== null ? (
         <p className="text-muted-foreground">按调光比例估算约 {Number(reference.toFixed(1))}W</p>
       ) : arm.dimming_measured !== false && arm.switch_on && (
@@ -854,12 +887,14 @@ function PinnedPoleInspector({
   coordinates,
   pole,
   onPatrol,
+  power,
   onSendToControl,
   onAskAi,
 }: {
   pole: CanvasPoleNode;
   coordinates?: CoordinateActions;
   onPatrol?: (target: PatrolTarget) => void;
+  power?: PowerActions;
   onSendToControl: () => void;
   onAskAi: () => void;
 }) {
@@ -930,7 +965,7 @@ function PinnedPoleInspector({
 
       {pole.arms.length > 0 ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-1.5">
-          {pole.arms.map((arm, index) => <ArmReadings key={arm.effect + index} arm={arm}
+          {pole.arms.map((arm, index) => <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} power={power} pole={pole.pole_code}
             verify={onPatrol && ((event) => onPatrol({ pole_code: pole.pole_code, event, effect: arm.effect }))} />)}
         </div>
       ) : <p className="text-muted-foreground">暂无分臂巡测数据</p>}

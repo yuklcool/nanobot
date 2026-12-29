@@ -1428,6 +1428,29 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     }
   });
 
+  it("applies and restores the selected arm only, retaining its original wattage", async () => {
+    const fixture = makeCorridorTopology(3);
+    const pole = fixture.poles[0];
+    const apply = vi.fn().mockResolvedValue(true);
+    const panel = (applied: boolean) => {
+      const config = { alone_lamp_id: "arm1", effect: "主道灯", pole_code: pole.pole_code, catalog_w: 150,
+        calibrated_w: 60, basis: "三次巡测", applied };
+      pole.arms = [{ ...pole.arms[0], ...config, power_config: config, rated_w: 150, active_w: 60,
+        reference_w: applied ? 60 : undefined, dimming: 100, switch_on: true, power_deviation_pct: applied ? 0 : -60 }];
+      return <TopologySpatialView data={normalizeTopology(fixture)} loading={false} power={{ apply }}
+        focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />;
+    };
+    const view = render(panel(false));
+    fireEvent.click(screen.getByTestId("drawer-pole-row-" + pole.pole_code));
+    fireEvent.click(screen.getByText(/一键按稳态实测校准参考瓦数/));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith(expect.objectContaining({ alone_lamp_id: "arm1", applied: false })));
+    view.rerender(panel(true));
+    expect(screen.getByText(/已校准，原台账 150W/)).toBeVisible();
+    fireEvent.click(screen.getByText("撤销校准"));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith(expect.objectContaining({ alone_lamp_id: "arm1", applied: true })));
+    view.unmount();
+  });
+
   it("links relay and circuit selections to map and drawer, and reverse highlights an inspected pole", async () => {
     const fixture = makeCorridorTopology(3);
     const [first, second, other] = fixture.poles;
@@ -2971,14 +2994,34 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
-  it("keeps all six rules auditable and the five stages balanced after applying or restoring every rule", async () => {
+  it("separates communication, box and electrical calls and explicitly opts into maintenance", async () => {
+    const calibrate = vi.fn().mockResolvedValue(undefined);
+    const data = normalizeAlarms({
+      funnel: { maintenance_enabled: false, maintenance_count: 0, maintenance_eligible: 1 },
+      clusters: ["urgent", "communication", "hardware"].map(nature => ({
+        event_id: nature, nature, kind: "lamp", title: nature, raw_count: 1,
+      })).concat([{ kind: "cabinet", event_id: "box", title: "箱", nature: "", raw_count: 1 }]),
+    });
+    const view = render(<ToastProvider><AlarmsFunnelView data={data} loading={false} filter="communication"
+      onFilterChange={vi.fn()} onDispose={vi.fn()} onCalibrate={calibrate} onExportRepairXlsx={vi.fn()}
+      onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    expect(screen.getByTestId("alarm-filter-urgent")).toHaveTextContent("(2)");
+    expect(screen.getByTestId("alarm-filter-hardware")).toHaveTextContent("(1)");
+    expect(screen.getByTestId("alarm-cluster-communication")).toBeVisible();
+    expect(screen.queryByTestId("alarm-cluster-urgent")).toBeNull();
+    fireEvent.click(screen.getByText("转入通信维保专账"));
+    await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "chronic_offline_ledger", action: "calibrate" }));
+    view.unmount();
+  });
+
+  it("keeps all seven rules auditable and the five stages balanced after applying or restoring every rule", async () => {
     const calibrate = vi.fn().mockResolvedValue(undefined);
     const verify = vi.fn();
     const renderPanel = (enabled: boolean) => {
       const data = normalizeAlarms({
         funnel: { raw_total: 150, non_dispatch: 90, clustered_lamp_alarms: 3, plan_total: 20,
           active_clusters: 7, isolated_faults: 30, actionable_events: 37, plan_calibrated: enabled ? 20 : 0 },
-        plan_rules: ["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit"]
+        plan_rules: ["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing"]
           .map((rule_key) => ({ rule_key, active: rule_key === "overcurrent_mismatch" ? 20 : 0, calibrated: enabled })),
         clusters: [{ kind: "plan_false", event_id: "PLAN-O", rule_key: "overcurrent_mismatch", has_pole: true,
           device_code: "城西路三G001", title: "城西路三G001 过流报警", evidence: "推荐参考功率 360W" }],
@@ -2989,7 +3032,8 @@ describe("Lighting asset shortcuts", () => {
     };
     const view = render(renderPanel(false));
     expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
-    expect(screen.getAllByTestId(/^alarm-rule-/)).toHaveLength(6);
+    expect(screen.getAllByTestId(/^alarm-rule-/)).toHaveLength(7);
+    expect(screen.getByText("一键启用关灯时序缓冲")).toBeEnabled();
     expect(screen.getByText("一键启用亮灯自愈核销配置")).toBeEnabled();
     fireEvent.click(within(screen.getByTestId("alarm-rule-overcurrent_mismatch")).getByText("查看本类明细"));
     expect(screen.getByText(/推荐参考功率 360W/)).toBeVisible();

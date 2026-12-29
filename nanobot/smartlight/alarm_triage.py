@@ -10,7 +10,8 @@ from typing import Any
 from nanobot.smartlight.alarm_evidence import cabinet_description
 from nanobot.smartlight.electrical import reading
 
-RULES = ("under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit")
+RULES = ("under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing")
+OFFLINE_RULE = "chronic_offline_ledger"
 Row = dict[str, Any]
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -28,6 +29,59 @@ _STALE = {
     "htch075": "超欠压故障", "htch028": "不在线", "htch045": "不在线（连续）",
 }
 _BLOCKED = {"htch006", "htch052", "htch047", "htch049", "htch050"}
+
+
+def maintenance_eligible(row: Row, now: datetime | None, blocked: set[str]) -> bool:
+    """Silence alone is not proof of seven days offline: require the controller's own status and timestamp."""
+    pole = row.get("lamp_post_code")
+    last = _stamp(row.get("sample_at"))
+    first = _stamp(row.get("occur_time"))
+    return bool(now and first and last and pole and pole not in blocked and row.get("alone_lamp_id")
+                and row.get("hitch_dic_id") in {"htch028", "htch045"} and row.get("is_online") == 0
+                and row.get("dark_arm") is False and row.get("hitch_name") in {"不在线", "不在线（连续）"}
+                and max(first, last) <= now - timedelta(days=7))
+
+
+def cut_window(row: Row, now: datetime) -> datetime | None:
+    last = _stamp(row.get("last_seen_time"))
+    if (not last or not row.get("alone_lamp_id") or row.get("hitch_dic_id") != "htch074"
+            or not now - timedelta(hours=48) <= last <= now or not 4 <= last.hour < 9):
+        return None
+    for field in ("planned_off", "alarm_sunrise"):
+        raw = str(row.get(field) or "")
+        if not re.fullmatch(r"[0-9]{1,2}:[0-5][0-9](:[0-5][0-9])?", raw):
+            continue
+        hour, minute, *seconds = map(int, raw.split(":"))
+        if 4 <= hour < 9 and abs(last-last.replace(hour=hour, minute=minute, second=seconds[0] if seconds else 0, microsecond=0)) <= timedelta(minutes=25):
+            return last
+    return None
+
+
+def _cut_buffer(row: Row, now: datetime) -> tuple[str, str] | None:
+    last = cut_window(row, now)
+    first = _stamp(row.get("occur_time"))
+    if (not last or not first or first > last or row.get("hitch_name") != "进缆无电故障" or row.get("dark_arm") is not False
+            or row.get("safety_block") or row.get("later_dark")):
+        return None
+    samples = [p for p in row.get("cut_samples", []) if (at := _stamp(p.get("cop_date")))
+               and last - timedelta(minutes=25) <= at < last]
+    if not samples:
+        return None
+    point = max(samples, key=lambda p: p["cop_date"])
+    at = _stamp(point["cop_date"])
+    v, w = reading(point.get("voltage")), reading(point.get("active_power"))
+    if (not at or not v or not 180 <= v <= 255 or not w or w < 5 or (reading(point.get("is_switch_on")) or 0) <= 0
+            or sum(p["cop_date"] == point["cop_date"] for p in samples) != 1):
+        return None
+    start = _stamp(row.get("night_start"))
+    current = _stamp(row.get("sample_at"))
+    if start and start > last and (not current or not start <= current <= now
+                                  or not 180 <= (reading(row.get("voltage")) or 0) <= 255
+                                  or (reading(row.get("active_power")) or 0) < 5
+                                  or (reading(row.get("is_switch_on")) or 0) <= 0):
+        return None
+    return "contactor_timing", (f"{last:%m-%d %H:%M:%S} 刷新，距关灯计划或日出不超过 25 分钟。"
+                                f"同臂关灯前 {at:%H:%M:%S} 仍亮，{v:g}V / {w:g}W。建议核对接触器与单灯时钟。")
 
 
 def _lit_stale(row: Row, first: datetime) -> tuple[str, str] | None:
@@ -268,7 +322,14 @@ def separate_plan_alarms(
                 hit = row["configured_rule"], f"{row['hitch_intro']}，已按本地回路配置复核。"
                 row["circuit_resolved"] = True
         elif not periodic and row.get("hitch_dic_id") in _STALE:
-            hit = _lit_stale(row, start)
+            hit = None
+            if row["hitch_dic_id"] == "htch074":
+                if not others and not row.get("safety_block"):
+                    hit = _cut_buffer(row, now)
+                    if not hit and not row.get("later_dark"):
+                        hit = _lit_stale(row, max(start, _stamp(row.get("last_seen_time")) or start))
+            else:
+                hit = _lit_stale(row, start)
         elif not periodic and name == "过流报警":
             hit = _steady_lamp(row, start)
         elif (not others and name == "欠流报警" and row.get("hitch_dic_id") in {None, "htch003"}
@@ -295,6 +356,7 @@ def separate_plan_alarms(
             "evidence": f"首次告警 {start:%Y-%m-%d %H:%M:%S}。{evidence}",
             "raw_count": 1, "disposed": False, "recovered": False,
             "circuit_resolved": bool(row.get("circuit_resolved")),
-            **({"reference_w": row["reference_w"], "alone_lamp_id": row["alone_lamp_id"]} if row.get("reference_w") else {}),
+            "alone_lamp_id": row.get("alone_lamp_id"), "rated_w": row.get("rated_w"),
+            **({"reference_w": row["reference_w"]} if row.get("reference_w") else {}),
         })
     return remaining

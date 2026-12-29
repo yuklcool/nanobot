@@ -341,7 +341,7 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
     f = result["funnel"]
     assert f["raw_total"] == f["plan_total"] + f["self_recovered"] + f["actionable_events"] == 7
     assert f["actionable_events"] == 2 and f["plan_total"] == 4
-    assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)] + [(0, 0)] * 3
+    assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)] + [(0, 0)] * 4
     planned = await _dispatch_validated(svc, "smartlight.canvas.alarms", {"filter": "plan_false"})
     assert len(planned["clusters"]) == 4 and all(c["kind"] == "plan_false" for c in planned["clusters"])
     rpc = "smartlight.canvas.alarms_calibrate"
@@ -435,7 +435,7 @@ async def test_alarm_governance_exact_arm_night_safety_and_repair_sheet(tmp_path
         arm = (await svc.get_canvas_topology(pole_code="城西路三G001"))["poles"][0]["arms"][0]
         assert arm["rated_w"] == 120 and arm["reference_w"] == ref
     result = await svc.calibrate_canvas_alarms(action="calibrate", rule_key="all")
-    assert len(result["plan_rules"]) == 6 and result["funnel"]["plan_calibrated"] == len(matched) + 1
+    assert len(result["plan_rules"]) == 7 and result["funnel"]["plan_calibrated"] == len(matched) + 1
     sheet = await svc.export_canvas_xlsx(kind="repair_sheet")
     assert sheet["row_count"] == f["actionable_events"]
     book = openpyxl.load_workbook(io.BytesIO(base64.b64decode(sheet["base64"])))
@@ -1621,8 +1621,8 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert disp_cab["disposed_count"] == 1
     assert disp_cab["raw_archived"] == 53
     assert disp_cab["alarms"]["funnel"]["archived_active"] == 53
-    assert disp_cab["alarms"]["funnel"]["actionable_events"] == 2
-    assert (await svc.get_canvas_alarms(snapshot_id=brief["alarm_snapshot_id"]))["funnel"]["actionable_events"] == 2
+    assert disp_cab["alarms"]["funnel"]["actionable_events"] == 3
+    assert (await svc.get_canvas_alarms(snapshot_id=brief["alarm_snapshot_id"]))["funnel"]["actionable_events"] == 3
     assert not (await svc.get_canvas_alarms(filter="recovered"))["clusters"]
     svc.ledger.close()
 
@@ -3996,3 +3996,71 @@ def test_archive_timestamp_is_not_a_patrol_report() -> None:
     sql = build_q2_2_poles_sql()
     assert "MAX(lc.cop_date)::text AS last_telemetry_time" in sql
     assert "'cop_date', lc.cop_date::text" in sql
+
+
+@pytest.mark.asyncio
+async def test_maintenance_opt_in_reversible_and_dawn_evidence(tmp_path: Path) -> None:
+    from nanobot.smartlight.alarm_triage import OFFLINE_RULE
+
+    offline = dict(alarm_id="old", bucket="chronic", hitch_name="不在线", hitch_dic_id="htch028",
+                   lamp_post_code="甲路001", rtu_code="01", alone_lamp_id="head", dark_arm=False,
+                   is_online=0, occur_time="2026-12-22 08:00:00", sample_at="2026-12-22 08:00:00")
+    cut = dict(alarm_id="cut", hitch_name="进缆无电故障", hitch_dic_id="htch074", alarm_sunrise="7:16",
+               planned_off="07:08", last_seen_time="2026-12-29 06:43:00", occur_time="2026-11-17 05:18:14",
+               lamp_post_code="乙路001", rtu_code="02", alone_lamp_id="dawn", dark_arm=False)
+    samples = [dict(alone_lamp_id="dawn", cop_date="2026-12-29 06:40:00", is_switch_on=1, voltage=233.4, active_power=32.21)]
+    data = dict(snapshot_at="2026-12-29 08:00:00", night_start="2026-12-28 17:55:00", night_end="2026-12-29 07:16:00",
+                lamps=[offline, cut, dict(offline, alarm_id="unsafe", lamp_post_code="甲路002"),
+                       dict(offline, alarm_id="recent", lamp_post_code="甲路003", sample_at="2026-12-22 08:00:01"),
+                       dict(offline, alarm_id="leak", lamp_post_code="甲路002", bucket="active",
+                            hitch_name="灯杆漏电", hitch_dic_id="htch050")],
+                cabinets=[], recovered=[], recovered_cabinets=[], observations=[], underload=[])
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        params = json.loads(req.content)
+        if params["request_id"] == "alarm-cut":
+            assert "TIMESTAMP '" in params["sql"] and "NOW()" not in params["sql"]
+            return httpx.Response(200, json={"ok": True, "rows": [{"samples": samples}]})
+        return httpx.Response(200, json={"ok": True, "rows": [data]})
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql))
+    initial = await svc.calibrate_canvas_alarms(action="calibrate", rule_key="all")
+    assert not initial["funnel"]["maintenance_enabled"]
+    assert initial["funnel"]["maintenance_eligible"] == 1
+    assert initial["funnel"]["actionable_events"] == 4
+    dawn = next(c for c in initial["clusters"] if c.get("rule_key") == "contactor_timing")
+    assert "06:40:00" in dawn["evidence"] and "233.4V / 32.21W" in dawn["evidence"]
+    moved = await svc.calibrate_canvas_alarms(action="calibrate", rule_key=OFFLINE_RULE)
+    assert moved["funnel"]["maintenance_count"] == 1 and moved["funnel"]["actionable_events"] == 3
+    sheet = await svc.export_canvas_xlsx(kind="repair_sheet", snapshot_id=moved["snapshot_id"])
+    wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(sheet["base64"])))
+    assert "灯杆漏电" in str(list(wb.worksheets[0].values))
+    assert "甲路001" in str(list(wb["通信维保专账"].values))
+    assert (await svc.calibrate_canvas_alarms(action="restore", rule_key=OFFLINE_RULE))["funnel"] == initial["funnel"]
+    cut["last_seen_time"] = "2026-12-29 06:42:59"
+    assert (await svc.get_canvas_alarms())["funnel"]["plan_total"] == 0
+    cut["last_seen_time"] = "2026-12-29 06:43:00"
+    samples[0]["active_power"] = 0
+    assert (await svc.get_canvas_alarms())["funnel"]["plan_total"] == 0
+    samples[0]["active_power"] = 32
+    data.update(snapshot_at="2026-12-29 21:00:00", night_start="2026-12-29 17:55:00", night_end="2026-12-29 21:00:00")
+    cut.update(voltage=220, active_power=32, sample_at="2026-12-29 20:50:00", is_switch_on=1, origin_tbl="report")
+    samples.append(dict(samples[0], cop_date="2026-12-29 20:30:00", active_power=0))
+    assert (await svc.get_canvas_alarms())["funnel"]["plan_total"] == 0
+
+
+def test_power_requires_stable_electrical_samples_and_unambiguous_standard() -> None:
+    from nanobot.smartlight.lamp_power import power_sql, recommend
+
+    stamps = [f"2026-12-29 20:{m}:00" for m in ("30", "15", "00")]
+    row: dict[str, Any] = dict(alone_lamp_id="a", pole_code="高杆三G001", effect="主道灯", catalog_w=120,
+                               samples=[[t, 230, 180, 0.9, 50, 1] for t in stamps])
+    assert (recommend(row) or {})["calibrated_w"] == 360
+    for index, bad in [(0, stamps[-1]), (1, 194), (1, 256), (2, 0), (2, 201), (3, 0.84), (4, None), (4, 49), (5, 0)]:
+        invalid = [s.copy() for s in row["samples"]]
+        invalid[0][index] = bad
+        assert recommend(dict(row, samples=invalid)) is None
+    assert recommend(dict(row, catalog_w=300)) is None
+    assert recommend(dict(row, samples=row["samples"][:2])) is None
+    query = power_sql(datetime(2026, 12, 29, 18), datetime(2026, 12, 30, 2))
+    assert "TIMESTAMP '2026-12-29 18:00:00'" in query and "htch050" in query

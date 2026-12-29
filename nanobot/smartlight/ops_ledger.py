@@ -31,6 +31,7 @@ LEDGER_FILENAME = "smartlight_ops.sqlite3"
 CONFIG_TABLES = {
     "alarms": ("local_alarm_calibrations",),
     "coords": ("local_pole_coordinates",),
+    "power": ("local_lamp_power_configs",),
     "circuits": ("local_circuit_configs",),
     "bindings": ("local_lamp_circuit_bindings",),
     "plans": ("local_plan_overrides", "local_road_plans"),
@@ -40,13 +41,19 @@ ConfigRows = dict[str, list[dict[str, Any]]]
 _CALIBRATIONS = """
 CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
     rule_key TEXT PRIMARY KEY CHECK(rule_key IN (
-        'under05', 'rating', 'timing', 'lit_stale', 'overcurrent_mismatch', 'empty_circuit'
+        'under05', 'rating', 'timing', 'lit_stale', 'overcurrent_mismatch', 'empty_circuit',
+        'contactor_timing', 'chronic_offline_ledger'
     )),
     calibrated_at TEXT NOT NULL
 );
 """
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS local_lamp_power_configs (
+    alone_lamp_id TEXT PRIMARY KEY, pole_code TEXT NOT NULL, effect TEXT NOT NULL,
+    catalog_w REAL NOT NULL CHECK(catalog_w>0), calibrated_w INTEGER NOT NULL CHECK(calibrated_w>0),
+    basis TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS local_plan_overrides (
     plan_id TEXT PRIMARY KEY, plan_name TEXT NOT NULL, renewed_end_date TEXT,
     conflict_resolved TEXT, custom_steps_json TEXT, updated_at TEXT NOT NULL
@@ -188,7 +195,7 @@ class SmartLightOpsLedger:
             with self._conn as db:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='local_alarm_calibrations'").fetchone()
-                migrate = old and "lit_stale" not in old[0]
+                migrate = old and "chronic_offline_ledger" not in old[0]
                 if migrate:
                     db.execute("ALTER TABLE local_alarm_calibrations RENAME TO previous_calibrations")
                 db.execute(_CALIBRATIONS)
@@ -288,6 +295,19 @@ class SmartLightOpsLedger:
                 [dict(b, stamp=stamp) for b in bindings],
             )
             return db.total_changes - before
+
+    def lamp_power_configs(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {r["alone_lamp_id"]: dict(r) for r in self._conn.execute("SELECT * FROM local_lamp_power_configs")}
+
+    def save_lamp_power(self, items: list[dict[str, Any]]) -> None:
+        stamp = datetime.now(_BEIJING).isoformat(timespec="microseconds")
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """INSERT OR IGNORE INTO local_lamp_power_configs VALUES
+                   (:alone_lamp_id,:pole_code,:effect,:catalog_w,:calibrated_w,:basis,:stamp)""",
+                [dict(row, stamp=stamp) for row in items],
+            )
 
     def pole_coordinates(self) -> dict[str, dict[str, Any]]:
         with self._lock:

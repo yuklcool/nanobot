@@ -20,6 +20,7 @@ import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const PAGE_SIZE = 30;
 const ruleTitles = {
+  contactor_timing: "箱变与单灯关灯时序缓冲",
   under05: "小功率或调光灯欠流",
   rating: "调光后回路欠流",
   timing: "开关灯过渡欠流",
@@ -29,12 +30,14 @@ const ruleTitles = {
 };
 
 const ruleActions: Partial<Record<AlarmRuleKey, string>> = {
+  contactor_timing: "一键启用关灯时序缓冲",
   lit_stale: "一键启用亮灯自愈核销配置",
   overcurrent_mismatch: "一键校准额定功率与过流阈值",
   empty_circuit: "一键启用空载与回路核验",
 };
 
 function ruleExplanation(key: AlarmRuleKey, boxes?: number, disabled?: number) {
+  if (key === "contactor_timing") return "进缆无电在关灯计划或日出前后 25 分钟刷新，同臂此前 25 分钟内有正常亮灯实测。";
   if (key === "lit_stale") return "告警后同一灯臂在最近一夜有亮灯实测，同杆未发现带电零功率灯臂。";
   if (key === "overcurrent_mismatch") return "近 3 次电压正常、负载稳定。按调光折算共控功率，回路按电流中位数上浮 20% 供复核。";
   if (key === "empty_circuit") return "未挂灯且连续两夜空载，或告警后至少八成灯仍亮。核对备用回路和接线。";
@@ -148,6 +151,7 @@ export function AlarmsFunnelView({
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [showCalibrated, setShowCalibrated] = useState(false);
   const [detailRule, setDetailRule] = useState<AlarmRuleKey>();
+  const [movedOnly, setMovedOnly] = useState(false);
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -159,6 +163,7 @@ export function AlarmsFunnelView({
 
   // Exact per-pill counts over full alarms.clusters (0ms client-side)
   const pillCounts = useMemo(() => {
+    const nature = { urgent: 0, communication: 0, hardware: 0 };
     let allActive = 0;
     let cabinet = 0;
     let lamp = 0;
@@ -175,6 +180,7 @@ export function AlarmsFunnelView({
         if (!c.disposed) recovered += 1;
       } else if (!c.disposed) {
         allActive += 1;
+        nature[c.nature ?? (c.kind === "cabinet" ? "urgent" : "hardware")] += 1;
         if (c.kind === "cabinet") cabinet += 1;
         else if (c.kind === "lamp") lamp += 1;
       }
@@ -182,9 +188,10 @@ export function AlarmsFunnelView({
 
     const serverCat = data?.funnel.category_counts;
     if (allClusters.length === 0 && serverCat) {
-      return serverCat;
+      return { ...serverCat, ...nature };
     }
     return {
+      ...nature,
       all_active: allActive,
       cabinet,
       lamp,
@@ -206,7 +213,7 @@ export function AlarmsFunnelView({
         if (!c.disposed) return false;
       } else if (filter === "recovered") {
         if (!recovered || c.disposed) return false;
-      } else if (recovered || (filter !== "all" && c.kind !== filter)
+      } else if (recovered || (filter !== "all" && c.kind !== filter && c.nature !== filter)
         || c.disposed) {
         return false;
       }
@@ -284,12 +291,14 @@ export function AlarmsFunnelView({
     }
   }
 
-  async function calibrate(rule_key: AlarmRuleKey | "all", restore: boolean) {
+  async function calibrate(rule_key: AlarmCalibration["rule_key"], restore: boolean) {
     if (busyKey || !onCalibrate) return;
     setBusyKey(rule_key);
     const attempt = beginAttempt();
     try {
       await onCalibrate({ rule_key, action: restore ? "restore" : "calibrate" });
+      if (restore) setMovedOnly(false);
+      if (rule_key === "chronic_offline_ledger") setSelected(new Set());
       if (!attempt.current()) return;
       setVisibleLimit(PAGE_SIZE);
       setShowCalibrated(false);
@@ -336,7 +345,7 @@ export function AlarmsFunnelView({
       if (!attempt.current()) return;
       attempt.show?.({
         tone: "success",
-        message: `已导出《${exported.filename}》（共 ${exported.row_count} 行抢修明细）`,
+        message: `已导出《${exported.filename}》（共 ${exported.row_count} 行明细）`,
       });
     } catch (err) {
       if (!attempt.current()) return;
@@ -351,14 +360,17 @@ export function AlarmsFunnelView({
 
   const funnel = data?.funnel;
   const excluded = funnel?.non_dispatch ?? ((funnel?.self_recovered ?? 0) + (funnel?.daytime_or_transient_filtered ?? 0)
-    + (funnel?.chronic_comm_offline ?? 0) + (funnel?.archived_active ?? 0));
+    + (funnel?.maintenance_count ?? funnel?.chronic_comm_offline ?? 0) + (funnel?.archived_active ?? 0));
   const pending = funnel?.actionable_events ?? pillCounts.all_active;
   const resolved = funnel?.plan_calibrated ?? 0;
   const planPending = (funnel?.plan_total ?? 0) - resolved;
   const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter((r) =>
-    [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
+    (!movedOnly || r.moved) && [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
   const filterPills: ReadonlyArray<{ id: CanvasAlarmFilter; label: string; count: number }> = [
     { id: "all", label: "全部真故障待办", count: pillCounts.all_active },
+    { id: "urgent", label: "紧急漏电与配电箱", count: pillCounts.urgent },
+    { id: "hardware", label: "有电灭灯与硬件故障", count: pillCounts.hardware },
+    { id: "communication", label: "通信离线待维保", count: pillCounts.communication },
     { id: "cabinet", label: "配电箱真故障", count: pillCounts.cabinet },
     { id: "lamp", label: "独立单灯真故障", count: pillCounts.lamp },
     { id: "plan_false", label: "配置降噪待治理", count: planPending },
@@ -431,7 +443,8 @@ export function AlarmsFunnelView({
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel ? excluded.toLocaleString() : "…"} 条</p>
           {funnel && <p className="text-muted-foreground">
             非当前 {funnel.self_recovered} / 停用 {funnel.disabled_excluded ?? 0} / 已归档 {funnel.archived_active ?? 0}
-            <br />离线不足 72 小时 {funnel.recent_offline ?? 0} / 长期离线 {funnel.chronic_comm_offline}
+            <br />离线不足 72 小时 {funnel.recent_offline ?? 0} / {funnel.maintenance_count === undefined
+              ? "长期离线 " + funnel.chronic_comm_offline : "已转维保 " + funnel.maintenance_count}
           </p>}
           {!!data?.offline_ledger?.length && (
             <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
@@ -461,18 +474,33 @@ export function AlarmsFunnelView({
         {funnel.raw_total} - {excluded} - {funnel.clustered_lamp_alarms} - {funnel.plan_total ?? 0} = {pending} 项待办
         （配电箱 {funnel.active_clusters} + 单灯 {funnel.isolated_faults}）。非当前不代表已修复。
       </p>}
+      {funnel?.maintenance_eligible !== undefined && <section aria-label="通信维保分流"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs">
+        <div className="min-w-0 space-y-1">
+          <strong>通信维保专账</strong> 符合 {funnel.maintenance_eligible} 条，已转 {funnel.maintenance_count} 条
+          <p className="text-muted-foreground">仅分流失联满 7 天且同杆无其他故障的记录，随抢修单另附明细。</p>
+        </div>
+        <Button size="sm" variant="outline" className="h-auto whitespace-normal py-2 text-xs"
+          disabled={!onCalibrate || loading || busyKey !== null} aria-pressed={funnel.maintenance_enabled}
+          onClick={() => void calibrate("chronic_offline_ledger", !!funnel.maintenance_enabled)}>
+          {funnel.maintenance_enabled ? "撤销分流，回到派修队列" : "转入通信维保专账"}
+        </Button>
+      </section>}
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">长期离线台账（{ledgerRows.length} 条）</h3>
           <input aria-label="筛选离线台账" placeholder="搜索道路、箱号或杆号" value={ledgerQuery}
             onChange={(ev) => setLedgerQuery(ev.target.value)} className="h-8 w-48 max-w-full rounded-lg border bg-background px-2" />
         </div>
+        {funnel?.maintenance_enabled && <label className="flex items-center gap-2">
+          <input type="checkbox" checked={movedOnly} onChange={e => setMovedOnly(e.target.checked)} />仅看已转维保
+        </label>}
         <p className="text-muted-foreground">按首次告警从早到晚排序，时长从首次告警算起。</p>
         {!ledgerRows.length && <p>没有匹配的离线记录。</p>}
         <ul key={ledgerQuery} className="max-h-64 divide-y overflow-y-auto">
           {ledgerRows.map((r) => <li className="flex flex-wrap justify-between gap-1 py-2" key={r.id}>
             <span className="break-words">{r.cabinet || "箱号待核"} / {r.road && !r.pole.startsWith(r.road) ? r.road + " " : ""}
-              {r.pole || "杆号待核"} {r.effect} {r.name === "不在线" ? "" : r.name}</span>
+              {r.moved ? "【已转维保】" : r.movable ? "【可转维保】" : ""}{r.pole || "杆号待核"} {r.effect} {r.name === "不在线" ? "" : r.name}</span>
             <span className="tabular-nums text-muted-foreground">首次 {r.since}
               {r.hours != null && <strong> / {Math.floor(r.hours / 24)}天{r.hours % 24}小时</strong>}</span>
           </li>)}
@@ -566,7 +594,7 @@ export function AlarmsFunnelView({
                 disabled={!onCalibrate || loading || busyKey !== null || calibrated.size === data.plan_rules.length}
                 onClick={() => void calibrate("all", false)}>一键应用全部推荐降噪配置</Button>
               <Button type="button" size="sm" variant="outline" className="h-8 text-xs"
-                disabled={!onCalibrate || loading || busyKey !== null || !calibrated.size}
+                disabled={!onCalibrate || loading || busyKey !== null || (!calibrated.size && !funnel?.maintenance_enabled)}
                 onClick={() => void calibrate("all", true)}>全部恢复默认</Button>
             </div>}
             {resolved > 0 && (
@@ -598,7 +626,7 @@ export function AlarmsFunnelView({
                     </strong>
                   </div>
                   <p className="tabular-nums">当前活跃 {rule.active} 条 / 近 36 小时周期记录 {rule.periodic} 条</p>
-                  {!!rule.circuit_resolved && <p>回路配置已消解 {rule.circuit_resolved} 条</p>}
+                  {!!rule.circuit_resolved && <p>参数配置已消解 {rule.circuit_resolved} 条</p>}
                   <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled)}</p>
                   <Button type="button" size="sm" variant={rule.calibrated ? "outline" : "default"}
                     className="h-auto min-h-8 whitespace-normal px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null}

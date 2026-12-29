@@ -106,6 +106,10 @@ class Center(Service):
     _supports_alarm_rules = True
     fail = False
 
+    async def _power_candidates(self, *, refresh: bool = False) -> list[Row]:
+        return [dict(alone_lamp_id=k, pole_code="东路001", effect=effect, catalog_w=120, calibrated_w=360,
+                     basis="三次实测折算为 359W") for k, effect in (("a", "主道灯"), ("b", "辅道灯"))]
+
     async def _governance_checks(self) -> tuple[Row, Row]:
         rules = [dict(rule_key=k, active=0, periodic=0, circuit_resolved=0, calibrated=k in self._ledger.alarm_calibrations())
                  for k in RULES]
@@ -135,10 +139,10 @@ class Center(Service):
 
 
 @pytest.mark.asyncio
-async def test_center_round_trip_per_domain_and_six_sheets(tmp_path: Path) -> None:
+async def test_center_round_trip_per_domain_and_seven_sheets(tmp_path: Path) -> None:
     svc = Center(tmp_path)
     initial = await _dispatch_validated(svc, "smartlight.canvas.governance_overview", {})
-    assert [d["automatic"] for d in initial["domains"]] == [6, 1, 2, 1, 3]
+    assert [d["automatic"] for d in initial["domains"]] == [7, 1, 2, 1, 3, 2]
     assert all(d["original"] == d["manual"] + d["automatic"] + d["applied"] for d in initial["domains"])
     await svc.run(action="apply_all_recommended", domain="coords")
     assert (await svc.get_canvas_governance_overview())["totals"]["applied"] == 1
@@ -147,17 +151,24 @@ async def test_center_round_trip_per_domain_and_six_sheets(tmp_path: Path) -> No
     assert not (await svc.run(action="apply_all_recommended"))["changed"]
     svc = Center(tmp_path)
     done = await svc.get_canvas_governance_overview()
-    assert done["totals"]["applied"] == 13 and done["totals"]["automatic"] == 0 and done["recent"]
+    assert done["totals"]["applied"] == 16 and done["totals"]["automatic"] == 0 and done["recent"]
     assert svc._ledger.pole_coordinates()["东路003"]["source"] == "map_picked"
     configs, bindings = svc._ledger.circuit_records()
     assert set(configs) == {"1", "2"} and set(bindings) == {"b"}
     report = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {"kind": "config_governance"})
     with ZipFile(BytesIO(base64.b64decode(report["base64"]))) as wb:
-        assert len([f for f in wb.namelist() if f.startswith("xl/worksheets/sheet")]) == 6
+        assert len([f for f in wb.namelist() if f.startswith("xl/worksheets/sheet")]) == 7
+        assert b"359W" in wb.read("xl/worksheets/sheet7.xml")
         assert b"111.512345" in wb.read("xl/worksheets/sheet3.xml")
         assert b"11.2" in wb.read("xl/worksheets/sheet4.xml")
         assert b"2027-12-31" in wb.read("xl/worksheets/sheet6.xml")
         assert all(b"plan_false" not in wb.read(f) for f in wb.namelist())
+    await svc.run(action="restore_all", domain="power", alone_lamp_id="a")
+    assert set(svc._ledger.lamp_power_configs()) == {"b"}
+    with pytest.raises(SmartLightConflictError):
+        await svc.run(action="apply_all_recommended", domain="power", alone_lamp_id="unknown")
+    with pytest.raises(ValidationError):
+        await svc.run(action="restore_all", alone_lamp_id="a")
     await svc.run(action="restore_all", domain="bindings")
     assert svc._ledger.circuit_records() == (configs, {})
     await svc.run(action="restore_all")

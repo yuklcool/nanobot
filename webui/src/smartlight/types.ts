@@ -198,6 +198,8 @@ export interface CanvasPoleArm {
   effect: string;
   rated_w: number;
   reference_w?: number;
+  alone_lamp_id?: string;
+  power_config?: LampPower;
   active_w: number;
   switch_on: boolean;
   dimming: number;
@@ -424,9 +426,9 @@ export type CanvasControlActResponse =
   | { stage: "reverted"; message: string; receipt_code?: string | null }
   | { stage: "conflict" | "failed"; message: string; result?: CanvasControlResult };
 
-export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed" | "plan_false";
-export type AlarmRuleKey = "under05" | "rating" | "timing" | "lit_stale" | "overcurrent_mismatch" | "empty_circuit";
-export type AlarmCalibration = { action: "calibrate" | "restore"; rule_key: AlarmRuleKey | "all" };
+export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed" | "plan_false" | "urgent" | "communication" | "hardware";
+export type AlarmRuleKey = "under05" | "rating" | "timing" | "lit_stale" | "overcurrent_mismatch" | "empty_circuit" | "contactor_timing";
+export type AlarmCalibration = { action: "calibrate" | "restore"; rule_key: AlarmRuleKey | "all" | "chronic_offline_ledger" };
 export interface AlarmRule {
   rule_key: AlarmRuleKey;
   active: number;
@@ -455,6 +457,9 @@ export interface CanvasAlarmFunnel {
   recent_offline?: number;
   archived_active?: number;
   chronic_comm_offline: number;
+  maintenance_enabled?: boolean;
+  maintenance_eligible?: number;
+  maintenance_count?: number;
   self_recovered: number;
   clustered_lamp_alarms: number;
   active_clusters: number;
@@ -469,6 +474,7 @@ export interface CanvasAlarmCluster {
   lat?: number;
   event_id: string;
   kind: "cabinet" | "lamp" | "recovered" | "plan_false";
+  nature?: "urgent" | "communication" | "hardware";
   rule_key?: AlarmRuleKey;
   periodic?: boolean;
   circuit_resolved?: boolean;
@@ -490,7 +496,7 @@ export interface CanvasAlarmCluster {
 export interface CanvasAlarmsResponse {
   snapshot_id?: string;
   plan_rules?: AlarmRule[];
-  offline_ledger?: Array<{ id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string; hours?: number }>;
+  offline_ledger?: Array<{ movable?: boolean; moved?: boolean; id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string; hours?: number }>;
   funnel: CanvasAlarmFunnel;
   clusters: CanvasAlarmCluster[];
 }
@@ -539,10 +545,24 @@ export interface HealthSummary {
   dimensions: Array<{ category: string; title: string; score?: number; checked: number; total: number }>;
 }
 
-export const governanceDomains = ["alarms", "coords", "circuits", "bindings", "plans"] as const;
+export const governanceDomains = ["alarms", "coords", "circuits", "bindings", "plans", "power"] as const;
 export type GovernanceDomain = typeof governanceDomains[number];
 type GovernanceCounts = { original: number; automatic: number; applied: number; manual: number; saved: number };
+export interface LampPower {
+  alone_lamp_id: string;
+  pole_code: string;
+  effect: string;
+  applied: boolean;
+  catalog_w: number;
+  calibrated_w: number;
+  basis: string;
+}
+export interface PowerActions {
+  items?: LampPower[];
+  apply: (arm: LampPower) => Promise<boolean>;
+}
 export interface GovernanceOverview {
+  power?: LampPower[];
   pending_noise: number;
   domains: Array<GovernanceCounts & { domain: GovernanceDomain; title: string; note: string }>;
   totals: GovernanceCounts;
@@ -1008,6 +1028,8 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         last_energized_at: asStr(a.last_energized_at),
         rated_w: asNum(a.rated_w, 0),
         reference_w: asOptNum(a.reference_w),
+        alone_lamp_id: asStr(a.alone_lamp_id),
+        power_config: asRecord(a.power_config).calibrated_w ? a.power_config as LampPower : undefined,
         active_w: asNum(a.active_w, 0),
         switch_on: asBool(a.switch_on, false),
         dimming: asNum(a.dimming, 100),
@@ -1324,7 +1346,7 @@ export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
 
 function alarmRuleKey(value: unknown): AlarmRuleKey | undefined {
   return value === "under05" || value === "rating" || value === "timing" || value === "lit_stale"
-    || value === "overcurrent_mismatch" || value === "empty_circuit" ? value : undefined;
+    || value === "overcurrent_mismatch" || value === "empty_circuit" || value === "contactor_timing" ? value : undefined;
 }
 
 export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
@@ -1342,6 +1364,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       rule_key: alarmRuleKey(rec.rule_key),
+      nature: kind === "cabinet" || rec.nature === "urgent" ? "urgent" : rec.nature === "communication" ? "communication" : "hardware",
       periodic: asBool(rec.periodic),
       circuit_resolved: asBool(rec.circuit_resolved),
       kind,
@@ -1392,6 +1415,9 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       archived_active: asOptNum(funnel.archived_active),
       daytime_or_transient_filtered: asNum(funnel.daytime_or_transient_filtered, 0),
       chronic_comm_offline: asNum(funnel.chronic_comm_offline, 0),
+      maintenance_enabled: asBool(funnel.maintenance_enabled),
+      maintenance_eligible: asOptNum(funnel.maintenance_eligible),
+      maintenance_count: asOptNum(funnel.maintenance_count),
       self_recovered: asNum(funnel.self_recovered, 0),
       clustered_lamp_alarms: asNum(funnel.clustered_lamp_alarms, 0),
       active_clusters: activeClusters,
@@ -1411,7 +1437,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     },
     offline_ledger: asArray(data.offline_ledger).map((item) => {
       const r = asRecord(item);
-      return { id: asStr(r.id), pole: asStr(r.pole), road: asStr(r.road), cabinet: asStr(r.cabinet),
+      return { movable: asBool(r.movable), moved: asBool(r.moved), id: asStr(r.id), pole: asStr(r.pole), road: asStr(r.road), cabinet: asStr(r.cabinet),
         effect: asStr(r.effect), name: asStr(r.name), since: asStr(r.since), hours: asOptNum(r.hours) };
     }),
     clusters,

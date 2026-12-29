@@ -754,10 +754,11 @@ export function SmartLightCanvasPane({
     return result.changed;
   }
 
-  function governanceDetails(key: GovernanceDomain) {
+  function governanceDetails(key: GovernanceDomain, pole?: string) {
     setGovernanceFocus(undefined);
     if (contentRef.current) contentRef.current.scrollTop = 0;
-    if (key === "plans") onSelectTab("control", { category: "plans_overview" });
+    if (key === "power" && pole) onSelectTab("topology", { pole_code: pole });
+    else if (key === "plans") onSelectTab("control", { category: "plans_overview" });
     else if (key === "alarms") onSelectTab("alarms", { category: "plan_false" });
     else onSelectTab("topology", { category: "configure_" + key });
   }
@@ -1028,6 +1029,9 @@ export function SmartLightCanvasPane({
               onMatrix={(missing) => setDirectory(missing ? "missing" : "matrix")}
               onHistory={openHistory}
               onPatrol={setPatrol}
+              power={{ items: governance?.power, apply: arm => actGovernance({
+                action: arm.applied ? "restore_all" : "apply_all_recommended", domain: "power", alone_lamp_id: arm.alone_lamp_id,
+              }) }}
               loading={loadingMap.topology}
               isActive={activeTab === "topology"}
               focus={focus}

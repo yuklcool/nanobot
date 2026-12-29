@@ -1,4 +1,4 @@
-"""Five workbench configuration domains. Never dispatch device commands."""
+"""Local workbench configuration domains. Never dispatch device commands."""
 from __future__ import annotations
 
 import asyncio
@@ -6,9 +6,9 @@ from copy import copy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from nanobot.smartlight.alarm_triage import RULES
+from nanobot.smartlight.alarm_triage import OFFLINE_RULE, RULES
 from nanobot.smartlight.circuit_governance import CircuitGovernance
 from nanobot.smartlight.coord_governance import CoordinateGovernance
 from nanobot.smartlight.errors import SmartLightConflictError, SmartLightUnavailableError
@@ -19,8 +19,9 @@ from nanobot.smartlight.xlsx_export import Sheet, encode_workbook
 Row = dict[str, Any]
 BJ = timezone(timedelta(hours=8))
 NAMES = {"alarms": "告警阈值与亮灯自愈", "coords": "灯杆坐标补录", "circuits": "空回路屏蔽与额定整定",
-         "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与空白道路"}
+         "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与空白道路", "power": "单灯额定瓦数校准"}
 RULE_NAMES = {
+    OFFLINE_RULE: "超七天通信失联转维保专账", "contactor_timing": "箱变与单灯关灯时序缓冲",
     "under05": "小功率或调光低于 0.5A", "rating": "调光后回路欠流", "timing": "开关灯过渡欠流",
     "lit_stale": "巡测已亮灯未消警", "overcurrent_mismatch": "稳态带载超过台账额定", "empty_circuit": "空载或回路映射失配",
 }
@@ -29,7 +30,14 @@ RULE_NAMES = {
 class GovernanceAction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["apply_all_recommended", "restore_all"]
-    domain: Literal["alarms", "coords", "circuits", "bindings", "plans"] | None = None
+    domain: Literal["alarms", "coords", "circuits", "bindings", "plans", "power"] | None = None
+    alone_lamp_id: str | None = Field(None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_arm(self) -> GovernanceAction:
+        if self.alone_lamp_id is not None and (self.domain != "power" or not self.alone_lamp_id.strip()):
+            raise ValueError("请选择待校准灯臂。")
+        return self
 
 
 def _recent(saved: ConfigRows) -> list[Row]:
@@ -44,6 +52,8 @@ def _recent(saved: ConfigRows) -> list[Row]:
                     stamp = datetime.fromisoformat(row["updated_at"])
                     if key == "coords":
                         label = row["pole_code"] + (" 人工选点" if row["source"] == "map_picked" else " 推算补录")
+                    elif key == "power":
+                        label = f"{row['pole_code']} {row['effect']} 参考 {row['calibrated_w']:g}W"
                     elif key == "plans":
                         label = row["plan_name"]
                     else:
@@ -92,7 +102,11 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
         domains.append(dict(domain=key, title=NAMES[key], original=original, automatic=auto, applied=done,
                             manual=original-auto-done, saved=sum(len(saved[t]) for t in CONFIG_TABLES[key]), note=note))
 
-    add("alarms", len(rules), len(rules)-enabled, enabled, f"噪声 {noise} 条，待核销 {remaining} 条。真故障 {faults} 项")
+    optional = int("maintenance_enabled" in funnel)
+    moved = int(bool(funnel.get("maintenance_enabled")))
+    add("alarms", len(rules)+optional, len(rules)-enabled, enabled+moved,
+        f"噪声 {noise} 条，待核销 {remaining} 条。真故障 {faults} 项。通信维保需单独开启，"
+        f"符合 {funnel.get('maintenance_eligible', 0)} 条，已转 {funnel.get('maintenance_count', 0)} 条")
     add("coords", coords["original"], coords["suggested"], coords["filled"], f"待地图选点 {coords['manual']} 杆")
     add("circuits", len(circuits), empty+tune, sum(bool(c["applied"]) for c in circuits),
         f"可屏蔽 {empty} 条，可整定 {tune} 条。无挂杆但有负载 {lamps['loaded_missing']} 条，禁止清零")
@@ -100,8 +114,11 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
         f"待指定带载回路 {lamps['manual']} 盏")
     add("plans", plan_done + len(renew) + clashes + len(city["gaps"]), len(renew)+len(conflicts)+len(gaps),
         plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，空白道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条")
+    power = data["power"]
+    applied = sum(p["applied"] for p in power)
+    add("power", len(power), len(power)-applied, applied, "按同臂三次稳态巡测折算，校准仅影响工作台参考值和节电估算")
     health = data["health"]
-    return dict(domains=domains, recent=_recent(saved), pending_noise=remaining, actionable_faults=faults,
+    return dict(domains=domains, power=power, recent=_recent(saved), pending_noise=remaining, actionable_faults=faults,
                 totals={k: sum(d[k] for d in domains) for k in ("original", "automatic", "applied", "manual", "saved")},
                 comparisons=[
                     dict(title=title, before=before, after=after) for title, before, after in (
@@ -117,18 +134,25 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
 class GovernanceCenter(CoordinateGovernance, CircuitGovernance, PlanGovernance):
     _supports_alarm_rules = False
 
+    async def _power_candidates(self, *, refresh: bool = False) -> list[Row]:
+        return []
+
     async def _governance_checks(self) -> tuple[Row, Row]:
         raise SmartLightUnavailableError("当前数据源未提供完整的台账治理信息。")
 
     async def _governance_snapshot(self) -> Row:
         before = self._ledger.config_snapshot()
-        coords, circuits, plans, (alarms, health) = await asyncio.gather(
+        coords, circuits, plans, (alarms, health), candidates = await asyncio.gather(
             self.get_canvas_coords_preview(), self.get_canvas_circuits_preview(),
-            self.get_canvas_plans_overview(), self._governance_checks(),
+            self.get_canvas_plans_overview(), self._governance_checks(), self._power_candidates(),
         )
         if before != self._ledger.config_snapshot():
             raise SmartLightConflictError("配置已更新，请刷新治理清单。")
-        data = dict(coords=coords, circuits=circuits, plans=plans, alarms=alarms, health=health)
+        power = {r["alone_lamp_id"]: dict(r, applied=False) for r in candidates}
+        for saved in before["local_lamp_power_configs"]:
+            key = saved["alone_lamp_id"]
+            power[key] = {**power.get(key, {}), **saved, "applied": True}
+        data = dict(power=sorted(power.values(), key=lambda r: (r["pole_code"], r["effect"])), coords=coords, circuits=circuits, plans=plans, alarms=alarms, health=health)
         return dict(data, overview=summarize(data, before))
 
     async def get_canvas_governance_overview(self) -> Row:
@@ -142,11 +166,21 @@ class GovernanceCenter(CoordinateGovernance, CircuitGovernance, PlanGovernance):
         before = self._ledger.config_snapshot()
         if req.action == "restore_all":
             after = {**before, **{table: [] for k in domains for table in CONFIG_TABLES[k]}}
+            if req.alone_lamp_id:
+                after["local_lamp_power_configs"] = [
+                    r for r in before["local_lamp_power_configs"] if r["alone_lamp_id"] != req.alone_lamp_id
+                ]
         else:
+            power = await self._power_candidates(refresh=True) if "power" in domains else []
+            if req.alone_lamp_id:
+                power = [r for r in power if r["alone_lamp_id"] == req.alone_lamp_id]
+                if not power:
+                    raise SmartLightConflictError("当前巡测不再满足稳态校准条件，请刷新后复核。")
             staged = copy(self)
             staged._ledger = SmartLightOpsLedger()
             try:
                 staged._ledger.commit_configs(staged._ledger.config_snapshot(), before)
+                staged._ledger.save_lamp_power(power)
                 await staged._apply_recommended(domains)
                 after = staged._ledger.config_snapshot()
             finally:
@@ -198,10 +232,14 @@ def _workbook(data: Row) -> Row:
     alarms = data["alarms"]
     rules = {r["rule_key"]: r for r in alarms.get("plan_rules", [])}
     alarm_rows: list[list[Any]] = []
+    funnel = alarms["funnel"]
+    if "maintenance_enabled" in funnel:
+        alarm_rows.append([RULE_NAMES[OFFLINE_RULE], "已开启" if funnel["maintenance_enabled"] else "可选，未开启",
+                           "维保分流", "", "", f"符合 {funnel['maintenance_eligible']} 条，已转 {funnel['maintenance_count']} 条"])
     for key, rule in rules.items():
         status = "已启用" if rule["calibrated"] else "建议启用"
         alarm_rows.append([RULE_NAMES[key], status, "规则汇总", "", "",
-                           f"活跃 {rule['active']} 条，周期 {rule['periodic']} 条，回路已消解 {rule['circuit_resolved']} 条"])
+                           f"活跃 {rule['active']} 条，周期 {rule['periodic']} 条，参数已消解 {rule['circuit_resolved']} 条"])
     for item in alarms["clusters"]:
         key = item.get("rule_key")
         if key in rules:
@@ -260,6 +298,9 @@ def _workbook(data: Row) -> Row:
         plans.append(["待新配", g["road"], "建议配置" if eligible else "需核实", "", END if eligible else "",
                       "日落 100%，22:00 调光 70%，00:00 调光 50%，日出关灯" if eligible else "核对通信或采用支路时控",
                       f"在线单控 {g['online']} / {g['controllers']}", eligible])
+    power = [[r["pole_code"], r["effect"], r["catalog_w"], r["calibrated_w"],
+              "已生效" if r["applied"] else "建议校准", r["basis"], str(r.get("updated_at", ""))[:19].replace("T", " ")]
+             for r in data["power"]]
     sheets: list[Sheet] = [
         ("治理总览", ["配置类别", "原生问题", "可自动配置", "已生效", "需人工", "依据与说明"], summary),
         ("告警阈值与自愈规则", ["规则", "状态", "记录类型", "道路", "告警对象", "核销依据与参数"], alarm_rows),
@@ -268,5 +309,6 @@ def _workbook(data: Row) -> Row:
                             "原额定(A)", "整定值(A)", "调光基准(A)", "依据"], circuits),
         ("单灯供电回路补绑", ["终端编号", "配电箱", "道路", "杆号", "输出序号", "灯具编号", "状态", "目标回路", "依据"], bindings),
         ("控灯方案续期与新配策略", ["方案", "道路", "处理", "原到期日", "目标到期日", "时段与动作", "依据与冲突处理", "联动调光基准"], plans),
+        ("单灯额定瓦数校准", ["杆号", "灯臂", "台账(W)", "参考(W)", "状态", "稳态巡测依据", "校准时间"], power),
     ]
     return encode_workbook("贺州智慧照明配置治理与参数整定清单.xlsx", sheets)

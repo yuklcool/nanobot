@@ -620,7 +620,7 @@ daily AS (
 )"""
 
 
-def build_q1_1_cockpit_summary_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
+def build_q1_1_cockpit_summary_sql(disposed_alarm_ids: Iterable[str] = (), *, watts: str = "al.lamp_power") -> str:
     """Build Q1.1 cockpit summary with non-expired plans (26), active road count (96), and deduplicated active alarms."""
     dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql(disposed_alarm_ids)
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
@@ -654,9 +654,9 @@ lamp_agg AS (
            (SELECT COUNT(*) FROM sl.l_lamppost) AS pole_total,
            (SELECT COUNT(*) FROM sl.l_alonelamp_control) AS controller_total,
            COUNT(*) AS lamp_total,
-           ROUND(SUM(COALESCE(al.lamp_power, 0)) / 1000.0, 2)::float8 AS total_rated_kw,
-           ROUND(COALESCE(SUM(al.lamp_power) FILTER (WHERE e.lamp_effect_name = '主道灯'), 0) / 1000.0, 2)::float8 AS main_road_kw,
-           ROUND(COALESCE(SUM(al.lamp_power) FILTER (WHERE e.lamp_effect_name = '辅道灯'), 0) / 1000.0, 2)::float8 AS aux_road_kw,
+           ROUND(SUM(COALESCE({watts}, 0)) / 1000.0, 2)::float8 AS total_rated_kw,
+           ROUND(COALESCE(SUM({watts}) FILTER (WHERE e.lamp_effect_name = '主道灯'), 0) / 1000.0, 2)::float8 AS main_road_kw,
+           ROUND(COALESCE(SUM({watts}) FILTER (WHERE e.lamp_effect_name = '辅道灯'), 0) / 1000.0, 2)::float8 AS aux_road_kw,
            COUNT(*) FILTER (WHERE e.lamp_effect_name = '主道灯') AS main_road_lamps,
            COUNT(*) FILTER (WHERE e.lamp_effect_name = '辅道灯') AS aux_road_lamps,
            COUNT(*) FILTER (WHERE e.lamp_effect_name = '人行道') AS sidewalk_lamps,
@@ -1632,7 +1632,7 @@ LIMIT 300;
 # ======================================================================
 
 
-def build_q3_1_target_effects_sql(*, target_type: str, target: str) -> str:
+def build_q3_1_target_effects_sql(*, target_type: str, target: str, watts: str = "al.lamp_power") -> str:
     code = sql_quote(target.strip())
     if target_type == "pole":
         where_clause = f"WHERE lp.lamp_post_code = {code}"
@@ -1653,7 +1653,7 @@ target_lamps AS (
            al.alone_lamp_control_id,
            al.lamp_effect_id,
            COALESCE(eff.lamp_effect_name, '未分类') AS lamp_effect_name,
-           COALESCE(al.lamp_power, 0)::float8 AS lamp_power,
+           COALESCE({watts}, 0)::float8 AS lamp_power,
            (NULLIF(al.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
              AND lc.cop_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '2 hours'
                                  AND (NOW() AT TIME ZONE 'Asia/Shanghai')) AS recent_online,
@@ -1697,6 +1697,7 @@ ORDER BY lamp_count DESC;
 
 def build_q3_2_relays_blast_sql(
     *,
+    watts: str = "al.lamp_power",
     street_name: str | None = None,
     pole_code: str | None = None,
     cabinet_code: str | None = None,
@@ -1733,7 +1734,7 @@ lamp_relay_map AS (
            rl.rturelay_id,
            lp.lamp_post_id,
            al.alone_lamp_id,
-           COALESCE(al.lamp_power, 0)::float8 AS lamp_power,
+           COALESCE({watts}, 0)::float8 AS lamp_power,
            COALESCE(s.street_name, '') AS street_name,
            ({target_pole_cond}) AS in_target
     FROM sl.l_lamppost lp
@@ -1875,7 +1876,8 @@ LEFT JOIN sl.r_coplog_phase p ON p.rtu_id=r.rtu_id ORDER BY r.rtu_code
 """
 
 
-PLANS_OVERVIEW_SQL = f"""
+def build_plans_overview_sql(watts: str = "a.lamp_power") -> str:
+    return f"""
 WITH {_PLAN_CTES}, local_time AS (
     SELECT NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp
 ), poles AS (
@@ -1891,7 +1893,7 @@ WITH {_PLAN_CTES}, local_time AS (
            (NULLIF(a.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
              AND lc.cop_date BETWEEN stamp - INTERVAL '2 hours' AND stamp) IS TRUE AS online,
            ARRAY_AGG(DISTINCT NULLIF(a.alone_lamp_control_id,'')) AS controllers,
-           SUM(a.lamp_power)::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated,
+           SUM({watts})::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated,
            JSON_AGG(JSON_BUILD_ARRAY(
                TO_CHAR(lc.cop_date, 'HH24:MI'),
                CASE WHEN lc.is_switch_on = 0 AND lc.active_power = 0 THEN 0
@@ -1918,6 +1920,9 @@ SELECT (SELECT TO_CHAR(stamp, 'YYYY-MM-DD HH24:MI') FROM local_time) AS as_of,
 """
 
 
+PLANS_OVERVIEW_SQL = build_plans_overview_sql()
+
+
 def include_renewed(sql: str, renewed: list[str], prefix: str = "") -> str:
     if not renewed:
         return sql
@@ -1928,6 +1933,7 @@ def include_renewed(sql: str, renewed: list[str], prefix: str = "") -> str:
 
 def build_q3_3_street_plans_sql(
     *,
+    watts: str = "al.lamp_power",
     street_name: str | None = None,
     pole_code: str | None = None,
     cabinet_code: str | None = None,
@@ -1977,7 +1983,7 @@ WITH target_street AS (
             scope += f" AND lp.lamp_post_code = {sql_quote(pole_code)}"
         street_cte += f""", scoped_lamps AS MATERIALIZED (
     SELECT lp.street_id, lp.street_side_id, lp.lamp_post_number, al.lamp_effect_id, e.lamp_effect_name,
-           al.lamp_power, ROW_NUMBER() OVER () AS lamp
+           {watts} AS lamp_power, ROW_NUMBER() OVER () AS lamp
     FROM sl.l_lamppost lp JOIN sl.l_alonelamp al USING (lamp_post_id)
     JOIN target_street ts ON lp.street_id = ts.street_id
     LEFT JOIN sl.b_alonelamp_effect e USING (lamp_effect_id)
@@ -2038,6 +2044,16 @@ LIMIT 200;
 # One SQL statement keeps the ledger, eligibility evidence and counts on one database snapshot.
 # Both real-time feeds use 0 for current and 1 for non-current. The latter
 # is NOT a verified repair. Keep the existing RPC field names for consumers.
+_NIGHT_CTE = """night AS MATERIALIZED (
+    SELECT CASE WHEN stamp::time >= sunset_t THEN today + sunset_t
+                ELSE today - 1 + COALESCE((SELECT sunset_time::time FROM sl.b_sunrise_set
+                                           WHERE sunrise_set_date = today - 1 LIMIT 1), sunset_t) END AS starts,
+           CASE WHEN stamp::time >= sunset_t THEN stamp ELSE LEAST(stamp,today + sunrise_t) END AS ends
+    FROM sun_today
+)"""
+NIGHT_CLOCK_SQL = f"WITH {_SUN_CTES}, {_NIGHT_CTE} SELECT starts::text, ends::text FROM night"
+
+
 def build_alarm_snapshot_sql(bindings: dict[str, str] | None = None) -> str:
     heads = "effective_heads" if bindings else "sl.l_alonelamp"
     return f"""
@@ -2045,13 +2061,7 @@ WITH {build_dedup_active_lamp_alarms_ctes_sql()},
 {f"effective_heads AS MATERIALIZED {_effective_lamps(bindings)}," if bindings else ""}
 {_lamp_readings()},
 {_SUN_CTES},
-night AS MATERIALIZED (
-    SELECT CASE WHEN stamp::time >= sunset_t THEN today + sunset_t
-                ELSE today - 1 + COALESCE((SELECT sunset_time::time FROM sl.b_sunrise_set
-                                           WHERE sunrise_set_date = today - 1 LIMIT 1), sunset_t) END AS starts,
-           CASE WHEN stamp::time >= sunset_t THEN stamp ELSE LEAST(stamp,today + sunrise_t) END AS ends
-    FROM sun_today
-),
+{_NIGHT_CTE},
 dark_posts AS MATERIALIZED (
     SELECT DISTINCT al.lamp_post_id
     FROM sl.l_alonelamp al JOIN lamp_readings lc USING (alone_lamp_id)
@@ -2161,6 +2171,16 @@ lamp_items AS (
                 ELSE 'active' END AS bucket,
            FLOOR(EXTRACT(EPOCH FROM (NOW() - m.occur_date))/3600)::int AS elapsed_hours,
            lp.lamp_post_id IS NOT NULL AS has_pole, head.alone_lamp_id,
+           CASE WHEN m.hitch_dic_id='htch074' THEN
+              (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date=m.last_date::date LIMIT 1)
+           END AS alarm_sunrise,
+           CASE WHEN m.hitch_dic_id='htch074' THEN
+              (SELECT MIN(t.off_time1) FROM sl.r_rturoad rd JOIN sl.r_road_switch sw USING(road_switch_id)
+               JOIN sl.r_rturelay rl ON rl.rturelay_id=sw.rturelay_id AND rl.rtu_id=r.rtu_id
+               JOIN sl.r_onoff_real_time t ON t.rtu_id=rl.rtu_id AND t.rtu_relay_id=rl.rturelay_id
+               WHERE rd.rturoad_id=rated.rtu_road_id AND rl.external_power_flag=0 AND rl.is_enabled=1
+                 AND t.on_off_date=m.last_date::date HAVING COUNT(DISTINCT t.off_time1)=1)
+           END AS planned_off,
            dark.lamp_post_id IS NOT NULL AS dark_arm, lc.is_online, lc.dimming_value,
            rated.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM merged_active_lamp_alarms m
@@ -2326,6 +2346,15 @@ FROM calendar CROSS JOIN targets t
 LEFT JOIN daily d ON d.rtu_id = t.rtu_id AND d.dt = TO_CHAR(day, 'YYYY-MM-DD')
 GROUP BY day ORDER BY day
 """
+
+
+def build_cut_samples_sql(heads: set[str], first: datetime, last: datetime) -> str:
+    return f"""SELECT json_agg(h ORDER BY cop_date DESC) AS samples FROM (
+        SELECT alone_lamp_id, cop_date, NULLIF(voltage,-1) AS voltage,
+               NULLIF(active_power,-1) AS active_power, is_switch_on
+        FROM sl.l_his_coplog WHERE alone_lamp_id IN ({_clean_disposed_sql_list(heads)})
+          AND cop_date BETWEEN TIMESTAMP '{first}' AND TIMESTAMP '{last}'
+    ) h"""
 
 
 def build_alarm_patrol_sql(lamps: set[str], boxes: set[str], start: datetime, end: datetime) -> str:

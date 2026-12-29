@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { CanvasExportXlsxResponse, GovernanceDomain, GovernanceOverview } from "./types";
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
-export type GovernanceRequest = { action: "apply_all_recommended" | "restore_all"; domain?: GovernanceDomain };
+export type GovernanceRequest = { action: "apply_all_recommended" | "restore_all"; domain?: GovernanceDomain; alone_lamp_id?: string };
 
 export function GovernanceCenterDrawer({ data, focus, loading, error, reload, close, act, details, download }: {
   data?: GovernanceOverview;
@@ -15,9 +15,12 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
   reload: () => void;
   close: () => void;
   act: (payload: GovernanceRequest) => Promise<boolean>;
-  details: (key: GovernanceDomain) => void;
+  details: (key: GovernanceDomain, pole?: string) => void;
   download: () => Promise<CanvasExportXlsxResponse>;
 }) {
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(20);
+  const power = data?.power?.filter(r => (r.pole_code + r.effect).toLowerCase().includes(query.trim().toLowerCase())) ?? [];
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const target = useRef<HTMLElement>(null);
@@ -27,7 +30,7 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
   }, [focus, ready]);
 
   async function change(restore: boolean, group?: GovernanceOverview["domains"][number]) {
-    const title = group?.title ?? "全部五类配置";
+    const title = group?.title ?? "全部六类配置";
     const question = restore ? "撤销此范围内全部工作台设置，含人工补录和自定义修改？"
       : "按最新台账应用高置信度推荐？保留已有设置，跳过需人工核实项。";
     if (busy || !window.confirm(title + "，" + question)) return;
@@ -46,7 +49,7 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
 
   async function exportList() {
     setBusy(true);
-    setMessage("正在生成六张清单…");
+    setMessage("正在生成七张清单…");
     try {
       triggerBase64XlsxDownload(await download());
       setMessage("已生成配置治理清单。");
@@ -101,8 +104,24 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!d.automatic} onClick={() => void change(false, d)}>本项一键配置</Button>
             <Button size="sm" variant="outline" disabled={!d.saved} onClick={() => void change(true, d)}>本项撤销</Button>
-            <Button size="sm" variant="ghost" className="text-primary" onClick={() => details(d.domain)}>打开专项明细配置 →</Button>
+            {d.domain !== "power" && <Button size="sm" variant="ghost" className="text-primary"
+              onClick={() => details(d.domain)}>打开专项明细配置 →</Button>}
           </div>
+          {d.domain === "power" && <details open={focus === "power"} className="space-y-2">
+            <summary className="cursor-pointer font-medium text-primary">查看灯臂与巡测依据</summary>
+            <input className="h-8 w-full rounded-md border bg-background px-2" value={query}
+              aria-label="筛选校准灯臂" placeholder="搜索杆号或灯臂" onChange={e => { setQuery(e.target.value); setLimit(20); }} />
+            <div className="max-h-80 divide-y overflow-y-auto">
+              {!power.length && <p>暂无匹配的灯臂。</p>}
+              {power.slice(0, limit).map(r => <div key={r.alone_lamp_id} className="space-y-1 py-2">
+                <button type="button" className="text-left font-semibold text-primary hover:underline"
+                  onClick={() => details("power", r.pole_code)}>{r.pole_code} {r.effect} / 定位拓扑 →</button>
+                <p>台账 {r.catalog_w}W，{r.applied ? "已校准" : "建议"} {r.calibrated_w}W</p>
+                <p className="leading-5 text-muted-foreground">{r.basis}</p>
+              </div>)}
+              {power.length > limit && <Button variant="ghost" size="sm" onClick={() => setLimit(n => n + 20)}>加载更多</Button>}
+            </div>
+          </details>}
         </article>)}
         {data.recent.length > 0 && <section className="space-y-2 rounded-xl border p-3">
           <h3 className="font-semibold">最近保存的配置</h3>

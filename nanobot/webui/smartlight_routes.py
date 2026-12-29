@@ -125,7 +125,8 @@ class CanvasAlarmsCalibrateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     action: Literal["calibrate", "restore"]
-    rule_key: Literal["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "all"]
+    rule_key: Literal["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit",
+                      "contactor_timing", "chronic_offline_ledger", "all"]
 
 
 class CanvasAlarmsDisposeRequest(BaseModel):
