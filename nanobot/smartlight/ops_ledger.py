@@ -206,6 +206,11 @@ class SmartLightOpsLedger:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
 
+    def revision(self) -> tuple[int, int]:
+        """Local DML and other connections' commits, sampled under the transaction lock."""
+        with self._lock:
+            return self._conn.total_changes, self._conn.execute("PRAGMA data_version").fetchone()[0]
+
     def _config_rows(self) -> ConfigRows:
         return {table: [dict(r) for r in self._conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
                 for tables in CONFIG_TABLES.values() for table in tables}

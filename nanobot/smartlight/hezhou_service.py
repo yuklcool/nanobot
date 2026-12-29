@@ -63,6 +63,7 @@ from nanobot.smartlight.hezhou_sql import (
     SQL_MAX_ROWS_CEILING,
     SUN_CLOCK_SQL,
     HezhouSqlClient,
+    ReplayWindow,
     build_alarm_patrol_sql,
     build_alarm_snapshot_sql,
     build_alarm_summary_sql,
@@ -113,6 +114,7 @@ from nanobot.smartlight.plan_governance import apply_steps, road_steps
 from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, night_minute, schedule_baseline
 from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
+from nanobot.smartlight.snapshot_cache import SnapshotCache
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.work_orders import LocalMaintenance
 from nanobot.smartlight.xlsx_export import encode_workbook, encode_xlsx_export_payload
@@ -554,6 +556,17 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
+        self.snapshots = SnapshotCache(self._ledger.revision)
+
+    def refresh_sources(self, action: str) -> None:
+        if action in {"briefing", "alarms", "audit", "governance_overview"}:
+            self._alarm_read_cache = None
+            self._brief_health = None
+        if action in {"governance_overview", "topology", "briefing", "audit", "alarms"}:
+            self._line_cache = None
+        if action == "governance_overview":
+            self._power_cache = None
+
     @property
     def ledger(self) -> SmartLightOpsLedger:
         return self._ledger
@@ -580,6 +593,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         pole_code: str | None = None,
         search: str | None = None,
         disposed_alarm_ids: set[str] | None = None,
+        replay: ReplayWindow | None = None,
         request_prefix: str = "canvas-topo-poles",
     ) -> list[dict[str, Any]]:
         """Paginate Q2.2 past the 500-row HTTP ceiling via ``OFFSET`` so large roads are never truncated."""
@@ -594,6 +608,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     pole_code=pole_code,
                     search=search,
                     disposed_alarm_ids=disp,
+                    replay=replay,
                     limit=SQL_MAX_ROWS_CEILING,
                     offset=offset,
                 ),
@@ -1817,6 +1832,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         unsafe_box=item.get("rtu_code") in unsafe)
 
     async def _load_full_alarms_snapshot(self, request_id: str = "canvas-alarms") -> dict[str, Any]:
+        read_revision = self._ledger.revision()
         configs, bindings = self._ledger.circuit_records()
         boxes = await self._circuit_state() if configs or bindings else []
         targets = {h["alone_lamp_id"]: h["rturoad_id"] for b in boxes for h in b["lamps"] if h["rturoad_id"]}
@@ -2150,7 +2166,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "patrol_alarms": by_pole,
             "repair_details": repair_details,
         }
-        self._alarm_read_cache = (time.monotonic(), set(disposed_map), snapshot)
+        if read_revision == self._ledger.revision():
+            self._alarm_revision = read_revision
+            self._alarm_read_cache = (time.monotonic(), set(disposed_map), snapshot)
         return {
             **snapshot,
             "underlying_by_event": underlying_by_event,
@@ -2415,9 +2433,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "insights": [insight_crit, insight_saving, insight_subhealth],
         }, alarms_snap, energy_rows
 
+    async def _replay_window(self) -> ReplayWindow:
+        now = self._now().astimezone(timezone(timedelta(hours=8)))
+        if 18 * 60 + 30 <= now.hour * 60 + now.minute < 21 * 60:
+            sun = await self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-replay-sunset")
+            sunset = _hhmm_to_minutes(str(sun.get("sunset_time")), 18 * 60)
+            return ReplayWindow.at(now, sunset_minutes=sunset)
+        return ReplayWindow.at(now)
+
     async def get_canvas_topology(
         self,
         *,
+        window_mode: Literal["realtime", "last_night"] = "realtime",
         road: str | None = None,
         cabinet_code: str | None = None,
         pole_code: str | None = None,
@@ -2425,6 +2452,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         scope_mode: Literal["road", "cabinet"] | None = None,
     ) -> dict[str, Any]:
         """Tab 2: ``smartlight.canvas.topology`` (Dual-scope cross-street GIS + 9-layer causal chain)."""
+        replay = await self._replay_window() if window_mode == "last_night" else None
         disposed_raw = self._disposed_raw_ids()
         sel_road = (road or "").strip()
         sel_cab = (cabinet_code or "").strip()
@@ -2440,22 +2468,38 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 if sel_cab.isdigit() and len(sel_cab) in (4, 8):
                     return await self._query_all_poles_q2_2(
                         cabinet_code=sel_cab, pole_code=sel_pole or None,
-                        disposed_alarm_ids=disposed_raw, request_prefix="canvas-topo-cab-poles",
+                        disposed_alarm_ids=disposed_raw, replay=replay, request_prefix="canvas-topo-cab-poles",
                     )
             elif sel_road and scope_mode != "cabinet":
                 return await self._query_all_poles_q2_2(
                     road=sel_road, pole_code=sel_pole or None,
-                    disposed_alarm_ids=disposed_raw, request_prefix="canvas-topo-road-poles",
+                    disposed_alarm_ids=disposed_raw, replay=replay, request_prefix="canvas-topo-road-poles",
                 )
             return None
 
-        sun_row, street_rows, all_cab_rows, prefetched = await asyncio.gather(
-            self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-topo-sun"),
-            self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-topo-streets"),
-            self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id="canvas-topo-cabs"),
-            scoped_rows(),
-        )
-        is_daytime = bool(sun_row.get("is_daytime_cut"))
+        if replay and not (sel_road or sel_cab or sel_pole or sel_search):
+            catalog, all_cab_rows = await asyncio.gather(
+                self._sql.query_one(build_q2_2_poles_sql(disposed_alarm_ids=disposed_raw, replay=replay,
+                                                         ranked_catalog=True), request_id="canvas-topo-ranked"),
+                self._sql.query(build_q2_1_cabinets_sql(disposed_raw, replay=replay),
+                                max_rows=150, request_id="canvas-topo-cabs"),
+            )
+            origin_road = sel_road = str(catalog.get("road") or "")
+            street_rows = _parse_json_list(catalog.get("streets"))
+            prefetched = _parse_json_list(catalog.get("poles"))
+            if len(prefetched) >= SQL_MAX_ROWS_CEILING:
+                prefetched = None  # use normal pagination for large roads
+            sun_row: dict[str, Any] = {}
+        else:
+            sun_row, street_rows, all_cab_rows, prefetched = await asyncio.gather(
+                self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-topo-sun"),
+                self._sql.query(build_q_streets_catalog_sql(disposed_raw, replay=replay),
+                                max_rows=150, request_id="canvas-topo-streets"),
+                self._sql.query(build_q2_1_cabinets_sql(disposed_raw, replay=replay),
+                                max_rows=150, request_id="canvas-topo-cabs"),
+                scoped_rows(),
+            )
+        is_daytime = not replay and bool(sun_row.get("is_daytime_cut"))
         sunset = _fmt_hhmm(sun_row.get("sunset_time"), "17:53")
         now_dt = self._now()
 
@@ -2519,14 +2563,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     cabinet_code=q_cab,
                     pole_code=sel_pole or None,
                     disposed_alarm_ids=disposed_raw,
-                    request_prefix="canvas-topo-cab-poles",
+                    replay=replay, request_prefix="canvas-topo-cab-poles",
                 )
             elif sel_search:
                 pole_rows = await self._query_all_poles_q2_2(
                     search=sel_search,
                     pole_code=sel_pole or None,
                     disposed_alarm_ids=disposed_raw,
-                    request_prefix="canvas-topo-search-poles",
+                    replay=replay, request_prefix="canvas-topo-search-poles",
                 )
         else:
             pole_rows = prefetched if prefetched is not None else await self._query_all_poles_q2_2(
@@ -2534,7 +2578,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 pole_code=sel_pole or None,
                 search=sel_search or None,
                 disposed_alarm_ids=disposed_raw,
-                request_prefix="canvas-topo-road-poles",
+                replay=replay, request_prefix="canvas-topo-road-poles",
             )
             # If cabinet_code was clicked while on a road where that cabinet feeds 0 poles (e.g. clicking 0117 from 爱莲西路)
             # AND that cabinet actually feeds poles on another street, auto-promote to full cabinet scope!
@@ -2566,7 +2610,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         cabinet_code=q_cab,
                         pole_code=sel_pole or None,
                         disposed_alarm_ids=disposed_raw,
-                        request_prefix="canvas-topo-autopromote-poles",
+                        replay=replay, request_prefix="canvas-topo-autopromote-poles",
                     )
                     effective_scope = "cabinet"
 
@@ -2631,7 +2675,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if not matched_cabs and all_cab_rows and not sel_cab and not sel_road and not sel_search and not sel_pole:
             matched_cabs = all_cab_rows[:131]
 
-        await self._backfill_dimming(pole_rows)
+        if not replay:
+            await self._backfill_dimming(pole_rows)
         if ("overcurrent_mismatch" in self._ledger.alarm_calibrations()
                 and any("过流报警" in str(p.get("active_alarm_names")) for p in pole_rows)):
             snapshot = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot()
@@ -2645,7 +2690,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         pole["arms"] = arms
         saved_power = self._ledger.lamp_power_configs()
         cached = self._power_cache
-        proposals = {r["alone_lamp_id"]: r for r in cached[1]} if cached and time.monotonic()-cached[0] < 90 else {}
+        proposals = {r["alone_lamp_id"]: r for r in cached[1]} if cached and time.monotonic()-cached[0] < 60 else {}
         if saved_power or proposals:
             for pole in pole_rows:
                 arms = _parse_arms(pole.get("arms"))
@@ -2670,7 +2715,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             for p in pole_rows
         ]
 
-        await self._locate_poles(poles_out)
+        if replay:
+            for node, raw in zip(poles_out, pole_rows, strict=True):
+                status = raw["pole_status"]
+                node.update(status=status, last_night_status=status, sub_status=raw["sub_status"],
+                            historical_reading=node["has_coplog"], is_lit=status in {"lit", "lit_alarm"},
+                            is_fault=status in {"unlit", "lit_alarm"})
+
         # Aggregate loaded poles per cabinet & road so CabinetNode road_poles / road_fault_poles are 100% exact.
         loaded_by_cab_road: dict[str, dict[str, dict[str, int]]] = {}
         for po, raw_p in zip(poles_out, pole_rows, strict=False):
@@ -2918,6 +2969,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     bindings.update({h["alone_lamp_id"]: h["rturoad_id"] for h in box["lamps"] if h["rturoad_id"]})
                     applied.update({c["rturoad_id"]: c for c in box["circuits"] if c.get("applied")})
         causal_sql = build_q2_3_causal_topology_sql(
+            replay=replay,
             bindings=bindings,
             cabinet_codes=target_cab_codes or None,
             pole_ids=None if focused_cab and effective_scope == "cabinet" else [p["pole_id"] for p in causal_poles],
@@ -2927,8 +2979,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         diagnosis = self._sql.query(causal_sql, max_rows=200 if focused_cab else 300, request_id="canvas-topo-q23")
         if codes:
             end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
-            causal_rows, wiring_rows = await asyncio.gather(
-                diagnosis, self._sql.query(build_wiring_sql(codes, bindings, end=end), max_rows=150, request_id="canvas-topo-wiring"),
+            causal_rows, wiring_rows, _ = await asyncio.gather(
+                diagnosis,
+                self._sql.query(build_wiring_sql(codes, bindings, end=end, replay=replay),
+                                max_rows=150, request_id="canvas-topo-wiring"),
+                self._locate_poles(poles_out),
             )
             by_rtu = {r["rtu_id"]: _parse_json_list(r.get("wiring_rows")) for r in wiring_rows}
             for node, raw in zip(cabinets_out, matched_cabs, strict=True):
@@ -2945,7 +3000,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         line.update(original_a=line["rated_a"], rated_a=config["recommended_a"],
                                     dimmed_a=config["dimmed_a"], mode=config["mode"], basis=config["basis"])
         else:
-            causal_rows = await diagnosis
+            causal_rows, _ = await asyncio.gather(diagnosis, self._locate_poles(poles_out))
 
         streets_out: list[dict[str, Any]] = []
         for s in street_rows:
@@ -2981,6 +3036,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             scoped_to_cabinet=scoped_to_cabinet,
             selected_pole=sel_pole if len(causal_poles) == 1 else "",
             scope_mode=effective_scope,
+            replay=bool(replay),
             cross_street_note=cross_street_note,
         )
 
@@ -2990,7 +3046,17 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             else (sel_cab or (cabinets_out[0]["rtu_code"] if (not sel_road and len(cabinets_out) == 1) else ""))
         )
 
+        if replay:
+            lit = sum(p["is_lit"] for p in causal_poles)
+            missing = sum(not p["has_coplog"] for p in causal_poles)
+            causal_chain.update(
+                verdict_level="unknown",
+                verdict_title=f"满亮复盘共 {len(causal_poles)} 杆，实测亮灯 {lit} 杆，缺测 {missing} 杆",
+                verdict_detail="各箱采用窗口内带载峰值巡测，各灯臂取窗口内末次巡测。当前告警仅供对照。",
+            )
         return {
+            "window_mode": window_mode,
+            "replay_window_label": replay.label if replay else "",
             "scope_mode": effective_scope,
             "streets": streets_out,
             "selected": {
@@ -3018,6 +3084,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         selected_pole: str = "",
         scope_mode: Literal["road", "cabinet"] = "road",
         cross_street_note: str = "",
+        replay: bool = False,
     ) -> dict[str, Any]:
         """Construct the deterministic 9-layer supply causal topology chain (`b_street` -> `l_alonelamp`)."""
         single_cab_mode = scoped_to_cabinet or len(cabinets) == 1
@@ -3302,6 +3369,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         else:
             layer8_title = "单灯控制器登记数待核实"
             layer8_sub = f"有巡测记录 {sum(bool(p.get('has_coplog')) for p in poles)} 杆"
+
+        if replay:
+            layer7_sub = f"窗口内亮灯 {lit_poles + lit_alarm_only} 杆 / 未亮或待核 {unlit_only} 杆 / 缺测 {unmonitored_poles} 杆"
+            layer8_sub = f"窗口内有巡测记录 {sum(_to_int(p.get('reporting_controllers')) for p in poles)} 台"
 
         layer1_title = (
             f"{cab_short}（跨 {len(cast(list[Any], primary_cab.get('street_breakdown') or []))} 条路全辖）"
@@ -4099,13 +4170,19 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 raise SmartLightError("有方案缺少有效的动作时间，请核对。")
         return data
 
-    async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
-        result = await self._sql.query_one(build_directory_sql(self._disposed_raw_ids()), request_id="canvas-matrix")
-        return cabinet_matrix(_parse_json_list(result.get("cabinets")))
+    async def get_canvas_cabinet_matrix(
+        self, *, window_mode: Literal["realtime", "last_night"] = "realtime",
+    ) -> dict[str, Any]:
+        replay = await self._replay_window() if window_mode == "last_night" else None
+        result = await self._sql.query_one(
+            build_directory_sql(self._disposed_raw_ids(), replay=replay), request_id="canvas-matrix",
+        )
+        return dict(cabinet_matrix(_parse_json_list(result.get("cabinets"))),
+                    window_mode=window_mode, replay_window_label=replay.label if replay else "")
 
     def _recent_alarm_snapshot(self) -> dict[str, Any] | None:
         cached = self._alarm_read_cache
-        if cached and time.monotonic() - cached[0] < 30:
+        if cached and time.monotonic() - cached[0] < 60 and self._alarm_revision == self._ledger.revision():
             if cached[1] == set(self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)):
                 return cached[2]
         return None
@@ -4116,7 +4193,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
     async def _power_candidates(self, *, refresh: bool = False) -> list[dict[str, Any]]:
         async with self._power_lock:
-            if not refresh and self._power_cache and time.monotonic()-self._power_cache[0] < 90:
+            if not refresh and self._power_cache and time.monotonic()-self._power_cache[0] < 60:
                 return self._power_cache[1]
             night = await self._sql.query_one(NIGHT_CLOCK_SQL, request_id="power-clock")
             start, end = _parse_timestamp(night.get("starts")), _parse_timestamp(night.get("ends"))

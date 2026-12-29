@@ -312,14 +312,18 @@ export function SmartLightCanvasPane({
     scope_mode?: CanvasTopologyScopeMode;
   } | null>(null);
 
+  const replayRequested = useRef(false);
+  const replay = topology?.window_mode === "last_night";
   const fetchTopology = useCallback(
-    async (params: NonNullable<typeof lastTopologyQuery.current> = {}) => {
+    async (params: NonNullable<typeof lastTopologyQuery.current> = {}, force = false) => {
       lastTopologyQuery.current = params;
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
       const reqId = ++reqSeqRef.current.topology;
       setTabLoading("topology", true);
       try {
         const payload: Record<string, unknown> = {};
+        if (force) payload.force_refresh = true;
+        if (replayRequested.current) payload.window_mode = "last_night";
         if (params.road) payload.road = params.road;
         if (params.cabinet_code) payload.cabinet_code = params.cabinet_code;
         if (params.search) payload.search = params.search;
@@ -327,6 +331,8 @@ export function SmartLightCanvasPane({
         const raw = await client.requestMutation("smartlight.canvas.topology", payload);
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
         const next = normalizeTopology(raw);
+        if (replayRequested.current !== (next.window_mode === "last_night") ||
+          (replayRequested.current && !next.replay_window_label)) throw new Error("未取得对应时段巡测");
         if (!params.road && !params.cabinet_code && !params.search && next?.selected.road) {
           lastTopologyQuery.current = { road: next.selected.road };
         }
@@ -334,6 +340,7 @@ export function SmartLightCanvasPane({
         loadedTabsRef.current.add("topology");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
+        replayRequested.current = replay;
         reportRpcError("topology", err);
       } finally {
         if (mountedRef.current && reqId === reqSeqRef.current.topology) {
@@ -341,14 +348,29 @@ export function SmartLightCanvasPane({
         }
       }
     },
-    [client, reportRpcError, setTabLoading],
+    [client, replay, reportRpcError, setTabLoading],
   );
+
+  function changeWindow(next: boolean) {
+    replayRequested.current = next;
+    if (activeTab !== "topology") {
+      loadedTabsRef.current.delete("topology");
+      onSelectTab("topology");
+    } else {
+      void fetchTopology(lastTopologyQuery.current ?? {});
+    }
+  }
 
   const [matrixRevision, setMatrixRevision] = useState(0);
   const [plansRevision, setPlansRevision] = useState(0);
   const [lastOtherTabSeq, setLastOtherTabSeq] = useState(-1);
   const isPlanFocus = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
-  const loadPlans = useCallback(() => client.requestMutation("smartlight.canvas.plans_overview", {}), [client]);
+  const forcePlans = useRef(false);
+  const loadPlans = useCallback(() => {
+    const force = forcePlans.current;
+    forcePlans.current = false;
+    return client.requestMutation("smartlight.canvas.plans_overview", force ? { force_refresh: true } : {});
+  }, [client]);
   const lastControlQuery = useRef<SmartLightCanvasFocusTarget>({});
   const fetchControlSim = useCallback(
     async (
@@ -403,14 +425,14 @@ export function SmartLightCanvasPane({
   );
 
   const fetchAlarms = useCallback(
-    async (snapshotId?: string) => {
+    async (snapshotId?: string, force = false) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
       const reqId = ++reqSeqRef.current.alarms;
       setTabLoading("alarms", true);
       try {
         // Always load full unfiltered cluster set so client-side filter pills switch in 0ms without mutating global badge
         const raw = await client.requestMutation("smartlight.canvas.alarms", {
-          filter: "all", ...(snapshotId && { snapshot_id: snapshotId }),
+          filter: "all", ...(force && { force_refresh: true }), ...(snapshotId && { snapshot_id: snapshotId }),
         });
         if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
         setAlarms(normalizeAlarms(raw));
@@ -431,12 +453,12 @@ export function SmartLightCanvasPane({
   const [governanceLoading, setGovernanceLoading] = useState(false);
   const [governanceError, setGovernanceError] = useState(false);
   const governanceSeq = useRef(0);
-  const fetchGovernance = useCallback(async () => {
+  const fetchGovernance = useCallback(async (force = false) => {
     const seq = ++governanceSeq.current;
     setGovernanceLoading(true);
     setGovernanceError(false);
     try {
-      const result = await client.requestMutation<GovernanceOverview>("smartlight.canvas.governance_overview", {});
+      const result = await client.requestMutation<GovernanceOverview>("smartlight.canvas.governance_overview", force ? { force_refresh: true } : {});
       if (!result?.domains || !result.totals) throw new Error("缺少治理汇总");
       if (mountedRef.current && seq === governanceSeq.current) setGovernance(result);
     } catch {
@@ -454,18 +476,18 @@ export function SmartLightCanvasPane({
     if (!governanceLoading) void fetchGovernance();
   }
 
-  const fetchBriefing = useCallback(async () => {
+  const fetchBriefing = useCallback(async (force = false) => {
     if (typeof client.requestMutation !== "function" || client.status !== "open") return;
     const reqId = ++reqSeqRef.current.briefing;
     const auditSeq = reqSeqRef.current.audit;
     const alarmSeq = reqSeqRef.current.alarms;
     setTabLoading("briefing", true);
     try {
-      const raw = await client.requestMutation("smartlight.canvas.briefing", {});
+      const raw = await client.requestMutation("smartlight.canvas.briefing", force ? { force_refresh: true } : {});
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
       const result = normalizeBriefing(raw);
       briefingAlarmSnapshot.current = result.alarm_snapshot_id;
-      void fetchGovernance();
+      void fetchGovernance(force);
       if (auditSeq === reqSeqRef.current.audit) {
         setBriefing(result);
         loadedTabsRef.current.delete("audit");
@@ -473,7 +495,7 @@ export function SmartLightCanvasPane({
         setBriefing((prev) => ({ ...result, health_summary: prev?.health_summary ?? result.health_summary }));
       }
       if (loadedTabsRef.current.has("alarms") && alarmSeq === reqSeqRef.current.alarms) {
-        void fetchAlarms(result.alarm_snapshot_id);
+        void fetchAlarms(result.alarm_snapshot_id, force && !result.alarm_snapshot_id);
       }
       loadedTabsRef.current.add("briefing");
     } catch (err) {
@@ -487,12 +509,13 @@ export function SmartLightCanvasPane({
   }, [client, fetchAlarms, fetchGovernance, reportRpcError, setTabLoading]);
 
   const fetchAudit = useCallback(
-    async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode) => {
+    async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode, force = false) => {
       if (typeof client.requestMutation !== "function" || client.status !== "open") return;
       const reqId = ++reqSeqRef.current.audit;
       setTabLoading("audit", true);
       try {
         const payload: Record<string, unknown> = { chart_mode: modeVal };
+        if (force) payload.force_refresh = true;
         if (nodeVal) payload.health_node = nodeVal;
         const raw = await client.requestMutation("smartlight.canvas.audit", payload);
         if (!mountedRef.current || reqId !== reqSeqRef.current.audit) return;
@@ -648,17 +671,18 @@ export function SmartLightCanvasPane({
 
   const handleRefresh = useCallback(() => {
     void refreshWork();
-    void fetchBriefing();
+    void fetchBriefing(true);
     if (activeTab === "topology") {
       setMatrixRevision((v) => v + 1);
-      void fetchTopology(lastTopologyQuery.current ?? undefined);
+      void fetchTopology(lastTopologyQuery.current ?? undefined, true);
     } else if (activeTab === "control") {
+      forcePlans.current = true;
       setPlansRevision((v) => v + 1);
       void fetchControlSim(lastControlQuery.current);
 
     } else if (activeTab === "audit") {
       void fetchCity();
-      void fetchAudit(auditChartMode, auditHealthNode);
+      void fetchAudit(auditChartMode, auditHealthNode, true);
     }
   }, [
     activeTab,
@@ -866,6 +890,18 @@ export function SmartLightCanvasPane({
             </span>
           ) : null}
 
+          <div role="group" aria-label="拓扑与配电箱巡测时段" className="inline-flex rounded-lg border bg-muted p-0.5">
+            <span className="self-center px-1 text-muted-foreground">拓扑</span>
+            {[false, true].map(night => (
+              <button type="button" key={String(night)} data-testid={night ? "window-replay" : "window-realtime"}
+                title={night ? "查看夜间满亮窗口的拓扑和配电箱电参" : "查看实时拓扑和配电箱电参"}
+                aria-pressed={replay === night} onClick={() => changeWindow(night)}
+                className={cn("whitespace-nowrap rounded-md px-2 py-1 font-medium",
+                  replay === night ? "bg-primary text-primary-foreground" : "hover:bg-background")}>
+                {night ? "满亮复盘" : "实时运行"}
+              </button>
+            ))}
+          </div>
           <span
             data-testid="smartlight-mode-badge"
             className={cn(
@@ -973,7 +1009,7 @@ export function SmartLightCanvasPane({
           onSelectTab("topology", next);
         }} />}
       {directory === "search" && <GlobalSearchPalette {...directoryActions} />}
-      {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal missing={directory === "missing"} {...directoryActions} />}
+      {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal replay={replay} revision={matrixRevision} missing={directory === "missing"} {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
         onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
       {patrol && <PolePatrolDrawer target={patrol} onLoad={loadPatrol} onArchive={handleAlarmsDispose}
@@ -1012,6 +1048,7 @@ export function SmartLightCanvasPane({
         {visitedTopology || activeTab === "topology" ? (
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
+              onRealtime={() => changeWindow(false)}
               onCircuitsChanged={() => {
                 loadedTabsRef.current.delete("audit");
                 void fetchTopology(lastTopologyQuery.current ?? {});

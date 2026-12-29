@@ -10,16 +10,17 @@ import { useCabinetMatrix } from "./useCabinetMatrix";
 const filters = ["显示全部", "只看箱体告警", "只看异常箱"] as const;
 const empty = [] as const;
 
-export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onMissing, onDrill }: {
+export function CityCabinetMap({ client, replay, revision, layer, onLayer, isActive, onMissing, onDrill }: {
   client: NanobotClient;
   revision: number;
+  replay?: boolean;
   layer: GisBasemapLayer;
   onLayer: (layer: GisBasemapLayer) => void;
   isActive: boolean;
   onMissing: () => void;
   onDrill: (code: string) => void;
 }) {
-  const { data: rows, failed, retry } = useCabinetMatrix(client, revision);
+  const { data: rows, failed, retry, label } = useCabinetMatrix(client, revision, replay);
   const [filter, setFilter] = useState<typeof filters[number]>("显示全部");
   const [selected, setSelected] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -66,7 +67,7 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
             <p className="font-medium">{cabinetLabels[cabinetGroup(box)]}</p>
             {cabinetReadings(box).map((line) => <p key={line}>{line}</p>)}
             <p>下游 {box.downstream_poles} 杆，异常 {box.downstream_faults} 杆</p>
-            <p className="text-muted-foreground">巡测 {box.cop_date || "暂无"}</p>
+            <p className="text-muted-foreground">{replay ? "满亮复盘 " + label + "，采样 " : "巡测 "}{box.cop_date || "暂无"}</p>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="rounded-md bg-primary px-2 py-1.5 text-primary-foreground"
                 onClick={() => onDrill(selected)}>查看拓扑与接线图</button>

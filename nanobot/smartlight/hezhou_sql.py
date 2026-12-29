@@ -20,7 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
 import httpx
@@ -312,12 +313,72 @@ merged_active_lamp_alarms AS (
 )"""
 
 
-def _lamp_readings(*, scope: str = "") -> str:
+@dataclass(frozen=True)
+class ReplayWindow:
+    start: datetime
+    end: datetime
+
+    @classmethod
+    def at(cls, now: datetime, *, sunset_minutes: int = 18 * 60) -> ReplayWindow:
+        local = now.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
+        evening = local.replace(hour=18, minute=30, second=0)
+        until = evening + timedelta(hours=4)
+        sunset = evening.replace(hour=sunset_minutes // 60, minute=sunset_minutes % 60)
+        if evening <= local <= until and local > sunset:
+            return cls(max(sunset, local - timedelta(hours=2)), local)
+        if local < evening or local <= sunset:
+            until -= timedelta(days=1)
+        return cls(until - timedelta(minutes=150), until)
+
+    @property
+    def label(self) -> str:
+        return f"{self.start:%Y-%m-%d %H:%M}~{self.end:%H:%M}"
+
+    @property
+    def bounds(self) -> str:
+        return f"BETWEEN TIMESTAMP '{self.start}' AND TIMESTAMP '{self.end}'"
+
+    def phases(self) -> str:
+        # One successful sample per RTU, including the vector of relay states and currents.
+        return f"""(SELECT DISTINCT ON (h.rtu_id) h.* FROM sl.r_his_coplog_phase h
+            WHERE h.cop_date {self.bounds} AND h.is_succeeded=1
+            ORDER BY h.rtu_id, h.relay_current_sum DESC NULLS LAST, h.phase_current_sum DESC NULLS LAST,
+                     h.cop_date DESC, h.phase_id)"""
+
+    def roads(self) -> str:
+        return f"""(SELECT h.rtu_id,h.rtu_road_id,h.rtu_relay_id, NULLIF(h.road_isp,-1) AS road_isp,
+                     NULLIF(h.leak_current,-1) AS leak_current,h.on_off_status
+            FROM sl.r_his_coplog h JOIN {self.phases()} picked USING (rtu_id,cop_date)
+            WHERE h.cop_date {self.bounds} AND h.is_succeeded=1)"""
+
+    def lamps(self, scope: str) -> str:
+        # Keep the time-index scan bounded. OFFSET 0 prevents flattening the
+        # eligible IDs into repeated probes of an entire monthly partition.
+        # Only the connectivity flag comes from the live table.
+        return f"""window_samples AS MATERIALIZED (
+            SELECT DISTINCT ON (h.alone_lamp_id COLLATE "C") h.alone_lamp_id, h.cop_date, FALSE AS restored,
+                   NULLIF(h.voltage,-1) AS voltage, NULLIF(h.lamp_isp,-1) AS lamp_isp,
+                   NULLIF(h.active_power,-1) AS active_power, NULLIF(h.power_factor,-1) AS power_factor,
+                   NULLIF(h.is_switch_on,-1) AS is_switch_on, NULLIF(h.dimming_value,-1) AS dimming_value
+            FROM sl.l_his_coplog h
+            WHERE h.cop_date {self.bounds} AND h.alone_lamp_id COLLATE "C" IN (
+                SELECT lc.alone_lamp_id COLLATE "C" FROM sl.l_alonelamp lc {scope} OFFSET 0
+            )
+            ORDER BY h.alone_lamp_id COLLATE "C", h.cop_date DESC, h.his_coplog_id
+        ), lamp_readings AS MATERIALIZED (
+            SELECT sample.*, live.is_online FROM window_samples sample
+            LEFT JOIN sl.l_coplog live USING (alone_lamp_id)
+        )"""
+
+
+def _lamp_readings(*, scope: str = "", replay: ReplayWindow | None = None) -> str:
     """Restore only cleared snapshots. Batch equal timestamps for partition/index lookups.
 
     The parent has a date index, not a composite lamp/date index. OFFSET 0 keeps the
     lookup parameterized. Never choose between conflicting samples for the same key.
     """
+    if replay:
+        return replay.lamps(scope)
     return f"""
 cleared_times AS MATERIALIZED (
     SELECT lc.cop_date, ARRAY_AGG(lc.alone_lamp_id) AS lamps
@@ -375,7 +436,7 @@ sun AS (
 SUN_CLOCK_SQL = f"WITH {_SUN_CTES} SELECT * FROM sun"
 
 
-def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, scoped: bool = False) -> str:
+def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, scoped: bool = False, replay: ReplayWindow | None = None) -> str:
     """Canonical 5-state orthogonal pole classification CTE shared across Q_STREETS_CATALOG, Q2.1, and Q2.2."""
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     ra_disp_filter = f"AND ra.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
@@ -383,9 +444,7 @@ def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, sco
         "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
         "JOIN target_poles tp ON tp.lamp_post_id = head.lamp_post_id"
     ) if scoped else ""
-    return f"""
-{_lamp_readings(scope=scope)},
-{_SUN_CTES},
+    sun_window = f"""{_SUN_CTES},
 sun_window AS (
     SELECT st.*, sun.is_daytime_cut,
            st.today + st.sunrise_t AS sunrise_ts,
@@ -396,7 +455,18 @@ sun_window AS (
                ELSE st.today + st.sunset_t
            END AS sunset_ts
     FROM sun_today st CROSS JOIN sun
-),
+)"""
+    if replay:
+        sun_window = f"""sun_window AS (
+            SELECT TIMESTAMP '{replay.end}' AS stamp, TIME '{replay.start.time()}' AS sunset_t,
+                   TIMESTAMP '{replay.start}' AS sunset_ts, TIMESTAMP '{replay.end}' AS sunrise_ts,
+                   (SELECT sunrise_time::time FROM sl.b_sunrise_set
+                    WHERE sunrise_set_date = DATE '{replay.start.date()}' + 1 LIMIT 1) AS sunrise_t,
+                   FALSE AS is_daytime_cut
+        )"""
+    return f"""
+{_lamp_readings(scope=scope, replay=replay)},
+{sun_window},
 disabled_rtus_pole AS (
     SELECT r.rtu_id, r.control_cabinet_id
     FROM sl.r_rtu r
@@ -454,7 +524,8 @@ pole_coplog_agg AS (
            MAX(lc.cop_date) AS max_cop_date,
            MAX(lc.cop_date) FILTER (WHERE lc.is_switch_on > 0) AS last_lit_date,
            COUNT(*) FILTER (WHERE obs.in_night) AS night_samples,
-           COUNT(*) FILTER (WHERE obs.in_night AND lc.is_switch_on > 0) AS night_lit,
+           COUNT(*) FILTER (WHERE obs.in_night AND lc.is_switch_on > 0
+                            {"AND lc.voltage > 0 AND lc.active_power > 0" if replay else ""}) AS night_lit,
            COUNT(*) FILTER (WHERE obs.in_night AND lc.is_switch_on = 0
                             AND lc.active_power = 0 AND lc.voltage >= 0) AS night_off,
            BOOL_OR(lc.active_power > 0) FILTER (WHERE obs.in_night) AS has_watts,
@@ -520,6 +591,7 @@ pole_obs_base AS (
 pole_night_eval AS (
     SELECT pob.*,
            CASE
+               {"WHEN NOT pob.has_coplog THEN 'unmonitored'" if replay else ""}
                WHEN pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm AND (
                    NOT pob.has_coplog OR (pob.is_daytime_cut AND NOT pob.fresh_tonight
                        AND (pob.lit_arms > 0 OR pob.daytime_sample))
@@ -537,6 +609,7 @@ pole_night_eval AS (
                ELSE 'unmonitored'
            END AS last_night_status,
            CASE
+               {"WHEN NOT pob.has_coplog THEN 'no_controller'" if replay else ""}
                WHEN NOT pob.has_coplog AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm THEN 'no_controller'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'patrol_pending'
@@ -817,11 +890,13 @@ LIMIT 150;
 """
 
 
-def build_q_streets_catalog_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
+def build_q_streets_catalog_sql(disposed_alarm_ids: Iterable[str] = (), *, replay: ReplayWindow | None = None) -> str:
     """Build streets catalog combining live per-pole state counts with dated yesterday report metrics."""
-    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids)
-    return f"""
-WITH {pole_cte},
+    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids, replay=replay)
+    return f"WITH {pole_cte}, {_STREET_CATALOG};"
+
+
+_STREET_CATALOG = """
 max_dt AS (
     SELECT MAX(report_date) AS dt
     FROM sl.open_rate
@@ -872,7 +947,7 @@ LEFT JOIN sl.l_lamp_online_rate l ON l.report_key_id = s.street_id
       AND l.report_date = (SELECT dt FROM max_dt) AND l.report_type = 'street' AND l.date_type = 'D'
 WHERE COALESCE(sa.pole_count, 0) > 0
 ORDER BY COALESCE(sa.pole_count, 0) DESC, s.street_name
-LIMIT 150;
+LIMIT 150
 """
 
 
@@ -884,7 +959,7 @@ Q_STREETS_CATALOG = build_q_streets_catalog_sql()
 # ======================================================================
 
 
-def build_directory_sql(disposed: Iterable[str], query: str = "", limit: int = 8) -> str:
+def build_directory_sql(disposed: Iterable[str], query: str = "", limit: int = 8, *, replay: ReplayWindow | None = None) -> str:
     """Share the topology classifier across road, cabinet and pole results in one pass."""
     excluded = _clean_disposed_sql_list(disposed)
     alarm_filter = f"AND hitch_alarm_id NOT IN ({excluded})" if excluded else ""
@@ -931,7 +1006,7 @@ streets AS (
     ORDER BY LENGTH(p.lamp_post_code), p.lamp_post_code LIMIT {int(limit)}
 )"""
     return f"""
-WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query))},
+WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query), replay=replay)},
 poles AS MATERIALIZED (
     SELECT pc.control_cabinet_id, pc.street_id, pc.pole_status
            {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code, pc.has_coplog, pc.sub_status, pc.fresh_tonight, pc.is_daytime_cut" if query else ""}
@@ -953,12 +1028,12 @@ poles AS MATERIALIZED (
            p.rtu_scale_isp3::float8 AS i_c, p.phase_current_sum::float8 AS total_current_a,
            p.road_power_types, p.road_rating_isps, p.road_isps, p.relay_current_sum::float8 AS outgoing_a,
            p.road_realy_ids, p.on_relay_ids, p.off_relay_ids,
-           (p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()) IS TRUE AS relay_patrol_fresh,
+           ({"p.cop_date IS NOT NULL" if replay else "p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()"}) IS TRUE AS relay_patrol_fresh,
            TO_CHAR(p.cop_date, 'YYYY-MM-DD HH24:MI:SS') AS cop_date
     FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
     JOIN cab_live_supply cs ON cs.control_cabinet_id = c.control_cabinet_id
     LEFT JOIN sl.b_street s ON s.street_id = c.street_id LEFT JOIN coverage cp ON cp.control_cabinet_id = c.control_cabinet_id
-    LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id LEFT JOIN alarms a ON a.rtu_id = r.rtu_id
+    LEFT JOIN {replay.phases() if replay else "sl.r_coplog_phase"} p ON p.rtu_id = r.rtu_id LEFT JOIN alarms a ON a.rtu_id = r.rtu_id
     {restrict}
     ORDER BY r.rtu_code
 ){matches}
@@ -991,11 +1066,14 @@ WHERE COALESCE(rd.rtu_rating_isp,0)=0 GROUP BY 1,2,3,5 ORDER BY 1,3
 """
 
 
-def build_wiring_sql(rtu_codes: list[str], bindings: dict[str, str] | None = None, *, end: datetime | None = None) -> str:
+def build_wiring_sql(rtu_codes: list[str], bindings: dict[str, str] | None = None, *, end: datetime | None = None,
+                     replay: ReplayWindow | None = None) -> str:
     """Fetch all circuits for the displayed cabinets in one batch, including empty relays."""
     codes = ", ".join(sql_quote(code) for code in rtu_codes)
     until = f"TIMESTAMP '{end}'" if end else "localtimestamp"
     since = f"TIMESTAMP '{end - timedelta(hours=48)}'" if end else "localtimestamp - interval '48 hours'"
+    if replay:
+        since, until = f"TIMESTAMP '{replay.start}'", f"TIMESTAMP '{replay.end}'"
     return f"""
 WITH peaks AS (
     SELECT h.rtu_id, trim(x.num) num, trim(x.branch) branch, trim(x.phase) phase,
@@ -1019,7 +1097,7 @@ WITH peaks AS (
     JOIN sl.r_rtu r ON r.rtu_id = rl.rtu_id
     LEFT JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id AND rs.control_cabinet_id = r.control_cabinet_id
     LEFT JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
-    LEFT JOIN sl.r_coplog rc ON rc.rtu_id = rl.rtu_id AND rc.rtu_road_id = rd.rturoad_id
+    LEFT JOIN {replay.roads() if replay else "sl.r_coplog"} rc ON rc.rtu_id = rl.rtu_id AND rc.rtu_road_id = rd.rturoad_id
     LEFT JOIN {_effective_lamps(bindings)} al ON al.rtu_road_id = rd.rturoad_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = al.lamp_post_id AND lp.transformer_id = r.control_cabinet_id
     WHERE r.rtu_code IN ({codes})
@@ -1034,9 +1112,9 @@ FROM wiring_roads w LEFT JOIN peaks p ON p.rtu_id=w.rtu_id AND p.num=w.circuit_n
 """
 
 
-def build_q2_1_cabinets_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
+def build_q2_1_cabinets_sql(disposed_alarm_ids: Iterable[str] = (), *, replay: ReplayWindow | None = None) -> str:
     """Build Q2.1 all-cabinets query using canonical per-pole state classification & cross-street breakdown."""
-    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids)
+    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids, replay=replay)
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     ra_disp_filter = f"AND a.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     return f"""
@@ -1125,7 +1203,7 @@ SELECT c.control_cabinet_id,
         OR COALESCE(c.gcjy_tude, 0) NOT BETWEEN 23.5 AND 25.5) AS coord_anomaly,
        CASE
            WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 THEN 'disabled'
-           WHEN p.cop_date >= NOW() - INTERVAL '2 hours' THEN 'online'
+           WHEN {"live" if replay else "p"}.cop_date >= NOW() - INTERVAL '2 hours' THEN 'online'
            ELSE 'offline'
        END AS online_state,
        p.rtu_scale_u1::float8 AS u_a,
@@ -1140,7 +1218,7 @@ SELECT c.control_cabinet_id,
        ra.alarm_details, p.relay_ids, p.relay_isps, p.a_power_factor, p.b_power_factor, p.c_power_factor,
        p.on_relay_ids,
        p.off_relay_ids,
-       (p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()) IS TRUE AS relay_patrol_fresh,
+       ({"p.cop_date IS NOT NULL" if replay else "p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()"}) IS TRUE AS relay_patrol_fresh,
        p.cop_date::text AS last_patrol_time,
        COALESCE(cp.pole_count, 0) AS pole_count,
        COALESCE(cp.pole_count, 0) AS downstream_pole_count,
@@ -1161,7 +1239,8 @@ SELECT c.control_cabinet_id,
 FROM sl.r_control_cabinet c
 JOIN sl.r_rtu r ON r.control_cabinet_id = c.control_cabinet_id
 LEFT JOIN sl.b_street s ON s.street_id = c.street_id
-LEFT JOIN sl.r_coplog_phase p ON p.rtu_id = r.rtu_id
+{"LEFT JOIN sl.r_coplog_phase live ON live.rtu_id = r.rtu_id" if replay else ""}
+LEFT JOIN {replay.phases() if replay else "sl.r_coplog_phase"} p ON p.rtu_id = r.rtu_id
 LEFT JOIN rtu_al ra ON ra.rtu_id = r.rtu_id
 LEFT JOIN cab_poles cp ON cp.control_cabinet_id = c.control_cabinet_id
 LEFT JOIN rel_agg rg ON rg.rtu_id = r.rtu_id
@@ -1181,6 +1260,8 @@ Q2_1_ALL_CABINETS = build_q2_1_cabinets_sql()
 
 def build_q2_2_poles_sql(
     *,
+    replay: ReplayWindow | None = None,
+    ranked_catalog: bool = False,
     road: str | None = None,
     cabinet_code: str | None = None,
     pole_code: str | None = None,
@@ -1213,13 +1294,15 @@ def build_q2_2_poles_sql(
             f"OR cc.control_cabinet_name ILIKE {pat_s})"
         )
 
+    if ranked_catalog:
+        clauses.append("s.street_name = (SELECT street_name FROM preferred)")
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     cap = max(1, min(int(limit), SQL_MAX_ROWS_CEILING))
     off = max(0, int(offset))
     offset_sql = f"OFFSET {off}" if off > 0 else ""
-    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids, scoped=True)
+    pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids, scoped=not ranked_catalog, replay=replay)
 
-    return f"""
+    poles = f"""
 WITH target_poles AS (
     SELECT lp.lamp_post_id,
            lp.lamp_post_code,
@@ -1245,7 +1328,7 @@ WITH target_poles AS (
     ORDER BY lp.lamp_post_number NULLS LAST, lp.lamp_post_code, lp.lamp_post_id
     LIMIT {cap} {offset_sql}
 ),
-{pole_cte},
+{"" if ranked_catalog else pole_cte + ","}
 {_PLAN_CTES},
 night_actions AS (
     SELECT al.alone_lamp_id, t.action_label,
@@ -1281,7 +1364,7 @@ controller_counts AS (
     JOIN sl.l_alonelamp_control ctrl ON ctrl.lamp_post_id = tp.lamp_post_id
     LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_control_id = ctrl.alone_lamp_control_id
                                AND al.lamp_post_id = ctrl.lamp_post_id
-    LEFT JOIN sl.l_coplog lc ON lc.alone_lamp_id = al.alone_lamp_id
+    LEFT JOIN {"lamp_readings" if replay else "sl.l_coplog"} lc ON lc.alone_lamp_id = al.alone_lamp_id
     GROUP BY ctrl.lamp_post_id
 ),
 arm_faults AS (
@@ -1331,7 +1414,7 @@ SELECT tp.*,
                    'scheduled_off', po.alone_lamp_id IS NOT NULL,
                    'measured_dimming', lc.dimming_value,
                    'is_switch_on', COALESCE(lc.is_switch_on, 0),
-                   'dimming_value', COALESCE(lc.dimming_value, al.dimming_value, 0),
+                   'dimming_value', {"lc.dimming_value" if replay else "COALESCE(lc.dimming_value, al.dimming_value, 0)"},
                    'voltage_v', COALESCE(lc.voltage, 0)::float8,
                    'current_a', COALESCE(lc.lamp_isp, 0)::float8,
                    'active_power_w', COALESCE(lc.active_power, 0)::float8,
@@ -1341,7 +1424,7 @@ SELECT tp.*,
                    'has_power', lc.active_power IS NOT NULL,
                    'alarm_names', af.names,
                    'last_energized_at', (CASE WHEN lc.voltage > 0 THEN lc.cop_date
-                                              WHEN le.voltage > 0 THEN le.cop_date END)::text,
+                                              {"" if replay else "WHEN le.voltage > 0 THEN le.cop_date"} END)::text,
                    'cop_date', lc.cop_date::text,
                    'controller_no', ctrl.product_number,
                    'protocol', ctrl.networking_way,
@@ -1359,7 +1442,7 @@ LEFT JOIN arm_faults af ON af.lamp_post_id = al.lamp_post_id AND af.eff_key = al
 LEFT JOIN sl.l_alonelamp_control ctrl ON ctrl.alone_lamp_control_id = al.alone_lamp_control_id
 LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
 LEFT JOIN planned_off po ON po.alone_lamp_id = al.alone_lamp_id
-LEFT JOIN sl.l_alonelamp_last_elecparam le ON le.alone_lamp_id = al.alone_lamp_id
+{"" if replay else "LEFT JOIN sl.l_alonelamp_last_elecparam le ON le.alone_lamp_id = al.alone_lamp_id"}
 GROUP BY tp.lamp_post_id, tp.lamp_post_code, tp.lamp_post_number, tp.street_side_id, tp.street_id, tp.street_name,
          tp.control_cabinet_id, tp.control_cabinet_code, tp.control_cabinet_name, tp.rtu_id, tp.rtu_code,
          tp.gcj_lng, tp.gcj_lat, tp.wgs84_lng, tp.wgs84_lat, tp.bd09_lng, tp.bd09_lat,
@@ -1367,12 +1450,30 @@ GROUP BY tp.lamp_post_id, tp.lamp_post_code, tp.lamp_post_number, tp.street_side
          pc.active_hw_alarms, pc.active_alarm_names, pc.has_dark_alarm, pc.has_daytime_fault,
          pc.upstream_energized, pc.box_offline, pc.in_patrol_window, pc.is_daytime_cut, pc.daytime_sample, pc.fresh_tonight, pc.partial_arm_dark,
          pc.pole_status, pc.sub_status, pc.last_night_status
-ORDER BY tp.lamp_post_number NULLS LAST, tp.lamp_post_code;
+ORDER BY tp.lamp_post_number NULLS LAST, tp.lamp_post_code
+"""
+    if not ranked_catalog:
+        return poles + ";"
+    # No explicit selection: reuse the city patrol CTE for both the ranking
+    # and its first road. Do not scan the monthly partition a second time.
+    return f"""
+WITH {pole_cte},
+streets AS MATERIALIZED (WITH {_STREET_CATALOG}),
+preferred AS (
+    SELECT street_name FROM streets
+    ORDER BY live_fault_poles DESC, abnormal_close_count DESC, open_rate_pct, pole_count DESC, street_name
+    LIMIT 1
+),
+details AS ({poles})
+SELECT (SELECT json_agg(streets) FROM streets) AS streets,
+       (SELECT street_name FROM preferred) AS road,
+       (SELECT json_agg(details) FROM details) AS poles
 """
 
 
 def build_q2_3_causal_topology_sql(
     *,
+    replay: ReplayWindow | None = None,
     bindings: dict[str, str] | None = None,
     cabinet_codes: list[str] | None = None,
     pole_ids: list[str] | None = None,
@@ -1403,6 +1504,25 @@ def build_q2_3_causal_topology_sql(
     if pole_ids is not None:
         ids = ", ".join(sql_quote(i) for i in pole_ids if i)
         pole_filter = f"AND al.lamp_post_id IN ({ids})" if ids else "AND FALSE"
+
+    if replay:
+        # Historical loads already come from the wiring and pole queries. Only
+        # unbound heads are missing there. Never infer a past outage from live alarms.
+        return f"""
+WITH target_cabs AS (
+    SELECT c.control_cabinet_id FROM sl.r_control_cabinet c
+    JOIN sl.r_rtu r ON r.control_cabinet_id = c.control_cabinet_id
+    LEFT JOIN sl.b_street s ON s.street_id = c.street_id
+    {where_sql} {limit_tail}
+)
+SELECT 'UNBOUND_LAMPS' AS diagnosis_verdict, COUNT(*) AS downstream_lamps
+FROM target_cabs tc JOIN sl.l_lamppost lp ON lp.transformer_id = tc.control_cabinet_id
+JOIN {_effective_lamps(bindings)} al USING (lamp_post_id)
+LEFT JOIN sl.r_rturoad rd ON rd.rturoad_id = al.rtu_road_id
+LEFT JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id
+    AND rs.control_cabinet_id = tc.control_cabinet_id
+WHERE rs.road_switch_id IS NULL {pole_filter}
+"""
 
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     ra_disp = f"AND a.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""

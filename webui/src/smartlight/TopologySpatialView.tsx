@@ -66,6 +66,7 @@ export function TopologySpatialView({
   onCircuitsChanged,
   client,
   matrixRevision = 0,
+  onRealtime,
   cabinetCount,
   onRepair,
   onHistory,
@@ -84,6 +85,7 @@ export function TopologySpatialView({
   onCircuitsChanged?: () => void;
   client?: NanobotClient;
   matrixRevision?: number;
+  onRealtime?: () => void;
   cabinetCount?: number;
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
@@ -641,6 +643,14 @@ export function TopologySpatialView({
 
   const fitTriggerKey = `${fitGeneration}:${scopeMode}:${data?.selected.road ?? ""}:${allPoles.length}:${allCabinets.length}`;
 
+  const replayLabel = data?.window_mode === "last_night" ? data.replay_window_label : undefined;
+  const replayNotice = replayLabel && (
+    <section role="status" data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
+      <strong>满亮复盘 {replayLabel}</strong>
+      <span>电参、开关和亮灭来自历史巡测，不代表当前合分闸状态。箱体通信和告警仍为当前信息，控灯与配置按实时数据核对。</span>
+      <button type="button" onClick={onRealtime} className="font-semibold text-primary underline">切回实时运行</button>
+    </section>
+  );
   const modes = client && (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="inline-flex flex-wrap gap-1 rounded-xl bg-muted p-1 text-xs font-medium">
@@ -663,8 +673,9 @@ export function TopologySpatialView({
 
   if (city && client) return (
     <div className="space-y-3 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+      {replayNotice}
       {modes}
-      <CityCabinetMap client={client} revision={matrixRevision} layer={mapLayer} onLayer={setMapLayer}
+      <CityCabinetMap replay={!!replayLabel} client={client} revision={matrixRevision} layer={mapLayer} onLayer={setMapLayer}
         isActive={isActive} onMissing={() => onMatrix?.(true)}
         onDrill={(code) => {
           setCity(false);
@@ -675,6 +686,7 @@ export function TopologySpatialView({
 
   return (
     <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+      {replayNotice}
       {modes}
       {/* Compact Top Control Bar: Title + Road Dropdown (Live Faults + Dated Report Rate) + Global Search */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -879,13 +891,14 @@ export function TopologySpatialView({
             onHistory={onHistory}
             onPatrol={onPatrol}
             power={power}
-            onAskAi={onSendPrompt}
+            onAskAi={prompt => onSendPrompt(replayLabel ? `正在复盘 ${replayLabel} 的历史电参与亮灭，请与当前告警、实时运行分开判断。\n${prompt}` : prompt)}
           />
         </div>
       </div>
 
       {activeCabinet?.wiring && (
         <CabinetWiringDiagram
+          replayLabel={replayLabel}
           configure={client ? () => setCircuitBox(activeCabinet.rtu_code) : undefined}
           cabinet={activeCabinet}
           selection={filtered ? selection : null}

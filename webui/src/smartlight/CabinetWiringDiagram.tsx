@@ -75,7 +75,8 @@ function RatingPeriods({ wiring }: { wiring: CabinetWiring }) {
 
 export type WiringSelection = { cabinet: string; relay: string; circuit?: string; phase?: string };
 
-export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelect, loading, configure }: {
+export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selection, onSelect, loading, configure }: {
+  replayLabel?: string;
   configure?: () => void;
   cabinet: CanvasCabinetNode;
   selectedPole?: string;
@@ -97,13 +98,17 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
   const showAll = expanded === cabinet.rtu_code;
   const warning = wiring.status === "偏高" || wiring.status.includes("缺相") || wiring.status.includes("待核") || wiring.status.includes("进线为零");
   const historical = cabinet.status === "offline" || cabinet.status === "disabled";
+  const patrolLabel = replayLabel
+    ? "满亮复盘 " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，窗口内缺测")
+    : (cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 ")
+      + (cabinet.cop_date || "时间未知");
   return (
     <section aria-label="配电箱模拟接线图" className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="break-words text-sm font-semibold">{name} / 单箱接线图<span className="inline-block">（{wiring.relays.length} 支路，{count} 回路）</span></h3>
           <p className="mt-1 text-muted-foreground">
-            {cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 "}{cabinet.cop_date || "时间未知"}
+            {patrolLabel}
           </p>
           <p className="mt-1 font-medium">{currentText(cabinet.total_current_a, wiring.outgoing_a)}</p>
         </div>

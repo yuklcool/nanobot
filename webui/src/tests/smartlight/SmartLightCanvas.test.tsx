@@ -260,6 +260,8 @@ function createFixtureRpcResponder() {
       case "smartlight.canvas.topology": {
         const road = String(payload.road ?? "桃源路");
         return {
+          window_mode: payload.window_mode ?? "realtime",
+          replay_window_label: payload.window_mode === "last_night" ? "2026-12-29 20:00~22:30" : "",
           scope_mode: payload.scope_mode === "cabinet" ? "cabinet" : "road",
           streets: [
             {
@@ -505,6 +507,8 @@ function createFixtureRpcResponder() {
       case "smartlight.canvas.cabinet_matrix":
       case "smartlight.canvas.global_search":
         return {
+          window_mode: payload.window_mode ?? "realtime",
+          replay_window_label: payload.window_mode === "last_night" ? "2026-12-29 20:00~22:30" : "",
           streets: [{ road: "桃源路", fault_poles: 3, pole_count: 110, open_rate_pct: 98 }],
           cabinets: [
             { cabinet_code: "0084", rtu_code: "07740084", name: "桃源路箱", status: "alarm", lng: 111.552, lat: 24.413, coord_valid: true, roads: ["宝泉巷"], alarm_count: 1,
@@ -3112,6 +3116,18 @@ describe("Lighting asset shortcuts", () => {
       const count = topo().length;
       fireEvent.click(screen.getByLabelText("刷新照明工作台数据"));
       await waitFor(() => expect(topo()).toHaveLength(count + 1));
+      expect(topo().at(-1)?.payload).toEqual({ search: "建设路009", force_refresh: true });
+      fireEvent.click(screen.getByTestId("window-replay"));
+      expect(await screen.findByTestId("topology-replay")).toHaveTextContent("2026-12-29 20:00~22:30");
+      expect(topo().at(-1)?.payload).toEqual({ search: "建设路009", window_mode: "last_night" });
+      fireEvent.click(screen.getByText("配电箱健康矩阵"));
+      expect(await screen.findByText(/满亮复盘 2026-12-29 20:00~22:30，电参/)).toBeInTheDocument();
+      expect(socket.sent.filter(r => r.action === "smartlight.canvas.cabinet_matrix").at(-1)?.payload)
+        .toEqual({ window_mode: "last_night" });
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      fireEvent.click(screen.getByText("切回实时运行"));
+      await waitFor(() => expect(screen.queryByTestId("topology-replay")).not.toBeInTheDocument());
       expect(topo().at(-1)?.payload).toEqual({ search: "建设路009" });
       fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
       push("control", { category: "plans_overview" });

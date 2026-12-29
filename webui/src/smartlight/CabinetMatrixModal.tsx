@@ -14,9 +14,9 @@ const tone = {
 };
 const action = "rounded-md border border-border bg-background px-2 py-1.5 hover:bg-accent";
 
-export function CabinetMatrixModal({ client, missing = false, onClose, onHistory, onNavigate }:
-  DirectoryActions & { client: NanobotClient; missing?: boolean }) {
-  const { data, failed, retry } = useCabinetMatrix(client);
+export function CabinetMatrixModal({ client, revision, replay, missing = false, onClose, onHistory, onNavigate }:
+  DirectoryActions & { client: NanobotClient; revision?: number; replay?: boolean; missing?: boolean }) {
+  const { data, failed, retry, label } = useCabinetMatrix(client, revision, replay);
   const [filter, setFilter] = useState<MatrixGroup | "all" | "missing">(missing ? "missing" : "all");
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState("risk");
@@ -37,7 +37,7 @@ export function CabinetMatrixModal({ client, missing = false, onClose, onHistory
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs tabular-nums sm:max-w-[800px] sm:p-4">
         <SheetTitle className="pr-8 text-base">全城配电箱健康矩阵</SheetTitle>
-        <SheetDescription className="text-xs">按告警和下游异常分组，巡测时间为北京时间。</SheetDescription>
+        <SheetDescription className="text-xs">{replay ? `满亮复盘 ${label}，电参和亮灭为历史巡测，告警和箱体通信为当前信息。` : "按告警和下游异常分组，巡测时间为北京时间。"}</SheetDescription>
         {data && <div className="flex flex-wrap gap-1">
           {(["all", ...states, "missing"] as const).map((s) => (
             <button type="button" key={s} aria-pressed={filter === s} onClick={() => setFilter(s)}

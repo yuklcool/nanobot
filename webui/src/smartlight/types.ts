@@ -300,6 +300,8 @@ export interface CanvasCausalChain {
 }
 
 export interface CanvasTopologyResponse {
+  window_mode?: "realtime" | "last_night";
+  replay_window_label?: string;
   scope_mode?: CanvasTopologyScopeMode;
   streets: CanvasStreetOption[];
   selected: {
@@ -1097,6 +1099,8 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
 
   return {
     ...(scopeMode ? { scope_mode: scopeMode } : {}),
+    window_mode: data.window_mode === "last_night" ? "last_night" : "realtime",
+    replay_window_label: asStr(data.replay_window_label),
     streets,
     selected: {
       road: asStr(selected.road),

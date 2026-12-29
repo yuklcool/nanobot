@@ -27,6 +27,7 @@ from nanobot.smartlight.errors import (
 from nanobot.smartlight.governance_center import GovernanceAction
 from nanobot.smartlight.operations import clip
 from nanobot.smartlight.plan_governance import CLOCK, PlanAction
+from nanobot.smartlight.snapshot_cache import SnapshotCache
 from nanobot.smartlight.work_orders import NOTE_ACTION, ORDER_ACTION, WorkQuery
 
 if TYPE_CHECKING:
@@ -58,10 +59,15 @@ class SmartLightRouteResponse:
 
 
 class CanvasBriefingRequest(BaseModel):
+    force_refresh: bool = False
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class CanvasTopologyRequest(BaseModel):
+class CanvasMatrixRequest(CanvasBriefingRequest):
+    window_mode: Literal["realtime", "last_night"] = "realtime"
+
+
+class CanvasTopologyRequest(CanvasMatrixRequest):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     road: Annotated[str, Field(max_length=160)] | None = None
@@ -114,7 +120,7 @@ class CanvasControlActRequest(BaseModel):
         return self
 
 
-class CanvasAlarmsRequest(BaseModel):
+class CanvasAlarmsRequest(CanvasBriefingRequest):
     snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -169,7 +175,7 @@ class CanvasTrendsRequest(BaseModel):
     cabinet_code: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^\S+$")] | None = None
 
 
-class CanvasAuditRequest(BaseModel):
+class CanvasAuditRequest(CanvasBriefingRequest):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     chart_mode: Literal["rate", "energy"] | None = None
@@ -290,7 +296,44 @@ def _strip_or_none(value: str | None) -> str | None:
     return stripped or None
 
 
+_SNAPSHOTS: dict[str, type[CanvasBriefingRequest]] = {
+    "briefing": CanvasBriefingRequest, "topology": CanvasTopologyRequest, "alarms": CanvasAlarmsRequest,
+    "audit": CanvasAuditRequest, "governance_overview": CanvasBriefingRequest,
+    "plans_overview": CanvasBriefingRequest, "cabinet_matrix": CanvasMatrixRequest,
+}
+
+
+async def _snapshot_read(service: Any, name: str, request: CanvasBriefingRequest) -> Any:
+    method = getattr(service, "get_canvas_" + name, None)
+    if not callable(method):
+        raise SmartLightUnavailableError("当前未开通这项照明工作台功能。")
+    params = request.model_dump(exclude_none=True, exclude_defaults=True, exclude={"force_refresh"})
+    for field in ("road", "cabinet_code", "pole_code", "search", "health_node"):
+        if field in params:
+            value = _strip_or_none(params.pop(field))
+            if value:
+                params[field] = value
+    cache = getattr(service, "snapshots", None)
+    if params.get("window_mode") and "window_mode" not in inspect.signature(method).parameters:
+        raise SmartLightUnavailableError("当前数据源不支持历史满亮复盘。")
+
+    async def load() -> Any:
+        if request.force_refresh and isinstance(cache, SnapshotCache):
+            service.refresh_sources(name)
+        return await _invoke_service_method(
+            cast("Callable[..., Awaitable[Any]]", method), params,
+            aliases={"filter": ("filter_kind", "alarm_filter", "kind")},
+        )
+
+    if isinstance(cache, SnapshotCache):
+        return await cache.read(name, params, load, force=request.force_refresh)
+    return await load()
+
+
 async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]) -> Any:
+    name = action.removeprefix("smartlight.canvas.")
+    if name in _SNAPSHOTS:
+        return await _snapshot_read(service, name, _SNAPSHOTS[name].model_validate(payload))
     if action == "smartlight.canvas.circuits_preview":
         return await service.get_canvas_circuits_preview(**CircuitFilter.model_validate(payload).model_dump())
     if action == "smartlight.canvas.circuits_act":
@@ -299,37 +342,12 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         return await service.get_canvas_coords_preview(**CanvasCoordPreview.model_validate(payload).model_dump())
     if action == "smartlight.canvas.coords_act":
         return await service.act_canvas_coords(**CanvasCoordAct.model_validate(payload).model_dump())
-    if action == "smartlight.canvas.briefing":
-        CanvasBriefingRequest.model_validate(payload)
-        method = getattr(service, "get_canvas_briefing", None)
-        if not callable(method):
-            raise SmartLightUnavailableError("当前未开通总览工作台功能。")
-        return await cast("Callable[..., Awaitable[Any]]", method)()
-
-    if action == "smartlight.canvas.topology":
-        req = CanvasTopologyRequest.model_validate(payload)
-        method = getattr(service, "get_canvas_topology", None)
-        if not callable(method):
-            raise SmartLightUnavailableError("当前未开通拓扑空间工作台功能。")
-        kwargs: dict[str, Any] = {}
-        if (road := _strip_or_none(req.road)) is not None:
-            kwargs["road"] = road
-        if (cabinet_code := _strip_or_none(req.cabinet_code)) is not None:
-            kwargs["cabinet_code"] = cabinet_code
-        if (pole_code := _strip_or_none(req.pole_code)) is not None:
-            kwargs["pole_code"] = pole_code
-        if (search := _strip_or_none(req.search)) is not None:
-            kwargs["search"] = search
-        if req.scope_mode is not None:
-            kwargs["scope_mode"] = req.scope_mode
-        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
-
     if action == "smartlight.canvas.control_sim":
         req = CanvasControlSimRequest.model_validate(payload)
         method = getattr(service, "get_canvas_control_sim", None)
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通控灯策略沙盘功能。")
-        kwargs = {}
+        kwargs: dict[str, Any] = {}
         if req.target_type is not None:
             kwargs["target_type"] = req.target_type
         if (target := _strip_or_none(req.target)) is not None:
@@ -364,18 +382,6 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             "aux_dimming": 100 if req.aux_dimming is None else req.aux_dimming,
         }
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
-
-    if action == "smartlight.canvas.alarms":
-        req = CanvasAlarmsRequest.model_validate(payload)
-        method = getattr(service, "get_canvas_alarms", None)
-        if not callable(method):
-            raise SmartLightUnavailableError("当前未开通告警降噪工作台功能。")
-        kwargs = req.model_dump(exclude_none=True)
-        return await _invoke_service_method(
-            cast("Callable[..., Awaitable[Any]]", method),
-            kwargs,
-            aliases={"filter": ("filter_kind", "alarm_filter", "kind")},
-        )
 
     if action == "smartlight.canvas.alarms_calibrate":
         calibration = CanvasAlarmsCalibrateRequest.model_validate(payload)
@@ -414,27 +420,10 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
     if action == "smartlight.canvas.shift_note_act":
         return await service.act_canvas_shift_note(NOTE_ACTION.validate_python(payload))
 
-    if action == "smartlight.canvas.governance_overview":
-        CanvasBriefingRequest.model_validate(payload)
-        return await service.get_canvas_governance_overview()
     if action == "smartlight.canvas.governance_act":
         return await service.act_canvas_governance(GovernanceAction.model_validate(payload))
     if action == "smartlight.canvas.plans_act":
         return await service.act_canvas_plans(PlanAction.model_validate(payload))
-    if action == "smartlight.canvas.plans_overview":
-        CanvasBriefingRequest.model_validate(payload)
-        method = getattr(service, "get_canvas_plans_overview", None)
-        if not callable(method):
-            raise SmartLightUnavailableError("当前未开通节能方案全景。")
-        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {})
-
-    if action == "smartlight.canvas.cabinet_matrix":
-        CanvasBriefingRequest.model_validate(payload)
-        method = getattr(service, "get_canvas_cabinet_matrix", None)
-        if not callable(method):
-            raise SmartLightUnavailableError("当前未开通配电箱健康矩阵。")
-        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {})
-
     if action == "smartlight.canvas.pole_patrol":
         patrol = CanvasPolePatrolRequest.model_validate(payload)
         method = getattr(service, "get_canvas_pole_patrol", None)
@@ -448,18 +437,6 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通多日趋势。")
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {"cabinet_code": req.cabinet_code})
-
-    if action == "smartlight.canvas.audit":
-        req = CanvasAuditRequest.model_validate(payload)
-        method = getattr(service, "get_canvas_audit", None)
-        if not callable(method):
-            raise SmartLightUnavailableError("当前未开通能耗稽核与体检功能。")
-        kwargs = {}
-        if req.chart_mode is not None:
-            kwargs["chart_mode"] = req.chart_mode
-        if (health_node := _strip_or_none(req.health_node)) is not None:
-            kwargs["health_node"] = health_node
-        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)
 
     if action == "smartlight.canvas.export_xlsx":
         req = CanvasExportXlsxRequest.model_validate(payload)
@@ -531,6 +508,9 @@ async def dispatch_smartlight_request(
         with gateway.http.bus.admission.activity():
             async with asyncio.timeout(timeout_s):
                 raw_result = await _dispatch_validated(service, action, payload_dict)
+        # Cached reads already passed through a JSON round trip, including nested models.
+        if action.removeprefix("smartlight.canvas.") in _SNAPSHOTS and isinstance(getattr(service, "snapshots", None), SnapshotCache):
+            return SmartLightRouteResponse(result=raw_result)
         return SmartLightRouteResponse(result=_to_jsonable(raw_result))
     except ValidationError:
         return SmartLightRouteResponse(status=400, message="请求参数校验未通过，请检查输入项。")
