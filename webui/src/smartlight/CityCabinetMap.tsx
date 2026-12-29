@@ -58,7 +58,7 @@ export function CityCabinetMap({ client, revision, layer, onLayer, isActive, onM
           selectedKind={box ? "cabinet" : null} selectedId={selected} cityPoints={points}
           onCitySelect={(c) => setSelected(c.rtu_code || c.cabinet_code)} />
         {box && (
-          <aside data-testid="city-summary" className="absolute bottom-10 left-2 z-[1101] max-h-[calc(100%-3rem)] w-[min(22rem,calc(100%-3.5rem))] space-y-1 overflow-y-auto rounded-xl border bg-card/95 p-2.5 shadow-lg backdrop-blur">
+          <aside data-testid="city-summary" className="absolute bottom-10 left-2 z-[1101] max-h-[calc(100%-3rem)] w-[min(22rem,calc(100%-3.5rem))] space-y-1 overflow-y-auto rounded-xl border bg-card/95 p-2.5 shadow-lg">
             <div className="flex items-start gap-1.5">
               <strong className="min-w-0 flex-1 break-words">{box.cabinet_code} {box.name}</strong>
               <button aria-label="关闭配电箱摘要" type="button" className="px-1" onClick={() => setSelected("")}>×</button>

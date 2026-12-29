@@ -54,6 +54,32 @@ export const MAX_POLE_SEGMENT_METERS = 160;
 export const MAX_CABINET_LEAD_IN_METERS = 600;
 export const MAX_CABINET_AUTOFIT_METERS = 800;
 export const MIN_POLE_LABEL_SPACING_PX = 44;
+
+type LabelPoint = { x: number; y: number };
+
+export function createLabelGrid(spacing: number) {
+  const cells = new Map<string, LabelPoint[]>();
+  const cell = (v: number) => Math.floor(v / spacing);
+  return {
+    add(point: LabelPoint) {
+      const key = `${cell(point.x)}:${cell(point.y)}`;
+      const bucket = cells.get(key);
+      if (bucket) bucket.push(point);
+      else cells.set(key, [point]);
+    },
+    overlaps(point: LabelPoint) {
+      const x = cell(point.x);
+      const y = cell(point.y);
+      for (let i = x - 1; i <= x + 1; i++) {
+        for (let j = y - 1; j <= y + 1; j++) {
+          const bucket = cells.get(`${i}:${j}`);
+          if (bucket?.some((p) => (point.x - p.x) ** 2 + (point.y - p.y) ** 2 < spacing ** 2)) return true;
+        }
+      }
+      return false;
+    },
+  };
+}
 export const DEFAULT_HEZHOU_CENTER: GeoCenter = {
   lng: 111.5525,
   lat: 24.4135,

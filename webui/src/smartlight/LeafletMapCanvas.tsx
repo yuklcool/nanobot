@@ -17,6 +17,8 @@ import {
   computeAutoFitView,
   computeCorridorBounds,
   computeScaleBar,
+  createLabelGrid,
+  type CablePolylineGroup,
   extractPoleOrder,
   extractPoleSuffixLabel,
   geoDistanceMeters,
@@ -145,6 +147,52 @@ function buildCabinetTooltipHtml(cab: CanvasCabinetNode): string {
   ].join("");
 }
 
+interface PolePin {
+  pole: CanvasPoleNode;
+  marker: L.CircleMarker;
+  ring?: L.CircleMarker;
+}
+
+interface CabinetPin {
+  marker: L.Marker;
+  html: string;
+  size: number;
+  zIndex: number;
+  tooltip: () => string;
+  select: () => void;
+}
+
+interface CableLine {
+  group: CablePolylineGroup;
+  line: L.Polyline;
+  opacity: number;
+}
+
+function setCabinetSelected(pin: CabinetPin, selected: boolean) {
+  const el = pin.marker.getElement();
+  const button = el?.querySelector("button");
+  if (!el || !button) return;
+  button.dataset.selected = String(selected);
+  button.setAttribute("aria-pressed", String(selected));
+  if (pin.size) {
+    const size = selected ? 22 : pin.size;
+    el.style.width = el.style.height = size + "px";
+    el.style.marginLeft = el.style.marginTop = -size / 2 + "px";
+  }
+  pin.marker.setZIndexOffset(selected ? 50000 : pin.zIndex);
+}
+
+function setPoleSize(pin: PolePin, base: number, selected: boolean) {
+  const radius = base + (selected ? 2 : isPoleFaultStatus(pin.pole.status) ? 0.6 : 0);
+  if (pin.marker.getRadius() !== radius) pin.marker.setRadius(radius);
+  pin.marker.getElement()?.setAttribute("data-pole-r", String(radius));
+  if (pin.ring) {
+    if (pin.ring.getRadius() !== radius + 2.5) pin.ring.setRadius(radius + 2.5);
+    const opacity = selected ? 0 : 0.72;
+    if (pin.ring.options.opacity !== opacity) pin.ring.setStyle({ opacity });
+  }
+}
+
 export function LeafletMapCanvas({
   layer,
   expanded,
@@ -208,6 +256,10 @@ export function LeafletMapCanvas({
     faultPoleGroup: L.LayerGroup;
     poleLabelGroup: L.LayerGroup;
     cabinetGroup: L.LayerGroup;
+    selectionHaloGroup: L.LayerGroup;
+    polePins: Map<string, PolePin>;
+    cabinetPins: Map<string, CabinetPin>;
+    cables: Map<string, CableLine>;
     cableRenderer: L.Renderer;
     healthyPoleRenderer: L.Renderer;
     faultPoleRenderer: L.Renderer;
@@ -219,16 +271,17 @@ export function LeafletMapCanvas({
   });
 
   const [zoom, setZoom] = useState<number>(14);
-  const [center, setCenter] = useState<{ lng: number; lat: number }>(DEFAULT_HEZHOU_CENTER);
-  const [cursorCoord, setCursorCoord] = useState<{ lng: number; lat: number } | null>(null);
+  const coordReadoutRef = useRef<HTMLSpanElement>(null);
+  const [scaleBar, setScaleBar] = useState(() => computeScaleBar(DEFAULT_HEZHOU_CENTER.lat, 14));
+  const [isCenteredNearDistantCabinet, setNearCabinet] = useState(false);
   const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
   const [tileRetryNonce, setTileRetryNonce] = useState<number>(0);
   const [legendOpen, setLegendOpen] = useState<boolean>(false);
   const lastAppliedFitKeyRef = useRef<string>("");
   const lastAppliedFlySeqRef = useRef<number>(0);
 
-  const callbacksRef = useRef({ onSelectPole, onSelectCabinet, onCitySelect });
-  callbacksRef.current = { onSelectPole, onSelectCabinet, onCitySelect };
+  const callbacksRef = useRef({ onSelectPole, onSelectCabinet, onPatrolCabinet, onCitySelect });
+  callbacksRef.current = { onSelectPole, onSelectCabinet, onPatrolCabinet, onCitySelect };
 
   const mappedPoles = useMemo(
     () => poles.filter((p) => hasValidCoord(p.lng, p.lat)),
@@ -243,7 +296,10 @@ export function LeafletMapCanvas({
     () => mappedPoles.filter((p) => isPoleFaultStatus(p.status)),
     [mappedPoles],
   );
-  const missingFaults = poles.filter((p) => isPoleFaultStatus(p.status)).length - mappedFaultPoles.length;
+  const missingFaults = useMemo(
+    () => poles.filter((p) => isPoleFaultStatus(p.status) && !hasValidCoord(p.lng, p.lat)).length,
+    [poles],
+  );
 
   const focusedCabinet = useMemo<CanvasCabinetNode | null>(() => {
     if (selectedKind !== "cabinet" || !selectedId) return null;
@@ -275,28 +331,25 @@ export function LeafletMapCanvas({
     return distantCabinets[0] ?? null;
   }, [distantCabinets, focusedCabinet]);
 
-  const isCenteredNearDistantCabinet = useMemo(() => {
-    if (!activeDistantCabinet) return false;
-    const { lng, lat } = activeDistantCabinet.cabinet;
-    return geoDistanceMeters(center.lng, center.lat, lng, lat) <= 250;
-  }, [activeDistantCabinet, center.lat, center.lng]);
+  const distantRef = useRef(activeDistantCabinet);
+  distantRef.current = activeDistantCabinet;
+  const syncDistance = useCallback(() => {
+    const map = mapRef.current;
+    const cab = distantRef.current?.cabinet;
+    const center = map?.getCenter();
+    setNearCabinet(!!cab && !!center && geoDistanceMeters(center.lng, center.lat, cab.lng, cab.lat) <= 250);
+  }, []);
+  useEffect(syncDistance, [activeDistantCabinet, syncDistance]);
 
-  const latestLabelInputsRef = useRef({
-    mappedPoles,
-    mappedCabinets,
-    focusedCabinet,
-    selectedKind,
-    selectedId,
-  });
-  latestLabelInputsRef.current = {
-    mappedPoles,
-    mappedCabinets,
-    focusedCabinet,
-    selectedKind,
-    selectedId,
-  };
-
-  // Non-overlapping pole suffix labels at zoom >= 17, updated ONLY on moveend / zoomend / data change (zero drag jank!)
+  // Sort once per dataset, independent of the viewport or current selection.
+  const candidates = useMemo(() => [...mappedPoles].sort((a, b) => {
+    const priority = Number(isPoleFaultStatus(b.status)) - Number(isPoleFaultStatus(a.status));
+    return priority || extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code)
+      || a.pole_code.localeCompare(b.pole_code, "zh-CN");
+  }), [mappedPoles]);
+  const latestLabelInputsRef = useRef({ candidates, mappedCabinets, focusedCabinet });
+  latestLabelInputsRef.current = { candidates, mappedCabinets, focusedCabinet };
+  const labelFrame = useRef<number | null>(null);
   const refreshPoleLabels = useCallback(() => {
     const map = mapRef.current;
     const groups = panesReadyRef.current;
@@ -308,43 +361,26 @@ export function LeafletMapCanvas({
 
     const size = map.getSize();
     const {
-      mappedPoles: curPoles,
+      candidates: sortedCandidates,
       mappedCabinets: curCabinets,
       focusedCabinet: curFocusedCab,
     } = latestLabelInputsRef.current;
 
-    const placed: Array<{ x: number; y: number }> = [];
+    const occupied = createLabelGrid(MIN_POLE_LABEL_SPACING_PX);
     for (const cab of curCabinets) {
       const pt = map.latLngToContainerPoint([cab.lat, cab.lng]);
       if (pt.x >= -40 && pt.x <= size.x + 40 && pt.y >= -30 && pt.y <= size.y + 30) {
-        placed.push({ x: pt.x, y: pt.y });
+        occupied.add(pt);
       }
     }
-
-    // Prioritize fault poles first so abnormal pole suffixes are never hidden by neighboring healthy poles
-    const sortedCandidates = [...curPoles].sort((a, b) => {
-      const aFault = isPoleFaultStatus(a.status) ? 0 : 1;
-      const bFault = isPoleFaultStatus(b.status) ? 0 : 1;
-      if (aFault !== bFault) return aFault - bFault;
-      const orderDiff = extractPoleOrder(a.pole_code) - extractPoleOrder(b.pole_code);
-      return orderDiff !== 0 ? orderDiff : a.pole_code.localeCompare(b.pole_code, "zh-CN");
-    });
 
     for (const pole of sortedCandidates) {
       const pt = map.latLngToContainerPoint([pole.lat, pole.lng]);
       if (pt.x < 14 || pt.x > size.x - 14 || pt.y < 14 || pt.y > size.y - 22) {
         continue;
       }
-      let collides = false;
-      for (const existing of placed) {
-        if (Math.hypot(pt.x - existing.x, pt.y - existing.y) < MIN_POLE_LABEL_SPACING_PX) {
-          collides = true;
-          break;
-        }
-      }
-      if (collides) continue;
-
-      placed.push({ x: pt.x, y: pt.y });
+      if (occupied.overlaps(pt)) continue;
+      occupied.add(pt);
       const dimmed = curFocusedCab !== null && !poleBelongsToCabinet(pole, curFocusedCab);
       const suffix = extractPoleSuffixLabel(pole.pole_code);
       const icon = L.divIcon({
@@ -361,6 +397,15 @@ export function LeafletMapCanvas({
       }).addTo(groups.poleLabelGroup);
     }
   }, []);
+
+  const scheduleLabels = useCallback(() => {
+    if (!hasCanvas2DRef.current) return refreshPoleLabels();
+    if (labelFrame.current !== null) return;
+    labelFrame.current = requestAnimationFrame(() => {
+      labelFrame.current = null;
+      refreshPoleLabels();
+    });
+  }, [refreshPoleLabels]);
 
   const fitCorridorOnMap = useCallback(
     (animate: boolean) => {
@@ -406,6 +451,7 @@ export function LeafletMapCanvas({
       zoomSnap: 0.25,
       zoomDelta: 0.5,
       wheelPxPerZoomLevel: 80,
+      wheelDebounceTime: 32,
       inertia: true,
       inertiaDeceleration: 3000,
       minZoom: MIN_MAP_ZOOM,
@@ -431,11 +477,8 @@ export function LeafletMapCanvas({
     // Zero-size container fallback (680x480 / 920x620) for Vitest happy-dom where clientWidth === 0
     const origGetSize = map.getSize.bind(map);
     map.getSize = () => {
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      if (w > 40 && h > 40) {
-        return origGetSize();
-      }
+      const size = origGetSize();
+      if (size.x > 40 && size.y > 40) return size;
       return L.point(expandedRef.current ? 920 : 680, expandedRef.current ? 620 : 480);
     };
 
@@ -461,19 +504,22 @@ export function LeafletMapCanvas({
     const healthyPoleRenderer = hasCanvas2D
       ? L.canvas({ pane: "healthyPolePane", padding: 0.5, tolerance: 10 })
       : L.svg({ pane: "healthyPolePane", padding: 0.5 });
+    // A transparent canvas still intercepts clicks across its entire rectangle.
+    // Share one hit surface for both kinds of pole. SVG paths hit-test individually.
     const faultPoleRenderer = hasCanvas2D
-      ? L.canvas({ pane: "faultPolePane", padding: 0.5, tolerance: 12 })
+      ? healthyPoleRenderer
       : L.svg({ pane: "faultPolePane", padding: 0.5 });
 
     cableRenderer.addTo(map);
     healthyPoleRenderer.addTo(map);
-    faultPoleRenderer.addTo(map);
+    if (faultPoleRenderer !== healthyPoleRenderer) faultPoleRenderer.addTo(map);
 
     const cableGroup = L.layerGroup().addTo(map);
     const healthyPoleGroup = L.layerGroup().addTo(map);
     const faultPoleGroup = L.layerGroup().addTo(map);
     const poleLabelGroup = L.layerGroup().addTo(map);
     const cabinetGroup = L.layerGroup().addTo(map);
+    const selectionHaloGroup = L.layerGroup().addTo(map);
 
     panesReadyRef.current = {
       cableGroup,
@@ -481,49 +527,73 @@ export function LeafletMapCanvas({
       faultPoleGroup,
       poleLabelGroup,
       cabinetGroup,
+      selectionHaloGroup,
+      polePins: new Map(),
+      cabinetPins: new Map(),
+      cables: new Map(),
       cableRenderer,
       healthyPoleRenderer,
       faultPoleRenderer,
     };
     mapRef.current = map;
 
+    let coordFrame: number | null = null;
+    let resizeFrame: number | null = null;
+    let cursor: L.LatLng | null = null;
+    const writeCoord = () => {
+      coordFrame = null;
+      const point = cursor ?? map.getCenter();
+      const node = coordReadoutRef.current;
+      if (node) node.textContent = `GCJ-02 | ${point.lng.toFixed(5)}°E, ${point.lat.toFixed(5)}°N`;
+    };
+    const updateCoord = (ev?: L.LeafletMouseEvent) => {
+      cursor = ev?.latlng ?? null;
+      if (coordFrame === null) coordFrame = requestAnimationFrame(writeCoord);
+    };
+    const resetCoord = () => updateCoord();
     const syncViewportReadout = () => {
-      const c = map.getCenter();
-      setZoom(clampMapZoom(map.getZoom()));
-      setCenter({ lng: c.lng, lat: c.lat });
-      refreshPoleLabels();
+      const level = clampMapZoom(map.getZoom());
+      const scale = computeScaleBar(map.getCenter().lat, level);
+      setZoom(level);
+      setScaleBar((prev) => prev.label === scale.label && prev.widthPx === scale.widthPx ? prev : scale);
+      syncDistance();
+      resetCoord();
+      scheduleLabels();
     };
 
-    map.on("moveend zoomend", syncViewportReadout);
-    map.on("mousemove", (ev: L.LeafletMouseEvent) => {
-      setCursorCoord({ lng: ev.latlng.lng, lat: ev.latlng.lat });
-    });
-    map.getContainer().addEventListener("mouseleave", () => {
-      setCursorCoord(null);
-    });
-
+    // Leaflet also fires moveend at the end of a zoom.
+    map.on("moveend", syncViewportReadout);
+    map.on("mousemove", updateCoord);
+    container.addEventListener("mouseleave", resetCoord);
     syncViewportReadout();
 
-    const observer =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            if (container.clientWidth > 40 && container.clientHeight > 40) {
-              map.invalidateSize({ pan: false });
-              refreshPoleLabels();
-            }
-          })
-        : null;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (resizeFrame !== null) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = null;
+        if (container.clientWidth > 40 && container.clientHeight > 40) {
+          map.invalidateSize({ pan: false });
+          scheduleLabels();
+        }
+      });
+    });
     observer?.observe(container);
 
     return () => {
       observer?.disconnect();
-      map.off("moveend zoomend", syncViewportReadout);
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      if (coordFrame !== null) cancelAnimationFrame(coordFrame);
+      if (labelFrame.current !== null) cancelAnimationFrame(labelFrame.current);
+      labelFrame.current = null;
+      container.removeEventListener("mouseleave", resetCoord);
+      map.off("mousemove", updateCoord);
+      map.off("moveend", syncViewportReadout);
       tileLayersRef.current = { base: null, overlay: null };
       panesReadyRef.current = null;
       mapRef.current = null;
       map.remove();
     };
-  }, [refreshPoleLabels]);
+  }, [scheduleLabels, syncDistance]);
 
   // Re-measure Leaflet size when Tab 2 becomes visible again or expands/restores
   useEffect(() => {
@@ -533,8 +603,10 @@ export function LeafletMapCanvas({
     if (container && container.clientWidth > 40 && container.clientHeight > 40) {
       map.invalidateSize({ pan: false });
     }
-    refreshPoleLabels();
-  }, [expanded, isActive, refreshPoleLabels]);
+    scheduleLabels();
+  }, [expanded, isActive, scheduleLabels]);
+
+  useEffect(scheduleLabels, [candidates, focusedCabinet, mappedCabinets, scheduleLabels]);
 
   // Manage AutoNavi Street / Satellite+RoadLabel / Dark Patrol Tile Layers & Offline Fallback
   useEffect(() => {
@@ -576,7 +648,7 @@ export function LeafletMapCanvas({
       minZoom: MIN_MAP_ZOOM,
       maxNativeZoom: MAX_NATIVE_TILE_ZOOM,
       maxZoom: MAX_MAP_ZOOM,
-      keepBuffer: 3,
+      keepBuffer: 2,
       updateWhenZooming: false,
       zIndex: 1,
       tileRole: "base",
@@ -598,7 +670,7 @@ export function LeafletMapCanvas({
         minZoom: MIN_MAP_ZOOM,
         maxNativeZoom: MAX_NATIVE_TILE_ZOOM,
         maxZoom: MAX_MAP_ZOOM,
-        keepBuffer: 3,
+        keepBuffer: 2,
         updateWhenZooming: false,
         zIndex: 2,
         tileRole: "overlay",
@@ -632,196 +704,224 @@ export function LeafletMapCanvas({
     }
   }, [flyTarget]);
 
-  // Render Sequential Cable Polylines + Single <=600m Dashed Cabinet Lead-In in cablePane (410)
+  // Keep the same paths when a diagnostic response brings back the same road.
+  const darkSurface = layer === "satellite" || layer === "patrol" || offlineFallback;
   useEffect(() => {
     const groups = panesReadyRef.current;
     if (!groups) return;
-    groups.cableGroup.clearLayers();
-    if (!showCables) return;
-
-    const isDarkSurface = layer === "satellite" || layer === "patrol" || offlineFallback;
-    const feederNormalColor = isDarkSurface ? "#38bdf8" : "#0284c7";
-
-    for (const group of cableGroups) {
-      const isOtherCabinetDimmed =
-        focusedCabinet !== null
-        && (group.cabinet
-          ? (group.cabinet.cabinet_id || group.cabinet.rtu_code)
-            !== (focusedCabinet.cabinet_id || focusedCabinet.rtu_code)
-          : group.cabinetCode.trim().toLowerCase() !== focusedCabinet.rtu_code.trim().toLowerCase()
-            && group.cabinetCode.trim().toLowerCase() !== focusedCabinet.cabinet_code.trim().toLowerCase());
-
-      const isCabFault =
-        group.cabinet?.status === "alarm"
-        || group.cabinet?.status === "offline"
-        || (group.poleCount > 0 && group.faultPoleCount > group.poleCount * 0.5);
-      const strokeColor = isCabFault ? "#ef4444" : feederNormalColor;
-
-      if (group.cabinet && group.leadInPole && hasValidCoord(group.cabinet.lng, group.cabinet.lat)) {
-        const leadInCode = group.cabinet.rtu_code || group.cabinet.cabinet_code || group.cabinetCode;
-        const leadLine = L.polyline(
-          [
-            [group.cabinet.lat, group.cabinet.lng],
-            [group.leadInPole.lat, group.leadInPole.lng],
-          ],
-          {
-            pane: "cablePane",
-            renderer: groups.cableRenderer,
-            interactive: false,
-            color: strokeColor,
-            weight: 1.8,
-            opacity: isOtherCabinetDimmed ? 0.22 : 0.74,
-            dashArray: "5 4",
-            lineCap: "round",
-          },
-        ).addTo(groups.cableGroup);
-        const el = leadLine.getElement();
-        if (el) {
-          el.setAttribute("data-testid", `map-leadin-${leadInCode}`);
-          el.setAttribute("stroke-dasharray", "5 4");
-          el.setAttribute("stroke-width", "1.8");
+    const remaining = new Set(groups.cables.keys());
+    for (const group of showCables ? cableGroups : []) {
+      const fault = group.cabinet?.status === "alarm" || group.cabinet?.status === "offline"
+        || group.faultPoleCount > group.poleCount * 0.5;
+      const color = fault ? "#ef4444" : darkSurface ? "#38bdf8" : "#0284c7";
+      const draw = (index: number, points: L.LatLngTuple[]) => {
+        const key = group.groupKey + ":" + index;
+        remaining.delete(key);
+        const cached = groups.cables.get(key);
+        if (cached) {
+          cached.group = group;
+          const old = cached.line.getLatLngs() as L.LatLng[];
+          if (old.length !== points.length || old.some((p, i) => p.lat !== points[i]![0] || p.lng !== points[i]![1])) {
+            cached.line.setLatLngs(points);
+          }
+          if (cached.line.options.color !== color) cached.line.setStyle({ color });
+          return;
         }
-      }
-
-      for (const segment of group.segments) {
-        if (segment.length < 2) continue;
-        const latlngs: L.LatLngTuple[] = segment.map((p) => [p.lat, p.lng]);
-        const poly = L.polyline(latlngs, {
-          pane: "cablePane",
-          renderer: groups.cableRenderer,
-          interactive: false,
-          color: strokeColor,
-          weight: 1.8,
-          opacity: isOtherCabinetDimmed ? 0.22 : 0.65,
-          lineCap: "round",
-          lineJoin: "round",
+        const lead = index === -1;
+        const opacity = lead ? 0.74 : 0.65;
+        const line = L.polyline(points, {
+          pane: "cablePane", renderer: groups.cableRenderer, interactive: false,
+          color, weight: 1.8, opacity, lineCap: "round", lineJoin: "round", dashArray: lead ? "5 4" : undefined,
         }).addTo(groups.cableGroup);
-        const el = poly.getElement();
-        if (el) {
-          el.setAttribute("data-testid", "map-cable-polyline");
-          el.setAttribute("data-cabinet-code", group.cabinetCode);
-          el.setAttribute("stroke-width", "1.8");
-          el.setAttribute("stroke-opacity", isOtherCabinetDimmed ? "0.22" : "0.65");
-        }
+        const el = line.getElement();
+        const code = group.cabinet?.rtu_code || group.cabinet?.cabinet_code || group.cabinetCode;
+        el?.setAttribute("data-testid", lead ? "map-leadin-" + code : "map-cable-polyline");
+        el?.setAttribute("data-cabinet-code", group.cabinetCode);
+        groups.cables.set(key, { group, line, opacity });
+      };
+      if (group.cabinet && group.leadInPole && hasValidCoord(group.cabinet.lng, group.cabinet.lat)) {
+        draw(-1, [[group.cabinet.lat, group.cabinet.lng], [group.leadInPole.lat, group.leadInPole.lng]]);
       }
+      group.segments.forEach((segment, index) => {
+        if (segment.length >= 2) draw(index, segment.map((p) => [p.lat, p.lng]));
+      });
     }
-  }, [cableGroups, focusedCabinet, layer, offlineFallback, showCables]);
+    for (const key of remaining) {
+      groups.cableGroup.removeLayer(groups.cables.get(key)!.line);
+      groups.cables.delete(key);
+    }
+  }, [cableGroups, darkSurface, showCables]);
 
-  // Render 5-State Poles split across healthyPolePane (430) & faultPolePane (460)
+  useEffect(() => {
+    panesReadyRef.current?.cables.forEach(({ group, line, opacity }) => {
+      const other = focusedCabinet && (group.cabinet
+        ? (group.cabinet.cabinet_id || group.cabinet.rtu_code) !== (focusedCabinet.cabinet_id || focusedCabinet.rtu_code)
+        : ![focusedCabinet.rtu_code, focusedCabinet.cabinet_code].some(
+          (code) => code.trim().toLowerCase() === group.cabinetCode.trim().toLowerCase(),
+        ));
+      const next = other ? 0.22 : opacity;
+      if (line.options.opacity !== next) line.setStyle({ opacity: next });
+    });
+  }, [cableGroups, focusedCabinet, showCables]);
+
+  // Reconcile by asset identity, including when a single-box query returns new objects.
   useEffect(() => {
     const groups = panesReadyRef.current;
     if (!groups) return;
-    groups.healthyPoleGroup.clearLayers();
-    groups.faultPoleGroup.clearLayers();
-
-    const style = getPoleMarkerStyle(zoom);
-    const isDarkSurface = layer === "satellite" || layer === "patrol" || offlineFallback;
-    const haloColor = isDarkSurface ? "#0f172a" : "#ffffff";
-
+    const remaining = new Set(groups.polePins.keys());
+    const remove = (key: string) => {
+      const pin = groups.polePins.get(key)!;
+      const group = isPoleFaultStatus(pin.pole.status) ? groups.faultPoleGroup : groups.healthyPoleGroup;
+      group.removeLayer(pin.marker);
+      if (pin.ring) group.removeLayer(pin.ring);
+      groups.polePins.delete(key);
+    };
     for (const pole of mappedPoles) {
       const key = pole.pole_id || pole.pole_code;
-      const isSelected = selectedKind === "pole" && selectedId === key;
-      const isFault = isPoleFaultStatus(pole.status);
-      const paneName = isFault ? "faultPolePane" : "healthyPolePane";
-      const renderer = isFault ? groups.faultPoleRenderer : groups.healthyPoleRenderer;
-      const targetGroup = isFault ? groups.faultPoleGroup : groups.healthyPoleGroup;
-
-      const dimmed = focusedCabinet !== null && !poleBelongsToCabinet(pole, focusedCabinet);
-      const opacity = dimmed ? 0.35 : 1;
-      const displayStatus = isUnmonitoredPole(pole) ? "unmonitored" : pole.status;
-      const fillColor = poleFillColor(displayStatus, pole.sub_status);
-      const radius = isSelected ? style.r + 2 : isFault ? style.r + 0.6 : style.r;
-
-      if (isSelected || wiringFocused) {
-        L.circleMarker([pole.lat, pole.lng], {
-          pane: paneName,
-          renderer,
-          interactive: false,
-          radius: radius + (isSelected ? 4.5 : 2.5),
-          color: isDarkSurface ? "#fbbf24" : "#2563eb",
-          weight: isSelected ? 2.2 : 1.5,
-          opacity: isSelected ? 0.95 : 0.72,
-          fill: false,
-        }).addTo(targetGroup);
+      remaining.delete(key);
+      const fault = isPoleFaultStatus(pole.status);
+      const pane = fault ? "faultPolePane" : "healthyPolePane";
+      const renderer = fault ? groups.faultPoleRenderer : groups.healthyPoleRenderer;
+      const group = fault ? groups.faultPoleGroup : groups.healthyPoleGroup;
+      const status = isUnmonitoredPole(pole) ? "unmonitored" : pole.status;
+      const fillColor = poleFillColor(status, pole.sub_status);
+      const cached = groups.polePins.get(key);
+      if (cached && cached.marker.options.pane !== pane) remove(key);
+      let pin = groups.polePins.get(key);
+      if (!pin) {
+        const marker = L.circleMarker([pole.lat, pole.lng], {
+          pane, renderer, interactive: true, bubblingMouseEvents: false, fillColor,
+          color: darkSurface ? "#0f172a" : "#ffffff", fillOpacity: 1,
+        }).addTo(group);
+        const entry: PolePin = { marker, pole };
+        if (!fault && hasCanvas2DRef.current) marker.bringToBack();
+        marker.bindTooltip(() => buildPoleTooltipHtml(entry.pole), {
+          direction: "top", offset: [0, -8], opacity: 0.96, className: "smartlight-gis-tooltip",
+        });
+        marker.on("click", () => callbacksRef.current.onSelectPole?.(entry.pole));
+        groups.polePins.set(key, entry);
+        pin = entry;
       }
-
-      const marker = L.circleMarker([pole.lat, pole.lng], {
-        pane: paneName,
-        renderer,
-        interactive: true,
-        bubblingMouseEvents: false,
-        radius,
-        fillColor,
-        fillOpacity: opacity,
-        color: haloColor,
-        weight: style.strokeWidth,
-        opacity,
-      }).addTo(targetGroup);
-
-      marker.bindTooltip(buildPoleTooltipHtml(pole), {
-        direction: "top",
-        offset: [0, -8],
-        opacity: 0.96,
-        className: "smartlight-gis-tooltip",
-      });
-      marker.on("click", () => {
-        callbacksRef.current.onSelectPole?.(pole);
-      });
-
+      const { marker } = pin;
+      pin.pole = pole;
+      const old = marker.getLatLng();
+      if (old.lat !== pole.lat || old.lng !== pole.lng) {
+        marker.setLatLng([pole.lat, pole.lng]);
+        pin.ring?.setLatLng(marker.getLatLng());
+      }
+      const color = darkSurface ? "#0f172a" : "#ffffff";
+      if (marker.options.fillColor !== fillColor || marker.options.color !== color) marker.setStyle({ color, fillColor });
+      const ringColor = darkSurface ? "#fbbf24" : "#2563eb";
+      if (wiringFocused && !pin.ring) {
+        pin.ring = L.circleMarker(marker.getLatLng(), {
+          pane, renderer, interactive: false, color: ringColor, weight: 1.5, opacity: 0.72, fill: false,
+        }).addTo(group);
+      } else if (!wiringFocused && pin.ring) {
+        group.removeLayer(pin.ring);
+        delete pin.ring;
+      } else if (pin.ring && pin.ring.options.color !== ringColor) {
+        pin.ring.setStyle({ color: ringColor });
+      }
       const el = marker.getElement();
       if (el) {
-        el.setAttribute("data-testid", `map-pole-${pole.pole_code}`);
-        el.setAttribute("data-pole-status", displayStatus);
-        if (wiringFocused) el.setAttribute("data-wiring-focus", "true");
-        el.setAttribute("data-pole-pane", paneName);
+        el.setAttribute("data-testid", "map-pole-" + pole.pole_code);
+        el.setAttribute("data-pole-status", status);
+        el.setAttribute("data-pole-pane", pane);
         el.setAttribute("data-pole-fill", fillColor);
-        el.setAttribute("data-pole-r", String(radius));
-        el.setAttribute("opacity", String(opacity));
+        if (wiringFocused) el.setAttribute("data-wiring-focus", "true");
+        else el.removeAttribute("data-wiring-focus");
       }
     }
+    remaining.forEach(remove);
+  }, [mappedPoles, darkSurface, wiringFocused]);
 
-    refreshPoleLabels();
-  }, [
-    focusedCabinet,
-    layer,
-    mappedPoles,
-    offlineFallback,
-    refreshPoleLabels,
-    selectedId,
-    selectedKind,
-    wiringFocused,
-    zoom,
-  ]);
+  const { r, strokeWidth } = getPoleMarkerStyle(zoom);
+  const selectedPoleKey = selectedKind === "pole" ? selectedId : "";
+  const lastPole = useRef("");
+  useEffect(() => {
+    panesReadyRef.current?.polePins.forEach((pin, key) => {
+      const { marker, pole } = pin;
+      const opacity = focusedCabinet && !poleBelongsToCabinet(pole, focusedCabinet) ? 0.35 : 1;
+      if (marker.options.weight !== strokeWidth || marker.options.opacity !== opacity) {
+        marker.setStyle({ weight: strokeWidth, opacity, fillOpacity: opacity });
+      }
+      marker.getElement()?.setAttribute("opacity", String(opacity));
+      setPoleSize(pin, r, key === lastPole.current);
+    });
+  }, [mappedPoles, r, strokeWidth, focusedCabinet, wiringFocused]);
 
-  // Render Compact Crisp Pill Badges in cabinetPane (620)
   useEffect(() => {
     const groups = panesReadyRef.current;
     if (!groups) return;
-    groups.cabinetGroup.clearLayers();
+    const previous = groups.polePins.get(lastPole.current);
+    if (previous && lastPole.current !== selectedPoleKey) setPoleSize(previous, r, false);
+    lastPole.current = selectedPoleKey;
+    const pin = groups.polePins.get(selectedPoleKey);
+    const halo = groups.selectionHaloGroup.getLayers()[0] as L.CircleMarker | undefined;
+    if (!pin) {
+      if (halo) groups.selectionHaloGroup.removeLayer(halo);
+      return;
+    }
+    setPoleSize(pin, r, true);
+    const color = darkSurface ? "#fbbf24" : "#2563eb";
+    const point = pin.marker.getLatLng();
+    if (halo) {
+      halo.setLatLng(point).setRadius(r + 6.5);
+      if (halo.options.color !== color) halo.setStyle({ color });
+    } else {
+      L.circleMarker(point, {
+        pane: "faultPolePane", renderer: groups.faultPoleRenderer, interactive: false,
+        radius: r + 6.5, color, weight: 2.2, opacity: 0.95, fill: false,
+      }).addTo(groups.selectionHaloGroup);
+    }
+  }, [mappedPoles, r, selectedPoleKey, darkSurface]);
+
+  useEffect(() => {
+    const groups = panesReadyRef.current;
+    if (!groups) return;
+    const remaining = new Set(groups.cabinetPins.keys());
+    const upsert = function(key: string, point: L.LatLngTuple, html: string, tooltip: () => string, select: () => void,
+      size = 0, zIndex = 0) {
+      remaining.delete(key);
+      const cached = groups.cabinetPins.get(key);
+      const icon = () => L.divIcon({
+        className: size ? "smartlight-city-icon" : "smartlight-cabinet-icon",
+        iconSize: [size, size], iconAnchor: [size / 2, size / 2], html,
+      });
+      if (cached) {
+        cached.tooltip = tooltip;
+        cached.select = select;
+        const old = cached.marker.getLatLng();
+        if (point[0] !== old.lat || point[1] !== old.lng) cached.marker.setLatLng(point);
+        if (cached.html !== html || cached.size !== size || cached.zIndex !== zIndex) {
+          Object.assign(cached, { html, size, zIndex });
+          cached.marker.setIcon(icon()).setZIndexOffset(zIndex);
+        }
+        return;
+      }
+      const marker = L.marker(point, {
+        pane: "cabinetPane", keyboard: !size, riseOnHover: !size, zIndexOffset: zIndex, icon: icon(),
+      }).addTo(groups.cabinetGroup);
+      const pin = { marker, html, tooltip, select, size, zIndex };
+      groups.cabinetPins.set(key, pin);
+      marker.bindTooltip(() => pin.tooltip(), {
+        direction: "top", offset: [0, size ? -8 : -14], opacity: 0.96, className: "smartlight-gis-tooltip",
+      });
+      marker.on("click", () => pin.select());
+    };
 
     for (const c of cityPoints ?? []) {
       const code = c.rtu_code || c.cabinet_code;
-      const selected = selectedId === code;
       const fill = cabinetFillColor(c.status === "healthy" ? "online" : c.status);
       const label = escapeHtml([c.cabinet_code, c.name, cabinetLabels[cabinetGroup(c)]].join(" "));
-      const size = selected ? 22 : cityPriority[c.status] === 4 ? 17 : 13;
-      const marker = L.marker([c.lat, c.lng], {
-        pane: "cabinetPane", keyboard: false,
-        zIndexOffset: (selected ? 5 : cityPriority[c.status]) * 10000,
-        icon: L.divIcon({
-          className: "smartlight-city-icon", iconSize: [size, size],
-          html: `<button type="button" class="sl-city-dot" data-testid="city-box-${escapeHtml(code)}" aria-label="${label}" aria-pressed="${selected}" style="background:${fill}"></button>`,
-        }),
-      }).addTo(groups.cabinetGroup);
-      marker.bindTooltip(label, { direction: "top", offset: [0, -8] });
-      marker.on("click", () => {
+      const html = `<button type="button" class="sl-city-dot" data-testid="city-box-${escapeHtml(code)}" aria-label="${label}" aria-pressed="false" data-selected="false" style="background:${fill}"></button>`;
+      upsert(code, [c.lat, c.lng], html, () => label, () => {
         callbacksRef.current.onCitySelect?.(c);
         mapRef.current?.panTo([c.lat, c.lng], { animate: hasCanvas2DRef.current, duration: 0.25 });
-      });
+      }, cityPriority[c.status] === 4 ? 17 : 13, cityPriority[c.status] * 10000);
     }
     for (const cab of mappedCabinets) {
       const key = cab.cabinet_id || cab.rtu_code;
-      const isSelected = selectedKind === "cabinet" && selectedId === key;
       const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
       const fill = cabinetFillColor(cab.status);
       const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
@@ -838,34 +938,26 @@ export function LeafletMapCanvas({
         ? (cab.alarm_count || cab.status === "offline" || cab.status === "disabled" ? faultSuffix : "") + " | 本路异" + roadFaults + " / 全箱异" + totalFaults
         : faultSuffix;
       const testCode = cab.rtu_code || cab.cabinet_code;
-
-      const icon = L.divIcon({
-        className: "smartlight-cabinet-icon",
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-        html: `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}" data-cabinet-status="${escapeHtml(cab.status)}" data-cabinet-fill="${fill}" data-selected="${isSelected ? "true" : "false"}" class="smartlight-cabinet-pill" style="background:${fill}"><span>⚡${escapeHtml(shortCode)}${escapeHtml(suffix)}</span></button>`,
-      });
-
-      const marker = L.marker([cab.lat, cab.lng], {
-        pane: "cabinetPane",
-        icon,
-        keyboard: true,
-        riseOnHover: true,
-      }).addTo(groups.cabinetGroup);
-
-      marker.bindTooltip(buildCabinetTooltipHtml(cab), {
-        direction: "top",
-        offset: [0, -14],
-        opacity: 0.96,
-        className: "smartlight-gis-tooltip",
-      });
-      marker.on("click", () => {
-        callbacksRef.current.onSelectCabinet?.(cab);
-      });
+      const html = `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}" data-cabinet-status="${escapeHtml(cab.status)}" data-cabinet-fill="${fill}" data-selected="false" aria-pressed="false" class="smartlight-cabinet-pill" style="background:${fill}"><span>⚡${escapeHtml(shortCode)}${escapeHtml(suffix)}</span></button>`;
+      upsert(key, [cab.lat, cab.lng], html, () => buildCabinetTooltipHtml(cab),
+        () => callbacksRef.current.onSelectCabinet?.(cab));
     }
+    for (const key of remaining) {
+      groups.cabinetGroup.removeLayer(groups.cabinetPins.get(key)!.marker);
+      groups.cabinetPins.delete(key);
+    }
+  }, [cityPoints, mappedCabinets, roadScope]);
 
-    refreshPoleLabels();
-  }, [cityPoints, mappedCabinets, refreshPoleLabels, roadScope, selectedId, selectedKind]);
+  const lastCabinet = useRef("");
+  const selectedBoxKey = selectedKind === "cabinet" ? selectedId : "";
+  useEffect(() => {
+    const pins = panesReadyRef.current?.cabinetPins;
+    const previous = pins?.get(lastCabinet.current);
+    if (previous && lastCabinet.current !== selectedBoxKey) setCabinetSelected(previous, false);
+    const next = pins?.get(selectedBoxKey);
+    if (next) setCabinetSelected(next, true);
+    lastCabinet.current = selectedBoxKey;
+  }, [cityPoints, mappedCabinets, roadScope, selectedBoxKey]);
 
   const handleZoomDelta = (delta: number) => {
     const map = mapRef.current;
@@ -878,18 +970,18 @@ export function LeafletMapCanvas({
   };
 
   // The parent updates the diagnostic scope without replacing the road during patrol.
-  const patrol = [
+  const patrol = useMemo(() => [
     ...mappedCabinets.filter((c) => c.status === "alarm" || c.status === "offline")
       .map((c) => ({ kind: "cabinet", id: c.cabinet_id || c.rtu_code, point: c, rank: 0,
-        weight: c.alarm_count, select: () => (onPatrolCabinet ?? onSelectCabinet)?.(c) })),
+        weight: c.alarm_count, select: () => (callbacksRef.current.onPatrolCabinet ?? callbacksRef.current.onSelectCabinet)?.(c) })),
     ...mappedFaultPoles.map((p) => ({ kind: "pole", id: p.pole_id || p.pole_code, point: p,
-      rank: p.status === "unlit" ? 1 : 2, weight: 0, select: () => onSelectPole?.(p) })),
+      rank: p.status === "unlit" ? 1 : 2, weight: 0, select: () => callbacksRef.current.onSelectPole?.(p) })),
     ...(cityPoints ?? []).filter((c) => cityPriority[c.status] >= 3)
       .map((c) => ({ kind: "cabinet", id: c.rtu_code || c.cabinet_code, point: c,
         rank: c.status === "downstream_warn" ? 1 : 0, weight: c.alarm_count || c.downstream_faults,
-        select: () => onCitySelect?.(c) })),
-  ].sort((a, b) => a.rank - b.rank || b.weight - a.weight);
-  const patrolBoxes = patrol.filter((target) => target.kind === "cabinet").length;
+        select: () => callbacksRef.current.onCitySelect?.(c) })),
+  ].sort((a, b) => a.rank - b.rank || b.weight - a.weight), [mappedCabinets, mappedFaultPoles, cityPoints]);
+  const patrolBoxes = useMemo(() => patrol.filter((target) => target.kind === "cabinet").length, [patrol]);
   const current = patrol.findIndex((target) => target.kind === selectedKind && target.id === selectedId);
   function patrolStep(direction: number) {
     const map = mapRef.current;
@@ -924,8 +1016,6 @@ export function LeafletMapCanvas({
     setTileRetryNonce((n) => n + 1);
   };
 
-  const scaleBar = useMemo(() => computeScaleBar(center.lat, zoom), [center.lat, zoom]);
-  const displayCoord = cursorCoord ?? center;
   return (
     <>
     <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
@@ -948,6 +1038,7 @@ export function LeafletMapCanvas({
     </div>
     <div
       data-testid="leaflet-map-shell"
+      data-active={isActive}
       data-basemap={offlineFallback ? "offline" : layer}
       className={cn(
         "smartlight-leaflet-shell relative w-full select-none overflow-hidden rounded-xl border border-border/70",
@@ -986,7 +1077,7 @@ export function LeafletMapCanvas({
         onDoubleClick={(ev) => ev.stopPropagation()}
         className="sl-map-status pointer-events-none absolute top-2.5 left-2.5 z-[1100] flex max-w-[64%] flex-col items-start gap-1.5"
       >
-        <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-900/85 px-2.5 py-1 text-[11px] font-medium text-slate-100 shadow-sm backdrop-blur-sm">
+        <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-900/95 px-2.5 py-1 text-[11px] font-medium text-slate-100 shadow-sm">
           <span>
             {cityPoints ? "已落图 " + cityPoints.length + " 箱" : mappedCabinets.length + " 箱 / " + mappedPoles.length + " 杆"}
           </span>
@@ -1007,7 +1098,7 @@ export function LeafletMapCanvas({
             type="button"
             data-testid="map-distant-cabinet-chip"
             onClick={handleDistantCabinetClick}
-            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-amber-400/50 bg-slate-900/90 px-2.5 py-1 text-left text-[11px] font-medium text-amber-100 shadow-sm backdrop-blur-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-amber-400/50 bg-slate-900/95 px-2.5 py-1 text-left text-[11px] font-medium text-amber-100 shadow-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
           >
             <span className="truncate">
               {isCenteredNearDistantCabinet
@@ -1020,7 +1111,7 @@ export function LeafletMapCanvas({
         {offlineFallback ? (
           <div
             data-testid="map-offline-fallback-notice"
-            className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-400/50 bg-slate-900/90 px-2.5 py-1 text-[11px] text-orange-200 shadow-sm backdrop-blur-sm"
+            className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-400/50 bg-slate-900/95 px-2.5 py-1 text-[11px] text-orange-200 shadow-sm"
           >
             <span>底图暂不可用，仍可查看设备位置</span>
             <button
@@ -1044,7 +1135,7 @@ export function LeafletMapCanvas({
       >
         <div
           aria-label="地图底图切换"
-          className="inline-flex items-center rounded-lg border border-slate-700/60 bg-slate-900/85 p-0.5 backdrop-blur-sm"
+          className="inline-flex items-center rounded-lg border border-slate-700/60 bg-slate-900/95 p-0.5"
         >
           {BASEMAP_OPTIONS.map((opt) => {
             const active = !offlineFallback && layer === opt.id;
@@ -1076,10 +1167,10 @@ export function LeafletMapCanvas({
           title={showCables ? "按相邻灯杆推算的关联示意，非实际电缆路径。点击仅看点位" : "当前仅看点位，点击显示供电关联示意"}
           onClick={onToggleCables}
           className={cn(
-            "inline-flex h-6 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "inline-flex h-6 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             showCables
-              ? "border-sky-400/60 bg-slate-900/90 text-sky-200"
-              : "border-slate-700/60 bg-slate-900/80 text-slate-300 hover:text-white",
+              ? "border-sky-400/60 bg-slate-900/95 text-sky-200"
+              : "border-slate-700/60 bg-slate-900/95 text-slate-300 hover:text-white",
           )}
         >
           <span>{showCables ? "关联示意" : "仅看点位"}</span>
@@ -1090,7 +1181,7 @@ export function LeafletMapCanvas({
           data-testid="map-expand-toggle"
           aria-pressed={expanded}
           onClick={onToggleExpand}
-          className="inline-flex h-6 items-center gap-1 rounded-lg border border-slate-700/60 bg-slate-900/85 px-2 text-[11px] font-medium text-slate-100 shadow-sm backdrop-blur-sm hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="inline-flex h-6 items-center gap-1 rounded-lg border border-slate-700/60 bg-slate-900/95 px-2 text-[11px] font-medium text-slate-100 shadow-sm hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           {expanded ? (
             <>
@@ -1112,7 +1203,7 @@ export function LeafletMapCanvas({
         onDoubleClick={(ev) => ev.stopPropagation()}
         className="pointer-events-auto absolute right-2.5 bottom-9 z-[1100] flex flex-col items-end gap-1"
       >
-        <div className="flex flex-col overflow-hidden rounded-lg border border-slate-700/60 bg-slate-900/90 shadow-sm backdrop-blur-sm">
+        <div className="flex flex-col overflow-hidden rounded-lg border border-slate-700/60 bg-slate-900/95 shadow-sm">
           <button
             type="button"
             aria-label="放大地图"
@@ -1155,13 +1246,13 @@ export function LeafletMapCanvas({
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
           <span
             data-testid="map-zoom-indicator"
-            className="rounded-md bg-slate-900/85 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm"
+            className="rounded-md bg-slate-900/95 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white"
           >
             Z{zoom.toFixed(1)}
           </span>
           <div
             data-testid="map-scale-bar"
-            className="flex items-center gap-1.5 rounded-md bg-slate-900/85 px-2 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm"
+            className="flex items-center gap-1.5 rounded-md bg-slate-900/95 px-2 py-0.5 font-mono text-[10px] text-white"
           >
             <span
               style={{ width: `${scaleBar.widthPx}px` }}
@@ -1174,18 +1265,17 @@ export function LeafletMapCanvas({
             data-testid="map-legend-toggle"
             aria-expanded={legendOpen}
             onClick={() => setLegendOpen((v) => !v)}
-            className="rounded-md border border-slate-700/60 bg-slate-900/85 px-2 py-0.5 text-[10px] font-medium text-slate-100 backdrop-blur-sm hover:bg-slate-800"
+            className="rounded-md border border-slate-700/60 bg-slate-900/95 px-2 py-0.5 text-[10px] font-medium text-slate-100 hover:bg-slate-800"
           >
             {legendOpen ? "收起图例" : "图例"}
           </button>
         </div>
 
         <span
+          ref={coordReadoutRef}
           data-testid="map-coord-readout"
-          className="sl-map-coord hidden rounded-md bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-slate-200 backdrop-blur-sm sm:inline-block"
-        >
-          GCJ-02 | {displayCoord.lng.toFixed(5)}°E, {displayCoord.lat.toFixed(5)}°N
-        </span>
+          className="sl-map-coord hidden rounded-md bg-slate-900/95 px-2 py-0.5 font-mono text-[10px] text-slate-200 sm:inline-block"
+        />
       </div>
 
       {/* Compact Always-Accessible Legend Strip */}
@@ -1193,7 +1283,7 @@ export function LeafletMapCanvas({
         <div
           data-testid="map-legend-popover"
           onPointerDown={(ev) => ev.stopPropagation()}
-          className="pointer-events-auto absolute bottom-9 left-2.5 z-[1100] flex max-w-[min(20rem,calc(100%-1.25rem))] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/95 p-2 text-[10.5px] text-slate-100 shadow-lg backdrop-blur-sm"
+          className="pointer-events-auto absolute bottom-9 left-2.5 z-[1100] flex max-w-[min(20rem,calc(100%-1.25rem))] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-700/70 bg-slate-900/95 p-2 text-[10.5px] text-slate-100 shadow-lg"
         >
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2.5 rounded-sm bg-blue-600" />
@@ -1236,7 +1326,7 @@ export function LeafletMapCanvas({
       {/* Empty / Loading Overlay */}
       {!cityPoints?.length && mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 z-[1050] flex items-center justify-center p-4 text-center">
-          <span className="rounded-lg bg-slate-900/80 px-3 py-1.5 text-xs text-slate-200 backdrop-blur-sm">
+          <span className="rounded-lg bg-slate-900/95 px-3 py-1.5 text-xs text-slate-200">
             {loading ? "正在加载贺州空间拓扑点位..." : "当前筛选范围内暂无已录入坐标的空间点位（可在右侧列表查看无坐标台账）"}
           </span>
         </div>

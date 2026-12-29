@@ -94,6 +94,15 @@ export function TopologySpatialView({
   const [selection, setSelection] = useState<WiringSelection | null>(null);
   const mapPanel = useRef<HTMLDivElement>(null);
   const [drawerFilter, setDrawerFilter] = useState("");
+  const [fitFilter, setFitFilter] = useState("");
+  useEffect(() => {
+    if (!drawerFilter) {
+      setFitFilter("");
+      return;
+    }
+    const timeout = window.setTimeout(() => setFitFilter(drawerFilter), 180);
+    return () => window.clearTimeout(timeout);
+  }, [drawerFilter]);
   const [statusFilter, setStatusFilter] = useState<PoleStatusFilter>("all");
   const [roadFilter, setRoadFilter] = useState("all");
   const resetFilters = useCallback(() => {
@@ -299,9 +308,11 @@ export function TopologySpatialView({
     };
   }, [activeCabinet, activeRoadName, allPoles, data?.streets, scopeMode, singlePole]);
 
+  // While a cabinet query is pending the selected box is newer than the returned chain.
+  const diagnosticCabinet = loading && selectedKey ? activeCabinet : scopedCabinet;
   const handleSelectPole = useCallback(
     (pole: CanvasPoleNode, opts?: { flyTo?: boolean }) => {
-      if (scopedCabinet && !poleBelongsToCabinet(pole, scopedCabinet)) {
+      if (diagnosticCabinet && !poleBelongsToCabinet(pole, diagnosticCabinet)) {
         const next = allCabinets.find((cab) => poleBelongsToCabinet(pole, cab));
         if (next) {
           resetFilters();
@@ -314,7 +325,7 @@ export function TopologySpatialView({
         triggerFlyTo(pole.lng, pole.lat, 18);
       }
     },
-    [activeRoadName, allCabinets, onQuery, resetFilters, scopeMode, scopedCabinet, triggerFlyTo],
+    [activeRoadName, allCabinets, diagnosticCabinet, onQuery, resetFilters, scopeMode, triggerFlyTo],
   );
 
   const handleSelectCabinet = useCallback(
@@ -328,10 +339,10 @@ export function TopologySpatialView({
 
       const cabCode = cab.rtu_code || cab.cabinet_code;
       // If already in cabinet scope for this cabinet, or single-cabinet road with all poles already loaded and matching causal chain, skip redundant RPC!
-      if (!singlePole && scopedCabinet === cab) {
+      if (!singlePole && diagnosticCabinet === cab) {
         return;
       }
-      const localCabPoles = allPoles.filter((p) => poleBelongsToCabinet(p, cab));
+      const localCabPoles = allCabinets.length === 1 ? allPoles.filter((p) => poleBelongsToCabinet(p, cab)) : [];
       const totalCabPoles = cab.total_poles ?? cab.downstream_poles ?? localCabPoles.length;
       const singleCabCompleteOnRoad =
         allCabinets.length === 1
@@ -351,7 +362,7 @@ export function TopologySpatialView({
         ...(scopeMode === "cabinet" ? { scope_mode: "cabinet" } : {}),
       });
     },
-    [activeRoadName, allCabinets.length, allPoles, data, onQuery, resetFilters, scopeMode, scopedCabinet, singlePole, triggerFlyTo],
+    [activeRoadName, allCabinets.length, allPoles, data, diagnosticCabinet, onQuery, resetFilters, scopeMode, singlePole, triggerFlyTo],
   );
 
   const handleSwitchToCabinetScope = useCallback(
@@ -455,6 +466,7 @@ export function TopologySpatialView({
 
   const visiblePoles = useMemo(() => {
     const normalizedQuery = drawerFilter.trim().toLowerCase();
+    if (!normalizedQuery && roadFilter === "all" && statusFilter === "all") return wiredPoles;
     return wiredPoles.filter((p) => {
       if (roadFilter !== "all" && (p.road.trim() || "未标注路段") !== roadFilter) {
         return false;
@@ -480,13 +492,14 @@ export function TopologySpatialView({
     });
   }, [drawerFilter, roadFilter, statusFilter, wiredPoles]);
 
+  const wiredBox = filtered ? activeCabinet : null;
   const mappedBoxes = useMemo(() => {
-    if (filtered && activeCabinet) return [activeCabinet];
+    if (wiredBox) return [wiredBox];
     if (!drawerFilter.trim() && roadFilter === "all" && statusFilter === "all") return allCabinets;
     const query = drawerFilter.trim().toLowerCase();
     return allCabinets.filter((cab) => visiblePoles.some((pole) => poleBelongsToCabinet(pole, cab))
       || (query && [cab.name, cab.cabinet_code, cab.rtu_code].some((v) => v.toLowerCase().includes(query))));
-  }, [activeCabinet, allCabinets, drawerFilter, filtered, roadFilter, statusFilter, visiblePoles]);
+  }, [wiredBox, allCabinets, drawerFilter, roadFilter, statusFilter, visiblePoles]);
 
   function selectWiring(next: WiringSelection | null) {
     setSelection(next);
@@ -670,7 +683,7 @@ export function TopologySpatialView({
             isActive={isActive}
             showCables={showCables}
             includeAllCabinetsInFit={!activeRoadName && scopeMode !== "cabinet"}
-            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + statusFilter + ":" + roadFilter + ":" + drawerFilter + ":" + visiblePoles.length}
+            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + statusFilter + ":" + roadFilter + ":" + fitFilter}
             wiringFocused={filtered}
             faultOnly={statusFilter === "fault"}
             onFaultOnlyChange={(next) => setStatusFilter(next ? "fault" : "all")}
@@ -686,7 +699,7 @@ export function TopologySpatialView({
             onSelectPole={(pole) => handleSelectPole(pole)}
             onSelectCabinet={(cab) => handleSelectCabinet(cab)}
             onPatrolCabinet={(cab) => {
-              if (scopedCabinet && scopedCabinet !== cab) handleSelectCabinet(cab);
+              if (diagnosticCabinet && diagnosticCabinet !== cab) handleSelectCabinet(cab);
               else setSelectedKey("cab:" + (cab.cabinet_id || cab.rtu_code));
             }}
           />
@@ -694,7 +707,6 @@ export function TopologySpatialView({
 
         <div className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-drawer-col")}>
           <SpatialAssetDrawer
-            key={datasetSignature + ":" + wiringKey}
             cabinets={allCabinets}
             poles={wiredPoles}
             matchedPoles={visiblePoles}
@@ -741,7 +753,7 @@ export function TopologySpatialView({
           selection={filtered ? selection : null}
           selectedPole={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : undefined}
           onSelect={selectWiring}
-          loading={loading}
+          loading={loading && !selectedKey}
         />
       )}
 

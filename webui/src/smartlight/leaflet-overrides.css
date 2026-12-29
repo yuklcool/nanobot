@@ -185,6 +185,17 @@
   }
 }
 
+/* Only the visible GIS panel needs an opaque surface while its tiles are moving. */
+.liquid-glass-modal:has(.smartlight-leaflet-shell[data-active="true"]) {
+  background-color: hsl(var(--background));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.smartlight-leaflet-shell .leaflet-zoom-anim .leaflet-zoom-animated {
+  transition-duration: 120ms;
+}
+
 /* Stacking context isolation so Leaflet z-index (200..1000) never bleeds over Radix Sheet/Popover/Toast */
 .smartlight-leaflet-shell {
   container: gis / inline-size;
@@ -199,12 +210,6 @@
   background: transparent;
   outline: none;
   touch-action: none;
-}
-
-.smartlight-leaflet-shell .leaflet-container *,
-.smartlight-leaflet-shell .leaflet-container *::before,
-.smartlight-leaflet-shell .leaflet-container *::after {
-  corner-shape: round;
 }
 
 .smartlight-leaflet-shell .leaflet-tile {

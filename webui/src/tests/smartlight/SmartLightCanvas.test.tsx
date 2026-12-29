@@ -1,4 +1,6 @@
 import "@testing-library/jest-dom/vitest";
+import L from "leaflet";
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import manifest from "../../../../nanobot/openui/generated/chat-library.json";
@@ -28,7 +30,7 @@ import {
   worldPxToLat,
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
-import { poleStatusLabel } from "../../smartlight/map-geometry";
+import { createLabelGrid, poleStatusLabel } from "../../smartlight/map-geometry";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
 import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, type CanvasTopologyResponse } from "../../smartlight/types";
 
@@ -1096,6 +1098,128 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     };
   }
 
+  it("keeps Leaflet layers and lazy tooltips across zoom, selection and refreshed diagnostic data", () => {
+    const tips = vi.spyOn(L.Layer.prototype, "bindTooltip");
+    const fixture = makeCorridorTopology(32);
+    const onQuery = vi.fn();
+    const show = (loading: boolean) => <TopologySpatialView data={normalizeTopology(fixture)} loading={loading}
+      focus={null} focusSeq={0} onQuery={onQuery} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />;
+    const view = render(show(false));
+    try {
+      const pole = screen.getByTestId("map-pole-爱莲西路001");
+      const next = screen.getByTestId("map-pole-潇贺大道西段002");
+      const box = screen.getByTestId("map-cabinet-07740084");
+      const cable = screen.getAllByTestId("map-cable-polyline")[0]!;
+      const original = pole.getAttribute("data-pole-r");
+      const count = tips.mock.calls.length;
+      expect(count).toBe(32 + fixture.cabinets.length);
+      expect(tips.mock.calls.every(([content]) => typeof content === "function")).toBe(true);
+      fireEvent.click(pole);
+      expect(Number(pole.getAttribute("data-pole-r"))).toBeGreaterThan(Number(original));
+      expect(box).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(next);
+      expect(pole).toHaveAttribute("data-pole-r", original);
+      fireEvent.click(box);
+      expect(box).toHaveAttribute("aria-pressed", "true");
+      for (let i = 0; i < 5; i++) fireEvent.click(screen.getByTestId("map-zoom-out"));
+      const z = Number(screen.getByTestId("slippy-map-viewport").dataset.mapZoom);
+      expect(Number(next.getAttribute("data-pole-r"))).toBe(getPoleMarkerStyle(z).r);
+      fixture.poles[0]!.voltage = 237;
+      view.rerender(show(true));
+      view.rerender(show(false));
+      expect(screen.getByTestId("map-pole-爱莲西路001")).toBe(pole);
+      expect(screen.getByTestId("map-cabinet-07740084")).toBe(box);
+      expect(screen.getAllByTestId("map-cable-polyline")[0]).toBe(cable);
+      expect(tips).toHaveBeenCalledTimes(count);
+      fireEvent.mouseOver(pole);
+      expect(screen.getByText(/237\.0V/).closest(".smartlight-gis-tooltip")).not.toBeNull();
+    } finally {
+      tips.mockRestore();
+      view.unmount();
+    }
+  });
+
+  it("keeps healthy and fault poles on one interactive canvas so neither blocks clicks", async () => {
+    const ctx = new Proxy({}, { get: () => () => undefined }) as CanvasRenderingContext2D;
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx);
+    const mapSetup = vi.spyOn(L.Map.prototype, "setView");
+    try {
+      const view = render(<TopologySpatialView data={makeCorridorTopology()} loading={false}
+        focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+      await new Promise(requestAnimationFrame);
+      const map = mapSetup.mock.contexts[0] as L.Map;
+      const poles = new Map<string, L.CircleMarker>();
+      map.eachLayer((layer) => {
+        if (layer instanceof L.CircleMarker && layer.options.interactive) poles.set(layer.options.pane!, layer);
+      });
+      const healthy = poles.get("healthyPolePane")!;
+      const fault = poles.get("faultPolePane")!;
+      expect(healthy.options.renderer).toBeInstanceOf(L.Canvas);
+      expect(fault.options.renderer).toBe(healthy.options.renderer);
+      expect(map.getContainer().querySelectorAll('[data-pane$="PolePane"] canvas')).toHaveLength(1);
+      view.unmount();
+    } finally {
+      mapSetup.mockRestore();
+      context.mockRestore();
+    }
+  });
+
+  it("coalesces pointer reads outside React and restores the center on leave and moveend", async () => {
+    const commits = vi.fn();
+    const mapSetup = vi.spyOn(L.Map.prototype, "setView");
+    const view = render(<Profiler id="map" onRender={commits}>
+      <TopologySpatialView data={makeCorridorTopology()} loading={false}
+        focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />
+    </Profiler>);
+    try {
+      const map = mapSetup.mock.instances[0] as L.Map;
+      const readout = screen.getByTestId("map-coord-readout");
+      await waitFor(() => expect(readout).toHaveTextContent("GCJ-02"));
+      const center = readout.textContent;
+      commits.mockClear();
+      act(() => {
+        for (let i = 0; i < 100; i++) map.fire("mousemove", { latlng: L.latLng(24.1, 111 + i / 100) });
+      });
+      await waitFor(() => expect(readout).toHaveTextContent("111.99000°E, 24.10000°N"));
+      expect(commits).not.toHaveBeenCalled();
+      fireEvent.mouseLeave(map.getContainer());
+      await waitFor(() => expect(readout.textContent).toBe(center));
+      act(() => { map.fire("mousemove", { latlng: L.latLng(24, 111) }); });
+      await waitFor(() => expect(readout).toHaveTextContent("111.00000°E"));
+      act(() => { map.fire("moveend"); });
+      await waitFor(() => expect(readout.textContent).toBe(center));
+    } finally {
+      mapSetup.mockRestore();
+      view.unmount();
+    }
+  });
+
+  it("checks adjacent label cells including negative coordinates and allows exactly 44 pixels", () => {
+    const grid = createLabelGrid(44);
+    grid.add({ x: -1, y: 43 });
+    expect(grid.overlaps({ x: 1, y: 45 })).toBe(true);
+    expect(grid.overlaps({ x: 43, y: 43 })).toBe(false);
+    expect(grid.overlaps({ x: 31, y: 75 })).toBe(false);
+  });
+
+  it("fits only after local typing settles and keeps the drawer mounted", async () => {
+    const setView = vi.spyOn(L.Map.prototype, "setView");
+    const view = render(<TopologySpatialView data={makeCorridorTopology(30)} loading={false}
+      focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    try {
+      const field = screen.getByTestId("drawer-local-search");
+      setView.mockClear();
+      for (const value of ["0", "00", "002"]) fireEvent.change(field, { target: { value } });
+      expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(1);
+      expect(screen.getByTestId("drawer-local-search")).toBe(field);
+      expect(setView).not.toHaveBeenCalled();
+      await waitFor(() => expect(setView).toHaveBeenCalledTimes(1));
+    } finally {
+      setView.mockRestore();
+      view.unmount();
+    }
+  });
+
   it("links relay and circuit selections to map and drawer, and reverse highlights an inspected pole", async () => {
     const fixture = makeCorridorTopology(3);
     const [first, second, other] = fixture.poles;
@@ -1152,7 +1276,9 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(relay).toHaveTextContent("有电流，核对开关反馈");
       expect(relay).not.toHaveTextContent("读数不符");
       expect(diagram.getByRole("button", { name: /B 相 回路 2/ })).toHaveTextContent("回路告警");
+      const drawerBefore = screen.getByTestId("topology-inspector-card");
       fireEvent.click(diagram.getByRole("button", { name: /支路 1/ }));
+      expect(screen.getByTestId("topology-inspector-card")).toBe(drawerBefore);
       expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(2);
       expect(screen.queryByTestId("map-pole-" + other.pole_code)).toBeNull();
       fireEvent.click(button);
@@ -1318,7 +1444,14 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     fireEvent.click(screen.getByText("上一个"));
     expect(screen.getByTestId("patrol-position")).toHaveTextContent("3/3");
     expect(screen.getByTestId("city-summary")).toHaveTextContent("配电箱0");
-    fireEvent.click(screen.getByTestId("city-box-R2"));
+    const oldBox = screen.getByTestId("city-box-R0");
+    const newBox = screen.getByTestId("city-box-R2");
+    fireEvent.click(newBox);
+    expect(screen.getByTestId("city-box-R2")).toBe(newBox);
+    expect(screen.getByTestId("city-box-R0")).toBe(oldBox);
+    expect(oldBox).toHaveAttribute("aria-pressed", "false");
+    expect(newBox).toHaveAttribute("data-selected", "true");
+    expect(newBox.parentElement?.style.width).toBe("22px");
     expect(screen.getByTestId("city-summary")).toHaveTextContent("历史 进线 13.2 A / 出线 13 A");
     fireEvent.click(screen.getByText("查看拓扑与接线图"));
     expect(navigate).toHaveBeenCalledWith("topology", { scope_mode: "cabinet", cabinet_code: "R2" });
