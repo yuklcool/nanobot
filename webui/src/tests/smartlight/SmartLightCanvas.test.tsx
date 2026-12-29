@@ -1442,6 +1442,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     };
     const view = render(panel(false));
     fireEvent.click(screen.getByTestId("drawer-pole-row-" + pole.pole_code));
+    expect(within(screen.getByTestId("drawer-pinned-inspector")).queryByRole("button", { name: "告警" })).toBeNull();
     fireEvent.click(screen.getByText(/一键按稳态实测校准参考瓦数/));
     await waitFor(() => expect(apply).toHaveBeenCalledWith(expect.objectContaining({ alone_lamp_id: "arm1", applied: false })));
     view.rerender(panel(true));

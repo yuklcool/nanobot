@@ -874,9 +874,9 @@ function ArmReadings({ arm, verify, power, pole }: {
       <p>{armDetail(arm)}</p>
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
       <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
-      {arm.alarm_names?.split(/[、,，;；]/).map((name) => (
+      {arm.alarm_names?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
         <button type="button" key={name} disabled={!verify} className="mr-1 font-medium text-destructive hover:underline"
-          onClick={() => verify?.(name.trim())}>告警 {name}</button>
+          onClick={() => verify?.(name)}>告警 {name}</button>
       ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
     </div>
