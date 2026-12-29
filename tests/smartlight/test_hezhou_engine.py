@@ -3633,6 +3633,22 @@ async def test_control_sim_separates_disabled_unknown_and_protected_contacts() -
     assert stale["state"] == "状态待回传" and stale["protected_24h"]
 
 
+async def test_topology_dimming_backfill_bounds_each_query_to_one_day() -> None:
+    calls: list[str] = []
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(req.content)["sql"])
+        return httpx.Response(200, json={"ok": True, "rows": []})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(sql))
+    arms = [dict(alone_lamp_id=f"lamp{i}", cop_date=f"2026-12-{day} 19:00:00")
+            for i, day in enumerate(("06", "29", "29"))]
+    await svc._backfill_dimming([{"arms": arms}])
+    assert len(calls) == 2
+    assert all(("2026-12-06" in q) != ("2026-12-29" in q) for q in calls)
+    assert any("lamp1" in q and "lamp2" in q for q in calls)
+
+
 async def test_topology_batches_wiring_and_keeps_patrol_readings_per_arm() -> None:
     transport, calls = _make_sql_mock()
     svc = HezhouSmartLightService(_hezhou_config(), sql_transport=transport)

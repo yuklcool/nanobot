@@ -591,8 +591,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         return all_rows
 
     async def _backfill_dimming(self, poles: list[dict[str, Any]]) -> None:
-        # Only request missing values from the selected assets, grouped by month for partition pruning.
-        batches: dict[tuple[int, int], dict[tuple[str, datetime], dict[str, Any]]] = {}
+        # Stale arms on one road can span weeks. Bound each timestamp index scan to one day.
+        batches: dict[int, dict[tuple[str, datetime], dict[str, Any]]] = {}
         for pole in poles:
             arms = _parse_arms(pole.get("arms"))
             for arm in arms:
@@ -601,7 +601,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
                     continue
                 stamp = datetime.fromisoformat(str(arm["cop_date"]))
                 pole["arms"] = arms
-                batches.setdefault((stamp.year, stamp.month), {})[(str(arm["alone_lamp_id"]), stamp)] = arm
+                batches.setdefault(stamp.toordinal(), {})[(str(arm["alone_lamp_id"]), stamp)] = arm
 
         async def fill(batch: dict[tuple[str, datetime], dict[str, Any]]) -> None:
             keys = list(batch)
