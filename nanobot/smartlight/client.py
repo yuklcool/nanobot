@@ -15,8 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
-from nanobot.smartlight.circuit_governance import CircuitGovernance
-from nanobot.smartlight.coord_governance import CoordinateGovernance, overlay, preview
+from nanobot.smartlight.coord_governance import overlay, preview
 from nanobot.smartlight.diagnosis_client import health_summary
 from nanobot.smartlight.directory import search_results
 from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, reading
@@ -28,6 +27,7 @@ from nanobot.smartlight.errors import (
     SmartLightOutcomeUnknownError,
     SmartLightUnavailableError,
 )
+from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
 from nanobot.smartlight.operations import (
     OperationKind,
@@ -42,7 +42,6 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
-from nanobot.smartlight.plan_governance import PlanGovernance
 from nanobot.smartlight.pole_patrol import assemble_patrol, cluster_alarms
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.work_orders import LocalMaintenance
@@ -292,7 +291,7 @@ class SmartWebClient:
         return confirmed
 
 
-class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance, PlanGovernance):
+class LiveSmartLightService(LocalMaintenance, GovernanceCenter):
     """Live SmartWeb-backed SmartLightService implementing exact contract schemas."""
 
     source_mode: SourceMode = "live"
@@ -1741,7 +1740,7 @@ class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]:
         if kind not in {"repair_sheet", "shift_handover"}:

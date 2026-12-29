@@ -24,6 +24,7 @@ from nanobot.smartlight.errors import (
     SmartLightOutcomeUnknownError,
     SmartLightUnavailableError,
 )
+from nanobot.smartlight.governance_center import GovernanceAction
 from nanobot.smartlight.operations import clip
 from nanobot.smartlight.plan_governance import CLOCK, PlanAction
 from nanobot.smartlight.work_orders import NOTE_ACTION, ORDER_ACTION, WorkQuery
@@ -191,7 +192,7 @@ class CanvasExportXlsxRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
-    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"]
+    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"]
     node: Annotated[str, Field(max_length=120)] | None = None
 
 
@@ -412,6 +413,11 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
     if action == "smartlight.canvas.shift_note_act":
         return await service.act_canvas_shift_note(NOTE_ACTION.validate_python(payload))
 
+    if action == "smartlight.canvas.governance_overview":
+        CanvasBriefingRequest.model_validate(payload)
+        return await service.get_canvas_governance_overview()
+    if action == "smartlight.canvas.governance_act":
+        return await service.act_canvas_governance(GovernanceAction.model_validate(payload))
     if action == "smartlight.canvas.plans_act":
         return await service.act_canvas_plans(PlanAction.model_validate(payload))
     if action == "smartlight.canvas.plans_overview":
@@ -487,6 +493,8 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.work_order_act",
         "smartlight.canvas.shift_note_act",
         "smartlight.canvas.plans_overview",
+        "smartlight.canvas.governance_overview",
+        "smartlight.canvas.governance_act",
         "smartlight.canvas.plans_act",
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",

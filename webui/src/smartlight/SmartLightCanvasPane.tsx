@@ -17,6 +17,7 @@ import { BriefingView } from "./BriefingView";
 import { CabinetHistoryDrawer } from "./CabinetHistoryDrawer";
 import { PolePatrolDrawer, type PatrolTarget, type PatrolData } from "./PolePatrolDrawer";
 import { CabinetMatrixModal } from "./CabinetMatrixModal";
+import { GovernanceCenterDrawer, type GovernanceRequest } from "./GovernanceCenterDrawer";
 import { GlobalSearchPalette } from "./GlobalSearchPalette";
 import { useWorkBoard } from "./useWorkBoard";
 import { WorkOrderDrawer } from "./WorkOrderDrawer";
@@ -34,6 +35,8 @@ import {
   normalizeExportXlsx,
   normalizeTopology,
   normalizeTrends,
+  type GovernanceDomain,
+  type GovernanceOverview,
   type CanvasTrends,
   type CanvasAlarmFilter,
   type AlarmCalibration,
@@ -169,6 +172,7 @@ export function SmartLightCanvasPane({
   const [alarms, setAlarms] = useState<CanvasAlarmsResponse | null>(null);
   const [city, setCity] = useState<CanvasTrends | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const [governanceFocus, setGovernanceFocus] = useState<GovernanceDomain | "all">();
   const [directory, setDirectory] = useState<"search" | "matrix" | "missing" | null>(null);
   const [historyCode, setHistoryCode] = useState("");
   const [patrol, setPatrol] = useState<PatrolTarget | null>(null);
@@ -272,11 +276,12 @@ export function SmartLightCanvasPane({
   useEffect(() => {
     if (!open) {
       setDirectory(null);
+      setGovernanceFocus(undefined);
       setPatrol(null);
       setHistoryCode("");
       return;
     }
-    if (historyCode || directory) return;
+    if (historyCode || directory || governanceFocus) return;
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || event.altKey
         || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
@@ -291,7 +296,7 @@ export function SmartLightCanvasPane({
     // Claim the workspace shortcut before the app's session search handles the bubble phase.
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [open, directory, historyCode]);
+  }, [open, directory, historyCode, governanceFocus]);
 
   function openHistory(code: string) {
     setDirectory(null);
@@ -422,6 +427,33 @@ export function SmartLightCanvasPane({
     [client, reportRpcError, setTabLoading],
   );
 
+  const [governance, setGovernance] = useState<GovernanceOverview>();
+  const [governanceLoading, setGovernanceLoading] = useState(false);
+  const [governanceError, setGovernanceError] = useState(false);
+  const governanceSeq = useRef(0);
+  const fetchGovernance = useCallback(async () => {
+    const seq = ++governanceSeq.current;
+    setGovernanceLoading(true);
+    setGovernanceError(false);
+    try {
+      const result = await client.requestMutation<GovernanceOverview>("smartlight.canvas.governance_overview", {});
+      if (!result?.domains || !result.totals) throw new Error("缺少治理汇总");
+      if (mountedRef.current && seq === governanceSeq.current) setGovernance(result);
+    } catch {
+      if (mountedRef.current && seq === governanceSeq.current) {
+        setGovernance(undefined);
+        setGovernanceError(true);
+      }
+    } finally {
+      if (mountedRef.current && seq === governanceSeq.current) setGovernanceLoading(false);
+    }
+  }, [client]);
+
+  function openGovernance(domain: GovernanceDomain | "all" = "all") {
+    setGovernanceFocus(domain);
+    if (!governanceLoading) void fetchGovernance();
+  }
+
   const fetchBriefing = useCallback(async () => {
     if (typeof client.requestMutation !== "function" || client.status !== "open") return;
     const reqId = ++reqSeqRef.current.briefing;
@@ -433,6 +465,7 @@ export function SmartLightCanvasPane({
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
       const result = normalizeBriefing(raw);
       briefingAlarmSnapshot.current = result.alarm_snapshot_id;
+      void fetchGovernance();
       if (auditSeq === reqSeqRef.current.audit) {
         setBriefing(result);
         loadedTabsRef.current.delete("audit");
@@ -451,7 +484,7 @@ export function SmartLightCanvasPane({
         setTabLoading("briefing", false);
       }
     }
-  }, [client, fetchAlarms, reportRpcError, setTabLoading]);
+  }, [client, fetchAlarms, fetchGovernance, reportRpcError, setTabLoading]);
 
   const fetchAudit = useCallback(
     async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode) => {
@@ -496,6 +529,7 @@ export function SmartLightCanvasPane({
     if (!open || client.status !== "open") return;
     const hasUnconsumedFocus = focusSeq > consumedFocusSeqRef.current && focus !== null;
     if (hasUnconsumedFocus) {
+      setGovernanceFocus(undefined);
       setPatrol(null);
       setHistoryCode("");
       setDirectory(null);
@@ -512,6 +546,7 @@ export function SmartLightCanvasPane({
     }
 
     if (activeTab === "topology") {
+      if (hasUnconsumedFocus && focus?.category?.startsWith("configure_") && loadedTabsRef.current.has("topology")) return;
       if (
         hasUnconsumedFocus
         && focus
@@ -564,7 +599,7 @@ export function SmartLightCanvasPane({
     if (activeTab === "alarms") {
       if (hasUnconsumedFocus && focus && focus.category !== "work_orders") {
         const kind = focus.category;
-        setAlarmFilter(!focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "disposed") ? kind : "all");
+        setAlarmFilter(!focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "plan_false" || kind === "disposed") ? kind : "all");
         setAlarmKeyword(focus.event_id ? "" : [
           focus.pole_code || focus.cabinet_code || focus.rtu_code || focus.device || focus.road,
           focus.alarm_type,
@@ -668,10 +703,11 @@ export function SmartLightCanvasPane({
     reqSeqRef.current.alarms++;
     setTabLoading("alarms", false);
     setAlarms(normalizeAlarms(raw));
+    void fetchBriefing();
     if ((payload.rule_key === "all" || payload.rule_key === "overcurrent_mismatch") && lastTopologyQuery.current) {
       void fetchTopology(lastTopologyQuery.current);
     }
-  }, [client, fetchTopology, setTabLoading]);
+  }, [client, fetchBriefing, fetchTopology, setTabLoading]);
 
   const handleAlarmsDispose = useCallback(
     async (payload: { event_ids?: string[]; recovered_only?: boolean; local_pole?: string }): Promise<CanvasAlarmsDisposeResponse> => {
@@ -704,6 +740,27 @@ export function SmartLightCanvasPane({
     },
     [client, alarms?.snapshot_id],
   );
+
+  async function actGovernance(request: GovernanceRequest) {
+    const result = await client.requestMutation<{ changed: boolean }>("smartlight.canvas.governance_act", request);
+    loadedTabsRef.current.delete("audit");
+    setPlansRevision(v => v + 1);
+    setMatrixRevision(v => v + 1);
+    if (lastTopologyQuery.current) void fetchTopology(lastTopologyQuery.current);
+    if (activeTab === "control") void fetchControlSim(lastControlQuery.current);
+    else loadedTabsRef.current.delete("control");
+    await fetchBriefing();
+    if (activeTab === "audit") await fetchAudit(auditChartMode, auditHealthNode);
+    return result.changed;
+  }
+
+  function governanceDetails(key: GovernanceDomain) {
+    setGovernanceFocus(undefined);
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+    if (key === "plans") onSelectTab("control", { category: "plans_overview" });
+    else if (key === "alarms") onSelectTab("alarms", { category: "plan_false" });
+    else onSelectTab("topology", { category: "configure_" + key });
+  }
 
   const liveControl = briefing?.live_control ?? capability.live_control === true;
   const sourceMode = briefing?.source_mode ?? capability.source_mode;
@@ -772,6 +829,12 @@ export function SmartLightCanvasPane({
           </div>
         </div>
 
+        <button type="button" data-testid="governance-open" onClick={() => openGovernance()}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2 text-xs font-medium text-primary hover:bg-accent">
+          一键配置治理
+          {governance && <span className="rounded-full bg-primary px-1.5 text-primary-foreground">
+            {governance.totals.automatic || "已生效 " + governance.totals.applied}</span>}
+        </button>
         <button type="button" onClick={() => setDirectory("search")} aria-keyshortcuts="Control+k Meta+k"
           className="inline-flex h-8 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-xs hover:border-primary">
           <Search className="size-3.5" aria-hidden />搜路/箱/杆/告警
@@ -896,6 +959,11 @@ export function SmartLightCanvasPane({
         ) : null}
       </div>
 
+      {governanceFocus && <GovernanceCenterDrawer data={governance}
+        focus={governanceFocus === "all" ? undefined : governanceFocus}
+        close={() => setGovernanceFocus(undefined)} act={actGovernance}
+        error={governanceError} loading={governanceLoading} reload={() => void fetchGovernance()}
+        details={governanceDetails} download={() => handleExportXlsx("config_governance")} />}
       {work.drawer && <WorkOrderDrawer {...work.drawer} key={focusSeq} board={work.board} busy={work.busy}
         changeOrder={work.changeOrder} onClose={() => work.setDrawer(null)}
         onLocate={(next) => {
@@ -913,7 +981,7 @@ export function SmartLightCanvasPane({
       {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}
       <div ref={contentRef} className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeTab === "briefing" ? (
-          <BriefingView
+          <BriefingView governance={governance} onGovernance={() => openGovernance()}
             notes={{ board: work.board, busy: work.busy, changeNote: work.changeNote, highlight: focus?.category === "shift_notes" }}
             data={briefing && alarms ? {
               ...briefing,
@@ -1020,7 +1088,7 @@ export function SmartLightCanvasPane({
         ) : null}
 
         {activeTab === "audit" ? (
-          <EnergyAuditView
+          <EnergyAuditView governance={governance} onGovernance={openGovernance}
             board={work.board}
             onViewOrder={(query) => work.setDrawer({ query })}
             onRepair={work.create}

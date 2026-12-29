@@ -28,6 +28,15 @@ _BEIJING = timezone(timedelta(hours=8))
 _STATES = ("pending", "in_progress", "verified", "closed")
 LEDGER_FILENAME = "smartlight_ops.sqlite3"
 
+CONFIG_TABLES = {
+    "alarms": ("local_alarm_calibrations",),
+    "coords": ("local_pole_coordinates",),
+    "circuits": ("local_circuit_configs",),
+    "bindings": ("local_lamp_circuit_bindings",),
+    "plans": ("local_plan_overrides", "local_road_plans"),
+}
+ConfigRows = dict[str, list[dict[str, Any]]]
+
 _CALIBRATIONS = """
 CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
     rule_key TEXT PRIMARY KEY CHECK(rule_key IN (
@@ -189,6 +198,30 @@ class SmartLightOpsLedger:
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
+
+    def _config_rows(self) -> ConfigRows:
+        return {table: [dict(r) for r in self._conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+                for tables in CONFIG_TABLES.values() for table in tables}
+
+    def config_snapshot(self) -> ConfigRows:
+        with self._lock:
+            return self._config_rows()
+
+    def commit_configs(self, before: ConfigRows, after: ConfigRows) -> None:
+        """Publish a staged batch atomically, without overwriting a concurrent operator's work."""
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self._config_rows()
+            if current != before:
+                raise SmartLightConflictError("配置已被更新，请刷新后重新确认。")
+            for table, rows in current.items():
+                if rows == after[table]:
+                    continue
+                db.execute(f"DELETE FROM {table}")
+                if after[table]:
+                    fields = [info[1] for info in db.execute(f"PRAGMA table_info({table})")]
+                    params = ",".join(":" + name for name in fields)
+                    db.executemany(f"INSERT INTO {table} VALUES ({params})", after[table])
 
     def plan_records(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         with self._lock:

@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.client import LiveSmartLightService
 from nanobot.smartlight.errors import SmartLightConfigError
+from nanobot.smartlight.governance_center import GovernanceAction
 from nanobot.smartlight.hezhou_service import HezhouSmartLightService
 from nanobot.smartlight.models import SmartLightReadResult
 from nanobot.smartlight.operations import (
@@ -105,6 +106,10 @@ class SmartLightService(Protocol):
     async def execute_operation(self, proposal: OperationProposal) -> OperationResult: ...
 
     # Split-pane canvas queries and actions
+    async def get_canvas_governance_overview(self) -> dict[str, Any]: ...
+
+    async def act_canvas_governance(self, req: GovernanceAction) -> dict[str, Any]: ...
+
     async def act_canvas_plans(self, req: PlanAction) -> dict[str, Any]: ...
     async def get_canvas_plans_overview(self) -> dict[str, Any]: ...
     async def get_canvas_briefing(self) -> dict[str, Any]: ...
@@ -160,7 +165,7 @@ class SmartLightService(Protocol):
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]: ...
 

@@ -1,0 +1,116 @@
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "@/lib/utils";
+import type { CanvasExportXlsxResponse, GovernanceDomain, GovernanceOverview } from "./types";
+import { triggerBase64XlsxDownload } from "./xlsx-download";
+
+export type GovernanceRequest = { action: "apply_all_recommended" | "restore_all"; domain?: GovernanceDomain };
+
+export function GovernanceCenterDrawer({ data, focus, loading, error, reload, close, act, details, download }: {
+  data?: GovernanceOverview;
+  focus?: GovernanceDomain;
+  loading: boolean;
+  error: boolean;
+  reload: () => void;
+  close: () => void;
+  act: (payload: GovernanceRequest) => Promise<boolean>;
+  details: (key: GovernanceDomain) => void;
+  download: () => Promise<CanvasExportXlsxResponse>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const target = useRef<HTMLElement>(null);
+  const ready = !!data;
+  useEffect(() => {
+    if (ready) target.current?.scrollIntoView?.({ block: "center" });
+  }, [focus, ready]);
+
+  async function change(restore: boolean, group?: GovernanceOverview["domains"][number]) {
+    const title = group?.title ?? "全部五类配置";
+    const question = restore ? "撤销此范围内全部工作台设置，含人工补录和自定义修改？"
+      : "按最新台账应用高置信度推荐？保留已有设置，跳过需人工核实项。";
+    if (busy || !window.confirm(title + "，" + question)) return;
+    setBusy(true);
+    setMessage("正在复核台账与巡测证据…");
+    try {
+      const changed = await act({ action: restore ? "restore_all" : "apply_all_recommended", domain: group?.domain });
+      setMessage(!changed ? "没有符合条件的变化。" : restore ? "已撤销工作台配置。" : "推荐配置已在工作台生效。");
+    } catch {
+      setMessage("未能确认变更，请刷新后核对。");
+      reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportList() {
+    setBusy(true);
+    setMessage("正在生成六张清单…");
+    try {
+      triggerBase64XlsxDownload(await download());
+      setMessage("已生成配置治理清单。");
+    } catch {
+      setMessage("导出失败，请刷新后重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Sheet open onOpenChange={open => { if (!open && !busy) close(); }}>
+    <SheetContent data-testid="governance-drawer"
+      className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[700px]">
+      <SheetTitle className="pr-7">一键配置与台账治理中心</SheetTitle>
+      <SheetDescription className="text-xs leading-5">
+        安全预演保护中。配置在工作台保存并同步到各页面，不下发设备，不改现场台账。可导出清单或撤销。
+      </SheetDescription>
+      <div role="status" className="sticky top-0 z-10 bg-card font-medium text-primary">
+        {error ? <Button size="sm" variant="outline" onClick={reload}>台账读取失败，重新读取</Button>
+          : loading ? "正在核对全城台账…" : message}
+      </div>
+      {data && <fieldset disabled={busy || loading || error} className="min-w-0 shrink-0 space-y-3">
+        <section className="space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-3">
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <span>可一键配置 <strong className="text-2xl text-primary">{data.totals.automatic}</strong> 项</span>
+            <span>已生效 {data.totals.applied} 项</span><span>需人工 {data.totals.manual} 项</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" className="h-auto whitespace-normal py-2" disabled={!data.totals.automatic}
+              onClick={() => void change(false)}>一键应用全部高置信度推荐配置</Button>
+            <Button size="sm" variant="outline" onClick={() => void exportList()}>导出配置治理清单 Excel</Button>
+            {!!data.totals.saved && <Button size="sm" variant="outline" onClick={() => void change(true)}>全部撤销恢复原值</Button>}
+          </div>
+        </section>
+        <section className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="原生台账与工作台对比">
+          {data.comparisons.map(c => <div key={c.title} className="rounded-lg bg-muted/60 p-2">
+            <p className="text-muted-foreground">{c.title}</p>
+            <span className="text-sm">{c.before ?? "待评"} → <strong>{c.after ?? "待评"}</strong></span>
+          </div>)}
+        </section>
+        <p className="text-muted-foreground">左为原生台账，右为工作台。按配置动作计数，告警按规则计。</p>
+        {data.domains.map(d => <article key={d.domain} ref={focus === d.domain ? target : undefined}
+          data-testid={"governance-" + d.domain} data-focused={focus === d.domain}
+          className={cn("space-y-2.5 rounded-xl border p-3", focus === d.domain && "border-primary bg-primary/5 ring-1 ring-primary")}>
+          <h3 className="text-sm font-semibold">{d.title}</h3>
+          <div className="grid grid-cols-4 text-center">
+            {([["总待治理", d.original], ["可自动", d.automatic], ["已生效", d.applied], ["需人工", d.manual]] as const)
+              .map(([title, count]) => <div key={title}><span className="text-muted-foreground">{title}</span>
+                <strong className="block text-base">{count}</strong></div>)}
+          </div>
+          <p className="leading-5">{d.note}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!d.automatic} onClick={() => void change(false, d)}>本项一键配置</Button>
+            <Button size="sm" variant="outline" disabled={!d.saved} onClick={() => void change(true, d)}>本项撤销</Button>
+            <Button size="sm" variant="ghost" className="text-primary" onClick={() => details(d.domain)}>打开专项明细配置 →</Button>
+          </div>
+        </article>)}
+        {data.recent.length > 0 && <section className="space-y-2 rounded-xl border p-3">
+          <h3 className="font-semibold">最近保存的配置</h3>
+          {data.recent.map((r, i) => <div key={i} className="flex flex-wrap justify-between gap-1 border-t pt-2">
+            <span>{r.title} / {r.label}</span><time className="text-muted-foreground">{r.time}</time>
+          </div>)}
+        </section>}
+      </fieldset>}
+    </SheetContent>
+  </Sheet>;
+}

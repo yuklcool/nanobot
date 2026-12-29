@@ -97,6 +97,7 @@ export function TopologySpatialView({
 }) {
   const [city, setCity] = useState(false);
   const [coordOpen, setCoordOpen] = useState(false);
+  const [initialBinding, setInitialBinding] = useState(false);
   const [circuitBox, setCircuitBox] = useState<string | null>(null);
   const [chainOpen, setChainOpen] = useState(() => window.innerWidth >= 640);
   const [positions, setPositions] = useState<CoordPreview | null>(null);
@@ -156,7 +157,15 @@ export function TopologySpatialView({
     if (!isActive || !focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
     consumedLocalFocusSeqRef.current = focusSeq;
     setPicking(null);
-    setCoordOpen(false);
+    setCoordOpen(focus.category === "configure_coords");
+    if (focus.category?.startsWith("configure_")) {
+      setPositions(null);
+      setCity(false);
+      setExpanded(false);
+      setInitialBinding(focus.category === "configure_bindings");
+      setCircuitBox(focus.category === "configure_coords" ? null : "");
+      return;
+    }
     setCity(focus.category === "city_map");
     setFlyTarget(null);
     setSelection(null);
@@ -473,16 +482,24 @@ export function TopologySpatialView({
     handleSwitchToRoadScope(activeRoadName);
   }
 
-  async function coordinates(request?: CoordAction) {
+  useEffect(() => {
+    if (!client || !coordOpen || positions) return;
+    let active = true;
+    setCoordMessage("");
+    void client.requestMutation<CoordPreview>("smartlight.canvas.coords_preview", {}).then(result => {
+      if (active) setPositions(result);
+    }).catch(() => { if (active) setCoordMessage("坐标台账读取失败，请重新打开。"); });
+    return () => { active = false; };
+  }, [client, coordOpen, positions]);
+
+  async function coordinates(request: CoordAction) {
     if (!client || coordPending.current) return;
     coordPending.current = true;
     setCoordBusy(true);
     setCoordMessage("");
     try {
-      const result = await client.requestMutation(request ? "smartlight.canvas.coords_act"
-        : "smartlight.canvas.coords_preview", request ?? {}) as CoordPreview;
+      const result = await client.requestMutation<CoordPreview>("smartlight.canvas.coords_act", request);
       setPositions(result);
-      if (!request) return;
       onCoordinates?.(result);
       setCoordMessage(request.action === "restore" ? "已撤销 " + result.changed + " 杆补录"
         : "工作台已补录 " + result.changed + " 杆");
@@ -499,7 +516,7 @@ export function TopologySpatialView({
         }
       }
     } catch {
-      setCoordMessage(request ? "未能确认补录结果，请刷新后核对。" : "坐标台账读取失败，请重新打开。");
+      setCoordMessage("未能确认补录结果，请刷新后核对。");
     } finally {
       coordPending.current = false;
       setCoordBusy(false);
@@ -545,7 +562,7 @@ export function TopologySpatialView({
   }, [city, isActive, loading, pickedPole, picking, selectedEntity, triggerFlyTo]);
 
   const coordActions = client && {
-    open: () => { setPicking(null); setPositions(null); setCoordOpen(true); void coordinates(); },
+    open: () => { setPicking(null); setPositions(null); setCoordOpen(true); },
     act: (req: CoordAction) => { void coordinates(req); },
     pick: startPick,
     busy: coordBusy || loading,
@@ -875,7 +892,7 @@ export function TopologySpatialView({
       )}
 
       {client && circuitBox !== null && <CircuitGovernanceDrawer client={client} initialBox={circuitBox}
-        road={activeRoadName} close={() => setCircuitBox(null)} changed={onCircuitsChanged} />}
+        road={activeRoadName} initialBinding={initialBinding} close={() => { setCircuitBox(null); setInitialBinding(false); }} changed={onCircuitsChanged} />}
 
       {/* 9-Layer Supply Causal Topology Chain with Loading Shimmer Guard */}
       <div

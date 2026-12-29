@@ -539,7 +539,19 @@ export interface HealthSummary {
   dimensions: Array<{ category: string; title: string; score?: number; checked: number; total: number }>;
 }
 
+export const governanceDomains = ["alarms", "coords", "circuits", "bindings", "plans"] as const;
+export type GovernanceDomain = typeof governanceDomains[number];
+type GovernanceCounts = { original: number; automatic: number; applied: number; manual: number; saved: number };
+export interface GovernanceOverview {
+  pending_noise: number;
+  domains: Array<GovernanceCounts & { domain: GovernanceDomain; title: string; note: string }>;
+  totals: GovernanceCounts;
+  comparisons: Array<{ title: string; before: number | null; after: number | null }>;
+  recent: Array<{ time: string; title: string; label: string }>;
+}
+
 export interface CanvasHealthCard {
+  governance_domain?: GovernanceDomain;
   category?: string;
   available?: boolean;
   advice?: string;
@@ -626,7 +638,7 @@ export interface CanvasAuditResponse {
   health_detail: CanvasHealthDetail | null;
 }
 
-export type CanvasExportKind = "repair_sheet" | "subhealth_sheet" | "energy_audit" | "shift_handover";
+export type CanvasExportKind = "repair_sheet" | "subhealth_sheet" | "energy_audit" | "shift_handover" | "config_governance";
 
 export interface CanvasExportXlsxResponse {
   filename: string;
@@ -1479,6 +1491,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
     const rec = asRecord(item);
     return {
       node: asStr(rec.node, `node-${idx}`),
+      governance_domain: governanceDomains.find(key => key === rec.governance_domain),
       category: asStr(rec.category), advice: asStr(rec.advice),
       available: rec.available !== false, deduction: asOptNum(rec.deduction),
       title: asStr(rec.title),

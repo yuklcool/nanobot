@@ -1,19 +1,25 @@
+import base64
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 from pydantic import ValidationError
 
-from nanobot.smartlight.errors import SmartLightError
+from nanobot.smartlight.alarm_triage import RULES
+from nanobot.smartlight.diagnosis_client import DIMENSIONS, health_summary
+from nanobot.smartlight.errors import SmartLightConflictError, SmartLightError
+from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
-from nanobot.smartlight.plan_governance import PlanAction, PlanGovernance
+from nanobot.smartlight.plan_governance import PlanAction
 from nanobot.smartlight.plans import schedule_baseline
 from nanobot.webui.smartlight_routes import CANVAS_ACTIONS, _dispatch_validated
 
 Row = dict[str, Any]
 
 
-class Service(PlanGovernance):
+class Service(GovernanceCenter):
     def __init__(self, folder: Path) -> None:
         self._ledger = SmartLightOpsLedger(folder)
         self.date = "2026-12-30"
@@ -94,3 +100,93 @@ def test_selected_window_integrates_preexisting_dimming() -> None:
              for t, pct in (("22:00", 70), ("00:00", 50), ("05:00", 100))]
     assert schedule_baseline(steps, "01:00", True, False, "23:00") == pytest.approx((0.4, 0))
     assert schedule_baseline(steps, "03:00", True, False, "00:00") == pytest.approx((0.5, 0))
+
+
+class Center(Service):
+    _supports_alarm_rules = True
+    fail = False
+
+    async def _governance_checks(self) -> tuple[Row, Row]:
+        rules = [dict(rule_key=k, active=0, periodic=0, circuit_resolved=0, calibrated=k in self._ledger.alarm_calibrations())
+                 for k in RULES]
+        return dict(funnel={}, plan_rules=rules, clusters=[]), {"score": 75}
+
+    async def _coordinate_rows(self) -> list[Row]:
+        return [dict(road="东路", pole_code=f"东路{i:03}", lng=x, lat=24.5, cabinet_code="01")
+                for i, x in [(1, 111.50111), (3, None), (5, 111.50191)]]
+
+    async def _circuit_rows(self, *, refresh: bool = False) -> list[Row]:
+        if self.fail:
+            raise SmartLightError("缺巡测")
+        lines = [dict(rturoad_id=k, addr="1-A-"+k, rated_a=r, phase="A", warn_enabled=True,
+                      current_a=a, peak_a=a, n=4, healthy=True, full_a=a, lo=a, hi=a)
+                 for k, a, r in [("1", 10, 2), ("2", 0, 2), ("3", None, 0), ("4", 1, 1)]]
+        return [dict(rtu_code="01", name="一号箱", lines=lines, fresh=True, u_a=224, heads=[
+            ["a", "东路001", "东路", "1", 95, True], ["b", "东路001", "东路", "", 95, True],
+            ["c", "东路003", "东路", "3", 80, False], ["d", "西路001", "西路", "", 80, False],
+        ])]
+
+    async def run(self, **data: Any) -> Row:
+        return await _dispatch_validated(self, "smartlight.canvas.governance_act", data)
+
+    async def export_canvas_xlsx(self, *, kind: str) -> Row:
+        assert kind == "config_governance"
+        return await self.export_governance()
+
+
+@pytest.mark.asyncio
+async def test_center_round_trip_per_domain_and_six_sheets(tmp_path: Path) -> None:
+    svc = Center(tmp_path)
+    initial = await _dispatch_validated(svc, "smartlight.canvas.governance_overview", {})
+    assert [d["automatic"] for d in initial["domains"]] == [6, 1, 2, 1, 3]
+    assert all(d["original"] == d["manual"] + d["automatic"] + d["applied"] for d in initial["domains"])
+    await svc.run(action="apply_all_recommended", domain="coords")
+    assert (await svc.get_canvas_governance_overview())["totals"]["applied"] == 1
+    await svc.act_canvas_coords(action="set_point", pole_code="东路003", lng=111.512345, lat=24.49123)
+    await svc.run(action="apply_all_recommended")
+    assert not (await svc.run(action="apply_all_recommended"))["changed"]
+    svc = Center(tmp_path)
+    done = await svc.get_canvas_governance_overview()
+    assert done["totals"]["applied"] == 13 and done["totals"]["automatic"] == 0 and done["recent"]
+    assert svc._ledger.pole_coordinates()["东路003"]["source"] == "map_picked"
+    configs, bindings = svc._ledger.circuit_records()
+    assert set(configs) == {"1", "2"} and set(bindings) == {"b"}
+    report = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {"kind": "config_governance"})
+    with ZipFile(BytesIO(base64.b64decode(report["base64"]))) as wb:
+        assert len([f for f in wb.namelist() if f.startswith("xl/worksheets/sheet")]) == 6
+        assert b"111.512345" in wb.read("xl/worksheets/sheet3.xml")
+        assert b"11.2" in wb.read("xl/worksheets/sheet4.xml")
+        assert b"2027-12-31" in wb.read("xl/worksheets/sheet6.xml")
+        assert all(b"plan_false" not in wb.read(f) for f in wb.namelist())
+    await svc.run(action="restore_all", domain="bindings")
+    assert svc._ledger.circuit_records() == (configs, {})
+    await svc.run(action="restore_all")
+    assert await svc.get_canvas_governance_overview() == initial
+
+
+@pytest.mark.asyncio
+async def test_center_rejects_bad_requests_and_partial_or_concurrent_write(tmp_path: Path) -> None:
+    svc = Center(tmp_path)
+    before = svc._ledger.config_snapshot()
+    with pytest.raises(ValidationError):
+        await svc.run(action="restore_all", domain="invalid")
+    with pytest.raises(ValidationError):
+        await svc.run(action="apply_all_recommended", road="东路")
+    svc.fail = True
+    with pytest.raises(SmartLightError, match="缺巡测"):
+        await svc.run(action="apply_all_recommended")
+    assert svc._ledger.config_snapshot() == before
+    await svc.run(action="apply_all_recommended", domain="alarms")
+    with pytest.raises(SmartLightConflictError):
+        svc._ledger.commit_configs(before, before)
+    assert svc._ledger.alarm_calibrations() == set(RULES)
+
+
+def test_verified_closures_reduce_only_corresponding_health_deductions() -> None:
+    cards: list[Row] = [dict(category=k, severity="high", count=20) for k in DIMENSIONS]
+    original = health_summary(cards)["score"]
+    cards[0].update(original_count=20, count=15)
+    result = health_summary(cards)
+    assert result["original_score"] == original and result["score"] > original
+    assert [c["deduction"] for c in cards] == [9, 12, 12, 12]
+    assert result["score"] == round(sum(d["score"] for d in result["dimensions"]) / 4, 1)

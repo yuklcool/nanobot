@@ -1045,6 +1045,8 @@ rtu_al AS (
     SELECT a.rtu_id,
            STRING_AGG(DISTINCT a.hitch_intro, ';' ORDER BY a.hitch_intro)
                FILTER (WHERE a.conduct_statue = 0 {ra_disp_filter}) AS alarm_details,
+           json_agg(json_build_object('id', a.hitch_alarm_id, 'name', d.hitch_name))
+               FILTER (WHERE a.conduct_statue = 0 {ra_disp_filter}) AS current_events,
            COUNT(*) FILTER (WHERE a.conduct_statue = 0 {ra_disp_filter}) AS active_rtu_alarms,
            STRING_AGG(DISTINCT d.hitch_name, '、') FILTER (WHERE a.conduct_statue = 0 {ra_disp_filter}) AS rtu_alarm_names
     FROM sl.r_hitch_alarm a
@@ -1149,7 +1151,7 @@ SELECT c.control_cabinet_id,
        COALESCE(cp.unmonitored_poles, 0) AS unmonitored_poles,
        COALESCE(cp.street_breakdown, '[]'::json) AS street_breakdown,
        COALESCE(cp.lamp_count, 0) AS lamp_count,
-       COALESCE(ra.active_rtu_alarms, 0) AS active_rtu_alarms,
+       ra.current_events, COALESCE(ra.active_rtu_alarms, 0) AS active_rtu_alarms,
        COALESCE(ra.rtu_alarm_names, '') AS rtu_alarm_names,
        COALESCE(cp.lamp_fault_alarms, 0) AS downstream_lamp_faults,
        COALESCE(cp.lamp_fault_alarms, 0) AS downstream_lamp_alarms_raw,
@@ -1838,7 +1840,8 @@ WITH {_PLAN_CTES}, dim_roads AS (
     FROM bands GROUP BY 1,2,3,4
 ), lamps AS (
     SELECT lp.transformer_id, json_agg(json_build_array(a.alone_lamp_id,lp.lamp_post_code,s.street_name,
-           a.rtu_road_id,a.lamp_power,lp.street_id IN (SELECT street FROM dim_roads))) heads
+           a.rtu_road_id,a.lamp_power,lp.street_id IN (SELECT street FROM dim_roads),
+           a.alone_lamp_number, a.alone_lamp_code) ORDER BY lp.lamp_post_code, a.alone_lamp_number) heads
     FROM sl.l_alonelamp a JOIN sl.l_lamppost lp USING(lamp_post_id)
     LEFT JOIN sl.b_street s USING(street_id) GROUP BY 1
 ), circuits AS (

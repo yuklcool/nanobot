@@ -125,7 +125,7 @@ def _overview(data: Row, overrides: dict[str, Row], roads: dict[str, Row]) -> Ro
         if saved.get("renewed_end_date"):
             if original.get("end_date") and original["end_date"] < today.isoformat():
                 expired = max(0, expired - 1)
-            item.update(end_date=saved["renewed_end_date"], renewed=True)
+            item.update(original_end=original.get("end_date"), end_date=saved["renewed_end_date"], renewed=True)
         if item.get("end_date"):
             left = (date.fromisoformat(item["end_date"]) - today).days
             if left < 0:
@@ -156,6 +156,7 @@ def _overview(data: Row, overrides: dict[str, Row], roads: dict[str, Row]) -> Ro
     expiring = sum(bool(p.get("expiring")) for p in plans)
     result["plan_checks"] = dict(active=len(plans), expiring=expiring, renewed=sum(bool(p.get("renewed")) for p in plans),
                                  native_expiring=sum(bool(p.get("expiring")) for p in originals),
+                                 governance_domain="plans", conflicts=sum(bool(p.get("conflicts")) for p in result["plans"]),
                                  gaps=len(result["gaps"]), configured=new_count, native_gaps=len(result["gaps"])+new_count,
                                  eligible=sum(g["eligible"] for g in result["gaps"]), overrides=len(overrides)+len(roads))
     return result

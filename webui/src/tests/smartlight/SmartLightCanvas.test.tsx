@@ -87,6 +87,7 @@ function createFixtureRpcResponder() {
   let revision = 0;
   let order: Record<string, unknown> | null = null;
   let memo: Record<string, unknown> | null = null;
+  let configured = false;
 
   const buildAlarms = () => {
     const activeClusters = singleClusterDisposed ? 65 : 66;
@@ -171,6 +172,17 @@ function createFixtureRpcResponder() {
 
   return (action: string, payload: Record<string, unknown>): unknown => {
     switch (action) {
+      case "smartlight.canvas.governance_act":
+        configured = payload.action === "apply_all_recommended";
+        return { changed: true };
+      case "smartlight.canvas.governance_overview": {
+        const counts = { original: 3, automatic: configured ? 0 : 2, applied: configured ? 2 : 0,
+          manual: 1, saved: configured ? 2 : 0 };
+        return { pending_noise: 0, domains: [{ ...counts, title: "灯杆坐标补录", domain: "coords", note: "需地图选点 1 杆" }],
+          totals: counts, recent: [], comparisons: [{ title: "待定位灯杆", before: 3, after: configured ? 1 : 3 }] };
+      }
+      case "smartlight.canvas.coords_preview":
+        return { items: [], roads: [], summary: { original: 0, filled: 0, suggested: 0, remaining: 0, manual: 0 } };
       case "smartlight.canvas.briefing": {
         const activeClusters = singleClusterDisposed ? 65 : 66;
         return {
@@ -555,6 +567,8 @@ function createFixtureRpcResponder() {
             })),
           },
           health_cards: [
+            { node: "pole_coords", title: "灯杆坐标缺失", category: "records", count: configured ? 1 : 3,
+              governance_domain: "coords", severity: "low", summary: "缺少坐标" },
             {
               node: "power_deviation", category: "hardware", advice: "核查灯珠模组", deduction: 24,
               title: "满亮有功功率严重偏离额定值",
@@ -740,6 +754,44 @@ describe("SmartLight client-events & NanobotClient wire contract", () => {
 });
 
 describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants", () => {
+  it("opens focused governance from audit, applies and restores locally, exports and opens coordinate details", async () => {
+    const { client, socket } = setupLiveSmartLightClient();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:governance");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const session = { key: "websocket:hz-chat-1", channel: "websocket" as const, chatId: "hz-chat-1",
+      createdAt: null, updatedAt: null, preview: "" };
+    const view = render(<ClientProvider client={client} token="tok">
+      <ThreadShell session={session} title="值班" onToggleSidebar={() => {}} />
+    </ClientProvider>);
+    try {
+      expect(await screen.findByTestId("governance-summary")).toHaveTextContent("坐标可配 2");
+      expect(screen.getByTestId("governance-open")).toHaveTextContent("2");
+      fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
+      const card = await screen.findByTestId("health-card-pole_coords");
+      fireEvent.click(within(card.parentElement!).getByText("一键配置治理"));
+      const drawer = within(await screen.findByTestId("governance-drawer"));
+      expect(drawer.getByTestId("governance-coords")).toHaveAttribute("data-focused", "true");
+      await waitFor(() => expect(drawer.getByText("本项一键配置")).toBeEnabled());
+      fireEvent.click(drawer.getByText("本项一键配置"));
+      await waitFor(() => expect(card).toHaveTextContent("1 条"));
+      expect(socket.sent.find(f => f.action === "smartlight.canvas.governance_act")?.payload)
+        .toEqual({ action: "apply_all_recommended", domain: "coords" });
+      fireEvent.click(drawer.getByText("导出配置治理清单 Excel"));
+      await waitFor(() => expect(download).toHaveBeenCalledOnce());
+      expect(socket.sent.find(f => f.action === "smartlight.canvas.export_xlsx")?.payload)
+        .toEqual({ kind: "config_governance" });
+      fireEvent.click(drawer.getByText("全部撤销恢复原值"));
+      await waitFor(() => expect(card).toHaveTextContent("3 条"));
+      fireEvent.click(drawer.getByText("打开专项明细配置 →"));
+      expect(await screen.findByTestId("coord-drawer")).toBeVisible();
+    } finally {
+      view.unmount();
+      client.close();
+    }
+  });
+
   it("keeps top alarm badge invariant across Tab 4 filter clicks (excluding recovered), consumes focusSeq once, renders all 5 tabs, and exports Excel", async () => {
     const { client, socket } = setupLiveSmartLightClient();
     const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:smartlight-xlsx");

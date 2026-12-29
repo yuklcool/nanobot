@@ -121,7 +121,7 @@ def assemble(boxes: list[Row], configs: dict[str, Row], bindings: dict[str, Row]
         streets: dict[str, str] = {}
         dimmed: set[str] = set()
         pending: list[Row] = []
-        for aid, code, road, native, watts, plan in cast(list[list[Any]], box.get("heads") or []):
+        for aid, code, road, native, watts, plan, *arm in cast(list[list[Any]], box.get("heads") or []):
             streets[code] = road
             target = native
             if native:
@@ -133,6 +133,7 @@ def assemble(boxes: list[Row], configs: dict[str, Row], bindings: dict[str, Row]
                     local = {}
                 target = local.get("rturoad_id")
                 pending.append(dict(alone_lamp_id=aid, pole_code=code, road=road, rtu_code=rtu,
+                                    arm_no=arm[0] if arm else None, lamp_code=arm[1] if arm else None,
                                     rturoad_id=target, basis=local.get("basis", "")))
             if target in lines:
                 poles[target].add(code)
@@ -211,7 +212,7 @@ class CircuitGovernance:
         marked = {road for road, plan in local.items() if plan["sync_dimming_rating"] and plan["end_date"] >= today}
         if marked:
             # Preserve the independent 48-hour evidence gates. A local plan never fabricates a measured current.
-            rows = [dict(b, heads=[[*h[:5], h[5] or h[2] in marked]
+            rows = [dict(b, heads=[[*h[:5], h[5] or h[2] in marked, *h[6:]]
                                   for h in cast(list[list[Any]], b.get("heads") or [])]) for b in rows]
         return assemble(rows, *self._ledger.circuit_records())
 

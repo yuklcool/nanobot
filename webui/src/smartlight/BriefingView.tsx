@@ -8,6 +8,7 @@ import type {
   CanvasBriefingResponse,
   CanvasExportXlsxResponse,
   CanvasInsight,
+  GovernanceOverview,
   SmartLightCanvasFocusTarget,
   SmartLightCanvasTab,
 } from "./types";
@@ -41,12 +42,15 @@ export function BriefingView({
   onMatrix,
   onOrders,
   onExportHandover,
+  governance, onGovernance,
   onNavigateTab,
   onSendPrompt,
 }: {
   data: CanvasBriefingResponse | null;
   loading: boolean;
   notes?: Parameters<typeof ShiftNotesCard>[0];
+  governance?: GovernanceOverview;
+  onGovernance?: () => void;
   onMatrix?: () => void;
   onOrders?: () => void;
   onExportHandover: () => Promise<CanvasExportXlsxResponse>;
@@ -267,6 +271,16 @@ export function BriefingView({
           </div>
         </button>
       </div>
+
+      {governance && <button type="button" onClick={onGovernance} data-testid="governance-summary"
+        className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-left text-xs hover:bg-accent">
+        <strong className="text-primary">一键配置治理 →</strong>
+        <span>待核销噪声 {governance.pending_noise ?? "待核"} 条</span>
+        {governance.domains.filter(d => d.domain !== "alarms").map(d => <span key={d.domain}>
+          {({ alarms: "告警", coords: "坐标", circuits: "回路整定", bindings: "灯具补绑", plans: "方案" })[d.domain]}
+          可配 <strong>{d.automatic}</strong>
+        </span>)}
+      </button>}
 
       <section aria-label="小羲 AI 一键问诊" className="space-y-2">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold">

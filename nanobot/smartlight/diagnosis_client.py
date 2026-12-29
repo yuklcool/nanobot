@@ -110,19 +110,30 @@ def health_summary(cards: list[dict[str, Any]]) -> dict[str, Any]:
         for c in known:
             n = c["count"]
             tier = sum(n >= threshold for threshold in (1, 10, 50, 200))
-            c["deduction"] = tier * {"critical": 8, "high": 6, "medium": 4, "low": 2}[c["severity"]]
-        score = max(0, 100 - sum(c["deduction"] for c in known)) if known else None
+            weight = {"critical": 8, "high": 6, "medium": 4, "low": 2}[c["severity"]]
+            deduction = tier * weight
+            original = c.get("original_count", n)
+            if 0 < n < original:
+                baseline = sum(original >= threshold for threshold in (1, 10, 50, 200)) * weight
+                deduction = min(deduction, max(0.1, round(baseline * n / original, 1)))
+            c["deduction"] = deduction
+        score = round(max(0, 100 - sum(c["deduction"] for c in known)), 1) if known else None
         dimensions.append({"category": category, "title": title, "score": score,
                            "checked": len(known), "total": len(checks)})
     scores = [d["score"] for d in dimensions if d["score"] is not None]
-    overall = int(sum(scores) / 4 + 0.5) if len(scores) == 4 else None
+    overall = round(sum(scores) / 4, 1) if len(scores) == 4 else None
+    if overall is not None and overall == int(overall):
+        overall = int(overall)
+    original_score = overall
+    if any(c.get("original_count", c["count"]) != c["count"] for c in cards):
+        original_score = health_summary([dict(c, count=c.get("original_count", c["count"])) for c in cards])["score"]
     grade = ("数据不足" if overall is None else "优秀" if overall >= 90 else "良好" if overall >= 75
              else "需关注" if overall >= 60 else "高风险")
     return {
-        "score": overall, "grade": grade, "dimensions": dimensions,
+        "score": overall, "original_score": original_score, "grade": grade, "dimensions": dimensions,
         "checked": sum(d["checked"] for d in dimensions), "total": len(cards),
         "rule": "每维从100分起，按紧急、高、中、低风险每档扣8、6、4、2分。单项达到1、10、50、200条各扣一档，最低0分。"
-                "四维等权平均取整，90分起优秀，75分起良好，60分起需关注，低于60分为高风险。各项独立计分，未取到的数据不参与扣分。",
+                "已核实治理的体检项按原扣分乘剩余比例，与当前档取较低值。四维等权平均保留一位小数，90分起优秀，75分起良好，60分起需关注，低于60分为高风险。各项独立计分，未取到的数据不参与扣分。",
     }
 
 

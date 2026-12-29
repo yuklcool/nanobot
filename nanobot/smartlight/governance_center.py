@@ -1,0 +1,272 @@
+"""Five workbench configuration domains. Never dispatch device commands."""
+from __future__ import annotations
+
+import asyncio
+from copy import copy
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from nanobot.smartlight.alarm_triage import RULES
+from nanobot.smartlight.circuit_governance import CircuitGovernance
+from nanobot.smartlight.coord_governance import CoordinateGovernance
+from nanobot.smartlight.errors import SmartLightConflictError, SmartLightUnavailableError
+from nanobot.smartlight.ops_ledger import CONFIG_TABLES, ConfigRows, SmartLightOpsLedger
+from nanobot.smartlight.plan_governance import END, PlanAction, PlanGovernance
+from nanobot.smartlight.xlsx_export import Sheet, encode_workbook
+
+Row = dict[str, Any]
+BJ = timezone(timedelta(hours=8))
+NAMES = {"alarms": "告警阈值与亮灯自愈", "coords": "灯杆坐标补录", "circuits": "空回路屏蔽与额定整定",
+         "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与空白道路"}
+RULE_NAMES = {
+    "under05": "小功率或调光低于 0.5A", "rating": "调光后回路欠流", "timing": "开关灯过渡欠流",
+    "lit_stale": "巡测已亮灯未消警", "overcurrent_mismatch": "稳态带载超过台账额定", "empty_circuit": "空载或回路映射失配",
+}
+
+
+class GovernanceAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["apply_all_recommended", "restore_all"]
+    domain: Literal["alarms", "coords", "circuits", "bindings", "plans"] | None = None
+
+
+def _recent(saved: ConfigRows) -> list[Row]:
+    changes: list[Row] = []
+    for key, tables in CONFIG_TABLES.items():
+        for table in tables:
+            for row in saved[table]:
+                if key == "alarms":
+                    stamp = datetime.fromisoformat(row["calibrated_at"]).replace(tzinfo=timezone.utc)
+                    label = RULE_NAMES[row["rule_key"]]
+                else:
+                    stamp = datetime.fromisoformat(row["updated_at"])
+                    if key == "coords":
+                        label = row["pole_code"] + (" 人工选点" if row["source"] == "map_picked" else " 推算补录")
+                    elif key == "plans":
+                        label = row["plan_name"]
+                    else:
+                        label = f"{row.get('pole_code', row['rtu_code'])} {row['circuit_addr']}"
+                changes.append(dict(title=NAMES[key], label=label, time=stamp.astimezone(BJ).strftime("%Y-%m-%d %H:%M:%S")))
+    return sorted(changes, key=lambda r: r["time"], reverse=True)[:12]
+
+
+def _auto(c: Row) -> bool:
+    # A nameplate-only approximation must be reviewed by an operator.
+    return bool(c["mode"] and not c.get("saved") and c["peak_a"] is not None)
+
+
+def _plan_actions(city: Row) -> tuple[list[Row], list[Row], list[Row]]:
+    plans = city["plans"]
+    renew = [p for p in plans if p["expiring"] and not p.get("local_road") and p["end_date"] < END]
+    conflicts = [p for p in plans if p["conflicts"] and p.get("resolution_preview")]
+    gaps = [g for g in city["gaps"] if g["eligible"] and city["as_of"][:10] <= END]
+    return renew, conflicts, gaps
+
+
+def _review_line(c: Row) -> bool:
+    return bool(c["saved"] or c["mode"] or c["loaded_missing"] or (c["lamp_count"] and not c["rated_a"]))
+
+
+def summarize(data: Row, saved: ConfigRows) -> Row:
+    alarms, positions, lines, city = (data[k] for k in ("alarms", "coords", "circuits", "plans"))
+    coords, lamps = positions["summary"], lines["summary"]
+    rules = alarms.get("plan_rules", [])
+    enabled = sum(bool(r["calibrated"]) for r in rules)
+    funnel = alarms["funnel"]
+    noise = funnel.get("plan_total", 0)
+    remaining = noise - funnel.get("plan_calibrated", 0)
+    faults = funnel.get("active_clusters", 0) + funnel.get("isolated_faults", 0)
+    circuits = [c for b in lines["boxes"] for c in b["circuits"] if _review_line(c)]
+    empty = sum(_auto(c) and c["mode"] == "mute_empty" for c in circuits)
+    tune = sum(_auto(c) and c["mode"] == "tune_rating" for c in circuits)
+    checks = city["plan_checks"]
+    renew, conflicts, gaps = _plan_actions(city)
+    resolved = sum(bool(p.get("resolution")) for p in city["plans"])
+    clashes = sum(bool(p["conflicts"]) for p in city["plans"])
+    plan_done = checks["configured"] + checks["renewed"] + resolved
+    domains: list[Row] = []
+
+    def add(key: str, original: int, auto: int, done: int, note: str) -> None:
+        domains.append(dict(domain=key, title=NAMES[key], original=original, automatic=auto, applied=done,
+                            manual=original-auto-done, saved=sum(len(saved[t]) for t in CONFIG_TABLES[key]), note=note))
+
+    add("alarms", len(rules), len(rules)-enabled, enabled, f"噪声 {noise} 条，待核销 {remaining} 条。真故障 {faults} 项")
+    add("coords", coords["original"], coords["suggested"], coords["filled"], f"待地图选点 {coords['manual']} 杆")
+    add("circuits", len(circuits), empty+tune, sum(bool(c["applied"]) for c in circuits),
+        f"可屏蔽 {empty} 条，可整定 {tune} 条。无挂杆但有负载 {lamps['loaded_missing']} 条，禁止清零")
+    add("bindings", lamps["original"], lamps["automatic"], lamps["original"]-lamps["unbound"],
+        f"待指定带载回路 {lamps['manual']} 盏")
+    add("plans", plan_done + len(renew) + clashes + len(city["gaps"]), len(renew)+len(conflicts)+len(gaps),
+        plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，空白道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条")
+    health = data["health"]
+    return dict(domains=domains, recent=_recent(saved), pending_noise=remaining, actionable_faults=faults,
+                totals={k: sum(d[k] for d in domains) for k in ("original", "automatic", "applied", "manual", "saved")},
+                comparisons=[
+                    dict(title=title, before=before, after=after) for title, before, after in (
+                        ("待核销噪声", noise, remaining), ("待定位灯杆", coords["original"], coords["remaining"]),
+                        ("未绑灯具", lamps["original"], lamps["unbound"]),
+                        ("临期方案", checks["native_expiring"], checks["expiring"]),
+                        ("同刻冲突", clashes+resolved, clashes), ("空白道路", checks["native_gaps"], checks["gaps"]),
+                        ("健康分", health.get("original_score", health.get("score")), health.get("score")),
+                    )
+                ])
+
+
+class GovernanceCenter(CoordinateGovernance, CircuitGovernance, PlanGovernance):
+    _supports_alarm_rules = False
+
+    async def _governance_checks(self) -> tuple[Row, Row]:
+        raise SmartLightUnavailableError("当前数据源未提供完整的台账治理信息。")
+
+    async def _governance_snapshot(self) -> Row:
+        before = self._ledger.config_snapshot()
+        coords, circuits, plans, (alarms, health) = await asyncio.gather(
+            self.get_canvas_coords_preview(), self.get_canvas_circuits_preview(),
+            self.get_canvas_plans_overview(), self._governance_checks(),
+        )
+        if before != self._ledger.config_snapshot():
+            raise SmartLightConflictError("配置已更新，请刷新治理清单。")
+        data = dict(coords=coords, circuits=circuits, plans=plans, alarms=alarms, health=health)
+        return dict(data, overview=summarize(data, before))
+
+    async def get_canvas_governance_overview(self) -> Row:
+        return (await self._governance_snapshot())["overview"]
+
+    async def export_governance(self) -> Row:
+        return await asyncio.to_thread(_workbook, await self._governance_snapshot())
+
+    async def act_canvas_governance(self, req: GovernanceAction) -> Row:
+        domains = [req.domain] if req.domain else list(CONFIG_TABLES)
+        before = self._ledger.config_snapshot()
+        if req.action == "restore_all":
+            after = {**before, **{table: [] for k in domains for table in CONFIG_TABLES[k]}}
+        else:
+            staged = copy(self)
+            staged._ledger = SmartLightOpsLedger()
+            try:
+                staged._ledger.commit_configs(staged._ledger.config_snapshot(), before)
+                await staged._apply_recommended(domains)
+                after = staged._ledger.config_snapshot()
+            finally:
+                staged._ledger.close()
+        self._ledger.commit_configs(before, after)
+        if before != after:
+            self._circuits_changed()
+        return {"changed": before != after}
+
+    async def _apply_recommended(self, domains: list[str]) -> None:
+        if "alarms" in domains and self._supports_alarm_rules:
+            self._ledger.set_alarm_calibrations(RULES, restore=False)
+        if "coords" in domains:
+            rows = (await self.get_canvas_coords_preview())["items"]
+            self._ledger.save_pole_coordinates([
+                (r["pole_code"], r["suggested_lng"], r["suggested_lat"], "interpolated", r["basis"])
+                for r in rows if not r["current_source"] and r["suggested_lng"] is not None
+            ], [])
+        if "plans" in domains:
+            renew, conflicts, gaps = _plan_actions(await self.get_canvas_plans_overview())
+            if renew:
+                await self.act_canvas_plans(PlanAction(action="renew", scope="all_expiring"))
+            for p in conflicts:
+                await self.act_canvas_plans(PlanAction(action="resolve_conflict", plan_id=p["plan_id"]))
+            if gaps:
+                await self.act_canvas_plans(PlanAction(action="configure_road_plan", scope="all_online_gaps"))
+        if "bindings" in domains or "circuits" in domains:
+            configs: list[Row] = []
+            bindings: list[Row] = []
+            for box in await self._circuit_state(refresh=True):
+                lines = {c["rturoad_id"]: c for c in box["circuits"]}
+                if "circuits" in domains:
+                    configs.extend(dict(c, warn_enabled=c["mode"] != "mute_empty" and bool(c["warn_enabled"]))
+                                   for c in lines.values() if _auto(c))
+                if "bindings" in domains:
+                    for h in box["lamps"]:
+                        dest = lines.get(h.get("suggested_id"))
+                        if not h["rturoad_id"] and dest and dest["target"]:
+                            bindings.append(dict(h, rturoad_id=dest["rturoad_id"], addr=dest["addr"]))
+            self._ledger.save_circuit_records(configs=configs, bindings=bindings, remove_configs=[], remove_bindings=[])
+
+
+def _workbook(data: Row) -> Row:
+    overview = data["overview"]
+    summary = [[d[k] for k in ("title", "original", "automatic", "applied", "manual", "note")] for d in overview["domains"]]
+    summary.append(["指标", "原生", "工作台", "", "", datetime.now(BJ).strftime("北京时间 %Y-%m-%d %H:%M")])
+    summary.extend([c["title"], c["before"], c["after"], "", "", ""] for c in overview["comparisons"])
+    summary.append(["说明", "", "", "", "", "按配置动作计数。仅工作台生效，现场变更前须核对设备及安全保护。"])
+    alarms = data["alarms"]
+    rules = {r["rule_key"]: r for r in alarms.get("plan_rules", [])}
+    alarm_rows: list[list[Any]] = []
+    for key, rule in rules.items():
+        status = "已启用" if rule["calibrated"] else "建议启用"
+        alarm_rows.append([RULE_NAMES[key], status, "规则汇总", "", "",
+                           f"活跃 {rule['active']} 条，周期 {rule['periodic']} 条，回路已消解 {rule['circuit_resolved']} 条"])
+    for item in alarms["clusters"]:
+        key = item.get("rule_key")
+        if key in rules:
+            done = item["circuit_resolved"] or rules[key]["calibrated"]
+            alarm_rows.append([RULE_NAMES[key], "已核销" if done else "待核销", "周期" if item["periodic"] else "活跃",
+                               item["road"], item["title"], item["evidence"]])
+
+    def coord(value: float | None) -> str:
+        return "" if value is None else f"{value:.6f}"
+
+    positions: list[list[Any]] = []
+    for p in data["coords"]["items"]:
+        status = {"map_picked": "已人工选点", "interpolated": "已推算补录"}.get(
+            p["current_source"], "可推算" if p["suggested_lng"] is not None else "待选点")
+        positions.append([p["road"], p["pole_code"], p["cabinet_code"], status,
+                          coord(p["suggested_lng"]), coord(p["suggested_lat"]), coord(p["lng"]), coord(p["lat"]), p["basis"]])
+    circuits: list[list[Any]] = []
+    bindings: list[list[Any]] = []
+    for box in data["circuits"]["boxes"]:
+        addresses = {c["rturoad_id"]: c["addr"] for c in box["circuits"]}
+        for c in box["circuits"]:
+            if not _review_line(c):
+                continue
+            status = ("已生效" if c["applied"] else "已暂停" if c["saved"] else "推荐" if _auto(c) else "需核实")
+            mode = {"mute_empty": "清零并关闭电流告警", "tune_rating": "整定额定电流"}.get(c["mode"], "现场复核")
+            circuits.append([box["rtu_code"], box["name"], c["addr"], status, mode, c["pole_count"], c["lamp_count"],
+                             c["peak_a"], c["warn_enabled"], c["rated_a"], c["recommended_a"], c["dimmed_a"], c["basis"]])
+        for h in box["lamps"]:
+            target = h["rturoad_id"] or h.get("suggested_id")
+            status = "已补绑" if h["rturoad_id"] else "推荐" if target else "待指定"
+            bindings.append([box["rtu_code"], box["name"], h["road"], h["pole_code"], h.get("arm_no"), h.get("lamp_code"),
+                             status, addresses.get(target), h["basis"]])
+    city = data["plans"]
+    plans: list[list[Any]] = []
+    renew, _, gaps = _plan_actions(city)
+    for p in city["plans"]:
+        actions: list[str] = []
+        if p.get("renewed"):
+            actions.append("已续期")
+        if p in renew:
+            actions.append("建议续期")
+        if p.get("local_road"):
+            actions.append("已新配")
+        if p.get("resolution"):
+            actions.append("已消解冲突")
+        if p["conflicts"]:
+            actions.append("建议合并" if p.get("resolution_preview") else "冲突待复核")
+        if p.get("modified") and not actions:
+            actions.append("已编辑")
+        detail = "\n".join(f"{s['relative'] or s['time']} {s['action']} {'、'.join(s['effects'])}" for s in p["steps"])
+        plans.append([p["name"], "、".join(p["roads"]), "、".join(actions) or "在用",
+                      None if p.get("local_road") else p.get("original_end", p["end_date"]), END if p in renew else p["end_date"],
+                      detail, p.get("resolution") or p.get("resolution_preview"), p.get("sync_dimming_rating")])
+    for g in city["gaps"]:
+        eligible = g in gaps
+        plans.append(["待新配", g["road"], "建议配置" if eligible else "需核实", "", END if eligible else "",
+                      "日落 100%，22:00 调光 70%，00:00 调光 50%，日出关灯" if eligible else "核对通信或采用支路时控",
+                      f"在线单控 {g['online']} / {g['controllers']}", eligible])
+    sheets: list[Sheet] = [
+        ("治理总览", ["配置类别", "原生问题", "可自动配置", "已生效", "需人工", "依据与说明"], summary),
+        ("告警阈值与自愈规则", ["规则", "状态", "记录类型", "道路", "告警对象", "核销依据与参数"], alarm_rows),
+        ("灯杆坐标补录", ["道路", "杆号", "关联箱号", "状态", "建议经度", "建议纬度", "工作台经度", "工作台纬度", "依据（国测局坐标）"], positions),
+        ("空回路屏蔽与额定整定", ["终端编号", "配电箱", "回路", "状态", "处理", "杆数", "灯数", "峰值(A)", "原开告警",
+                            "原额定(A)", "整定值(A)", "调光基准(A)", "依据"], circuits),
+        ("单灯供电回路补绑", ["终端编号", "配电箱", "道路", "杆号", "输出序号", "灯具编号", "状态", "目标回路", "依据"], bindings),
+        ("控灯方案续期与新配策略", ["方案", "道路", "处理", "原到期日", "目标到期日", "时段与动作", "依据与冲突处理", "联动调光基准"], plans),
+    ]
+    return encode_workbook("贺州智慧照明配置治理与参数整定清单.xlsx", sheets)

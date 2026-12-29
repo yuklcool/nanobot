@@ -110,12 +110,12 @@ function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   </>;
 }
 
-export function CircuitGovernanceDrawer({ client, initialBox, road, changed, close }: {
-  client: NanobotClient; initialBox: string; road: string; changed?: () => void; close: () => void;
+export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, road, changed, close }: {
+  client: NanobotClient; initialBox: string; initialBinding?: boolean; road: string; changed?: () => void; close: () => void;
 }) {
   const [data, setData] = useState<Preview>();
   const [code, setCode] = useState(initialBox);
-  const [binding, setBinding] = useState(false);
+  const [binding, setBinding] = useState(!!initialBinding);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [revision, setRevision] = useState(0);

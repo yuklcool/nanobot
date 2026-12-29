@@ -17,9 +17,9 @@ from pydantic import JsonValue
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.alarm_evidence import correlate
 from nanobot.smartlight.alarm_triage import RULES, separate_plan_alarms
-from nanobot.smartlight.circuit_governance import CircuitGovernance, configured_alarms
+from nanobot.smartlight.circuit_governance import configured_alarms
 from nanobot.smartlight.client import SmartWebClient
-from nanobot.smartlight.coord_governance import CoordinateGovernance, overlay, valid_point
+from nanobot.smartlight.coord_governance import overlay, valid_point
 from nanobot.smartlight.diagnosis_client import (
     DIAGNOSIS_NODE_BY_KEY,
     FAST_DIAGNOSIS_NODES,
@@ -45,6 +45,7 @@ from nanobot.smartlight.errors import (
     SmartLightError,
     SmartLightNotFoundError,
 )
+from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.hezhou_sql import (
     COORDINATE_ROADS,
     PLANS_OVERVIEW_SQL,
@@ -99,7 +100,7 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
-from nanobot.smartlight.plan_governance import PlanGovernance, apply_steps, road_steps
+from nanobot.smartlight.plan_governance import apply_steps, road_steps
 from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, night_minute, schedule_baseline
 from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
@@ -501,7 +502,7 @@ def _relay_revision(rows: list[dict[str, Any]]) -> str:
     ])
 
 
-class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance, PlanGovernance):
+class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
     source_mode: SourceMode = "live"
@@ -1249,8 +1250,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         return SmartLightReadResult(records=records, summary=summary, source_mode=self.source_mode, truncated=False)
 
     async def data_health(self, *, severity: str | None = None) -> SmartLightReadResult:
-        energy, cabinets, pages = await self._health_inputs(self._disposed_raw_ids(), source="tool-health")
-        cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages)
+        energy, cabinets, pages, native = await self._health_inputs(self._disposed_raw_ids(), source="tool-health")
+        cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages, native)
         report = health_summary(cards)
         levels = {"critical": "高", "high": "高", "medium": "中", "low": "低"}
         records = [
@@ -2095,7 +2096,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             street_rates,
             catalog_rows,
             alarms_snap,
-            (energy_rows, cab_rows, live_pages),
+            (energy_rows, cab_rows, live_pages, native),
         ) = await asyncio.gather(
             self._sql.query_one(build_q1_1_cockpit_summary_sql(disposed_raw), request_id="canvas-brief-q11"),
             self._sql.query(Q1_2_STREET_RATES, max_rows=20, request_id="canvas-brief-q12"),
@@ -2105,8 +2106,11 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         )
         summary = None
         if not handover:
-            cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy_rows], cab_rows, live_pages)
+            self._filter_governed_alarms(cab_rows, alarms_snap)
+            cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy_rows], cab_rows, live_pages, native)
             summary = health_summary(cards)
+            # The center follows the briefing immediately. Reuse the same 28 probes for this snapshot only.
+            self._brief_health = (alarms_snap["snapshot_id"], self._ledger.alarm_calibrations(), summary)
         power_dev_page = live_pages.get("power_deviation")
 
         funnel = cast(dict[str, Any], alarms_snap["funnel"])
@@ -4031,7 +4035,20 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         self._alarm_read_cache = None
         self._dispatch_sheets.clear()
 
-    async def _rating_gaps(self) -> list[dict[str, Any]]:
+    _supports_alarm_rules = True
+    _brief_health: tuple[str, set[str], dict[str, Any]] | None = None
+
+    async def _governance_checks(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot()
+        alarms = await self.get_canvas_alarms(filter="plan_false", snapshot_id=snap["snapshot_id"])
+        cached = self._brief_health
+        if cached and cached[:2] == (snap["snapshot_id"], self._ledger.alarm_calibrations()):
+            return alarms, cached[2]
+        energy, cabinets, pages, native = await self._health_inputs(self._disposed_raw_ids())
+        cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages, native)
+        return alarms, health_summary(cards)
+
+    async def _rating_gaps(self) -> tuple[list[dict[str, Any]], int]:
         configs, bindings = self._ledger.circuit_records()
         lines: dict[str, str] = {}
         tuned: set[str] = set()
@@ -4040,7 +4057,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
                 lines.update({h["alone_lamp_id"]: h["rturoad_id"] for h in box["lamps"] if h["rturoad_id"]})
                 tuned.update(c["rturoad_id"] for c in box["circuits"] if c.get("applied") and c["mode"] == "tune_rating")
         rows = await self._sql.query(build_rating_check_sql(lines), request_id="circuit-gaps")
-        return [r for r in rows if r.pop("line_key", None) not in tuned]
+        original = len(await self._sql.query(build_rating_check_sql({}), request_id="native-gaps")) if lines else len(rows)
+        return [r for r in rows if r.pop("line_key", None) not in tuned], original
 
     async def _coordinate_rows(self) -> list[dict[str, Any]]:
         groups = await self._sql.query(COORDINATE_ROADS, request_id="coordinate-roads")
@@ -4107,9 +4125,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
 
     async def _health_inputs(
         self, disposed_raw: set[str], selected: str | None = None, *, source: str = "audit",
-        coordinate_counts: dict[str, int] | None = None,
     ) -> tuple[
-        list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[list[dict[str, Any]], int] | None],
+        list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[list[dict[str, Any]], int] | None], dict[str, int],
     ]:
         energy = self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id=f"canvas-{source}-q52")
         if source == "handover":
@@ -4117,7 +4134,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             readings, page = await asyncio.gather(
                 energy, self._diag.get_paged(DIAGNOSIS_NODE_BY_KEY["power_deviation"].path, page_size=3),
             )
-            return readings, [], {"power_deviation": page}
+            return readings, [], {"power_deviation": page}, {}
         readings, cabinets, pages, positions, gaps = await asyncio.gather(
             energy,
             self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id=f"canvas-{source}-cabs"),
@@ -4125,14 +4142,29 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             self.get_canvas_coords_preview(),
             self._rating_gaps(),
         )
-        pages["rating_isp"] = (gaps, len(gaps))
+        pages["rating_isp"] = (gaps[0], len(gaps[0]))
+        native = {"rating_isp": gaps[1], "pole_coords": positions["summary"]["original"],
+                  "cabinet_alarm": sum(c.get("online_state") != "disabled" and bool(_to_int(c.get("active_rtu_alarms")))
+                                       for c in cabinets)}
+        if source != "brief" and (self._ledger.alarm_calibrations() or any(self._ledger.circuit_records())):
+            self._filter_governed_alarms(cabinets, self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot())
         # The upstream check misses zero and out-of-range GCJ pairs. Use the same catalogue as the map.
-        if coordinate_counts is not None:
-            coordinate_counts.update(positions["summary"])
         pending = [{"灯杆编号": p["pole_code"], "所属道路": p["road"], "配电箱编号": p["cabinet_code"],
                     "补录建议": p["basis"]} for p in positions["items"] if not p["current_source"]]
         pages["pole_coords"] = (pending, len(pending))
-        return readings, cabinets, pages
+        return readings, cabinets, pages, native
+
+    def _filter_governed_alarms(self, cabinets: list[dict[str, Any]], snap: dict[str, Any]) -> None:
+        calibrated = self._ledger.alarm_calibrations()
+        if snap.get("plan_records"):
+            resolved = {(r["rtu_code"], r["event_id"].removeprefix("PLAN-")) for r in snap["plan_records"]
+                        if not r["periodic"] and not r["has_pole"] and (r["rule_key"] in calibrated or r["circuit_resolved"])}
+            for c in cabinets:
+                events = _parse_json_list(c.get("current_events"))
+                if events and len(events) == _to_int(c.get("active_rtu_alarms")):
+                    left = [e for e in events if (c["rtu_code"], str(e["id"])) not in resolved]
+                    c["active_rtu_alarms"] = len(left)
+                    c["rtu_alarm_names"] = "、".join(sorted({str(e["name"] or "待核") for e in left}))
 
     async def _audit_plan_checks(self) -> dict[str, Any] | None:
         try:
@@ -4150,10 +4182,9 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         active_node = (health_node or "").strip() or None
         selected_spec: DiagnosisNodeSpec | None = DIAGNOSIS_NODE_BY_KEY.get(active_node) if active_node else None
 
-        coordinate_counts: dict[str, int] = {}
-        rate_rows, (energy_rows, cab_rows, live_pages), city = await asyncio.gather(
+        rate_rows, (energy_rows, cab_rows, live_pages, native), city = await asyncio.gather(
             self._sql.query(Q5_1_MULTI_DAY_RATES, max_rows=150, request_id="canvas-audit-q51"),
-            self._health_inputs(self._disposed_raw_ids(), active_node, coordinate_counts=coordinate_counts),
+            self._health_inputs(self._disposed_raw_ids(), active_node),
             self._audit_plan_checks(),
         )
 
@@ -4181,12 +4212,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             )
 
         energy_anomalies = [_format_energy_anomaly_row(r) for r in energy_rows]
-        health_cards, roads = _health_checks(energy_anomalies, cab_rows, live_pages)
-        for card in health_cards:
-            if card["node"] == "pole_coords" and card["available"]:
-                saved = coordinate_counts.get("filled", 0)
-                pending = card["count"]
-                card["summary"] = f"原生台账缺失 {pending + saved} 杆，工作台已补录 {saved} 杆，剩余未定位 {pending} 杆"
+        health_cards, roads = _health_checks(energy_anomalies, cab_rows, live_pages, native)
 
         health_detail: dict[str, Any] | None = None
         if selected_spec is not None:
@@ -4228,11 +4254,12 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"] = "repair_sheet",
         node: str | None = None,
         snapshot_id: str | None = None,
     ) -> dict[str, Any]:
-        """Tab 4 & 5: ``smartlight.canvas.export_xlsx`` (100% lossless full-table & full-page exports)."""
+        if kind == "config_governance":
+            return await self.export_governance()
         today_str = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
 
         if kind in {"repair_sheet", "shift_handover"}:
@@ -4313,8 +4340,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             spec = DIAGNOSIS_NODE_BY_KEY.get(target_node)
 
             if spec is not None and (not spec.path or spec.node in METER_CHECKS or spec.node in {"pole_coords", "rating_isp"}):
-                energy, cabinets, pages = await self._health_inputs(self._disposed_raw_ids(), target_node)
-                _, roads = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages)
+                energy, cabinets, pages, native = await self._health_inputs(self._disposed_raw_ids(), target_node)
+                _, roads = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages, native)
                 page = pages.get(spec.node)
                 if page is None or len(page[0]) != page[1]:
                     raise SmartLightError("体检数据不完整，请稍后重试。")
@@ -4398,6 +4425,7 @@ def _health_checks(
     energy_anomalies: list[dict[str, Any]],
     cab_rows: list[dict[str, Any]],
     live_pages: dict[str, tuple[list[dict[str, Any]], int] | None],
+    native: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Add local readings to the diagnosis pages and build the same checks for both views."""
     local_rows: dict[str, list[dict[str, Any]]] = {
@@ -4458,6 +4486,16 @@ def _health_checks(
             "severity": spec.severity, "summary": summary or spec.advice,
         })
 
+    domains = {"pole_coords": "coords", "rating_isp": "circuits", "cabinet_alarm": "alarms"}
+    for card in health_cards:
+        key = card["node"]
+        if key in domains and card["available"]:
+            original = (native or {}).get(key, card["count"])
+            pending = card["count"]
+            done = max(0, original - pending)
+            card.update(governance_domain=domains[key], original_count=original, configured=done)
+            card["summary"] = (f"原生台账缺失 {original} 杆，工作台已补录 {done} 杆，剩余未定位 {pending} 杆"
+                               if key == "pole_coords" else f"原生 {original} 项，工作台已配置 {done} 项，当前 {pending} 项")
     return health_cards, roads
 
 

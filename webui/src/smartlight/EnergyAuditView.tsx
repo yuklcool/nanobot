@@ -11,6 +11,7 @@ import type {
   CanvasTrends,
   CanvasExportXlsxResponse,
   CanvasHealthCard,
+  GovernanceDomain, GovernanceOverview,
   SmartLightCanvasFocusTarget,
   SmartLightCanvasTab,
 } from "./types";
@@ -85,6 +86,7 @@ export function EnergyAuditView({
   chartMode,
   selectedHealthNode,
   focusHealth,
+  governance, onGovernance,
   search, onSearch, dimension, onDimension,
   onSelectChartMode,
   onSelectHealthNode,
@@ -102,6 +104,8 @@ export function EnergyAuditView({
   chartMode: "rate" | "energy";
   selectedHealthNode: string | null;
   focusHealth?: boolean;
+  governance?: GovernanceOverview;
+  onGovernance?: (domain: GovernanceDomain) => void;
   search?: string;
   onSearch?: (value: string) => void;
   dimension?: string;
@@ -553,6 +557,19 @@ export function EnergyAuditView({
           <p className="rounded-lg border p-2">空白道路 <strong>{data.plan_checks.gaps} 条</strong>
             <span className="block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
         </section> : <p className="text-xs text-muted-foreground">暂未取得节能方案检查结果</p>}
+        {governance && <section aria-label="台账配置进度" className="space-y-2">
+          <p className="text-xs text-muted-foreground">台账配置进度，独立列示。仅体检实核减少的异常影响评分。</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {governance.domains.map(d => <button key={d.domain} type="button" onClick={() => onGovernance?.(d.domain)}
+              data-testid={"audit-governance-" + d.domain}
+              className="space-y-1 rounded-lg border p-2 text-left text-xs hover:border-primary">
+              <span className="block font-medium">{d.title}</span>
+              <span className="block text-muted-foreground">{d.note}</span>
+              <span className="block">原生 {d.original} 项，工作台已配置 {d.applied} 项</span>
+              <span className="font-semibold text-primary">一键配置治理 →</span>
+            </button>)}
+          </div>
+        </section>}
         {data?.health_summary && (
           <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={(next) => {
             setFilter(next);
@@ -563,14 +580,14 @@ export function EnergyAuditView({
           {cards.map((card) => {
             const selected = activeHealthNode === card.node;
             return (
+              <article key={card.node} className="flex min-w-0 flex-col">
               <button
-                key={card.node}
                 type="button"
                 data-testid={`health-card-${card.node}`}
                 aria-pressed={selected}
                 onClick={() => handleHealthCardClick(card)}
                 className={cn(
-                  "flex items-start justify-between gap-2 rounded-xl border p-3 text-left text-xs transition-colors",
+                  "flex flex-1 items-start justify-between gap-2 rounded-xl border p-3 text-left text-xs transition-colors",
                   selected
                     ? "border-primary bg-secondary/60"
                     : "border-border/70 bg-muted/30 hover:bg-accent/50",
@@ -591,6 +608,11 @@ export function EnergyAuditView({
                   {card.available === false ? "未取到" : card.count.toLocaleString() + " 条"}
                 </span>
               </button>
+              {card.governance_domain && onGovernance && <Button size="sm" variant="outline"
+                className="mt-1 text-primary" onClick={() => { if (card.governance_domain) onGovernance(card.governance_domain); }}>
+                一键配置治理
+              </Button>}
+              </article>
             );
           })}
         </div>

@@ -13,8 +13,6 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
-from nanobot.smartlight.circuit_governance import CircuitGovernance
-from nanobot.smartlight.coord_governance import CoordinateGovernance
 from nanobot.smartlight.diagnosis_client import FAST_DIAGNOSIS_NODES, health_summary
 from nanobot.smartlight.directory import cabinet_matrix, search_results
 from nanobot.smartlight.electrical import arm_readings, phase_readings
@@ -23,6 +21,7 @@ from nanobot.smartlight.errors import (
     SmartLightError,
     SmartLightNotFoundError,
 )
+from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
 from nanobot.smartlight.operations import (
     OperationKind,
@@ -34,7 +33,6 @@ from nanobot.smartlight.operations import (
     compute_revision,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
-from nanobot.smartlight.plan_governance import PlanGovernance
 from nanobot.smartlight.plans import night_minute
 from nanobot.smartlight.pole_patrol import assemble_patrol, cluster_alarms
 from nanobot.smartlight.shift_handover import export_shift_handover
@@ -153,7 +151,7 @@ def _normalize_effect(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance, PlanGovernance):
+class DemoSmartLightService(LocalMaintenance, GovernanceCenter):
     """Stateful deterministic SmartLight digital twin for offline / demo usage."""
 
     source_mode: SourceMode = "demo"
@@ -2613,12 +2611,17 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
             "health_detail": detail,
         }
 
+    async def _governance_checks(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self.get_canvas_alarms(), (await self.get_canvas_audit())["health_summary"]
+
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"] = "repair_sheet",
         node: str | None = None,
     ) -> dict[str, Any]:
+        if kind == "config_governance":
+            return await self.export_governance()
         al = await self.get_canvas_alarms(filter="all")
         clusters = cast(list[dict[str, Any]], al["clusters"])
         cols = ["事件编号", "道路", "设备编号", "故障标题", "关联告警数"]
