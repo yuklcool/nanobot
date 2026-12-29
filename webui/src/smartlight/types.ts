@@ -428,6 +428,7 @@ export interface CanvasAlarmCluster {
 }
 
 export interface CanvasAlarmsResponse {
+  snapshot_id?: string;
   plan_rules?: AlarmRule[];
   offline_ledger?: Array<{ id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string; hours?: number }>;
   funnel: CanvasAlarmFunnel;
@@ -1285,6 +1286,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     && typeof funnel.category_counts === "object";
 
   return {
+    snapshot_id: asStr(data.snapshot_id) || undefined,
     plan_rules: asArray(data.plan_rules).flatMap((item): AlarmRule[] => {
       const row = asRecord(item);
       const key = alarmRuleKey(row.rule_key);

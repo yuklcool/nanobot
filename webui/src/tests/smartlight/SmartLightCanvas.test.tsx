@@ -91,6 +91,7 @@ function createFixtureRpcResponder() {
     const activeClusters = singleClusterDisposed ? 65 : 66;
     const isolatedFaults = 100;
     return {
+      snapshot_id: "f".repeat(32),
       funnel: {
         raw_total: 1209,
         daytime_or_transient_filtered: 71,
@@ -929,6 +930,8 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
 
       // Export repair sheet Excel
       fireEvent.click(screen.getByRole("button", { name: /导出 Excel 现场抢修单/ }));
+      expect(socket.sent.filter(f => f.action === "smartlight.canvas.export_xlsx").at(-1)?.payload)
+        .toMatchObject({ kind: "repair_sheet", snapshot_id: "f".repeat(32) });
       await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
       const downloadedBlob = createObjectURL.mock.calls[0]?.[0] as Blob;
       expect(downloadedBlob).toBeInstanceOf(Blob);

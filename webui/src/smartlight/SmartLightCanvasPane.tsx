@@ -692,11 +692,12 @@ export function SmartLightCanvasPane({
       node?: string,
     ): Promise<CanvasExportXlsxResponse> => {
       const payload: Record<string, unknown> = { kind };
+      if (kind === "repair_sheet" && alarms?.snapshot_id) payload.snapshot_id = alarms.snapshot_id;
       if (node) payload.node = node;
       const raw = await client.requestMutation("smartlight.canvas.export_xlsx", payload);
       return normalizeExportXlsx(raw);
     },
-    [client],
+    [client, alarms?.snapshot_id],
   );
 
   const liveControl = briefing?.live_control ?? capability.live_control === true;

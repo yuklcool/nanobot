@@ -362,6 +362,12 @@ async def test_alarm_governance_exact_arm_night_safety_and_repair_sheet(tmp_path
     assert "城西路三G001" not in text
     samples[0]["voltage"] = 120
     assert (await svc.get_canvas_alarms())["funnel"]["actionable_events"] == len(keep) + 2
+    pinned = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx",
+                                       {"kind": "repair_sheet", "snapshot_id": result["snapshot_id"]})
+    assert pinned["row_count"] == len(keep) + 1
+    svc.ledger.mark_alarms_disposed([("low", 1)], rehearsal=True, disposed_at="2026-12-29 20:35:00")
+    with pytest.raises(SmartLightConflictError):
+        await svc.export_canvas_xlsx(snapshot_id=result["snapshot_id"])
     svc.ledger.close()
 
 

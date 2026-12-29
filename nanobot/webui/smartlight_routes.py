@@ -172,6 +172,7 @@ class CanvasAuditRequest(BaseModel):
 
 class CanvasExportXlsxRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
     kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"]
     node: Annotated[str, Field(max_length=120)] | None = None
@@ -428,6 +429,8 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通台账导出功能。")
         kwargs = {"kind": req.kind}
+        if req.snapshot_id and req.kind == "repair_sheet":
+            kwargs["snapshot_id"] = req.snapshot_id
         if (node := _strip_or_none(req.node)) is not None:
             kwargs["node"] = node
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), kwargs)

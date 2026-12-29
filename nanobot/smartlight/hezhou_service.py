@@ -525,6 +525,7 @@ class HezhouSmartLightService(LocalMaintenance):
             transport=diagnosis_transport,
         )
         self._alarm_read_cache: tuple[float, set[str], dict[str, Any]] | None = None
+        self._dispatch_sheets: dict[str, tuple[float, set[str], dict[str, Any]]] = {}
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
@@ -1856,7 +1857,12 @@ class HezhouSmartLightService(LocalMaintenance):
             linked = cast(list[dict[str, Any]], r["linked"])
             cname = str(r.get("control_cabinet_name") or rcode or "未关联配电箱")
             rtu_types = r["alarm_name"]
-            sev = "critical" if "漏电" in rtu_types or "过电流" in rtu_types else "high"
+            urgent = bool(linked) or any(x in rtu_types for x in ("漏电", "过电流", "电源停电", "缺相"))
+            if "回路断路" in rtu_types or "回路欠电流" in rtu_types:
+                urgent |= any(line.get("dark", 0) * 2 >= max(1, line["heads"]) or line.get("lost") is True
+                              for line in loads.get(str(r["alarm_id"]), [])
+                              if line["address"] in str(r.get("hitch_intro")))
+            sev = "critical" if urgent else "high"
             samples = sorted({str(entry["lamp_post_code"]) for entry in linked})
             rtu_ids = [str(r["alarm_id"])]
             lamp_rep_ids = [str(entry["alarm_id"]) for entry in linked if entry["origin_tbl"] == "report"]
@@ -2039,12 +2045,12 @@ class HezhouSmartLightService(LocalMaintenance):
             "all_clusters": all_clusters,
             "plan_records": matches,
             "patrol_alarms": by_pole,
+            "repair_details": repair_details,
         }
         self._alarm_read_cache = (time.monotonic(), set(disposed_map), snapshot)
         return {
             **snapshot,
             "underlying_by_event": underlying_by_event,
-            "repair_details": repair_details,
         }
 
     async def get_canvas_briefing(self) -> dict[str, Any]:
@@ -3776,7 +3782,16 @@ class HezhouSmartLightService(LocalMaintenance):
         else:
             visible_clusters = all_clusters + records
 
+        # A second operator or a patrol refresh may replace the shared read cache before download.
+        cached = self._alarm_read_cache
+        if cached and cached[2]["snapshot_id"] == snap["snapshot_id"]:
+            self._dispatch_sheets[snap["snapshot_id"]] = (cached[0], cached[1], {
+                "funnel": snap["funnel"], "all_clusters": all_clusters, "repair_details": snap["repair_details"],
+            })
+            while len(self._dispatch_sheets) > 4:
+                self._dispatch_sheets.pop(next(iter(self._dispatch_sheets)))
         return {
+            "snapshot_id": snap["snapshot_id"],
             "funnel": {**snap["funnel"], "plan_calibrated": resolved, "category_counts": counts},
             "plan_rules": rules,
             "category_counts": counts,
@@ -4048,13 +4063,21 @@ class HezhouSmartLightService(LocalMaintenance):
         *,
         kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover"] = "repair_sheet",
         node: str | None = None,
+        snapshot_id: str | None = None,
     ) -> dict[str, Any]:
         """Tab 4 & 5: ``smartlight.canvas.export_xlsx`` (100% lossless full-table & full-page exports)."""
         today_str = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
 
         if kind in {"repair_sheet", "shift_handover"}:
             handover = await self._briefing_snapshot(handover=True) if kind == "shift_handover" else None
-            snapshot = handover[1] if handover else await self._load_full_alarms_snapshot()
+            if snapshot_id and kind == "repair_sheet":
+                pinned = self._dispatch_sheets.get(snapshot_id)
+                disposed = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
+                if not pinned or time.monotonic() - pinned[0] > 300 or pinned[1] != set(disposed):
+                    raise SmartLightConflictError("告警清单已过期或处置状态已变，请刷新后再导出。")
+                snapshot = pinned[2]
+            else:
+                snapshot = handover[1] if handover else await self._load_full_alarms_snapshot()
             clusters = cast(list[dict[str, Any]], snapshot["all_clusters"])
             details = snapshot["repair_details"]
             export_items = [
