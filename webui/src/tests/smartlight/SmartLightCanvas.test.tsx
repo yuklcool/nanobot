@@ -80,6 +80,7 @@ class MockCanvasSocket {
 }
 
 function createFixtureRpcResponder() {
+  let calibrated = false;
   let recoveredDisposed = false;
   let singleClusterDisposed = false;
   let revision = 0;
@@ -98,11 +99,17 @@ function createFixtureRpcResponder() {
         archived_active: singleClusterDisposed ? 53 : 0,
         chronic_comm_offline: 398,
         self_recovered: 120,
-        clustered_lamp_alarms: 446,
+        clustered_lamp_alarms: singleClusterDisposed ? 400 : 452,
+        plan_total: 2, plan_calibrated: calibrated ? 1 : 0, unrated_boxes: 127, unrated_disabled: 2,
         active_clusters: activeClusters,
         isolated_faults: isolatedFaults,
         actionable_events: activeClusters + isolatedFaults,
       },
+      plan_rules: [
+        { rule_key: "under05", active: 1, periodic: 0, calibrated },
+        { rule_key: "rating", active: 0, periodic: 1, calibrated: false },
+        { rule_key: "timing", active: 0, periodic: 0, calibrated: false },
+      ],
       clusters: [
         {
           event_id: "CAB-07740084",
@@ -152,6 +159,10 @@ function createFixtureRpcResponder() {
           disposed: recoveredDisposed,
           disposed_at: recoveredDisposed ? "2026-12-26T06:01:00Z" : null,
         },
+        { event_id: "PLAN-A", kind: "plan_false", rule_key: "under05", periodic: false, title: "测试路003 欠流报警",
+          device_code: "测试路003", has_pole: true, sample_poles: ["测试路003"], evidence: "实测 33W" },
+        { event_id: "PLAN-B", kind: "plan_false", rule_key: "rating", periodic: true, title: "桃源路 回路欠电流",
+          device_code: "07740084", has_pole: false, rtu_code: "07740084" },
       ],
     };
   };
@@ -437,6 +448,10 @@ function createFixtureRpcResponder() {
           ? { ...memo, pinned: true } : { ...payload, note_id: "m1" };
         return { note: memo };
       case "smartlight.canvas.alarms":
+        return buildAlarms();
+
+      case "smartlight.canvas.alarms_calibrate":
+        calibrated = payload.action === "calibrate";
         return buildAlarms();
 
       case "smartlight.canvas.alarms_dispose":
@@ -2722,6 +2737,46 @@ describe("Lighting asset shortcuts", () => {
     </ClientProvider>);
     return { socket, close: () => { view.unmount(); client.close(); } };
   }
+
+  it("separates threshold records, calibrates and restores without changing true fault counts", async () => {
+    const { socket, close } = workspace();
+    try {
+      fireEvent.click(await screen.findByTestId("smartlight-tab-alarms"));
+      await screen.findByTestId("alarm-cluster-CAB-07740084");
+      expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
+      expect(screen.getByTestId("alarms-funnel-cards").children).toHaveLength(5);
+      fireEvent.click(screen.getByText("④ 方案调光与阈值假警"));
+      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)");
+      expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("127 座配电箱");
+      expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("昨夜周期记录 1 条");
+      expect(screen.queryByText("本页全选")).toBeNull();
+      const search = screen.getByLabelText("搜索告警");
+      fireEvent.change(search, { target: { value: "测试路" } });
+      expect(screen.queryByTestId("alarm-cluster-PLAN-B")).toBeNull();
+      expect(screen.getByTestId("alarm-body-PLAN-A")).toHaveTextContent("实测 33W");
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.click(within(screen.getByTestId("alarm-rule-rating")).getByText("查看本类明细"));
+      expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
+      fireEvent.click(screen.getByText("查看全部成因"));
+      fireEvent.click(within(screen.getByTestId("alarm-rule-under05")).getByText(/一键校准并消解/));
+      await screen.findByText("撤销校准");
+      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(1)");
+      expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
+      expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
+      fireEvent.click(screen.getByLabelText(/含已校准明细/));
+      expect(screen.getByTestId("alarm-locate-PLAN-A")).toBeEnabled();
+      fireEvent.click(screen.getByText("撤销校准"));
+      await waitFor(() => expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)"));
+      expect(socket.sent.filter((r) => r.action === "smartlight.canvas.alarms_calibrate").map((r) => r.payload))
+        .toEqual([{ action: "calibrate", rule_key: "under05" }, { action: "restore", rule_key: "under05" }]);
+      fireEvent.click(screen.getByText("⑤ 真故障待处置"));
+      expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
+      fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
+      fireEvent.click(screen.getByTestId("alarm-locate-PLAN-B"));
+      await waitFor(() => expect(socket.sent.find((r) => r.action === "smartlight.canvas.topology")?.payload)
+        .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+    } finally { close(); }
+  });
 
   it("keeps precise AI focus across refresh and ignores broad follow-ups or locked turns", async () => {
     const { socket, close } = workspace();

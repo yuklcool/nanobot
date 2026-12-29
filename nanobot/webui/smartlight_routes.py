@@ -113,7 +113,14 @@ class CanvasAlarmsRequest(BaseModel):
     snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    filter: Literal["all", "cabinet", "lamp", "recovered"] | None = None
+    filter: Literal["all", "cabinet", "lamp", "recovered", "plan_false"] | None = None
+
+
+class CanvasAlarmsCalibrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    action: Literal["calibrate", "restore"]
+    rule_key: Literal["under05", "rating", "timing", "all"]
 
 
 class CanvasAlarmsDisposeRequest(BaseModel):
@@ -328,6 +335,13 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             aliases={"filter": ("filter_kind", "alarm_filter", "kind")},
         )
 
+    if action == "smartlight.canvas.alarms_calibrate":
+        calibration = CanvasAlarmsCalibrateRequest.model_validate(payload)
+        method = getattr(service, "calibrate_canvas_alarms", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通告警校准。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), calibration.model_dump())
+
     if action == "smartlight.canvas.alarms_dispose":
         req = CanvasAlarmsDisposeRequest.model_validate(payload)
         method = getattr(service, "dispose_canvas_alarms", None)
@@ -408,6 +422,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.control_act",
         "smartlight.canvas.alarms",
         "smartlight.canvas.alarms_dispose",
+        "smartlight.canvas.alarms_calibrate",
         "smartlight.canvas.global_search",
         "smartlight.canvas.work_orders",
         "smartlight.canvas.work_order_act",

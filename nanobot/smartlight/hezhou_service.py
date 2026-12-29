@@ -16,6 +16,7 @@ from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.alarm_evidence import correlate
+from nanobot.smartlight.alarm_triage import RULES, separate_plan_alarms
 from nanobot.smartlight.client import SmartWebClient
 from nanobot.smartlight.diagnosis_client import (
     DIAGNOSIS_NODE_BY_KEY,
@@ -1727,16 +1728,34 @@ class HezhouSmartLightService(LocalMaintenance):
         lamps = alarm_rows("lamps")
         recovered = alarm_rows("recovered")
         observations = alarm_rows("observations")
-        recovered_boxes, _ = correlate(alarm_rows("recovered_cabinets"), [], [], set())
+        past_boxes = alarm_rows("recovered_cabinets")
+        raw_total = len(cabinets) + len(lamps) + len(recovered) + len(past_boxes)
+        disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
+        disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
+        archived = disposed_raw | set(disposed_map)
+        outages: dict[str, list[dict[str, Any]]] = {}
+        for box in cabinets:
+            if box.get("rtu_code") and box.get("hitch_name") in {"电源停电", "回路断路", "缺相"}:
+                outages.setdefault(str(box["rtu_code"]), []).append(box)
+        loads: dict[str, list[dict[str, Any]]] = {}
+        for load in alarm_rows("underload"):
+            loads.setdefault(str(load["alarm_id"]), []).append(load)
+        matches: list[dict[str, Any]] = []
+
+        def separate(rows: list[dict[str, Any]], *, cabinet: bool, periodic: bool) -> list[dict[str, Any]]:
+            return separate_plan_alarms(
+                rows, cabinet=cabinet, periodic=periodic, snapshot_at=result.get("snapshot_at"),
+                archived=archived, outages=outages, loads=loads, matches=matches,
+            )
+
+        recovered = separate(recovered, cabinet=False, periodic=True)
+        recovered_boxes, _ = correlate(separate(past_boxes, cabinet=True, periodic=True), [], [], set())
         for box in recovered_boxes:
             recovered.append({
                 **box, "item_category": "SELF_RECOVERED", "origin_tbl": "rtu",
                 "occur_time": box["occur_date"], "last_seen_time": box.get("last_date"),
             })
         recovered.sort(key=lambda r: str(r.get("last_seen_time") or "").replace("T", " "), reverse=True)
-        disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
-        disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
-        raw_total = len(cabinets) + len(lamps) + len(recovered)
         disabled = sum(bool(c.get("disabled")) for c in cabinets)
         eligible: list[dict[str, Any]] = []
         offline: list[dict[str, Any]] = []
@@ -1758,9 +1777,12 @@ class HezhouSmartLightService(LocalMaintenance):
             else:
                 eligible.append(lamp)
         offline.sort(key=lambda row: (row["since"], row["id"]))
+        active_boxes = [c for c in cabinets if not c.get("disabled")]
         cab_rows, independent = correlate(
-            [c for c in cabinets if not c.get("disabled")], eligible, observations, disposed_raw,
+            separate(active_boxes, cabinet=True, periodic=False),
+            separate(eligible, cabinet=False, periodic=False), observations, disposed_raw,
         )
+        matches.sort(key=lambda item: item["periodic"])
         # Independent electrical safety alerts precede ordinary faults, even in a large city list.
         independent.sort(key=lambda item: not any(k in item["hitch_name"] for k in ("漏电", "过流", "接地不良")))
         item_rows = independent + recovered
@@ -1895,6 +1917,7 @@ class HezhouSmartLightService(LocalMaintenance):
 
         category_counts = {
             "all_active": actionable_events,
+            "plan_false": len(matches),
             "cabinet": cabinet_undisposed,
             "lamp": lamp_undisposed,
             "recovered": recovered_undisposed,
@@ -1903,10 +1926,14 @@ class HezhouSmartLightService(LocalMaintenance):
 
         archived_active = sum(c["raw_count"] for c in all_clusters if c["disposed"] and not c["recovered"])
         linked_total = sum(c["raw_count"] - 1 for c in all_clusters if c["kind"] == "cabinet" and not c["disposed"])
-        if raw_total != len(recovered) + disabled + recent + len(offline) + archived_active + linked_total + actionable_events:
+        excluded = len(recovered) + disabled + recent + len(offline) + archived_active + linked_total
+        if raw_total != excluded + len(matches) + actionable_events:
             raise SmartLightError("告警分类数量不一致，请刷新后重试。")
         funnel = {
             "raw_total": raw_total,
+            "plan_total": len(matches),
+            "unrated_boxes": result.get("unrated_boxes"),
+            "unrated_disabled": result.get("unrated_disabled"),
             "daytime_or_transient_filtered": disabled + recent,
             "disabled_excluded": disabled,
             "recent_offline": recent,
@@ -1926,6 +1953,7 @@ class HezhouSmartLightService(LocalMaintenance):
             "category_counts": category_counts,
             "offline_ledger": offline,
             "all_clusters": all_clusters,
+            "plan_records": matches,
         }
         self._alarm_read_cache = (time.monotonic(), set(disposed_map), snapshot)
         return {
@@ -3626,7 +3654,7 @@ class HezhouSmartLightService(LocalMaintenance):
     async def get_canvas_alarms(
         self,
         *,
-        filter: Literal["all", "cabinet", "lamp", "recovered"] = "all",
+        filter: Literal["all", "cabinet", "lamp", "recovered", "plan_false"] = "all",
         snapshot_id: str | None = None,
     ) -> dict[str, Any]:
         """Tab 4: ``smartlight.canvas.alarms`` (filter-invariant funnel + full cluster metadata)."""
@@ -3634,17 +3662,38 @@ class HezhouSmartLightService(LocalMaintenance):
         if not snap or snap["snapshot_id"] != snapshot_id:
             snap = await self._load_full_alarms_snapshot()
         all_clusters = cast(list[dict[str, Any]], snap["all_clusters"])
+        records = cast(list[dict[str, Any]], snap["plan_records"])
+        calibrated = self._ledger.alarm_calibrations()
+        rules: list[dict[str, Any]] = []
+        for key in RULES:
+            hits = [row for row in records if row["rule_key"] == key]
+            periodic = sum(bool(row["periodic"]) for row in hits)
+            rules.append({"rule_key": key, "active": len(hits) - periodic, "periodic": periodic,
+                          "calibrated": key in calibrated})
+        resolved = sum(row["rule_key"] in calibrated for row in records)
+        counts = {**snap["category_counts"], "plan_false": len(records) - resolved}
         if filter in {"cabinet", "lamp", "recovered"}:
             visible_clusters = [c for c in all_clusters if c["kind"] == filter and not c["disposed"]]
+        elif filter == "plan_false":
+            visible_clusters = records
         else:
-            visible_clusters = all_clusters
+            visible_clusters = all_clusters + records
 
         return {
-            "funnel": snap["funnel"],
-            "category_counts": snap["category_counts"],
+            "funnel": {**snap["funnel"], "plan_calibrated": resolved, "category_counts": counts},
+            "plan_rules": rules,
+            "category_counts": counts,
             "clusters": visible_clusters,
             "offline_ledger": snap["offline_ledger"],
         }
+
+    async def calibrate_canvas_alarms(self, *, action: str, rule_key: str) -> dict[str, Any]:
+        if action not in {"calibrate", "restore"} or rule_key not in (*RULES, "all"):
+            raise SmartLightError("请选择有效的校准操作和成因。")
+        # Only the local review state changes. Never dispose upstream alerts or adjust live thresholds.
+        self._ledger.set_alarm_calibrations(RULES if rule_key == "all" else (rule_key,), restore=action == "restore")
+        recent = self._recent_alarm_snapshot()
+        return await self.get_canvas_alarms(snapshot_id=recent["snapshot_id"] if recent else None)
 
     async def dispose_canvas_alarms(
         self,
@@ -3873,7 +3922,7 @@ class HezhouSmartLightService(LocalMaintenance):
             export_items = [
                 c
                 for c in clusters
-                if c.get("kind") != "recovered" and not c.get("recovered") and not c.get("disposed")
+                if c.get("kind") in {"cabinet", "lamp"} and not c.get("recovered") and not c.get("disposed")
             ]
             columns = [
                 "待办序号",

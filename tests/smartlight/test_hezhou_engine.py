@@ -78,6 +78,7 @@ def _hezhou_config(*, allow_live_control: bool = False) -> SmartLightToolsConfig
 
 def _alarm_data() -> dict[str, Any]:
     return {
+        "underload": [],
         "cabinets": [
             {"alarm_id": "r1", "rtu_id": "c", "rtu_code": "07740085", "control_cabinet_name": "江北路2#",
              "hitch_name": "回路断路", "occur_date": "2026-12-25T20:15:00", "street_name": "江北路",
@@ -132,6 +133,100 @@ def test_alarm_attribution_requires_physical_evidence() -> None:
     boxes, lamps = correlate(cab, events, obs, set())
     assert len(lamps) == 10 and not boxes[0]["linked"]
     assert "互感器" in boxes[0]["evidence"] and "10条独立单灯待办" in boxes[0]["evidence"]
+
+
+async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from nanobot.webui.smartlight_routes import _dispatch_validated
+
+    lamp = dict(alarm_id="lamp", hitch_name="欠流报警", rtu_code="07740084", lamp_post_code="桃源路001",
+                rated_w=90, voltage=225, active_power=78, lamp_isp=0.39, is_switch_on=100,
+                occur_time="2026-12-28 23:00:00", sample_at="2026-12-29 06:00:00")
+    box = dict(alarm_id="box", hitch_name="回路欠电流", rtu_code="07740084", timed_rating=False,
+               hitch_intro="回路欠电流(4-B-11|23.75/30.30)", occur_date="2026-12-28 23:00:02")
+    data = {
+        "snapshot_at": "2026-12-29 08:00:00", "unrated_boxes": 127, "unrated_disabled": 2,
+        "observations": [], "underload": [],
+        "lamps": [lamp, dict(lamp, alarm_id="dark", active_power=0, lamp_post_code="真灭灯"),
+                  dict(lamp, alarm_id="leak", hitch_name="灯杆漏电")],
+        "recovered": [dict(lamp, alarm_id="y", item_category="SELF_RECOVERED"),
+                      dict(lamp, alarm_id="old", item_category="SELF_RECOVERED", occur_time="2026-12-27 01:00:00")],
+        "cabinets": [box],
+        "recovered_cabinets": [dict(box, alarm_id="morning", occur_date="2026-12-29 07:00:01", conduct_statue=1)],
+    }
+
+    def service() -> HezhouSmartLightService:
+        return HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+        ))
+
+    svc = service()
+    result = await svc.get_canvas_alarms()
+    f = result["funnel"]
+    assert f["raw_total"] == f["plan_total"] + f["self_recovered"] + f["actionable_events"] == 7
+    assert f["actionable_events"] == 2 and f["plan_total"] == 4
+    assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)]
+    planned = await _dispatch_validated(svc, "smartlight.canvas.alarms", {"filter": "plan_false"})
+    assert len(planned["clusters"]) == 4 and all(c["kind"] == "plan_false" for c in planned["clusters"])
+    rpc = "smartlight.canvas.alarms_calibrate"
+    for payload in [{"action": "write", "rule_key": "all"}, {"action": "calibrate", "rule_key": "x"}]:
+        with pytest.raises(ValidationError):
+            await _dispatch_validated(svc, rpc, payload)
+    for _ in range(2):
+        updated = await _dispatch_validated(svc, rpc, {"action": "calibrate", "rule_key": "under05"})
+        assert updated["funnel"]["plan_calibrated"] == 2
+        assert updated["category_counts"]["plan_false"] == 2
+    svc.ledger.close()
+    svc = service()
+    assert (await svc.get_canvas_alarms())["funnel"]["plan_calibrated"] == 2
+    for action, count in [("calibrate", 4), ("restore", 0)]:
+        fresh = await _dispatch_validated(svc, rpc, {"action": action, "rule_key": "all"})
+        assert fresh["funnel"]["plan_calibrated"] == count and fresh["funnel"]["actionable_events"] == 2
+    assert not svc.ledger.get_disposed_map()
+    sheet = await svc.export_canvas_xlsx(kind="repair_sheet")
+    assert sheet["row_count"] == 2
+    wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(sheet["base64"])))
+    assert "真灭灯" in str(list(wb.worksheets[0].values))
+    assert (await svc.dispose_canvas_alarms(recovered_only=True))["disposed_count"] == 1
+    assert (await svc.get_canvas_alarms())["funnel"]["plan_total"] == 4
+    data["cabinets"].append(dict(box, alarm_id="outage", hitch_name="电源停电", occur_date="2026-12-29 07:55:00"))
+    # Current events on this box stay with field staff. Earlier closed records remain reviewable.
+    after = await svc.get_canvas_alarms(filter="plan_false")
+    assert {c["event_id"] for c in after["clusters"]} == {"PLAN-y", "PLAN-morning"}
+    svc.ledger.close()
+
+
+async def test_alarm_triage_time_and_electrical_safety_guards() -> None:
+    box = dict(hitch_name="回路欠电流", rtu_code="07740084", timed_rating=False,
+               hitch_intro="回路欠电流(4-B-11| 23.75/30.30)", sunset="17:55:00")
+    clocks = ["06:52:59", "06:53:00", "07:10:59", "07:11:00", "17:44:59", "17:45:00",
+              "18:05:00", "18:05:01", "19:59:59", "20:00:00"]
+    boxes = [dict(box, alarm_id=c, occur_date=f"2026-12-28 {c}") for c in clocks]
+    base = boxes[-1]
+    lamp = dict(hitch_name="欠流报警", rtu_code="07740084", occur_time="2026-12-28 23:00:00",
+                sample_at="2026-12-28 23:10:00", voltage=220, active_power=50, lamp_isp=0.25, is_switch_on=100)
+    unsafe = [{"hitch_name": n} for n in ["过流报警", "疑似漏电", "灯源故障", "通信失败", "进缆无电故障"]]
+    unsafe += [dict(rated_w=30, active_power=0), dict(voltage=0), dict(lamp_isp=0.5), dict(is_switch_on=0),
+               dict(sample_at="2026-12-28 22:59:59"), dict(active_power=None)]
+    data = {
+        "snapshot_at": "2026-12-29 00:00:00",
+        "observations": [], "recovered": [], "recovered_cabinets": [],
+        "cabinets": [*boxes, dict(base, alarm_id="zero", hitch_intro="回路欠电流(4-B-11|0/30)"),
+                     dict(base, alarm_id="rated", timed_rating=True), dict(base, alarm_id="lost"),
+                     dict(base, alarm_id="lit", timed_rating=True), dict(base, alarm_id="danger", hitch_name="回路过电流")],
+        "underload": [dict(alarm_id="lost", address="4-B-11", lit=0, heads=3, lost=True),
+                      dict(alarm_id="lit", address="4-B-11", lit=2, heads=3, lost=False)],
+        "lamps": [dict(lamp, alarm_id=str(i), **changes) for i, changes in enumerate(unsafe)],
+    }
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+    ))
+    events = (await svc.get_canvas_alarms(filter="plan_false"))["clusters"]
+    assert {r["event_id"].removeprefix("PLAN-"): r["rule_key"] for r in events} == {
+        "06:52:59": "rating", "06:53:00": "timing", "07:10:59": "timing",
+        "17:45:00": "timing", "18:05:00": "timing", "20:00:00": "rating", "lit": "rating",
+    }
 
 
 async def test_midnight_active_circuit_and_unregistered_pole() -> None:
@@ -2521,6 +2616,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     )
     assert alm_all["funnel"]["category_counts"] == {
         "all_active": 5,
+        "plan_false": 0,
         "cabinet": 2,
         "lamp": 3,
         "recovered": 20,
@@ -2705,7 +2801,7 @@ async def test_disposal_batches_are_confirmed_before_archiving_and_new_events_re
         query = json.loads(request.content)["sql"]
         assert "cabinet_alarms" in query
         rows = [{"cabinets": [{"rtu_code": "07740001", "alarm_id": aid} for aid in current_ids],
-                 "observations": [], "recovered": [], "recovered_cabinets": [], "lamps": []}]
+                 "observations": [], "underload": [], "recovered": [], "recovered_cabinets": [], "lamps": []}]
         return httpx.Response(200, json={"ok": True, "rows": rows})
 
     def write(request: httpx.Request) -> httpx.Response:

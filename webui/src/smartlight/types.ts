@@ -365,7 +365,15 @@ export type CanvasControlActResponse =
   | { stage: "reverted"; message: string; receipt_code?: string | null }
   | { stage: "conflict" | "failed"; message: string; result?: CanvasControlResult };
 
-export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed";
+export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed" | "plan_false";
+export type AlarmRuleKey = "under05" | "rating" | "timing";
+export type AlarmCalibration = { action: "calibrate" | "restore"; rule_key: AlarmRuleKey | "all" };
+export interface AlarmRule {
+  rule_key: AlarmRuleKey;
+  active: number;
+  periodic: number;
+  calibrated: boolean;
+}
 
 export interface CanvasAlarmCategoryCounts {
   all_active: number;
@@ -376,6 +384,10 @@ export interface CanvasAlarmCategoryCounts {
 }
 
 export interface CanvasAlarmFunnel {
+  plan_total?: number;
+  plan_calibrated?: number;
+  unrated_boxes?: number;
+  unrated_disabled?: number;
   raw_total: number;
   daytime_or_transient_filtered: number;
   disabled_excluded?: number;
@@ -395,7 +407,9 @@ export interface CanvasAlarmCluster {
   lng?: number;
   lat?: number;
   event_id: string;
-  kind: "cabinet" | "lamp" | "recovered";
+  kind: "cabinet" | "lamp" | "recovered" | "plan_false";
+  rule_key?: AlarmRuleKey;
+  periodic?: boolean;
   severity: "critical" | "high" | "medium" | "recovered";
   title: string;
   road: string;
@@ -412,6 +426,7 @@ export interface CanvasAlarmCluster {
 }
 
 export interface CanvasAlarmsResponse {
+  plan_rules?: AlarmRule[];
   offline_ledger?: Array<{ id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string; hours?: number }>;
   funnel: CanvasAlarmFunnel;
   clusters: CanvasAlarmCluster[];
@@ -1218,13 +1233,17 @@ export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
   };
 }
 
+function alarmRuleKey(value: unknown): AlarmRuleKey | undefined {
+  return value === "under05" || value === "rating" || value === "timing" ? value : undefined;
+}
+
 export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
   const data = asRecord(raw);
   const funnel = asRecord(data.funnel);
   const clusters = asArray(data.clusters).map((item, idx): CanvasAlarmCluster => {
     const rec = asRecord(item);
     const rawKind = asStr(rec.kind, "cabinet");
-    const kind = rawKind === "lamp" || rawKind === "recovered" ? rawKind : "cabinet";
+    const kind = rawKind === "lamp" || rawKind === "recovered" || rawKind === "plan_false" ? rawKind : "cabinet";
     const rawSev = asStr(rec.severity, "medium");
     const severity = rawSev === "critical" || rawSev === "high" || rawSev === "recovered" ? rawSev : "medium";
     const focusRoad = typeof rec.focus_road === "string" ? rec.focus_road : undefined;
@@ -1232,6 +1251,8 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     return {
       has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
+      rule_key: alarmRuleKey(rec.rule_key),
+      periodic: asBool(rec.periodic),
       kind,
       severity,
       title: asStr(rec.title),
@@ -1260,8 +1281,18 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     && typeof funnel.category_counts === "object";
 
   return {
+    plan_rules: asArray(data.plan_rules).flatMap((item): AlarmRule[] => {
+      const row = asRecord(item);
+      const key = alarmRuleKey(row.rule_key);
+      return key ? [{ rule_key: key, active: asNum(row.active), periodic: asNum(row.periodic),
+        calibrated: asBool(row.calibrated) }] : [];
+    }),
     funnel: {
       raw_total: asNum(funnel.raw_total, 0),
+      plan_total: asNum(funnel.plan_total),
+      plan_calibrated: asNum(funnel.plan_calibrated),
+      unrated_boxes: asOptNum(funnel.unrated_boxes),
+      unrated_disabled: asOptNum(funnel.unrated_disabled),
       disabled_excluded: asOptNum(funnel.disabled_excluded),
       recent_offline: asOptNum(funnel.recent_offline),
       archived_active: asOptNum(funnel.archived_active),

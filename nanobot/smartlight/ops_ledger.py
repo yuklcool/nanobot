@@ -29,6 +29,11 @@ _STATES = ("pending", "in_progress", "verified", "closed")
 LEDGER_FILENAME = "smartlight_ops.sqlite3"
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
+    rule_key TEXT PRIMARY KEY CHECK(rule_key IN ('under05', 'rating', 'timing')),
+    calibrated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS repair_orders (
     serial INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id TEXT UNIQUE NOT NULL,
@@ -275,6 +280,20 @@ class SmartLightOpsLedger:
     # ------------------------------------------------------------------
     # Alarm disposal persistence
     # ------------------------------------------------------------------
+
+    def alarm_calibrations(self) -> set[str]:
+        with self._lock:
+            return {row[0] for row in self._conn.execute("SELECT rule_key FROM local_alarm_calibrations")}
+
+    def set_alarm_calibrations(self, keys: Iterable[str], *, restore: bool) -> None:
+        with self._lock, self._conn:
+            if restore:
+                self._conn.executemany("DELETE FROM local_alarm_calibrations WHERE rule_key = ?", [(k,) for k in keys])
+            else:
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO local_alarm_calibrations (rule_key, calibrated_at) VALUES (?, CURRENT_TIMESTAMP)",
+                    [(k,) for k in keys],
+                )
 
     def get_disposed_map(self, *, rehearsal: bool = True) -> dict[str, str]:
         mode = "rehearsal" if rehearsal else "live"

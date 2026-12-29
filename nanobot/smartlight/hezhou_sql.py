@@ -1915,15 +1915,16 @@ LIMIT 200;
 
 
 # One SQL statement keeps the ledger, eligibility evidence and counts on one database snapshot.
-_CIRCUIT_SCOPE = (
-    "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
-    "AND head.rtu_road_id IN (SELECT rturoad_id FROM circuits)"
-)
-
 # Both real-time feeds use 0 for current and 1 for non-current. The latter
 # is NOT a verified repair. Keep the existing RPC field names for consumers.
 Q4_ALARM_SNAPSHOT = f"""
 WITH {build_dedup_active_lamp_alarms_ctes_sql()},
+{_lamp_readings()},
+rating_status AS MATERIALIZED (
+    SELECT r.rtu_id, EXISTS (SELECT 1 FROM sl.r_road_rating_set t WHERE t.rtu_id = r.rtu_id) AS configured,
+           r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled
+    FROM sl.r_rtu r
+),
 cabinet_alarms AS MATERIALIZED (
     SELECT a.hitch_alarm_id AS alarm_id, a.rtu_id, a.hitch_dic_id, a.occur_date, a.last_date,
            r.rtu_code, c.control_cabinet_name, s.street_name, d.hitch_name,
@@ -1931,6 +1932,8 @@ cabinet_alarms AS MATERIALIZED (
            r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
            a.hitch_intro, a.conduct_statue, p.cop_date AS patrol_at,
+           (SELECT configured FROM rating_status WHERE rtu_id = a.rtu_id) AS timed_rating,
+           (SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = a.occur_date::date LIMIT 1) AS sunset,
            (p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()) IS TRUE AS relay_patrol_fresh,
            p.road_ids, p.road_isps, p.road_realy_ids, p.road_power_types, p.road_rating_isps,
            p.relay_ids, p.relay_isps, p.on_relay_ids, p.off_relay_ids,
@@ -1973,7 +1976,21 @@ recent_samples AS MATERIALIZED (
     JOIN sl.l_alonelamp al ON al.alone_lamp_id=h.alone_lamp_id
     JOIN circuits cl ON cl.rturoad_id=al.rtu_road_id AND cl.occur_date=t.occur_date
 ),
-{_lamp_readings(scope=_CIRCUIT_SCOPE)},
+underload AS (
+    SELECT a.alarm_id, CONCAT(rl.rturelay_number, '-', rd.power_type, '-', rd.rturoad_number) AS address,
+           COUNT(*) AS heads,
+           COUNT(*) FILTER (WHERE lc.voltage > 100 AND lc.active_power > 5 AND lc.is_switch_on > 0) AS lit,
+           BOOL_OR(lc.voltage = 0 AND lc.active_power = 0) AS lost
+    FROM cabinet_alarms a
+    JOIN sl.r_rturelay rl ON rl.rtu_id = a.rtu_id
+    JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id
+    JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
+    JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id AND lc.cop_date BETWEEN a.occur_date AND NOW()
+    WHERE a.hitch_name IN ('回路欠电流','相欠电流')
+      AND (a.conduct_statue = 0 OR a.occur_date >= NOW() - INTERVAL '36 hours')
+    GROUP BY a.alarm_id, 2
+),
 observations AS (
     SELECT c.alarm_id, c.rturoad_id, c.branch, c.phase, c.circuit, al.alone_lamp_id,
            BOOL_OR(h.cop_date < c.occur_date AND h.voltage > 0 AND h.active_power > 0) AS before_on,
@@ -2000,7 +2017,8 @@ lamp_items AS (
                 WHEN m.hitch_dic_id IN ('htch028','htch045') AND m.occur_date <= NOW() THEN 'recent'
                 ELSE 'active' END AS bucket,
            FLOOR(EXTRACT(EPOCH FROM (NOW() - m.occur_date))/3600)::int AS elapsed_hours,
-           lp.lamp_post_id IS NOT NULL AS has_pole, head.alone_lamp_id
+           lp.lamp_post_id IS NOT NULL AS has_pole, head.alone_lamp_id,
+           rated.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM merged_active_lamp_alarms m
     LEFT JOIN sl.r_rtu r ON r.rtu_id = m.resolved_rtu_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = m.resolved_lamp_post_id
@@ -2014,6 +2032,8 @@ lamp_items AS (
                AND (NULLIF(rep.lamp_code,'') IS NULL OR al.alone_lamp_code=rep.lamp_code)))
         HAVING COUNT(*) = 1
     ) head ON TRUE
+    LEFT JOIN sl.l_alonelamp rated ON rated.alone_lamp_id = head.alone_lamp_id AND m.hitch_name = '欠流报警'
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = rated.alone_lamp_id
 ),
 self_recovered_lamp AS (
     SELECT la.hitch_alarm_id AS alarm_id,
@@ -2029,8 +2049,12 @@ self_recovered_lamp AS (
            COALESCE(r.rtu_name, '') AS rtu_name,
            la.alarm_add_date::text AS occur_time,
            COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time,
-           lp.lamp_post_id IS NOT NULL AS has_pole
+           lp.lamp_post_id IS NOT NULL AS has_pole,
+           r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
+           al.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM sl.l_hitch_alarm la
+    LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_id = la.alone_lamp_id AND al.lamp_post_id = la.lamp_post_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id
     LEFT JOIN sl.b_street s ON s.street_id = COALESCE(lp.street_id, la.street_id)
@@ -2039,6 +2063,10 @@ self_recovered_lamp AS (
     WHERE la.alarm_state = 1
 )
 SELECT
+    (NOW() AT TIME ZONE 'Asia/Shanghai')::text AS snapshot_at,
+    (SELECT COUNT(*) FROM rating_status WHERE NOT configured) AS unrated_boxes,
+    (SELECT COUNT(*) FROM rating_status WHERE NOT configured AND disabled) AS unrated_disabled,
+    (SELECT JSON_AGG(u) FROM underload u) AS underload,
     (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
      WHERE a.conduct_statue = 0) AS cabinets,
     (SELECT JSON_AGG(o) FROM observations o) AS observations,

@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import type {
+  AlarmCalibration,
+  AlarmRuleKey,
   CanvasAlarmCluster,
   CanvasAlarmFilter,
   CanvasAlarmsDisposeResponse,
@@ -16,6 +18,18 @@ import type {
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const PAGE_SIZE = 30;
+const ruleTitles = {
+  under05: "小功率或调光灯欠流",
+  rating: "调光后回路欠流",
+  timing: "开关灯过渡欠流",
+};
+
+function ruleExplanation(key: AlarmRuleKey, boxes?: number, disabled?: number) {
+  if (key === "under05") return "末次巡测有电，亮灯功率超过 5W，电流低于 0.5A。请核对小功率灯具或调光后的欠流阈值。";
+  if (key === "timing") return "06:53 至 07:10 或日落前后 10 分钟内出现欠流。请核对单灯与接触器的开关时间差。";
+  const coverage = boxes === undefined ? "" : `全城 ${boxes} 座配电箱未配分时段额定电流${disabled ? "（含停用 " + disabled + " 座）" : ""}。`;
+  return coverage + "20:00 至次日 06:52 出现回路欠流，请核对调光后的电流基准。";
+}
 
 function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: string; cls: string } {
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
@@ -81,6 +95,7 @@ export function AlarmsFunnelView({
   onKeyword,
   onFilterChange,
   onDispose,
+  onCalibrate,
   onExportRepairXlsx,
   onNavigateTab,
   onSendPrompt,
@@ -97,6 +112,7 @@ export function AlarmsFunnelView({
   onKeyword?: (value: string) => void;
   onFilterChange: (next: CanvasAlarmFilter) => void;
   onDispose: (payload: { event_ids?: string[]; recovered_only?: boolean }) => Promise<CanvasAlarmsDisposeResponse>;
+  onCalibrate?: (payload: AlarmCalibration) => Promise<void>;
   onExportRepairXlsx: () => Promise<CanvasExportXlsxResponse>;
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
@@ -115,12 +131,16 @@ export function AlarmsFunnelView({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [showCalibrated, setShowCalibrated] = useState(false);
+  const [detailRule, setDetailRule] = useState<AlarmRuleKey>();
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const seededSignatureRef = useRef<string>("");
 
   const allClusters = data?.clusters ?? [];
+  const calibrated = useMemo(() => new Set(data?.plan_rules?.filter((r) => r.calibrated)
+    .map((r) => r.rule_key)), [data?.plan_rules]);
 
   // Exact per-pill counts over full alarms.clusters (0ms client-side)
   const pillCounts = useMemo(() => {
@@ -131,6 +151,7 @@ export function AlarmsFunnelView({
     let disposed = 0;
 
     for (const c of allClusters) {
+      if (c.kind === "plan_false") continue;
       const isRec = c.recovered || c.kind === "recovered";
       if (c.disposed) {
         disposed += 1;
@@ -161,7 +182,12 @@ export function AlarmsFunnelView({
     const query = keyword.trim().toLowerCase();
     return allClusters.filter((c) => {
       const recovered = c.recovered || c.kind === "recovered";
-      if (filter === "disposed") {
+      if (filter === "plan_false") {
+        if (c.kind !== "plan_false" || (!showCalibrated && c.rule_key && calibrated.has(c.rule_key))) return false;
+        if (detailRule && c.rule_key !== detailRule) return false;
+      } else if (c.kind === "plan_false") {
+        return false;
+      } else if (filter === "disposed") {
         if (!c.disposed) return false;
       } else if (filter === "recovered") {
         if (!recovered || c.disposed) return false;
@@ -173,7 +199,7 @@ export function AlarmsFunnelView({
       return !query || query.split(/\s+/).every((word) => [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
         ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(word)));
     });
-  }, [allClusters, filter, focusedEvent, keyword]);
+  }, [allClusters, filter, focusedEvent, keyword, showCalibrated, calibrated, detailRule]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
@@ -181,7 +207,7 @@ export function AlarmsFunnelView({
   );
 
   const pendingIds = paginatedClusters
-    .filter((c) => !c.disposed && !c.recovered && c.kind !== "recovered")
+    .filter((c) => !c.disposed && !c.recovered && c.kind !== "recovered" && c.kind !== "plan_false")
     .map((c) => c.event_id);
   const chosenIds = pendingIds.filter((id) => selected.has(id));
   const allSelected = pendingIds.length > 0 && chosenIds.length === pendingIds.length;
@@ -199,6 +225,8 @@ export function AlarmsFunnelView({
   }, [filter, filteredClusters]);
 
   function handleSelectFilterPill(nextFilter: CanvasAlarmFilter) {
+    setShowCalibrated(false);
+    setDetailRule(undefined);
     setSelected(new Set());
     setVisibleLimit(PAGE_SIZE);
     if (focusedEvent) { setFocusedEvent(undefined); setKeyword(""); }
@@ -236,6 +264,24 @@ export function AlarmsFunnelView({
         tone: "error",
         message: err instanceof Error ? err.message : "告警处置失败，请稍后重试",
       });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function calibrate(rule_key: AlarmRuleKey, restore: boolean) {
+    if (busyKey || !onCalibrate) return;
+    setBusyKey(rule_key);
+    const attempt = beginAttempt();
+    try {
+      await onCalibrate({ rule_key, action: restore ? "restore" : "calibrate" });
+      if (!attempt.current()) return;
+      setVisibleLimit(PAGE_SIZE);
+      setShowCalibrated(false);
+      setDetailRule(undefined);
+      attempt.show?.({ tone: "success", message: restore ? "已撤销本地校准" : "已在工作台消解，现场设备设置未改变" });
+    } catch {
+      if (attempt.current()) attempt.show?.({ tone: "error", message: "校准状态未确认，请刷新后核对" });
     } finally {
       setBusyKey(null);
     }
@@ -291,12 +337,15 @@ export function AlarmsFunnelView({
   const funnel = data?.funnel;
   const excluded = (funnel?.self_recovered ?? 0) + (funnel?.disabled_excluded ?? 0) + (funnel?.recent_offline ?? 0);
   const pending = funnel?.actionable_events ?? pillCounts.all_active;
+  const resolved = funnel?.plan_calibrated ?? 0;
+  const planPending = (funnel?.plan_total ?? 0) - resolved;
   const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter((r) =>
     [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
   const filterPills: ReadonlyArray<{ id: CanvasAlarmFilter; label: string; count: number }> = [
-    { id: "all", label: "全部待办", count: pillCounts.all_active },
-    { id: "cabinet", label: "配电箱告警", count: pillCounts.cabinet },
-    { id: "lamp", label: "独立单灯", count: pillCounts.lamp },
+    { id: "all", label: "全部真故障待办", count: pillCounts.all_active },
+    { id: "cabinet", label: "配电箱真故障", count: pillCounts.cabinet },
+    { id: "lamp", label: "独立单灯真故障", count: pillCounts.lamp },
+    { id: "plan_false", label: "🎛️ 方案调光与阈值引起", count: planPending },
     { id: "recovered", label: "非当前", count: pillCounts.recovered },
     { id: "disposed", label: "已归档", count: pillCounts.disposed },
   ];
@@ -306,7 +355,7 @@ export function AlarmsFunnelView({
       {/* Header & Primary Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">告警核查与抢修处置台</h2>
+          <h2 className="text-sm font-semibold text-foreground">告警降噪处置台</h2>
           <p className="text-xs text-muted-foreground">
             漏电、过流和灯源故障单独核查。
           </p>
@@ -355,12 +404,11 @@ export function AlarmsFunnelView({
         </div>
       </div>
 
-      {/* 4-Stage AI Noise-Reduction Funnel (Container-Responsive) */}
       <div className="sl-funnel-grid text-xs leading-5" data-testid="alarms-funnel-cards">
         <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">① 告警记录总量（去重后）</h3>
+          <h3 className="font-medium">① 当前告警总量（去重后）</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">当前单灯按杆号、类型跨表去重，已知用途分灯臂。含箱体和非当前记录。</p>
+          <p className="text-muted-foreground">含箱体和非当前记录。当前单灯按杆号、类型和已知灯臂跨表去重。</p>
         </section>
         <section className="rounded-xl border bg-muted/30 p-3">
           <h3 className="font-medium">② 非当前与排除项</h3>
@@ -372,21 +420,30 @@ export function AlarmsFunnelView({
         <section className="rounded-xl border bg-muted/30 p-3">
           <h3 className="font-medium">③ 长期离线独立建账</h3>
           <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.chronic_comm_offline.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">首次离线告警已满72小时。</p>
+          <p className="text-muted-foreground">单灯首次离线满 72 小时</p>
           {!!data?.offline_ledger?.length && (
             <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
               className="mt-1 font-medium text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
           )}
         </section>
-        <section className="rounded-xl border border-primary/50 bg-primary/5 p-3">
-          <h3 className="font-medium">④ 全城待处置</h3>
-          <p className="my-1 text-lg font-semibold text-primary tabular-nums">{funnel ? pending.toLocaleString() : "…"} 项</p>
-          {funnel && <p>配电箱 {funnel.active_clusters} + 独立单灯 {funnel.isolated_faults}</p>}
-        </section>
+        <button type="button" onClick={() => handleSelectFilterPill("plan_false")} aria-pressed={filter === "plan_false"}
+          className="flex flex-col items-start rounded-xl border border-orange-500/50 bg-orange-500/5 p-3 text-left hover:bg-orange-500/10 aria-pressed:ring-2 aria-pressed:ring-orange-500">
+          <span className="font-medium text-orange-800 dark:text-orange-300">④ 方案调光与阈值假警</span>
+          <strong className="my-1 text-lg tabular-nums">{funnel ? planPending.toLocaleString() : "…"} 条</strong>
+          <span className="text-muted-foreground">{resolved ? "已校准消解 " + resolved + " 条" : "未校准，查看三类成因"}</span>
+        </button>
+        <button type="button" onClick={() => handleSelectFilterPill("all")} aria-pressed={filter === "all"}
+          className="flex flex-col items-start rounded-xl border border-destructive/40 bg-destructive/5 p-3 text-left hover:bg-destructive/10 aria-pressed:ring-2 aria-pressed:ring-destructive/60">
+          <span className="font-medium">⑤ 真故障待处置</span>
+          <strong className="my-1 text-lg text-destructive tabular-nums">{funnel ? pending.toLocaleString() : "…"} 项</strong>
+          {funnel && <span>配电箱 {funnel.active_clusters} + 独立单灯 {funnel.isolated_faults}</span>}
+        </button>
       </div>
       {funnel && <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
-        当前已归档 {funnel.archived_active ?? 0} 条，单灯并入箱体 {funnel.clustered_lamp_alarms} 条。
-        非当前表示已退出当前告警，不代表现场已修复。
+        <strong className="mr-2 text-foreground">全城核算</strong>总量 {funnel.raw_total} = 非当前与排除 {excluded} + 长期离线 {funnel.chronic_comm_offline}
+        {" + "}待校准 {planPending} + 已校准 {resolved} + 当前已归档 {funnel.archived_active ?? 0}
+        {" + "}单灯并入箱体 {funnel.clustered_lamp_alarms} + 待办 {pending}。
+        非当前含已归档 {funnel.self_recovered - pillCounts.recovered} 条，退出告警不代表已修复。
       </p>}
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -484,6 +541,58 @@ export function AlarmsFunnelView({
         )}
       </div>
 
+      {filter === "plan_false" && (
+        <section aria-label="成因校准" className="space-y-2 text-xs leading-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">全城成因校准</h3>
+            {resolved > 0 && (
+              <label className="inline-flex items-center gap-1.5">
+                <input type="checkbox" checked={showCalibrated} onChange={(e) => {
+                  setShowCalibrated(e.target.checked);
+                  setVisibleLimit(PAGE_SIZE);
+                }} />
+                含已校准明细（{resolved} 条）
+              </label>
+            )}
+          </div>
+          <p className="text-muted-foreground">
+            按实测和时段筛查，周期记录取近 36 小时已退出当前告警的夜间及开关灯记录。搜索只筛明细，校准对全城同类记录生效，仅在本地消解，不改现场参数。
+          </p>
+          <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
+            {data?.plan_rules?.map((rule) => {
+              const count = rule.active + rule.periodic;
+              const key = rule.rule_key;
+              return (
+                <article key={key} data-testid={`alarm-rule-${key}`} className={cn(
+                  "flex min-w-0 flex-col gap-2 rounded-xl border p-3",
+                  rule.calibrated ? "border-emerald-500/40 bg-emerald-500/5" : "border-orange-500/40 bg-orange-500/5",
+                )}>
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <h4 className="font-semibold">{ruleTitles[key]}</h4>
+                    <strong className={rule.calibrated ? "text-emerald-700 dark:text-emerald-300" : "text-orange-800 dark:text-orange-300"}>
+                      {rule.calibrated ? "✓ 已校准 " : "命中 "}{count} 条
+                    </strong>
+                  </div>
+                  <p className="tabular-nums">当前活跃 {rule.active} 条 / 昨夜周期记录 {rule.periodic} 条</p>
+                  <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled)}</p>
+                  <Button type="button" size="sm" variant={rule.calibrated ? "outline" : "default"}
+                    className="h-8 px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null || (!rule.calibrated && !count)}
+                    onClick={() => void calibrate(key, rule.calibrated)}>
+                    {busyKey === key ? "正在更新..." : rule.calibrated ? "撤销校准" : "🛠️ 一键校准并消解"}
+                  </Button>
+                  <button type="button" className="h-7 rounded text-primary hover:underline aria-pressed:bg-primary/10"
+                    aria-pressed={detailRule === key} disabled={!count} onClick={() => {
+                      setDetailRule(detailRule === key ? undefined : key);
+                      setShowCalibrated(detailRule !== key && rule.calibrated);
+                      setVisibleLimit(PAGE_SIZE);
+                    }}>{detailRule === key ? "查看全部成因" : "查看本类明细"}</button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Collapsible Cluster Cards + 30-Item Pagination */}
       <div className="space-y-2">
         {loading && allClusters.length === 0 ? (
@@ -492,12 +601,14 @@ export function AlarmsFunnelView({
           </div>
         ) : paginatedClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
-            当前筛选条件下无告警记录。
+            {filter === "plan_false" && resolved > 0 && !planPending && !showCalibrated
+              ? "已全部校准，可勾选“含已校准明细”复核。" : "当前筛选条件下无告警记录。"}
           </div>
         ) : (
           <>
             {paginatedClusters.map((cluster) => {
               const order = orders.get(cluster.event_id);
+              const plan = cluster.kind === "plan_false";
               const sev = severityBadge(cluster.severity);
               const isExpanded = expandedIds.has(cluster.event_id);
               const target = buildTopologyFocusForCluster(cluster);
@@ -515,7 +626,7 @@ export function AlarmsFunnelView({
                   <div className="flex flex-wrap justify-between gap-2.5">
                     <div className="min-w-0 flex-1 basis-72 space-y-1 [overflow-wrap:anywhere]">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        {!cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" && (
+                        {!plan && !cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" && (
                           <input
                             type="checkbox"
                             aria-label={"选择告警 " + cluster.title}
@@ -529,8 +640,16 @@ export function AlarmsFunnelView({
                             })}
                           />
                         )}
-                        <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>
-                        {!cluster.recovered && <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
+                        {plan && cluster.rule_key ? (
+                          <>
+                            <span className="rounded bg-orange-500/10 px-2 py-0.5 font-semibold text-orange-800 dark:text-orange-300">
+                              {ruleTitles[cluster.rule_key]}
+                            </span>
+                            <span>{cluster.periodic ? "周期记录（非当前）" : "当前活跃"}</span>
+                            {calibrated.has(cluster.rule_key) && <span className="text-emerald-700 dark:text-emerald-300">已校准</span>}
+                          </>
+                        ) : <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>}
+                        {!plan && !cluster.recovered && <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
                           {kindLabel(cluster.kind)}{cluster.raw_count > 1 ? " / " + cluster.raw_count + " 条告警" : ""}
                         </span>}
                         {cluster.road && !cluster.title.startsWith(cluster.road) ? (
@@ -607,7 +726,7 @@ export function AlarmsFunnelView({
                           onClick={() => onOrders?.(order.order_id)}>
                           {order.order_id} / {repairStates[order.status]}
                         </button>
-                      ) : onRepair && !cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" ? (
+                      ) : onRepair && !plan && !cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" ? (
                         <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
                           onClick={() => onRepair({
                             source_kind: "alarm_cluster", source_ref: cluster.event_id, title: cluster.title,
@@ -619,7 +738,7 @@ export function AlarmsFunnelView({
                               ? "关联灯杆 " + related.join("、") : ""].filter(Boolean).join("\n"),
                           })}>🔧 一键转抢修工单</Button>
                       ) : null}
-                      {!cluster.disposed ? (
+                      {!plan && !cluster.disposed ? (
                         <Button
                           type="button"
                           size="sm"

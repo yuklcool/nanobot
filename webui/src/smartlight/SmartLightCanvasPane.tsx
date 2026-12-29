@@ -34,6 +34,7 @@ import {
   normalizeTrends,
   type CanvasTrends,
   type CanvasAlarmFilter,
+  type AlarmCalibration,
   type CanvasAlarmsDisposeResponse,
   type CanvasAlarmsResponse,
   type CanvasAuditResponse,
@@ -650,6 +651,14 @@ export function SmartLightCanvasPane({
     [client, fetchControlSim],
   );
 
+  const handleAlarmsCalibrate = useCallback(async (payload: AlarmCalibration) => {
+    const raw = await client.requestMutation("smartlight.canvas.alarms_calibrate", payload);
+    if (!mountedRef.current) return;
+    reqSeqRef.current.alarms++;
+    setTabLoading("alarms", false);
+    setAlarms(normalizeAlarms(raw));
+  }, [client, setTabLoading]);
+
   const handleAlarmsDispose = useCallback(
     async (payload: { event_ids?: string[]; recovered_only?: boolean }): Promise<CanvasAlarmsDisposeResponse> => {
       const raw = await client.requestMutation("smartlight.canvas.alarms_dispose", payload);
@@ -968,6 +977,7 @@ export function SmartLightCanvasPane({
               setAlarmFilter(next);
             }}
             onDispose={handleAlarmsDispose}
+            onCalibrate={handleAlarmsCalibrate}
             onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
             onNavigateTab={onSelectTab}
             onSendPrompt={onSendPrompt}
