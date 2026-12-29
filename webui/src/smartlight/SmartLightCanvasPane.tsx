@@ -19,6 +19,7 @@ import { PolePatrolDrawer, type PatrolTarget, type PatrolData } from "./PolePatr
 import { CabinetMatrixModal } from "./CabinetMatrixModal";
 import { GovernanceCenterDrawer, type GovernanceRequest } from "./GovernanceCenterDrawer";
 import { GlobalSearchPalette } from "./GlobalSearchPalette";
+import { decodeBase64Bytes } from "./xlsx-download";
 import { useWorkBoard } from "./useWorkBoard";
 import { WorkOrderDrawer } from "./WorkOrderDrawer";
 import { ControlSimulatorView } from "./ControlSimulatorView";
@@ -131,6 +132,17 @@ export function SmartLightCanvasToggleButton({
       </Button>
     </HoverHint>
   );
+}
+
+async function readSnapshot(client: NanobotClient, action: "smartlight.canvas.topology" | "smartlight.canvas.alarms",
+  payload: Record<string, unknown>) {
+  const compress = typeof DecompressionStream === "function" && typeof Blob.prototype.stream === "function";
+  const raw = await client.requestMutation<{ gzip_base64?: string }>(action,
+    compress ? { ...payload, accept_gzip: true } : payload);
+  if (!raw?.gzip_base64) return raw;
+  const bytes = decodeBase64Bytes(raw.gzip_base64);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).json() as Promise<unknown>;
 }
 
 export function SmartLightCanvasPane({
@@ -328,7 +340,7 @@ export function SmartLightCanvasPane({
         if (params.cabinet_code) payload.cabinet_code = params.cabinet_code;
         if (params.search) payload.search = params.search;
         if (params.scope_mode) payload.scope_mode = params.scope_mode;
-        const raw = await client.requestMutation("smartlight.canvas.topology", payload);
+        const raw = await readSnapshot(client, "smartlight.canvas.topology", payload);
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
         const next = normalizeTopology(raw);
         if (replayRequested.current !== (next.window_mode === "last_night") ||
@@ -431,7 +443,7 @@ export function SmartLightCanvasPane({
       setTabLoading("alarms", true);
       try {
         // Always load full unfiltered cluster set so client-side filter pills switch in 0ms without mutating global badge
-        const raw = await client.requestMutation("smartlight.canvas.alarms", {
+        const raw = await readSnapshot(client, "smartlight.canvas.alarms", {
           filter: "all", ...(force && { force_refresh: true }), ...(snapshotId && { snapshot_id: snapshotId }),
         });
         if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
@@ -671,7 +683,6 @@ export function SmartLightCanvasPane({
 
   const handleRefresh = useCallback(() => {
     void refreshWork();
-    void fetchBriefing(true);
     if (activeTab === "topology") {
       setMatrixRevision((v) => v + 1);
       void fetchTopology(lastTopologyQuery.current ?? undefined, true);
@@ -684,6 +695,7 @@ export function SmartLightCanvasPane({
       void fetchCity();
       void fetchAudit(auditChartMode, auditHealthNode, true);
     }
+    void fetchBriefing(true);
   }, [
     activeTab,
     auditChartMode,

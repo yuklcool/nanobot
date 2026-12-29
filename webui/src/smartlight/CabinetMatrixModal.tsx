@@ -37,7 +37,9 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs tabular-nums sm:max-w-[800px] sm:p-4">
         <SheetTitle className="pr-8 text-base">全城配电箱健康矩阵</SheetTitle>
-        <SheetDescription className="text-xs">{replay ? `满亮复盘 ${label}，电参和亮灭为历史巡测，告警和箱体通信为当前信息。` : "按告警和下游异常分组，巡测时间为北京时间。"}</SheetDescription>
+        <SheetDescription className="text-xs">{replay
+          ? label ? `满亮复盘 ${label}，电参和亮灭为历史巡测，告警和箱体通信为当前信息。` : "满亮复盘，读取历史巡测中…"
+          : "按告警和下游异常分组，巡测时间为北京时间。"}</SheetDescription>
         {data && <div className="flex flex-wrap gap-1">
           {(["all", ...states, "missing"] as const).map((s) => (
             <button type="button" key={s} aria-pressed={filter === s} onClick={() => setFilter(s)}

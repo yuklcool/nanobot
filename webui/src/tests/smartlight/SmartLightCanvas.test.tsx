@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { gzipSync } from "node:zlib";
 import L from "leaflet";
 import { Profiler, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -464,6 +465,7 @@ function createFixtureRpcResponder() {
           ? { ...memo, pinned: true } : { ...payload, note_id: "m1" };
         return { note: memo };
       case "smartlight.canvas.alarms":
+        if (payload.accept_gzip) return { gzip_base64: gzipSync(JSON.stringify(buildAlarms())).toString("base64") };
         return buildAlarms();
 
       case "smartlight.canvas.alarms_calibrate":
@@ -3107,19 +3109,19 @@ describe("Lighting asset shortcuts", () => {
       await screen.findByTestId("briefing-kpi-health");
       push("topology", { road: "桃源路", cabinet_code: "07740084", scope_mode: "cabinet" });
       await waitFor(() => expect(topo().at(-1)?.payload).toEqual({
-        road: "桃源路", cabinet_code: "07740084", scope_mode: "cabinet",
+        accept_gzip: true, road: "桃源路", cabinet_code: "07740084", scope_mode: "cabinet",
       }));
       push("briefing", {});
       expect(screen.getByTestId("smartlight-view-topology")).toBeVisible();
       push("topology", { pole_code: "建设路009" });
-      await waitFor(() => expect(topo().at(-1)?.payload).toEqual({ search: "建设路009" }));
+      await waitFor(() => expect(topo().at(-1)?.payload).toEqual({ accept_gzip: true, search: "建设路009" }));
       const count = topo().length;
       fireEvent.click(screen.getByLabelText("刷新照明工作台数据"));
       await waitFor(() => expect(topo()).toHaveLength(count + 1));
-      expect(topo().at(-1)?.payload).toEqual({ search: "建设路009", force_refresh: true });
+      expect(topo().at(-1)?.payload).toEqual({ accept_gzip: true, search: "建设路009", force_refresh: true });
       fireEvent.click(screen.getByTestId("window-replay"));
       expect(await screen.findByTestId("topology-replay")).toHaveTextContent("2026-12-29 20:00~22:30");
-      expect(topo().at(-1)?.payload).toEqual({ search: "建设路009", window_mode: "last_night" });
+      expect(topo().at(-1)?.payload).toEqual({ accept_gzip: true, search: "建设路009", window_mode: "last_night" });
       fireEvent.click(screen.getByText("配电箱健康矩阵"));
       expect(await screen.findByText(/满亮复盘 2026-12-29 20:00~22:30，电参/)).toBeInTheDocument();
       expect(socket.sent.filter(r => r.action === "smartlight.canvas.cabinet_matrix").at(-1)?.payload)
@@ -3128,7 +3130,7 @@ describe("Lighting asset shortcuts", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       fireEvent.click(screen.getByText("切回实时运行"));
       await waitFor(() => expect(screen.queryByTestId("topology-replay")).not.toBeInTheDocument());
-      expect(topo().at(-1)?.payload).toEqual({ search: "建设路009" });
+      expect(topo().at(-1)?.payload).toEqual({ accept_gzip: true, search: "建设路009" });
       fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
       push("control", { category: "plans_overview" });
       expect(screen.getByTestId("smartlight-view-briefing")).toBeVisible();
@@ -3233,7 +3235,7 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.queryByTestId("alarm-cluster-LAMP-AL001")).toBeNull();
       expect((screen.getByLabelText("搜索告警") as HTMLInputElement).value).toContain("欠电流");
       expect(socket.sent.find((x) => x.action === "smartlight.canvas.alarms")?.payload)
-        .toEqual({ filter: "all", snapshot_id: "a".repeat(32) });
+        .toEqual({ accept_gzip: true, filter: "all", snapshot_id: "a".repeat(32) });
       expect(screen.getByText("当前仅查看指定告警")).toBeVisible();
       fireEvent.click(screen.getByText("显示全部待办"));
       expect(screen.getByLabelText("搜索告警")).toHaveValue("");
@@ -3254,7 +3256,7 @@ describe("Lighting asset shortcuts", () => {
       act(() => socket.push({ event: "smartlight.canvas_focus", chat_id: "hz-chat-1", tab: "topology",
         focus: { pole_code: "建设路033", cabinet_code: "07740084", road: "桃源路" }, turn_id: "pole-1" }));
       await waitFor(() => expect(socket.sent.filter((x) => x.action === "smartlight.canvas.topology").at(-1)?.payload)
-        .toEqual({ search: "建设路033" }));
+        .toEqual({ accept_gzip: true, search: "建设路033" }));
     } finally {
       window.removeEventListener("keydown", appKey);
       close();
@@ -3331,7 +3333,7 @@ describe("Lighting asset shortcuts", () => {
       const before = requests().length;
       fireEvent.click(screen.getByText("查看拓扑与接线图"));
       await waitFor(() => expect(requests()).toHaveLength(before + 1));
-      expect(requests().at(-1)?.payload).toEqual({ cabinet_code: "07740084", scope_mode: "cabinet" });
+      expect(requests().at(-1)?.payload).toEqual({ accept_gzip: true, cabinet_code: "07740084", scope_mode: "cabinet" });
       await screen.findByTestId("topology-causal-chain");
     } finally { close(); }
   });

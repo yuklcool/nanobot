@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import gzip
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -82,6 +85,23 @@ async def test_revision_retries_inflight_and_detects_other_connections(tmp_path:
     finally:
         other.close()
         ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_compression_keeps_all_rows_and_shares_plain_snapshot() -> None:
+    cache = SnapshotCache(lambda: (0, 0))
+    data = {"clusters": [{"title": f"灯杆异常 {idx}"} for idx in range(6000)]}
+    calls = 0
+
+    async def load() -> dict[str, list[dict[str, str]]]:
+        nonlocal calls
+        calls += 1
+        return data
+
+    encoded = await cache.read("alarms", {}, load, accept_gzip=True)
+    assert json.loads(gzip.decompress(base64.b64decode(encoded["gzip_base64"]))) == data
+    assert await cache.read("alarms", {}, load) == data
+    assert calls == 1
 
 
 @pytest.mark.asyncio

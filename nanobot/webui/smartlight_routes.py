@@ -68,6 +68,7 @@ class CanvasMatrixRequest(CanvasBriefingRequest):
 
 
 class CanvasTopologyRequest(CanvasMatrixRequest):
+    accept_gzip: bool = False
     model_config = ConfigDict(extra="forbid", strict=True)
 
     road: Annotated[str, Field(max_length=160)] | None = None
@@ -121,6 +122,7 @@ class CanvasControlActRequest(BaseModel):
 
 
 class CanvasAlarmsRequest(CanvasBriefingRequest):
+    accept_gzip: bool = False
     snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -307,7 +309,7 @@ async def _snapshot_read(service: Any, name: str, request: CanvasBriefingRequest
     method = getattr(service, "get_canvas_" + name, None)
     if not callable(method):
         raise SmartLightUnavailableError("当前未开通这项照明工作台功能。")
-    params = request.model_dump(exclude_none=True, exclude_defaults=True, exclude={"force_refresh"})
+    params = request.model_dump(exclude_none=True, exclude_defaults=True, exclude={"force_refresh", "accept_gzip"})
     for field in ("road", "cabinet_code", "pole_code", "search", "health_node"):
         if field in params:
             value = _strip_or_none(params.pop(field))
@@ -326,7 +328,8 @@ async def _snapshot_read(service: Any, name: str, request: CanvasBriefingRequest
         )
 
     if isinstance(cache, SnapshotCache):
-        return await cache.read(name, params, load, force=request.force_refresh)
+        compress = isinstance(request, CanvasTopologyRequest | CanvasAlarmsRequest) and request.accept_gzip
+        return await cache.read(name, params, load, force=request.force_refresh, accept_gzip=compress)
     return await load()
 
 
