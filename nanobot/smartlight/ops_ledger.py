@@ -38,6 +38,16 @@ CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
 """
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS local_circuit_configs (
+    rturoad_id TEXT PRIMARY KEY, rtu_code TEXT NOT NULL, circuit_addr TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('mute_empty','tune_rating')),
+    rated_a REAL NOT NULL CHECK(rated_a>=0), dimmed_rated_a REAL,
+    warn_enabled INTEGER NOT NULL CHECK(warn_enabled IN (0,1)), basis TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_lamp_circuit_bindings (
+    alone_lamp_id TEXT PRIMARY KEY, pole_code TEXT NOT NULL, rtu_code TEXT NOT NULL,
+    rturoad_id TEXT NOT NULL, circuit_addr TEXT NOT NULL, basis TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS local_pole_coordinates (
     pole_code TEXT PRIMARY KEY,
     lng REAL NOT NULL CHECK(lng BETWEEN 110.5 AND 112.5),
@@ -170,6 +180,35 @@ class SmartLightOpsLedger:
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
+
+    def circuit_records(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        with self._lock:
+            return (
+                {r["rturoad_id"]: dict(r) for r in self._conn.execute("SELECT * FROM local_circuit_configs")},
+                {r["alone_lamp_id"]: dict(r) for r in self._conn.execute("SELECT * FROM local_lamp_circuit_bindings")},
+            )
+
+    def save_circuit_records(
+        self, *, configs: list[dict[str, Any]], bindings: list[dict[str, Any]],
+        remove_configs: list[str], remove_bindings: list[str],
+    ) -> int:
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            before = db.total_changes
+            stamp = datetime.now(_BEIJING).isoformat(timespec="microseconds")
+            db.executemany("DELETE FROM local_circuit_configs WHERE rturoad_id=?", [(i,) for i in remove_configs])
+            db.executemany("DELETE FROM local_lamp_circuit_bindings WHERE alone_lamp_id=?", [(i,) for i in remove_bindings])
+            db.executemany(
+                """INSERT INTO local_circuit_configs VALUES
+                   (:rturoad_id,:rtu_code,:addr,:mode,:recommended_a,:dimmed_a,:warn_enabled,:basis,:stamp)""",
+                [dict(c, stamp=stamp) for c in configs],
+            )
+            db.executemany(
+                """INSERT INTO local_lamp_circuit_bindings VALUES
+                   (:alone_lamp_id,:pole_code,:rtu_code,:rturoad_id,:addr,:basis,:stamp)""",
+                [dict(b, stamp=stamp) for b in bindings],
+            )
+            return db.total_changes - before
 
     def pole_coordinates(self) -> dict[str, dict[str, Any]]:
         with self._lock:

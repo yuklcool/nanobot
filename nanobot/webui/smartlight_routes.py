@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from nanobot.openui.snapshots import UiConflictError
 from nanobot.runtime_admission import RuntimeMaintenanceError
+from nanobot.smartlight.circuit_governance import CircuitAction, CircuitFilter
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
     SmartLightConflictError,
@@ -285,6 +286,10 @@ def _strip_or_none(value: str | None) -> str | None:
 
 
 async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]) -> Any:
+    if action == "smartlight.canvas.circuits_preview":
+        return await service.get_canvas_circuits_preview(**CircuitFilter.model_validate(payload).model_dump())
+    if action == "smartlight.canvas.circuits_act":
+        return await service.act_canvas_circuits(CircuitAction.model_validate(payload))
     if action == "smartlight.canvas.coords_preview":
         return await service.get_canvas_coords_preview(**CanvasCoordPreview.model_validate(payload).model_dump())
     if action == "smartlight.canvas.coords_act":
@@ -458,6 +463,8 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
 CANVAS_ACTIONS: frozenset[str] = frozenset(
     {
         "smartlight.canvas.coords_preview",
+        "smartlight.canvas.circuits_preview",
+        "smartlight.canvas.circuits_act",
         "smartlight.canvas.coords_act",
         "smartlight.canvas.briefing",
         "smartlight.canvas.topology",

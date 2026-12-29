@@ -198,7 +198,7 @@ export function AlarmsFunnelView({
     return allClusters.filter((c) => {
       const recovered = c.recovered || c.kind === "recovered";
       if (filter === "plan_false") {
-        if (c.kind !== "plan_false" || (!showCalibrated && c.rule_key && calibrated.has(c.rule_key))) return false;
+        if (c.kind !== "plan_false" || (!showCalibrated && (c.circuit_resolved || (c.rule_key && calibrated.has(c.rule_key))))) return false;
         if (detailRule && c.rule_key !== detailRule) return false;
       } else if (c.kind === "plan_false") {
         return false;
@@ -598,6 +598,7 @@ export function AlarmsFunnelView({
                     </strong>
                   </div>
                   <p className="tabular-nums">当前活跃 {rule.active} 条 / 近 36 小时周期记录 {rule.periodic} 条</p>
+                  {!!rule.circuit_resolved && <p>回路配置已消解 {rule.circuit_resolved} 条</p>}
                   <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled)}</p>
                   <Button type="button" size="sm" variant={rule.calibrated ? "outline" : "default"}
                     className="h-auto min-h-8 whitespace-normal px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null}
@@ -607,7 +608,7 @@ export function AlarmsFunnelView({
                   <button type="button" className="h-7 rounded text-primary hover:underline aria-pressed:bg-primary/10"
                     aria-pressed={detailRule === key} disabled={!count} onClick={() => {
                       setDetailRule(detailRule === key ? undefined : key);
-                      setShowCalibrated(detailRule !== key && rule.calibrated);
+                      setShowCalibrated(detailRule !== key && (rule.calibrated || !!rule.circuit_resolved));
                       setVisibleLimit(PAGE_SIZE);
                     }}>{detailRule === key ? "查看全部成因" : "查看本类明细"}</button>
                 </article>
@@ -670,7 +671,8 @@ export function AlarmsFunnelView({
                               {ruleTitles[cluster.rule_key]}
                             </span>
                             <span>{cluster.periodic ? "周期记录（非当前）" : "当前活跃"}</span>
-                            {calibrated.has(cluster.rule_key) && <span className="text-emerald-700 dark:text-emerald-300">已校准</span>}
+                            {(cluster.circuit_resolved || calibrated.has(cluster.rule_key)) &&
+                              <span className="text-emerald-700 dark:text-emerald-300">已校准</span>}
                           </>
                         ) : <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>}
                         {!plan && !cluster.recovered && <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">

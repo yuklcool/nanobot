@@ -939,6 +939,11 @@ export function SmartLightCanvasPane({
         {visitedTopology || activeTab === "topology" ? (
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
+              onCircuitsChanged={() => {
+                loadedTabsRef.current.delete("audit");
+                void fetchTopology(lastTopologyQuery.current ?? {});
+                void fetchBriefing();
+              }}
               onCoordinates={(positions) => {
                 setTopology(prev => prev && withCoordinates(prev, positions));
                 void fetchBriefing();

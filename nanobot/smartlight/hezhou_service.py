@@ -17,6 +17,7 @@ from pydantic import JsonValue
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.alarm_evidence import correlate
 from nanobot.smartlight.alarm_triage import RULES, separate_plan_alarms
+from nanobot.smartlight.circuit_governance import CircuitGovernance, configured_alarms
 from nanobot.smartlight.client import SmartWebClient
 from nanobot.smartlight.coord_governance import CoordinateGovernance, overlay, valid_point
 from nanobot.smartlight.diagnosis_client import (
@@ -56,7 +57,9 @@ from nanobot.smartlight.hezhou_sql import (
     SUN_CLOCK_SQL,
     HezhouSqlClient,
     build_alarm_patrol_sql,
+    build_alarm_snapshot_sql,
     build_alarm_summary_sql,
+    build_circuit_governance_sql,
     build_daily_energy_sql,
     build_dimming_lookup_sql,
     build_directory_sql,
@@ -72,6 +75,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_q3_2_relays_blast_sql,
     build_q3_3_street_plans_sql,
     build_q_streets_catalog_sql,
+    build_rating_check_sql,
     build_raw_alarms_sql,
     build_resolve_lamps_sql,
     build_resolve_rtu_relays_sql,
@@ -494,7 +498,7 @@ def _relay_revision(rows: list[dict[str, Any]]) -> str:
     ])
 
 
-class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
+class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance):
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
     source_mode: SourceMode = "live"
@@ -528,6 +532,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
         )
         self._alarm_read_cache: tuple[float, set[str], dict[str, Any]] | None = None
         self._dispatch_sheets: dict[str, tuple[float, set[str], dict[str, Any]]] = {}
+        self._line_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._line_read_lock = asyncio.Lock()
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
@@ -1771,7 +1777,11 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
                         unsafe_box=item.get("rtu_code") in unsafe)
 
     async def _load_full_alarms_snapshot(self, request_id: str = "canvas-alarms") -> dict[str, Any]:
-        result = await self._sql.query_one(Q4_ALARM_SNAPSHOT, request_id=request_id)
+        configs, bindings = self._ledger.circuit_records()
+        boxes = await self._circuit_state() if configs or bindings else []
+        targets = {h["alone_lamp_id"]: h["rturoad_id"] for b in boxes for h in b["lamps"] if h["rturoad_id"]}
+        sql = build_alarm_snapshot_sql(targets) if targets else Q4_ALARM_SNAPSHOT
+        result = await self._sql.query_one(sql, request_id=request_id)
 
         def alarm_rows(key: str) -> list[dict[str, Any]]:
             raw = result.get(key, "")
@@ -1803,6 +1813,17 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
         loads: dict[str, list[dict[str, Any]]] = {}
         for load in alarm_rows("underload"):
             loads.setdefault(str(load["alarm_id"]), []).append(load)
+        if boxes:
+            resolved_lines = configured_alarms(boxes, cabinets)
+            occupied = {(b["rtu_code"], c["addr"]) for b in boxes for c in b["circuits"]
+                        if c["lamp_count"] or c["loaded_missing"]}
+            for box in cabinets:
+                aid = str(box["alarm_id"])
+                if aid in resolved_lines:
+                    box["configured_rule"] = resolved_lines[aid]
+                for load in loads.get(aid, []):
+                    if (box.get("rtu_code"), load["address"]) in occupied:
+                        load["declared_heads"] = max(1, load.get("declared_heads") or 0)
         matches: list[dict[str, Any]] = []
 
         def separate(rows: list[dict[str, Any]], *, cabinet: bool, periodic: bool) -> list[dict[str, Any]]:
@@ -2786,7 +2807,16 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
 
         # Wiring covers the entire cabinet even when the diagnosis is scoped to one street.
         codes = [str(c["rtu_code"]) for c in cabinets_out if c.get("rtu_code")]
+        local_lines, local_heads = self._ledger.circuit_records()
+        applied: dict[str, dict[str, Any]] = {}
+        bindings: dict[str, str] = {}
+        if any(record["rtu_code"] in codes for record in (*local_lines.values(), *local_heads.values())):
+            for box in await self._circuit_state():
+                if box["rtu_code"] in codes:
+                    bindings.update({h["alone_lamp_id"]: h["rturoad_id"] for h in box["lamps"] if h["rturoad_id"]})
+                    applied.update({c["rturoad_id"]: c for c in box["circuits"] if c.get("applied")})
         causal_sql = build_q2_3_causal_topology_sql(
+            bindings=bindings,
             cabinet_codes=target_cab_codes or None,
             pole_ids=None if focused_cab and effective_scope == "cabinet" else [p["pole_id"] for p in causal_poles],
             road=None if focused_cab or target_cab_codes else (effective_road or None),
@@ -2794,13 +2824,24 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
         )
         diagnosis = self._sql.query(causal_sql, max_rows=200 if focused_cab else 300, request_id="canvas-topo-q23")
         if codes:
+            end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
             causal_rows, wiring_rows = await asyncio.gather(
-                diagnosis, self._sql.query(build_wiring_sql(codes), max_rows=150, request_id="canvas-topo-wiring"),
+                diagnosis, self._sql.query(build_wiring_sql(codes, bindings, end=end), max_rows=150, request_id="canvas-topo-wiring"),
             )
             by_rtu = {r["rtu_id"]: _parse_json_list(r.get("wiring_rows")) for r in wiring_rows}
             for node, raw in zip(cabinets_out, matched_cabs, strict=True):
                 raw["rating_periods"] = _parse_json_list(raw.get("rating_periods"))
                 node["wiring"] = cabinet_wiring(raw, by_rtu.get(raw.get("rtu_id"), []))
+                for relay in node["wiring"]["relays"]:
+                    for line in relay["circuits"]:
+                        config = applied.get(line["rturoad_id"])
+                        if not config:
+                            continue
+                        if config["mode"] == "mute_empty" and (line["has_lamps"] or line["current_a"] is None
+                                                               or line["current_a"] > 0.35):
+                            continue
+                        line.update(original_a=line["rated_a"], rated_a=config["recommended_a"],
+                                    dimmed_a=config["dimmed_a"], mode=config["mode"], basis=config["basis"])
         else:
             causal_rows = await diagnosis
 
@@ -3779,8 +3820,9 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
             hits = [row for row in records if row["rule_key"] == key]
             periodic = sum(bool(row["periodic"]) for row in hits)
             rules.append({"rule_key": key, "active": len(hits) - periodic, "periodic": periodic,
+                          "circuit_resolved": sum(bool(row.get("circuit_resolved")) for row in hits),
                           "calibrated": key in calibrated})
-        resolved = sum(row["rule_key"] in calibrated for row in records)
+        resolved = sum(row["rule_key"] in calibrated or bool(row.get("circuit_resolved")) for row in records)
         counts = {**snap["category_counts"], "plan_false": len(records) - resolved}
         if filter in {"cabinet", "lamp", "recovered"}:
             visible_clusters = [c for c in all_clusters if c["kind"] == filter and not c["disposed"]]
@@ -3922,6 +3964,36 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
         snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("search-alarms")
         return snap["all_clusters"]
 
+    async def _circuit_rows(self, *, refresh: bool = False) -> list[dict[str, Any]]:
+        async with self._line_read_lock:
+            if not refresh and self._line_cache and time.monotonic() - self._line_cache[0] < 45:
+                return self._line_cache[1]
+            end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
+            rows = await self._sql.query(build_circuit_governance_sql(end), request_id="circuit-governance")
+            if not rows:
+                raise SmartLightError("未取得回路台账，请刷新后重试。")
+            for box in rows:
+                for field in ("heads", "lines"):
+                    if isinstance(box.get(field), str):
+                        box[field] = json.loads(box[field])
+            self._line_cache = (time.monotonic(), rows)
+            return rows
+
+    def _circuits_changed(self) -> None:
+        self._alarm_read_cache = None
+        self._dispatch_sheets.clear()
+
+    async def _rating_gaps(self) -> list[dict[str, Any]]:
+        configs, bindings = self._ledger.circuit_records()
+        lines: dict[str, str] = {}
+        tuned: set[str] = set()
+        if configs or bindings:
+            for box in await self._circuit_state():
+                lines.update({h["alone_lamp_id"]: h["rturoad_id"] for h in box["lamps"] if h["rturoad_id"]})
+                tuned.update(c["rturoad_id"] for c in box["circuits"] if c.get("applied") and c["mode"] == "tune_rating")
+        rows = await self._sql.query(build_rating_check_sql(lines), request_id="circuit-gaps")
+        return [r for r in rows if r.pop("line_key", None) not in tuned]
+
     async def _coordinate_rows(self) -> list[dict[str, Any]]:
         groups = await self._sql.query(COORDINATE_ROADS, request_id="coordinate-roads")
         return [p for group in groups for p in _parse_json_list(group.get("entries"))]
@@ -3998,12 +4070,14 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
                 energy, self._diag.get_paged(DIAGNOSIS_NODE_BY_KEY["power_deviation"].path, page_size=3),
             )
             return readings, [], {"power_deviation": page}
-        readings, cabinets, pages, positions = await asyncio.gather(
+        readings, cabinets, pages, positions, gaps = await asyncio.gather(
             energy,
             self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id=f"canvas-{source}-cabs"),
             self._diag.get_live_node_pages(audit=True, selected=selected),
             self.get_canvas_coords_preview(),
+            self._rating_gaps(),
         )
+        pages["rating_isp"] = (gaps, len(gaps))
         # The upstream check misses zero and out-of-range GCJ pairs. Use the same catalogue as the map.
         if coordinate_counts is not None:
             coordinate_counts.update(positions["summary"])
@@ -4182,7 +4256,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance):
             target_node = (node or "power_deviation").strip() or "power_deviation"
             spec = DIAGNOSIS_NODE_BY_KEY.get(target_node)
 
-            if spec is not None and (not spec.path or spec.node in METER_CHECKS or spec.node == "pole_coords"):
+            if spec is not None and (not spec.path or spec.node in METER_CHECKS or spec.node in {"pole_coords", "rating_isp"}):
                 energy, cabinets, pages = await self._health_inputs(self._disposed_raw_ids(), target_node)
                 _, roads = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages)
                 page = pages.get(spec.node)

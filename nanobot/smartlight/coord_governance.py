@@ -20,13 +20,13 @@ def valid_point(lng: Any, lat: Any) -> bool:
             and 110.5 <= lng <= 112.5 and 23.5 <= lat <= 25.5)
 
 
-def _number(code: str) -> tuple[str, int] | None:
+def pole_number(code: str) -> tuple[str, int] | None:
     match = re.fullmatch(r"(.*?)([0-9]+)(?:[（(][^()（）]*[）)])?", code)
     return (match[1], int(match[2])) if match else None
 
 
 def _suggest(pole: Row, anchors: list[tuple[str, int, Row]]) -> tuple[float, float, str] | None:
-    number = _number(pole["pole_code"])
+    number = pole_number(pole["pole_code"])
     if not number or not pole["road"]:
         return None
     prefix, n = number
@@ -82,7 +82,7 @@ def preview(rows: list[Row], saved: dict[str, Row], road: str | None = None) -> 
         if not missing:
             continue
         anchors = [(*num, p) for p in poles if valid_point(p.get("lng"), p.get("lat"))
-                   and (num := _number(p["pole_code"])) and codes[p["pole_code"]] == 1]
+                   and (num := pole_number(p["pole_code"])) and codes[p["pole_code"]] == 1]
         filled = suggested = 0
         for p in sorted(missing, key=lambda x: x["pole_code"]):
             code = p["pole_code"]

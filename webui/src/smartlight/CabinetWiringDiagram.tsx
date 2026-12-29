@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { balanceText, currentText, type CabinetWiring, type CanvasCabinetNode, type WiringRelay } from "./types";
 
@@ -73,18 +75,26 @@ function RatingPeriods({ wiring }: { wiring: CabinetWiring }) {
 
 export type WiringSelection = { cabinet: string; relay: string; circuit?: string; phase?: string };
 
-export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelect, loading }: {
+export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelect, loading, configure }: {
+  configure?: () => void;
   cabinet: CanvasCabinetNode;
   selectedPole?: string;
   selection: WiringSelection | null;
   onSelect: (selection: WiringSelection | null) => void;
   loading: boolean;
 }) {
+  const [expanded, setExpanded] = useState("");
   const wiring = cabinet.wiring;
   if (!wiring) return null;
   const code = cabinet.cabinet_code || cabinet.rtu_code;
   const name = cabinet.name.startsWith(code) ? cabinet.name : code + " " + cabinet.name;
   const count = wiring.relays.reduce((n, r) => n + r.circuits.length, 0);
+  const folded = new Set(wiring.relays.flatMap(r => r.circuits.filter(c =>
+    !c.pole_count && !c.lamp_count && !c.alarm && !c.alarm_labels?.length
+    && c.current_a != null && c.current_a >= 0 && c.current_a <= 0.35 && (c.peak_a ?? 0) <= 0.35
+    && !(selection?.relay === r.relay_no && (!selection.circuit ||
+      (selection.circuit === c.circuit_no && selection.phase === c.phase))))));
+  const showAll = expanded === cabinet.rtu_code;
   const warning = wiring.status === "偏高" || wiring.status.includes("缺相") || wiring.status.includes("待核") || wiring.status.includes("进线为零");
   const historical = cabinet.status === "offline" || cabinet.status === "disabled";
   return (
@@ -104,6 +114,13 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
           {balanceText(wiring.status, wiring.imbalance_pct)}
         </span>}
       </header>
+      <div className="flex flex-wrap gap-2">
+        {configure && <Button size="sm" data-testid="circuit-open" onClick={configure} disabled={loading}>回路与未绑灯具一键配置</Button>}
+        {folded.size > 0 && <Button size="sm" variant="outline" aria-expanded={showAll}
+          onClick={() => setExpanded(showAll ? "" : cabinet.rtu_code)}>
+          {showAll ? "收起" : "展开其余"} {folded.size} 条 0 杆空载回路
+        </Button>}
+      </div>
       {wiring.time_based_rating && <RatingPeriods wiring={wiring} />}
       <div className="grid grid-cols-3 gap-1.5">
         {wiring.phases.map((p) => (
@@ -134,6 +151,7 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
           const sum = r.circuits.reduce((total, c) => total + (c.current_a ?? 0), 0);
           const inconsistent = measured && r.current_a !== undefined && Math.abs(sum - r.current_a) > 0.005;
           const key = { cabinet: cabinet.rtu_code, relay: r.relay_no };
+          const visible = showAll ? r.circuits : r.circuits.filter(c => !folded.has(c));
           return (
             <div key={r.relay_no} className="min-w-0">
               <div className={cn("text-muted-foreground", (isSelected || connected) && "text-primary")}>
@@ -169,13 +187,13 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
                   {mismatch && <span className="block text-orange-700 dark:text-orange-300">有电流，核对开关反馈</span>}
                   {inconsistent && <span className="block text-orange-700 dark:text-orange-300">回路合计 {sum.toFixed(2)}A，读数不符</span>}
                 </button>
-                {r.circuits.map((c, index) => {
+                {visible.map((c, index) => {
                   const pressed = isSelected && selection?.circuit === c.circuit_no && selection.phase === c.phase;
                   const linked = containsPole(c.pole_codes);
                   return (
                     <div key={c.phase + ":" + c.circuit_no} className="relative pl-4 pt-2">
                       <svg className="absolute inset-y-0 left-0 h-full w-4 text-muted-foreground" viewBox="0 0 16 60" preserveAspectRatio="none" aria-hidden="true">
-                        <path d={index === r.circuits.length - 1 ? "M7 0V34H16" : "M7 0V60M7 34H16"} fill="none" stroke="currentColor" />
+                        <path d={index === visible.length - 1 ? "M7 0V34H16" : "M7 0V60M7 34H16"} fill="none" stroke="currentColor" />
                       </svg>
                       <button type="button" disabled={loading || !c.pole_count} aria-pressed={pressed}
                         aria-current={linked ? "true" : undefined}
@@ -189,9 +207,17 @@ export function CabinetWiringDiagram({ cabinet, selectedPole, selection, onSelec
                           <span className={linked ? "font-bold text-primary" : "text-muted-foreground"}>{c.pole_count} 杆</span>
                         </span>
                         {c.name && c.name !== c.circuit_no && <span className="block break-words">{c.name}</span>}
+                        {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未挂杆</span>}
+                        {!c.pole_count && (c.current_a ?? 0) <= 0.35 && (c.peak_a ?? 0) > 0.35 &&
+                          <span className="block text-orange-700 dark:text-orange-300">未挂杆，48 小时峰值 {value(c.peak_a, "A")}</span>}
+                        {c.mode && <span className="block text-emerald-700 dark:text-emerald-400" title={c.basis}>
+                          {c.mode === "mute_empty" ? "空载已屏蔽" : "已整定"}（原额定 {value(c.original_a, "A")}）
+                          {c.dimmed_a !== undefined && " 调光参考 " + value(c.dimmed_a, "A")}
+                        </span>}
                         <span className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
                           <span className="whitespace-nowrap">{historical ? "上次" : "实测"} {value(c.current_a, "A")}</span>
                           <span className="whitespace-nowrap">额定 {value(c.rated_a, "A")}</span>
+                          {!!c.lamp_count && <span>{c.lamp_count} 盏</span>}
                         </span>
                         {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
                           <span key={label} className="mt-1 block break-words text-[11px] font-medium leading-5 text-destructive">

@@ -237,8 +237,10 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         if leak is not None:
             relay["leak_ma"] = max(leak, relay["leak_ma"] or 0)
         relay["circuits"].append({
+            "rturoad_id": str(row.get("rturoad_id") or ""), "lamp_count": row.get("lamp_count"),
             "circuit_no": number, "name": row.get("circuit_name") or number, "relay_no": key,
             "phase": phase, "current_a": currents.get(number, reading(row.get("current_a"))),
+            "peak_a": reading(row.get("peak_a")),
             "rated_a": ratings.get(number) if timed else reading(row.get("rated_a")),
             "alarm": bool(labels), "alarm_labels": labels, "pole_codes": codes, "pole_count": len(codes),
             "has_lamps": bool(row.get("has_lamps", codes)), "road_switch_id": switch_id,

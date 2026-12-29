@@ -160,7 +160,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             if (min(amps) < rated * 1.3 or max(amps) > min(amps) * 1.15
                     or any(x and abs(x[1] - rated) > 0.01 for x in measurements)):
                 return None
-            notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，建议按 {median(amps[:3]) * 1.2:.1f}A 核对回路基准")
+            notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，请按近 48 小时巡测整定")
         else:
             if load.get("declared_heads") or load.get("declared_poles") or any(amps):
                 return None
@@ -262,6 +262,11 @@ def separate_plan_alarms(
             hit = _circuit_rule(row, start, loads.get(aid, []))
             if not hit and not others and row.get("hitch_dic_id") in {None, "htch069", "htch057"}:
                 hit = _box(row, start, loads.get(aid, []))
+            if row.get("configured_rule") and not row.get("unsafe_box") and not any(
+                line.get("lost") or line.get("dark") for line in loads.get(aid, [])
+            ):
+                hit = row["configured_rule"], f"{row['hitch_intro']}，已按本地回路配置复核。"
+                row["circuit_resolved"] = True
         elif not periodic and row.get("hitch_dic_id") in _STALE:
             hit = _lit_stale(row, start)
         elif not periodic and name == "过流报警":
@@ -289,6 +294,7 @@ def separate_plan_alarms(
             "has_pole": bool(pole), "sample_poles": [pole] if pole else [], "road": road, "focus_road": road,
             "evidence": f"首次告警 {start:%Y-%m-%d %H:%M:%S}。{evidence}",
             "raw_count": 1, "disposed": False, "recovered": False,
+            "circuit_resolved": bool(row.get("circuit_resolved")),
             **({"reference_w": row["reference_w"], "alone_lamp_id": row["alone_lamp_id"]} if row.get("reference_w") else {}),
         })
     return remaining

@@ -481,7 +481,7 @@ async def test_circuit_governance_rejects_outage_leakage_bad_phase_and_partial_m
 
     matches = await plans()
     assert set(matches) == {"PLAN-over", "PLAN-empty", "PLAN-lit"}
-    assert "12.0A" in matches["PLAN-over"] and "8/10" in matches["PLAN-lit"]
+    assert "近 48 小时巡测整定" in matches["PLAN-over"] and "8/10" in matches["PLAN-lit"]
     samples[-1]["u_b"] = 28
     assert "PLAN-over" not in await plans()
     samples[-1]["u_b"] = 220
@@ -1363,7 +1363,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                 },
             )
 
-        if req_id == "coordinate-roads":
+        if req_id in {"coordinate-roads", "circuit-gaps"}:
             return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unhandled SQL in mock ({req_id}):\n{sql}")
 
@@ -2891,7 +2891,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
             return httpx.Response(200, json={"ok": True, "rows": []})
         if "energy_anomaly_type" in sql:
             return httpx.Response(200, json={"ok": True, "rows": all_131_energy})
-        if "json_agg(points) AS entries" in sql:
+        if "json_agg(points) AS entries" in sql or "AS line_key" in sql:
             return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unexpected SQL:\n{sql}")
 

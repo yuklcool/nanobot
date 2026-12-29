@@ -8,6 +8,7 @@ import { RefreshCw, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { CabinetWiringDiagram, type WiringSelection } from "./CabinetWiringDiagram";
+import { CircuitGovernanceDrawer } from "./CircuitGovernanceDrawer";
 import { LeafletMapCanvas, type MapFlyTarget } from "./LeafletMapCanvas";
 import { SpatialAssetDrawer, type PoleStatusFilter, type SelectedSpatialEntity } from "./SpatialAssetDrawer";
 import {
@@ -61,6 +62,7 @@ export function TopologySpatialView({
   onQuery,
   onMatrix,
   onCoordinates,
+  onCircuitsChanged,
   client,
   matrixRevision = 0,
   cabinetCount,
@@ -77,6 +79,7 @@ export function TopologySpatialView({
   focusSeq: number;
   onMatrix?: (missing?: boolean) => void;
   onCoordinates?: (preview: CoordPreview) => void;
+  onCircuitsChanged?: () => void;
   client?: NanobotClient;
   matrixRevision?: number;
   cabinetCount?: number;
@@ -94,6 +97,8 @@ export function TopologySpatialView({
 }) {
   const [city, setCity] = useState(false);
   const [coordOpen, setCoordOpen] = useState(false);
+  const [circuitBox, setCircuitBox] = useState<string | null>(null);
+  const [chainOpen, setChainOpen] = useState(() => window.innerWidth >= 640);
   const [positions, setPositions] = useState<CoordPreview | null>(null);
   const [picking, setPicking] = useState<CoordItem | null>(null);
   const [coordBusy, setCoordBusy] = useState(false);
@@ -860,6 +865,7 @@ export function TopologySpatialView({
 
       {activeCabinet?.wiring && (
         <CabinetWiringDiagram
+          configure={client ? () => setCircuitBox(activeCabinet.rtu_code) : undefined}
           cabinet={activeCabinet}
           selection={filtered ? selection : null}
           selectedPole={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : undefined}
@@ -867,6 +873,9 @@ export function TopologySpatialView({
           loading={loading && !selectedKey}
         />
       )}
+
+      {client && circuitBox !== null && <CircuitGovernanceDrawer client={client} initialBox={circuitBox}
+        road={activeRoadName} close={() => setCircuitBox(null)} changed={onCircuitsChanged} />}
 
       {/* 9-Layer Supply Causal Topology Chain with Loading Shimmer Guard */}
       <div
@@ -957,7 +966,10 @@ export function TopologySpatialView({
           </>
         )}
 
-        <div className="sl-causal-grid text-xs">
+        <Button size="sm" variant="outline" aria-expanded={chainOpen} onClick={() => setChainOpen(!chainOpen)}>
+          {chainOpen ? "收起" : "展开"} 9 层拓扑明细
+        </Button>
+        {chainOpen && <div className="sl-causal-grid text-xs">
           {(data?.causal_chain.nodes ?? []).map((node, index) => {
             const isFault = !loading && node.status === "fault";
             const isWarn = !loading && node.status === "warn";
@@ -994,10 +1006,13 @@ export function TopologySpatialView({
                   {isFault ? "▲ " : "● "}
                   {node.subtitle}
                 </div>
+                {index === 5 && client && <Button size="sm" variant="outline"
+                  className="mt-2 h-auto w-full whitespace-normal px-1 py-1.5 text-xs"
+                  onClick={() => setCircuitBox(activeCabinet?.rtu_code ?? "")}>回路与未绑灯具一键配置</Button>}
               </div>
             );
           })}
-        </div>
+        </div>}
       </div>
     </div>
   );

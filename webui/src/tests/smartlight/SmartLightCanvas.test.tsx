@@ -1317,6 +1317,64 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     }
   });
 
+  it("folds only idle empty circuits and lets operators tune or bind within the selected cabinet", async () => {
+    const fixture = makeCorridorTopology(3);
+    const box = fixture.cabinets[0];
+    const rtu_code = box.rtu_code;
+    const pole_code = fixture.poles[0].pole_code;
+    box.wiring = {
+      status: "正常", phases: [], time_based_rating: false,
+      relays: [{ relay_no: "1", name: "全夜", state: "合闸", protected_24h: false, enabled: true, alarm: false,
+        circuits: [0.35, 0.36, 0, undefined, 0, 0].map((current_a, i) => ({
+          current_a, peak_a: i === 5 ? 9 : undefined, circuit_no: String(i + 1), name: "照明", relay_no: "1", phase: "A", alarm: i === 2,
+          rated_a: 2, pole_codes: i === 4 ? [pole_code] : [], pole_count: i === 4 ? 1 : 0,
+        })) }],
+    };
+    const preview = {
+      summary: { unbound: 3, automatic: 0, manual: 3 },
+      boxes: [{ rtu_code, name: box.name,
+        lamps: fixture.poles.map(p => ({ pole_code: p.pole_code, road: "桃源路", basis: "缺少可靠参照" })),
+        circuits: [{ rturoad_id: "line", addr: "1-A-2", target: true, current_a: 10, peak_a: 10.2,
+          mode: "tune_rating", rated_a: 1.93, recommended_a: 11.2, lamp_count: 0, pole_count: 0, basis: "稳态实测" }],
+      }],
+    };
+    const requestMutation = vi.fn(async (method: string) => method.endsWith("preview") ? preview : { changed: 1 });
+    const changed = vi.fn();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const view = render(<TopologySpatialView data={normalizeTopology(fixture)} loading={false}
+      client={{ requestMutation } as unknown as NanobotClient} onCircuitsChanged={changed}
+      focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    try {
+      const diagram = within(screen.getByRole("region", { name: "配电箱模拟接线图" }));
+      expect(diagram.getAllByRole("button", { name: /A 相 回路/ })).toHaveLength(5);
+      fireEvent.click(diagram.getByText("展开其余 1 条 0 杆空载回路"));
+      expect(diagram.getAllByRole("button", { name: /A 相 回路/ })).toHaveLength(6);
+      fireEvent.click(screen.getByText("收起 9 层拓扑明细"));
+      expect(screen.getByText("展开 9 层拓扑明细")).toBeVisible();
+      fireEvent.click(screen.getByTestId("circuit-open"));
+      const drawer = within(screen.getByTestId("circuit-drawer"));
+      fireEvent.click(await drawer.findByText("整定额定电流"));
+      expect(requestMutation).toHaveBeenCalledWith("smartlight.canvas.circuits_act", {
+        action: "tune_rating", scope: "circuit", rturoad_id: "line", rtu_code,
+      });
+      await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      fireEvent.click(await drawer.findByText("未绑回路灯具补绑"));
+      fireEvent.change(drawer.getByLabelText("目标回路"), { target: { value: "line" } });
+      fireEvent.change(drawer.getByLabelText("起始杆号"), { target: { value: pole_code } });
+      fireEvent.change(drawer.getByLabelText("截止杆号"), { target: { value: fixture.poles[1].pole_code } });
+      expect(drawer.getByText("指定绑定 2 杆")).toBeEnabled();
+      fireEvent.click(drawer.getAllByRole("checkbox")[1]);
+      fireEvent.click(drawer.getByText("指定绑定 1 杆"));
+      expect(requestMutation).toHaveBeenCalledWith("smartlight.canvas.circuits_act", {
+        action: "bind_manual", scope: "pole", rturoad_id: "line", rtu_code, pole_codes: [pole_code],
+      });
+      await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+    }
+  });
+
   it("links relay and circuit selections to map and drawer, and reverse highlights an inspected pole", async () => {
     const fixture = makeCorridorTopology(3);
     const [first, second, other] = fixture.poles;

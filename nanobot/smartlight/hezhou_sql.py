@@ -967,14 +967,49 @@ SELECT (SELECT JSON_AGG(cabinets) FROM cabinets) AS cabinets
 """
 
 
-def build_wiring_sql(rtu_codes: list[str]) -> str:
+def _effective_lamps(bindings: dict[str, str] | None) -> str:
+    if not bindings:
+        return "sl.l_alonelamp"
+    pairs = ",".join(f"({sql_quote(head)},{sql_quote(line)})" for head, line in bindings.items())
+    return f"""(SELECT h.alone_lamp_id,h.lamp_post_id,h.alone_lamp_control_id,h.lamp_power,
+                COALESCE(NULLIF(h.rtu_road_id,''),local_line.target) AS rtu_road_id
+                FROM sl.l_alonelamp h LEFT JOIN (VALUES {pairs}) local_line(head,target)
+                ON local_line.head=h.alone_lamp_id)"""
+
+
+def build_rating_check_sql(bindings: dict[str, str]) -> str:
+    return f"""
+SELECT r.rtu_code AS "RTU编号", b.control_cabinet_name AS "配电箱",
+       concat(coalesce(rl.rturelay_number,sw.road_switch_number),'-',rd.power_type,'-',rd.rturoad_number) AS "回路",
+       count(a.alone_lamp_id) AS "挂灯数", rd.rturoad_id AS line_key
+FROM sl.r_rturoad rd JOIN sl.r_road_switch sw USING(road_switch_id)
+JOIN sl.r_rtu r ON r.control_cabinet_id=sw.control_cabinet_id
+LEFT JOIN sl.r_rturelay rl ON rl.rturelay_id=sw.rturelay_id AND rl.rtu_id=r.rtu_id
+JOIN sl.r_control_cabinet b ON b.control_cabinet_id=r.control_cabinet_id
+JOIN {_effective_lamps(bindings)} a ON a.rtu_road_id=rd.rturoad_id
+WHERE COALESCE(rd.rtu_rating_isp,0)=0 GROUP BY 1,2,3,5 ORDER BY 1,3
+"""
+
+
+def build_wiring_sql(rtu_codes: list[str], bindings: dict[str, str] | None = None, *, end: datetime | None = None) -> str:
     """Fetch all circuits for the displayed cabinets in one batch, including empty relays."""
     codes = ", ".join(sql_quote(code) for code in rtu_codes)
+    until = f"TIMESTAMP '{end}'" if end else "localtimestamp"
+    since = f"TIMESTAMP '{end - timedelta(hours=48)}'" if end else "localtimestamp - interval '48 hours'"
     return f"""
-WITH wiring_roads AS (
+WITH peaks AS (
+    SELECT h.rtu_id, trim(x.num) num, trim(x.branch) branch, trim(x.phase) phase,
+           max(CASE WHEN trim(x.amps) ~ '^[0-9]+([.][0-9]+)?$' THEN x.amps::float8 END) AS peak_a
+    FROM sl.r_his_coplog_phase h JOIN sl.r_rtu box USING(rtu_id)
+    CROSS JOIN LATERAL unnest(string_to_array(h.road_ids,','),string_to_array(h.road_realy_ids,','),
+        string_to_array(h.road_power_types,','),string_to_array(h.road_isps,',')) x(num,branch,phase,amps)
+    WHERE h.is_succeeded=1 AND h.cop_date BETWEEN {since} AND {until} AND box.rtu_code IN ({codes})
+    GROUP BY 1,2,3,4
+), wiring_roads AS (
     SELECT rl.rtu_id, rl.rturelay_number AS relay_no, rl.rturelay_name AS relay_name,
            rl.is_enabled, rl.external_power_flag, rs.road_switch_id, rd.rturoad_number AS circuit_no,
-           rd.rturoad_name AS circuit_name, rd.power_type AS phase,
+           rd.rturoad_id, rd.rturoad_name AS circuit_name, rd.power_type AS phase,
+           COUNT(DISTINCT al.alone_lamp_id) FILTER (WHERE lp.lamp_post_id IS NOT NULL) AS lamp_count,
            rd.rtu_rating_isp::float8 AS rated_a, rc.road_isp::float8 AS current_a,
            rc.leak_current::float8 AS leak_ma,
            BOOL_OR(lp.lamp_post_id IS NOT NULL) AS has_lamps,
@@ -985,15 +1020,17 @@ WITH wiring_roads AS (
     LEFT JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id AND rs.control_cabinet_id = r.control_cabinet_id
     LEFT JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
     LEFT JOIN sl.r_coplog rc ON rc.rtu_id = rl.rtu_id AND rc.rtu_road_id = rd.rturoad_id
-    LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
+    LEFT JOIN {_effective_lamps(bindings)} al ON al.rtu_road_id = rd.rturoad_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = al.lamp_post_id AND lp.transformer_id = r.control_cabinet_id
     WHERE r.rtu_code IN ({codes})
     GROUP BY rl.rtu_id, rl.rturelay_number, rl.rturelay_name, rl.is_enabled, rl.external_power_flag,
              rs.road_switch_id, rd.rturoad_id, rd.rturoad_number, rd.rturoad_name, rd.power_type, rd.rtu_rating_isp,
              rc.road_isp, rc.leak_current
 )
-SELECT w.rtu_id, JSON_AGG(w ORDER BY w.relay_no, w.circuit_no) AS wiring_rows
-FROM wiring_roads w GROUP BY w.rtu_id;
+SELECT w.rtu_id, JSON_AGG(to_jsonb(w) || jsonb_build_object('peak_a',p.peak_a)
+                          ORDER BY w.relay_no, w.circuit_no) AS wiring_rows
+FROM wiring_roads w LEFT JOIN peaks p ON p.rtu_id=w.rtu_id AND p.num=w.circuit_no::text
+    AND p.branch=w.relay_no::text AND p.phase=w.phase GROUP BY w.rtu_id;
 """
 
 
@@ -1334,6 +1371,7 @@ ORDER BY tp.lamp_post_number NULLS LAST, tp.lamp_post_code;
 
 def build_q2_3_causal_topology_sql(
     *,
+    bindings: dict[str, str] | None = None,
     cabinet_codes: list[str] | None = None,
     pole_ids: list[str] | None = None,
     road: str | None = None,
@@ -1448,7 +1486,7 @@ mapped_loop_lamps AS (
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_alarm, FALSE)) AS alarm_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_power_or_dark, FALSE)) AS power_or_dark_alarm_lamps,
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_fault, FALSE)) AS hw_fault_lamps
-    FROM sl.l_alonelamp al
+    FROM {_effective_lamps(bindings)} al
     JOIN sl.r_rturoad rd ON rd.rturoad_id = al.rtu_road_id
     JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id
     JOIN target_cabs tc ON tc.control_cabinet_id = rs.control_cabinet_id {pole_filter}
@@ -1469,7 +1507,7 @@ orphan_cab_lamps AS (
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lhh.has_hw_fault, FALSE)) AS hw_fault_lamps
     FROM sl.l_lamppost lp
     JOIN target_cabs tc ON tc.control_cabinet_id = lp.transformer_id
-    JOIN sl.l_alonelamp al ON al.lamp_post_id = lp.lamp_post_id
+    JOIN {_effective_lamps(bindings)} al ON al.lamp_post_id = lp.lamp_post_id
     LEFT JOIN sl.r_rturoad rd ON rd.rturoad_id = al.rtu_road_id
     LEFT JOIN sl.r_road_switch rs ON rs.road_switch_id = rd.road_switch_id AND rs.control_cabinet_id = tc.control_cabinet_id
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
@@ -1763,6 +1801,73 @@ enabled AS (
     ORDER BY t.index, u.index NULLS LAST, u.control_unit_id
 )"""
 
+
+def build_circuit_governance_sql(end: datetime) -> str:
+    """Aggregate the 48-hour evidence on the server, including unregistered physical loads."""
+    start = end - timedelta(hours=48)
+    return f"""
+WITH {_PLAN_CTES}, dim_roads AS (
+    SELECT DISTINCT unnest(streets) street FROM steps WHERE dimming_pct<100
+      AND (start_time>='22:00' OR start_time<'04:00')
+), samples AS (
+    SELECT h.rtu_id, h.cop_date, trim(x.num) num, trim(x.branch) branch, trim(x.phase) phase,
+           CASE WHEN trim(x.amps) ~ '^[0-9]+([.][0-9]+)?$' THEN x.amps::float8 END amps,
+           CASE trim(x.phase) WHEN 'A' THEN rtu_scale_u1 WHEN 'B' THEN rtu_scale_u2 WHEN 'C' THEN rtu_scale_u3 END volts
+    FROM sl.r_his_coplog_phase h
+    CROSS JOIN LATERAL unnest(string_to_array(h.road_ids,','),string_to_array(h.road_realy_ids,','),
+        string_to_array(h.road_power_types,','),string_to_array(h.road_isps,',')) x(num,branch,phase,amps)
+    WHERE h.is_succeeded=1 AND h.cop_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{end}'
+), bands AS (
+    SELECT *, cop_date::time >= '19:00' AND cop_date::time < '22:00' AS early,
+           cop_date::time >= '01:00' AND cop_date::time < '04:00' AS late
+    FROM samples
+), readings AS (
+    SELECT rtu_id, num, branch, phase, max(amps) AS peak_a,
+           count(amps) FILTER (WHERE early AND volts BETWEEN 195 AND 255) AS n,
+           count(amps) FILTER (WHERE late AND volts BETWEEN 195 AND 255) AS dn,
+           percentile_cont(0.5) WITHIN GROUP(ORDER BY amps) FILTER(WHERE early AND volts BETWEEN 195 AND 255) AS full_a,
+           percentile_cont(0.5) WITHIN GROUP(ORDER BY amps) FILTER(WHERE late AND volts BETWEEN 195 AND 255) AS dim_a,
+           min(amps) FILTER (WHERE early) AS lo, max(amps) FILTER (WHERE early) AS hi,
+           min(amps) FILTER (WHERE late) AS dlo, max(amps) FILTER (WHERE late) AS dhi,
+           bool_and(COALESCE(volts BETWEEN 195 AND 255,false) AND amps IS NOT NULL)
+               FILTER(WHERE early) AS healthy
+    FROM bands GROUP BY 1,2,3,4
+), lamps AS (
+    SELECT lp.transformer_id, json_agg(json_build_array(a.alone_lamp_id,lp.lamp_post_code,s.street_name,
+           a.rtu_road_id,a.lamp_power,lp.street_id IN (SELECT street FROM dim_roads))) heads
+    FROM sl.l_alonelamp a JOIN sl.l_lamppost lp USING(lamp_post_id)
+    LEFT JOIN sl.b_street s USING(street_id) GROUP BY 1
+), circuits AS (
+    SELECT box.rtu_id,rd.rturoad_id,concat(coalesce(rl.rturelay_number,sw.road_switch_number),'-',rd.power_type,'-',rd.rturoad_number) AS addr,
+           rd.rtu_rating_isp::float8 AS rated_a, rd.warn_enabled_i=1 AS warn_enabled,
+           rl.external_power_flag=1 AS protected, (rl.rtu_id IS NULL OR rl.is_enabled=0) AS disabled, rc.road_isp::float8 AS current_a,
+           rd.power_type AS phase, e.peak_a,e.n,e.dn,e.full_a,e.dim_a,e.lo,e.hi,e.dlo,e.dhi,e.healthy
+    FROM sl.r_rturoad rd JOIN sl.r_road_switch sw USING(road_switch_id)
+    JOIN sl.r_rtu box ON box.control_cabinet_id=sw.control_cabinet_id
+    LEFT JOIN sl.r_rturelay rl ON rl.rturelay_id=sw.rturelay_id AND box.rtu_id=rl.rtu_id
+    LEFT JOIN sl.r_coplog rc ON rc.rtu_id=box.rtu_id AND rc.rtu_road_id=rd.rturoad_id
+    LEFT JOIN readings e ON e.rtu_id=rl.rtu_id AND e.num=rd.rturoad_number::text
+       AND e.branch=rl.rturelay_number::text AND e.phase=rd.power_type
+), groups AS (
+    SELECT rtu_id,json_agg(c ORDER BY addr) lines FROM circuits c GROUP BY 1
+)
+SELECT r.rtu_code, b.control_cabinet_name AS name, s.street_name AS road, g.lines, l.heads,
+       p.rtu_scale_u1 AS u_a,p.rtu_scale_u2 AS u_b,p.rtu_scale_u3 AS u_c,
+       p.road_ids,p.road_isps,p.road_realy_ids,p.road_power_types,
+       p.cop_date BETWEEN TIMESTAMP '{end}' - interval '2 hours' AND TIMESTAMP '{end}' AS fresh,
+       r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type,0)<>0 AS disabled,
+       EXISTS (SELECT 1 FROM sl.r_hitch_alarm a WHERE a.rtu_id=r.rtu_id
+         AND a.conduct_statue=0 AND a.hitch_dic_id IN ('htch047','htch049','htch050')) AS leakage,
+       EXISTS (SELECT 1 FROM sl.r_road_rating_set t WHERE t.rtu_id=r.rtu_id) AS timed,
+       b.street_id IN (SELECT street FROM dim_roads) AS dimmed
+FROM sl.r_rtu r JOIN sl.r_control_cabinet b USING(control_cabinet_id)
+LEFT JOIN sl.b_street s ON s.street_id=b.street_id
+LEFT JOIN groups g ON g.rtu_id=r.rtu_id
+LEFT JOIN lamps l ON l.transformer_id=b.control_cabinet_id
+LEFT JOIN sl.r_coplog_phase p ON p.rtu_id=r.rtu_id ORDER BY r.rtu_code
+"""
+
+
 PLANS_OVERVIEW_SQL = f"""
 WITH {_PLAN_CTES}, local_time AS (
     SELECT NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp
@@ -1915,8 +2020,11 @@ LIMIT 200;
 # One SQL statement keeps the ledger, eligibility evidence and counts on one database snapshot.
 # Both real-time feeds use 0 for current and 1 for non-current. The latter
 # is NOT a verified repair. Keep the existing RPC field names for consumers.
-Q4_ALARM_SNAPSHOT = f"""
+def build_alarm_snapshot_sql(bindings: dict[str, str] | None = None) -> str:
+    heads = "effective_heads" if bindings else "sl.l_alonelamp"
+    return f"""
 WITH {build_dedup_active_lamp_alarms_ctes_sql()},
+{f"effective_heads AS MATERIALIZED {_effective_lamps(bindings)}," if bindings else ""}
 {_lamp_readings()},
 {_SUN_CTES},
 night AS MATERIALIZED (
@@ -1985,7 +2093,7 @@ recent_samples AS MATERIALIZED (
           AND cop_date <= NOW()
         OFFSET 0
     ) h
-    JOIN sl.l_alonelamp al ON al.alone_lamp_id=h.alone_lamp_id
+    JOIN {heads} al ON al.alone_lamp_id=h.alone_lamp_id
     JOIN circuits cl ON cl.rturoad_id=al.rtu_road_id AND cl.occur_date=t.occur_date
 ),
 underload AS (
@@ -2001,7 +2109,7 @@ underload AS (
     JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id
     JOIN sl.r_rturoad rd ON rd.road_switch_id = rs.road_switch_id
     CROSS JOIN night n
-    LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = rd.rturoad_id
+    LEFT JOIN {heads} al ON al.rtu_road_id = rd.rturoad_id
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
         AND lc.cop_date BETWEEN GREATEST(a.occur_date,n.starts) AND n.ends
     WHERE a.hitch_name IN ('回路欠电流','相欠电流','回路断路','回路过电流')
@@ -2017,7 +2125,7 @@ observations AS (
                 OR (lc.cop_date >= c.occur_date AND (lc.voltage > 0 OR lc.active_power > 0))) AS energized,
            BOOL_OR(h.cop_date >= c.occur_date AND h.voltage > 0 AND h.active_power > 0) AS powered
     FROM circuits c
-    LEFT JOIN sl.l_alonelamp al ON al.rtu_road_id = c.rturoad_id
+    LEFT JOIN {heads} al ON al.rtu_road_id = c.rturoad_id
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id=al.alone_lamp_id
     LEFT JOIN recent_samples h ON h.alone_lamp_id=al.alone_lamp_id AND h.occur_date = c.occur_date
        AND h.cop_date BETWEEN c.occur_date - INTERVAL '30 minutes' AND c.occur_date + INTERVAL '30 minutes'
@@ -2095,6 +2203,9 @@ SELECT
     (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
      WHERE a.conduct_statue = 1) AS recovered_cabinets;
 """
+
+
+Q4_ALARM_SNAPSHOT = build_alarm_snapshot_sql()
 
 
 # ======================================================================

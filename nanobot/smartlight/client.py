@@ -15,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.circuit_governance import CircuitGovernance
 from nanobot.smartlight.coord_governance import CoordinateGovernance, overlay, preview
 from nanobot.smartlight.diagnosis_client import health_summary
 from nanobot.smartlight.directory import search_results
@@ -290,7 +291,7 @@ class SmartWebClient:
         return confirmed
 
 
-class LiveSmartLightService(LocalMaintenance, CoordinateGovernance):
+class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance):
     """Live SmartWeb-backed SmartLightService implementing exact contract schemas."""
 
     source_mode: SourceMode = "live"

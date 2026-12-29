@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
+from nanobot.smartlight.circuit_governance import CircuitGovernance
 from nanobot.smartlight.coord_governance import CoordinateGovernance
 from nanobot.smartlight.diagnosis_client import FAST_DIAGNOSIS_NODES, health_summary
 from nanobot.smartlight.directory import cabinet_matrix, search_results
@@ -151,7 +152,7 @@ def _normalize_effect(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-class DemoSmartLightService(LocalMaintenance, CoordinateGovernance):
+class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance):
     """Stateful deterministic SmartLight digital twin for offline / demo usage."""
 
     source_mode: SourceMode = "demo"
@@ -2433,6 +2434,20 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance):
                     "status": "lit_alarm" if faults and pole["status"] == "lit" else pole["status"],
                 })
         return boxes, poles
+
+    async def _circuit_rows(self, *, refresh: bool = False) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for cab in self._cabinets.values():
+            circuits: list[dict[str, Any]] = []
+            for relay in cab.relays:
+                phase = "ABC"[(relay.number - 1) % 3]
+                circuits.append(dict(rturoad_id=f"{cab.rtu_code}/{relay.number}", phase=phase,
+                                     addr=f"{relay.number}-{phase}-{relay.number}", rated_a=relay.rated_current_a,
+                                     warn_enabled=True, protected=relay.external_power_flag))
+            heads = [[lamp.lamp_id, lamp.pole_code, lamp.road_name, f"{cab.rtu_code}/{lamp.relay_number}",
+                      lamp.rated_power_w, False] for lamp in self._lamps if lamp.cabinet_code == cab.cabinet_code]
+            rows.append(dict(rtu_code=cab.rtu_code, name=cab.cabinet_name, lines=circuits, heads=heads))
+        return rows
 
     async def _coordinate_rows(self) -> list[dict[str, Any]]:
         return (await self._demo_directory())[1]

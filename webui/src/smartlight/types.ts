@@ -103,6 +103,12 @@ export interface CanvasCabinetStreetBreakdown {
 }
 
 export interface WiringCircuit {
+  peak_a?: number;
+  mode?: "mute_empty" | "tune_rating";
+  original_a?: number;
+  dimmed_a?: number;
+  lamp_count?: number;
+  basis?: string;
   circuit_no: string;
   name: string;
   phase: string;
@@ -419,6 +425,7 @@ export interface AlarmRule {
   rule_key: AlarmRuleKey;
   active: number;
   periodic: number;
+  circuit_resolved?: number;
   calibrated: boolean;
 }
 
@@ -458,6 +465,7 @@ export interface CanvasAlarmCluster {
   kind: "cabinet" | "lamp" | "recovered" | "plan_false";
   rule_key?: AlarmRuleKey;
   periodic?: boolean;
+  circuit_resolved?: boolean;
   severity: "critical" | "high" | "medium" | "recovered";
   title: string;
   road: string;
@@ -809,6 +817,9 @@ function normalizeWiring(raw: unknown): CabinetWiring | undefined {
           return {
             circuit_no: asStr(c.circuit_no), relay_no: asStr(r.relay_no), name: asStr(c.name), phase: asStr(c.phase),
             current_a: asOptNum(c.current_a), rated_a: asOptNum(c.rated_a), alarm: asBool(c.alarm),
+            mode: c.mode === "mute_empty" || c.mode === "tune_rating" ? c.mode : undefined,
+            peak_a: asOptNum(c.peak_a), original_a: asOptNum(c.original_a), dimmed_a: asOptNum(c.dimmed_a), lamp_count: asOptNum(c.lamp_count),
+            basis: asStr(c.basis),
             alarm_labels: alarmLabels(c.alarm_labels),
             pole_codes: codes, pole_count: codes.length,
           };
@@ -1311,6 +1322,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       rule_key: alarmRuleKey(rec.rule_key),
       periodic: asBool(rec.periodic),
+      circuit_resolved: asBool(rec.circuit_resolved),
       kind,
       severity,
       title: asStr(rec.title),
@@ -1344,6 +1356,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       const row = asRecord(item);
       const key = alarmRuleKey(row.rule_key);
       return key ? [{ rule_key: key, active: asNum(row.active), periodic: asNum(row.periodic),
+        circuit_resolved: asNum(row.circuit_resolved),
         calibrated: asBool(row.calibrated) }] : [];
     }),
     funnel: {
