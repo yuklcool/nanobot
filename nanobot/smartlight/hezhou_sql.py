@@ -205,8 +205,8 @@ class HezhouSqlClient:
 def build_dedup_active_lamp_alarms_ctes_sql(disposed_alarm_ids: Iterable[str] = ()) -> str:
     """Deduplicated union of ``sl.l_hitch_alarm_report (is_conduct=0)`` and ``sl.l_hitch_alarm (alarm_state=0)``."""
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
-    lr_disp_filter = f"AND lr.lamp_hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
-    la_disp_filter = f"AND la.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
+    # Filtering before dedup makes an archived report reappear under its live mirror.
+    visible = f"WHERE alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     # Match equipment IDs bytewise, without locale-aware sorting of thousands of Chinese pole codes.
     report_key = '''
         COALESCE(lp.lamp_post_code, lr.lamp_post_code, lr.lamp_hitch_alarm_id) COLLATE "C",
@@ -245,7 +245,6 @@ active_lamp_rep_dedup AS (
     LEFT JOIN sl.b_street s ON s.street_id = COALESCE(lp.street_id, lr.street_id)
     LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = lr.lamp_effect_id
     WHERE COALESCE(lr.is_conduct, 0) = 0
-      {lr_disp_filter}
     ORDER BY {report_key},
              lr.last_date DESC NULLS LAST, lr.lamp_hitch_alarm_id
 ),
@@ -275,7 +274,6 @@ active_lamp_live_only AS (
     LEFT JOIN sl.b_street s ON s.street_id = COALESCE(lp.street_id, la.street_id)
     LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = COALESCE(la.lamp_effect_id, al.lamp_effect_id)
     WHERE la.alarm_state = 0
-      {la_disp_filter}
       AND NOT EXISTS (
           SELECT 1
           FROM active_lamp_rep_dedup alu
@@ -292,9 +290,9 @@ active_lamp_live_only AS (
              la.last_date DESC NULLS LAST, la.hitch_alarm_id
 ),
 merged_active_lamp_alarms AS (
-    SELECT * FROM active_lamp_rep_dedup
+    SELECT * FROM active_lamp_rep_dedup {visible}
     UNION ALL
-    SELECT * FROM active_lamp_live_only
+    SELECT * FROM active_lamp_live_only {visible}
 )"""
 
 
@@ -364,8 +362,6 @@ SUN_CLOCK_SQL = f"WITH {_SUN_CTES} SELECT * FROM sun"
 def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, scoped: bool = False) -> str:
     """Canonical 5-state orthogonal pole classification CTE shared across Q_STREETS_CATALOG, Q2.1, and Q2.2."""
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
-    lr_disp_filter = f"AND lr.lamp_hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
-    la_disp_filter = f"AND la.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     ra_disp_filter = f"AND ra.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     scope = (
         "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
@@ -390,28 +386,12 @@ disabled_rtus_pole AS (
     FROM sl.r_rtu r
     WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
 ),
+{build_dedup_active_lamp_alarms_ctes_sql(disposed_alarm_ids)},
 merged_pole_hw_raw AS (
-    SELECT la.lamp_post_id,
-           COALESCE(la.lamp_effect_id, '') AS eff_key,
-           COALESCE(la.hitch_dic_id, '') AS hitch_dic_id,
-           COALESCE(d.hitch_name, '单灯故障') AS hitch_name
-    FROM sl.l_hitch_alarm la
-    LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
-    WHERE la.alarm_state = 0
-      AND la.lamp_post_id IS NOT NULL
-      AND COALESCE(la.hitch_dic_id, '') NOT IN ('htch028', 'htch045')
-      {la_disp_filter}
-    UNION
-    SELECT lp.lamp_post_id,
-           COALESCE(NULLIF(lr.lamp_effect_id, ''), COALESCE(lr.lamp_effect, '')) AS eff_key,
-           COALESCE(lr.hitch_dic_id, '') AS hitch_dic_id,
-           COALESCE(d.hitch_name, lr.hitch_name, '单灯故障') AS hitch_name
-    FROM sl.l_hitch_alarm_report lr
-    JOIN sl.l_lamppost lp ON lp.lamp_post_code = lr.lamp_post_code
-    LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = lr.hitch_dic_id
-    WHERE COALESCE(lr.is_conduct, 0) = 0
-      AND COALESCE(lr.hitch_dic_id, '') NOT IN ('htch028', 'htch045')
-      {lr_disp_filter}
+    SELECT resolved_lamp_post_id AS lamp_post_id,
+           COALESCE(NULLIF(lamp_effect_id, ''), lamp_effect_name) AS eff_key, hitch_dic_id, hitch_name
+    FROM merged_active_lamp_alarms
+    WHERE resolved_lamp_post_id IS NOT NULL AND hitch_dic_id NOT IN ('htch028', 'htch045')
 ),
 pole_hw_agg AS (
     SELECT m.lamp_post_id,
@@ -2047,7 +2027,7 @@ self_recovered_lamp AS (
            COALESCE(eff.lamp_effect_name, '') AS lamp_effect_name,
            COALESCE(r.rtu_code, '') AS rtu_code,
            COALESCE(r.rtu_name, '') AS rtu_name,
-           la.alarm_add_date::text AS occur_time,
+           la.alone_lamp_id, la.alarm_add_date::text AS occur_time,
            COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time,
            lp.lamp_post_id IS NOT NULL AS has_pole,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
@@ -2176,6 +2156,52 @@ SELECT day::text AS day, TO_CHAR(NOW() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD
 FROM calendar CROSS JOIN targets t
 LEFT JOIN daily d ON d.rtu_id = t.rtu_id AND d.dt = TO_CHAR(day, 'YYYY-MM-DD')
 GROUP BY day ORDER BY day
+"""
+
+
+def build_pole_patrol_sql(post_id: str, windows: list[tuple[datetime, datetime]]) -> str:
+    """Literal local bounds let PostgreSQL eliminate unrelated inherited partitions."""
+    bounds = " OR ".join(
+        f"(cop_date >= TIMESTAMP '{start}' AND cop_date <= TIMESTAMP '{end}')" for start, end in windows
+    )
+    return f"""
+SELECT COALESCE(JSON_AGG(x ORDER BY x.cop_date), '[]') AS samples FROM (
+    SELECT alone_lamp_id, cop_date, NULLIF(is_switch_on, -1) > 0 AS switch_on,
+           NULLIF(dimming_value, -1) AS dimming, NULLIF(voltage, -1) AS voltage_v,
+           NULLIF(lamp_isp, -1) AS current_a, NULLIF(active_power, -1) AS active_w,
+           NULLIF(power_factor, -1) AS power_factor
+    FROM sl.l_his_coplog
+    WHERE lamp_post_id = {sql_quote(post_id)} AND ({bounds})
+) x
+"""
+
+
+def build_past_undercurrent_sql(post_id: str, start: datetime, end: datetime) -> str:
+    """At the next switch-on the source moves resolved threshold alarms out of the live feed."""
+    return f"""
+SELECT a.his_hitch_alarm_id AS alarm_id, a.alone_lamp_id, d.hitch_name, e.lamp_effect_name,
+       a.alarm_add_date AS occur_time, a.last_date AS last_seen_time
+FROM sl.l_his_hitch_alarm a
+JOIN sl.b_hitch_dic d USING (hitch_dic_id)
+LEFT JOIN sl.b_alonelamp_effect e ON e.lamp_effect_id = a.lamp_effect_id
+WHERE a.lamp_post_id = {sql_quote(post_id)} AND d.hitch_name = '欠流报警' AND a.alarm_state = 2
+  AND a.alarm_add_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{end}'
+ORDER BY a.alarm_add_date DESC
+"""
+
+
+def build_dimming_lookup_sql(keys: list[tuple[str, datetime]]) -> str:
+    ids = _clean_disposed_sql_list(key for key, _ in keys)
+    times = [stamp for _, stamp in keys]
+    pairs = ",".join(f"({sql_quote(key)}, TIMESTAMP '{stamp}')" for key, stamp in keys)
+    return f"""
+SELECT h.alone_lamp_id, h.cop_date::text AS cop_date, MAX(h.dimming_value) AS dimming
+FROM sl.l_his_coplog h
+JOIN (VALUES {pairs}) AS requested(id, stamp)
+  ON h.alone_lamp_id = requested.id AND h.cop_date = requested.stamp
+WHERE h.alone_lamp_id IN ({ids}) AND h.cop_date >= TIMESTAMP '{min(times)}' AND h.cop_date <= TIMESTAMP '{max(times)}'
+GROUP BY h.alone_lamp_id, h.cop_date
+HAVING COUNT(*) = 1 AND MAX(h.dimming_value) BETWEEN 0 AND 100
 """
 
 

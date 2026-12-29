@@ -131,13 +131,23 @@ class CanvasAlarmsDisposeRequest(BaseModel):
         Field(max_length=500),
     ] | None = None
     recovered_only: bool | None = None
+    local_pole: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
     @model_validator(mode="after")
     def _validate_selection(self) -> CanvasAlarmsDisposeRequest:
         has_ids = bool(self.event_ids)
+        if self.local_pole is not None and (not self.local_pole.strip() or self.recovered_only or not has_ids):
+            raise ValueError("invalid pole archive")
         if not has_ids and self.recovered_only is not True:
             raise ValueError("event_ids or recovered_only=true is required")
         return self
+
+
+class CanvasPolePatrolRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    pole_code: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\x00]+$")]
+    hours: Literal[24, 48] = 24
 
 
 class CanvasSearchRequest(BaseModel):
@@ -348,6 +358,10 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通告警处置功能。")
         kwargs = {}
+        if req.local_pole is not None:
+            if "local_pole" not in inspect.signature(method).parameters:
+                raise SmartLightUnavailableError("当前数据源不支持本地核验归档。")
+            kwargs["local_pole"] = req.local_pole
         if req.event_ids is not None:
             kwargs["event_ids"] = [item.strip() for item in req.event_ids if item.strip()]
         if req.recovered_only is not None:
@@ -381,6 +395,13 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通配电箱健康矩阵。")
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), {})
+
+    if action == "smartlight.canvas.pole_patrol":
+        patrol = CanvasPolePatrolRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_pole_patrol", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通单灯巡测核验。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), patrol.model_dump())
 
     if action == "smartlight.canvas.trends":
         req = CanvasTrendsRequest.model_validate(payload)
@@ -430,6 +451,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.plans_overview",
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",
+        "smartlight.canvas.pole_patrol",
         "smartlight.canvas.audit",
         "smartlight.canvas.export_xlsx",
     }

@@ -1,4 +1,5 @@
 import { repairStates, type CreateRepair, type WorkBoard } from "./types";
+import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -89,6 +90,7 @@ export function AlarmsFunnelView({
   board,
   onOrders,
   onRepair,
+  onPatrol,
   initialEvent,
   initialKeyword,
   keyword: savedKeyword,
@@ -106,6 +108,7 @@ export function AlarmsFunnelView({
   board?: WorkBoard | null;
   onOrders?: (query?: string) => void;
   onRepair?: CreateRepair;
+  onPatrol?: (target: PatrolTarget) => void;
   initialEvent?: string;
   initialKeyword?: string;
   keyword?: string;
@@ -709,6 +712,12 @@ export function AlarmsFunnelView({
                     </div>
 
                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                      {onPatrol && target.pole_code && (
+                        <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+                          onClick={() => onPatrol({ pole_code: target.pole_code!, event: cluster.event_id })}>
+                          核验巡测
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"

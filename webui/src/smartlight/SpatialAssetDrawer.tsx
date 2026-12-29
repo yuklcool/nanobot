@@ -1,5 +1,6 @@
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
+import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useEffect, useMemo, useState } from "react";
 import { ListFilter, MessageSquare, Search, ShieldCheck, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -83,6 +84,7 @@ export function SpatialAssetDrawer({
   onSelectPole,
   onRepair,
   onHistory,
+  onPatrol,
   onSwitchToCabinetScope,
   onSendCabinetToControl,
   onSendPoleToControl,
@@ -106,6 +108,7 @@ export function SpatialAssetDrawer({
   onSelectPole: (pole: CanvasPoleNode, options?: { flyTo?: boolean }) => void;
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
+  onPatrol?: (target: PatrolTarget) => void;
   onSwitchToCabinetScope: (cabinet: CanvasCabinetNode) => void;
   onSendCabinetToControl: (cabinet: CanvasCabinetNode) => void;
   onSendPoleToControl: (pole: CanvasPoleNode) => void;
@@ -581,6 +584,7 @@ export function SpatialAssetDrawer({
         ) : selectedEntity?.kind === "pole" ? (
           <PinnedPoleInspector
             pole={selectedEntity.item}
+            onPatrol={onPatrol}
             onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
             onAskAi={() =>
               onAskAi(
@@ -802,8 +806,10 @@ function armDetail(arm: CanvasPoleArm) {
   return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
 }
 
-function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
+function ArmReadings({ arm, verify }: { arm: CanvasPoleArm; verify?: (name: string) => void }) {
   const delta = arm.power_deviation_pct;
+  const dimmed = arm.dimming_measured !== false && arm.switch_on && arm.dimming > 0 && arm.dimming < 100;
+  const reference = dimmed && arm.rated_w > 0 ? arm.rated_w * arm.dimming / 100 : null;
   const low = arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
   return (
     <div className="space-y-1 rounded-lg border border-border/60 bg-background p-2 text-[11px] tabular-nums">
@@ -811,6 +817,9 @@ function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
         <span>{arm.effect}（额定 {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
         <span>实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
       </div>
+      {reference !== null ? (
+        <p className="text-muted-foreground">按调光比例估算约 {Number(reference.toFixed(1))}W</p>
+      ) : arm.dimming_measured !== false && arm.switch_on && (
       <div className="flex items-center gap-2">
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
           {delta !== undefined && <div className={cn("h-full rounded-full", low ? "bg-destructive" : "bg-primary")}
@@ -819,11 +828,14 @@ function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
         <span className={low ? "text-destructive" : "text-muted-foreground"}>
           偏差 {delta === undefined ? "暂无" : (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"}
         </span>
-      </div>
+      </div>)}
       <p>{armDetail(arm)}</p>
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
       <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
-      {arm.alarm_names && <p className="font-medium text-destructive">告警 {arm.alarm_names}</p>}
+      {arm.alarm_names?.split(/[、,，;；]/).map((name) => (
+        <button type="button" key={name} disabled={!verify} className="mr-1 font-medium text-destructive hover:underline"
+          onClick={() => verify?.(name.trim())}>告警 {name}</button>
+      ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
     </div>
   );
@@ -831,10 +843,12 @@ function ArmReadings({ arm }: { arm: CanvasPoleArm }) {
 
 function PinnedPoleInspector({
   pole,
+  onPatrol,
   onSendToControl,
   onAskAi,
 }: {
   pole: CanvasPoleNode;
+  onPatrol?: (target: PatrolTarget) => void;
   onSendToControl: () => void;
   onAskAi: () => void;
 }) {
@@ -865,22 +879,25 @@ function PinnedPoleInspector({
         </Button>
       </div>
 
+      {onPatrol && <Button type="button" size="sm" className="h-8 w-full text-xs"
+        onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史巡测曲线与告警核验</Button>}
       {pole.alarm_names && pole.alarm_names.length > 0 ? (
         <div className="flex flex-wrap gap-1">
           {pole.alarm_names.map((name, idx) => (
-            <span
+            <button type="button" disabled={!onPatrol} onClick={() => onPatrol?.({ pole_code: pole.pole_code, event: name })}
               key={`${name}-${idx}`}
               className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10.5px] font-medium text-destructive"
             >
               {name}
-            </span>
+            </button>
           ))}
         </div>
       ) : null}
 
       {pole.arms.length > 0 ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-1.5">
-          {pole.arms.map((arm, index) => <ArmReadings key={arm.effect + index} arm={arm} />)}
+          {pole.arms.map((arm, index) => <ArmReadings key={arm.effect + index} arm={arm}
+            verify={onPatrol && ((event) => onPatrol({ pole_code: pole.pole_code, event, effect: arm.effect }))} />)}
         </div>
       ) : <p className="text-muted-foreground">暂无分臂巡测数据</p>}
 

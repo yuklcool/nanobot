@@ -1,6 +1,7 @@
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { CityCabinetMap } from "./CityCabinetMap";
 import type { CreateRepair } from "./types";
+import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { RefreshCw, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ export function TopologySpatialView({
   cabinetCount,
   onRepair,
   onHistory,
+  onPatrol,
   onNavigateTab,
   onSendPrompt,
 }: {
@@ -77,6 +79,7 @@ export function TopologySpatialView({
   cabinetCount?: number;
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
+  onPatrol?: (target: PatrolTarget) => void;
   onQuery: (params: {
     road?: string;
     cabinet_code?: string;
@@ -742,6 +745,7 @@ export function TopologySpatialView({
             }
             onRepair={onRepair}
             onHistory={onHistory}
+            onPatrol={onPatrol}
             onAskAi={onSendPrompt}
           />
         </div>

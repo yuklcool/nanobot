@@ -55,9 +55,12 @@ from nanobot.smartlight.hezhou_sql import (
     HezhouSqlClient,
     build_alarm_summary_sql,
     build_daily_energy_sql,
+    build_dimming_lookup_sql,
     build_directory_sql,
     build_energy_period_sql,
     build_hourly_current_sql,
+    build_past_undercurrent_sql,
+    build_pole_patrol_sql,
     build_q1_1_cockpit_summary_sql,
     build_q2_1_cabinets_sql,
     build_q2_2_poles_sql,
@@ -88,6 +91,7 @@ from nanobot.smartlight.operations import (
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
 from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, plans_overview, schedule_baseline
+from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.work_orders import LocalMaintenance
@@ -574,6 +578,32 @@ class HezhouSmartLightService(LocalMaintenance):
                 break
         return all_rows
 
+    async def _backfill_dimming(self, poles: list[dict[str, Any]]) -> None:
+        # Only request missing values from the selected assets, grouped by month for partition pruning.
+        batches: dict[tuple[int, int], dict[tuple[str, datetime], dict[str, Any]]] = {}
+        for pole in poles:
+            arms = _parse_arms(pole.get("arms"))
+            for arm in arms:
+                measured = arm.get("measured_dimming", arm.get("dimming_value"))
+                if measured not in (None, -1) or not arm.get("alone_lamp_id") or not arm.get("cop_date"):
+                    continue
+                stamp = datetime.fromisoformat(str(arm["cop_date"]))
+                pole["arms"] = arms
+                batches.setdefault((stamp.year, stamp.month), {})[(str(arm["alone_lamp_id"]), stamp)] = arm
+
+        async def fill(batch: dict[tuple[str, datetime], dict[str, Any]]) -> None:
+            keys = list(batch)
+            for i in range(0, len(keys), SQL_MAX_ROWS_CEILING):
+                rows = await self._sql.query(
+                    build_dimming_lookup_sql(keys[i:i + SQL_MAX_ROWS_CEILING]), request_id="topology-dimming",
+                )
+                for row in rows:
+                    arm = batch.get((str(row["alone_lamp_id"]), datetime.fromisoformat(row["cop_date"])))
+                    if arm is not None:
+                        arm["measured_dimming"] = arm["dimming_value"] = row["dimming"]
+
+        await asyncio.gather(*(fill(batch) for batch in batches.values()))
+
     async def _resolve_all_target_lamps(
         self,
         *,
@@ -1007,6 +1037,8 @@ class HezhouSmartLightService(LocalMaintenance):
         total_matching = 0
         fault_poles = 0
 
+        if pole_code or cabinet_code or road:
+            await self._backfill_dimming(pole_rows)
         for pole in pole_rows:
             converted = _convert_pole_row(
                 pole,
@@ -1748,6 +1780,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 archived=archived, outages=outages, loads=loads, matches=matches,
             )
 
+        past_lamps = recovered
         recovered = separate(recovered, cabinet=False, periodic=True)
         recovered_boxes, _ = correlate(separate(past_boxes, cabinet=True, periodic=True), [], [], set())
         for box in recovered_boxes:
@@ -1946,6 +1979,22 @@ class HezhouSmartLightService(LocalMaintenance):
             "actionable_events": actionable_events,
             "category_counts": category_counts,
         }
+        # Keep the exact alarm owners for pole verification, including threshold records.
+        owners = {aid: eid for eid, ids in underlying_by_event.items()
+                  for aid in ids["lamp_report_ids"] + ids["lamp_live_ids"]}
+        plans = {m["event_id"].removeprefix("PLAN-"): m["event_id"] for m in matches if m["has_pole"]}
+        by_pole: dict[str, list[dict[str, Any]]] = {}
+        for item in lamps + past_lamps:
+            aid = str(item["alarm_id"])
+            code = item.get("lamp_post_code")
+            past = item.get("item_category") == "SELF_RECOVERED"
+            owner = plans.get(aid) or owners.get(aid)
+            if not code or owner in disposed_map or aid in disposed_raw or (past and aid not in plans):
+                continue
+            by_pole.setdefault(code, []).append({
+                **item, "event_id": owner, "historical": past,
+                "archivable": bool(owner and not past and not owner.startswith("CAB-") and not self._config.allow_live_control),
+            })
         # Share only the read model. Disposal always verifies fresh source rows.
         snapshot = {
             "snapshot_id": uuid.uuid4().hex,
@@ -1954,6 +2003,7 @@ class HezhouSmartLightService(LocalMaintenance):
             "offline_ledger": offline,
             "all_clusters": all_clusters,
             "plan_records": matches,
+            "patrol_alarms": by_pole,
         }
         self._alarm_read_cache = (time.monotonic(), set(disposed_map), snapshot)
         return {
@@ -2426,6 +2476,7 @@ class HezhouSmartLightService(LocalMaintenance):
         if not matched_cabs and all_cab_rows and not sel_cab and not sel_road and not sel_search and not sel_pole:
             matched_cabs = all_cab_rows[:131]
 
+        await self._backfill_dimming(pole_rows)
         poles_out: list[dict[str, Any]] = [
             _convert_pole_row(
                 p,
@@ -3700,12 +3751,27 @@ class HezhouSmartLightService(LocalMaintenance):
         *,
         event_ids: list[str] | None = None,
         recovered_only: bool = False,
+        local_pole: str | None = None,
     ) -> dict[str, Any]:
         """Tab 4: ``smartlight.canvas.alarms_dispose`` (propagating CAB-* disposals to underlying RTU & lamp IDs)."""
         snap = await self._load_full_alarms_snapshot()
         clusters = cast(list[dict[str, Any]], snap["all_clusters"])
         underlying_by_event = cast(dict[str, dict[str, list[str]]], snap["underlying_by_event"])
         id_set = {e.strip() for e in (event_ids or []) if e and e.strip()}
+        if local_pole is not None:
+            if self._config.allow_live_control or recovered_only or not id_set:
+                raise SmartLightError("当前模式不支持单杆本地归档。")
+            allowed = {a["event_id"]: a for a in snap["patrol_alarms"].get(local_pole, []) if a["archivable"]}
+            if not id_set <= allowed.keys():
+                raise SmartLightConflictError("该杆告警已变化，请刷新后重新核验。")
+            # A scoped local action never disposes a cabinet package, another pole or a historical event.
+            for eid in id_set:
+                if eid.startswith("PLAN-"):
+                    item = allowed[eid]
+                    source = "lamp_live_ids" if item["origin_tbl"] == "live" else "lamp_report_ids"
+                    underlying_by_event[eid] = {"rtu_ids": [], "lamp_report_ids": [], "lamp_live_ids": [],
+                                                source: [item["alarm_id"]]}
+            clusters = clusters + snap["plan_records"]
 
         selected = [
             c for c in clusters if not c["disposed"]
@@ -3797,6 +3863,32 @@ class HezhouSmartLightService(LocalMaintenance):
             query, limit, _parse_json_list(assets.get("streets")), _parse_json_list(assets.get("cabinets")),
             _parse_json_list(assets.get("poles")), clusters,
         )
+
+    async def get_canvas_pole_patrol(self, *, pole_code: str, hours: int = 24) -> dict[str, Any]:
+        code = pole_code.strip()
+        if not code or hours not in (24, 48):
+            raise SmartLightError("请核对灯杆号和巡测时长。")
+        rows = await self._sql.query(
+            build_q2_2_poles_sql(pole_code=code, disposed_alarm_ids=self._disposed_raw_ids(), limit=2),
+            max_rows=2, request_id="patrol-pole",
+        )
+        if len(rows) != 1 or rows[0].get("lamp_post_code") != code:
+            raise SmartLightNotFoundError("未能唯一定位灯杆，请核对完整杆号。")
+        raw = rows[0]
+        post = str(raw["lamp_post_id"])
+        end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
+        start = end - timedelta(hours=hours)
+        pole = _convert_pole_row(raw, fallback_road="", is_daytime=bool(raw.get("is_daytime_cut")), now_dt=end)
+        pole.update(cabinet_code=raw.get("control_cabinet_code"), cabinet_name=raw.get("control_cabinet_name"),
+                    rtu_code=raw.get("rtu_code"))
+        snapshot = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("patrol-alarms")
+        alarms = list(snapshot["patrol_alarms"].get(code, []))
+        samples, history = await asyncio.gather(
+            self._sql.query_one(build_pole_patrol_sql(post, patrol_windows(start, end, alarms)), request_id="patrol-history"),
+            self._sql.query(build_past_undercurrent_sql(post, start, end), request_id="patrol-past"),
+        )
+        alarms.extend({**item, "historical": True} for item in history)
+        return assemble_patrol(pole, _parse_arms(raw.get("arms")), alarms, _parse_json_list(samples.get("samples")), start, end)
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         days = await self._sql.query(build_trend_days_sql(cabinet_code), max_rows=14, request_id="canvas-trend-days")

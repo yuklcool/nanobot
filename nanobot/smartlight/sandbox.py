@@ -33,6 +33,7 @@ from nanobot.smartlight.operations import (
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
 from nanobot.smartlight.plans import plans_overview
+from nanobot.smartlight.pole_patrol import assemble_patrol, cluster_alarms
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.work_orders import LocalMaintenance
@@ -2390,9 +2391,12 @@ class DemoSmartLightService(LocalMaintenance):
         *,
         event_ids: list[str] | None = None,
         recovered_only: bool = False,
+        local_pole: str | None = None,
     ) -> dict[str, Any]:
         cur = await self.get_canvas_alarms(filter="all")
         id_set = set(event_ids or [])
+        if local_pole and (recovered_only or not id_set <= {a["event_id"] for a in cluster_alarms(cur, local_pole)}):
+            raise SmartLightNotFoundError("请核对该杆告警。")
         items: list[tuple[str, int]] = []
         for c in cast(list[dict[str, Any]], cur["clusters"]):
             if c["disposed"]:
@@ -2470,6 +2474,35 @@ class DemoSmartLightService(LocalMaintenance):
             [b for b in boxes if any(term in v.casefold() for v in (b["name"], b["cabinet_code"], b["rtu_code"], *b["roads"]))],
             [p for p in poles if term in p["pole_code"].casefold()], (await self.get_canvas_alarms())["clusters"],
         )
+
+    async def get_canvas_pole_patrol(self, *, pole_code: str, hours: int = 24) -> dict[str, Any]:
+        topology = await self.get_canvas_topology(search=pole_code)
+        pole = next((p for p in topology["poles"] if p["pole_code"] == pole_code), None)
+        if not pole:
+            raise SmartLightNotFoundError("未找到该灯杆。")
+        cabinet = self._cabinets[pole["cabinet_code"]]
+        pole.update(cabinet_name=cabinet.cabinet_name, rtu_code=cabinet.rtu_code)
+        end = self._now().replace(tzinfo=None, microsecond=0)
+        start = end - timedelta(hours=hours)
+        arms: list[dict[str, Any]] = []
+        samples: list[dict[str, Any]] = []
+        for lamp in self._lamps:
+            if lamp.pole_code != pole_code:
+                continue
+            arms.append({"alone_lamp_id": lamp.lamp_id, "lamp_effect_name": lamp.effect, "rated_w": lamp.rated_power_w})
+            for i in range(hours * 4):
+                stamp = start + timedelta(minutes=15 * (i + 1))
+                _, powered, lit, dim, watts = self._lamp_runtime_state(lamp, stamp)
+                voltage = cabinet.voltage_a if powered else 0
+                samples.append({
+                    "alone_lamp_id": lamp.lamp_id, "cop_date": str(stamp), "voltage_v": voltage,
+                    "current_a": round(watts / voltage / 0.95, 3) if voltage else 0, "power_factor": 0.95 if lit else None,
+                    "active_w": watts, "switch_on": lit, "dimming": dim,
+                })
+        alarms = cluster_alarms(await self.get_canvas_alarms(filter="lamp"), pole_code)
+        data = assemble_patrol(pole, arms, [{**a, "archivable": True} for a in alarms], samples, start, end)
+        data["verdict_text"] = "模拟巡测。" + data["verdict_text"]
+        return data
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         end = self._now().replace(minute=0, second=0, microsecond=0)

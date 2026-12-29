@@ -40,6 +40,7 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.pole_patrol import assemble_patrol, cluster_alarms
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.work_orders import LocalMaintenance
 from nanobot.smartlight.xlsx_export import encode_xlsx_export_payload
@@ -1441,6 +1442,7 @@ class LiveSmartLightService(LocalMaintenance):
                 voltage = reading(_pick(lamp, "voltage", "Voltage"))
                 last = _pick(lamp, "copDate", "deviceTime") if voltage and voltage > 0 else None
                 arms.append({
+                    "alone_lamp_id": str(_pick(lamp, "AloneLampId", "aloneLampId", default="")),
                     "effect": str(_pick(lamp, "Effect", "effect", "lampEffect", default="未分类")),
                     "rated_w": _to_float(rated), "active_w": round(_to_float(watts), 1),
                     "switch_on": _to_bool(_pick(lamp, "IsSwitchOn", "isSwitchOn", "switchOn")),
@@ -1657,6 +1659,20 @@ class LiveSmartLightService(LocalMaintenance):
         boxes = [{**c, "online_state": c["status"]} for c in topo["cabinets"]
                  if term in c["rtu_code"].casefold() or term in c["name"].casefold()]
         return search_results(query, limit, roads, boxes, topo["poles"], alarms["clusters"])
+
+    async def get_canvas_pole_patrol(self, *, pole_code: str, hours: int = 24) -> dict[str, Any]:
+        topology, alarms = await asyncio.gather(
+            self.get_canvas_topology(pole_code=pole_code), self.get_canvas_alarms(filter="lamp"),
+        )
+        pole = next((p for p in topology["poles"] if p["pole_code"] == pole_code), None)
+        if not pole:
+            raise SmartLightNotFoundError("未找到该灯杆。")
+        cab = next((c for c in topology["cabinets"] if c["rtu_code"] == pole["cabinet_code"]), dict[str, Any]())
+        pole.update(cabinet_name=cab.get("name"), rtu_code=cab.get("rtu_code"))
+        arms = [{**a, "lamp_effect_name": a["effect"]} for a in pole["arms"]]
+        end = self._now().replace(tzinfo=None)
+        # This adapter exposes only the latest state. Never repeat it as historical samples.
+        return assemble_patrol(pole, arms, cluster_alarms(alarms, pole_code), [], end - timedelta(hours=hours), end)
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         # The legacy endpoint only returns a partial page of meters and no hourly patrols.

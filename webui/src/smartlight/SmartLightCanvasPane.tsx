@@ -15,6 +15,7 @@ import type { SmartLightCapability } from "../../../packages/client-events/openu
 import { AlarmsFunnelView } from "./AlarmsFunnelView";
 import { BriefingView } from "./BriefingView";
 import { CabinetHistoryDrawer } from "./CabinetHistoryDrawer";
+import { PolePatrolDrawer, type PatrolTarget, type PatrolData } from "./PolePatrolDrawer";
 import { CabinetMatrixModal } from "./CabinetMatrixModal";
 import { GlobalSearchPalette } from "./GlobalSearchPalette";
 import { useWorkBoard } from "./useWorkBoard";
@@ -169,6 +170,9 @@ export function SmartLightCanvasPane({
   const contentRef = useRef<HTMLDivElement>(null);
   const [directory, setDirectory] = useState<"search" | "matrix" | "missing" | null>(null);
   const [historyCode, setHistoryCode] = useState("");
+  const [patrol, setPatrol] = useState<PatrolTarget | null>(null);
+  const loadPatrol = useCallback(async (pole_code: string, hours: number) =>
+    await client.requestMutation("smartlight.canvas.pole_patrol", { pole_code, hours }) as PatrolData, [client]);
   const [history, setHistory] = useState<CanvasTrends | null>(null);
   const citySeq = useRef(0);
   const [audit, setAudit] = useState<CanvasAuditResponse | null>(null);
@@ -267,6 +271,7 @@ export function SmartLightCanvasPane({
   useEffect(() => {
     if (!open) {
       setDirectory(null);
+      setPatrol(null);
       setHistoryCode("");
       return;
     }
@@ -486,6 +491,7 @@ export function SmartLightCanvasPane({
     if (!open || client.status !== "open") return;
     const hasUnconsumedFocus = focusSeq > consumedFocusSeqRef.current && focus !== null;
     if (hasUnconsumedFocus) {
+      setPatrol(null);
       setHistoryCode("");
       setDirectory(null);
       consumedFocusSeqRef.current = focusSeq;
@@ -660,7 +666,7 @@ export function SmartLightCanvasPane({
   }, [client, setTabLoading]);
 
   const handleAlarmsDispose = useCallback(
-    async (payload: { event_ids?: string[]; recovered_only?: boolean }): Promise<CanvasAlarmsDisposeResponse> => {
+    async (payload: { event_ids?: string[]; recovered_only?: boolean; local_pole?: string }): Promise<CanvasAlarmsDisposeResponse> => {
       const raw = await client.requestMutation("smartlight.canvas.alarms_dispose", payload);
       const parsed = normalizeAlarmsDispose(raw);
       if (mountedRef.current) {
@@ -892,6 +898,8 @@ export function SmartLightCanvasPane({
       {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal missing={directory === "missing"} {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
         onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
+      {patrol && <PolePatrolDrawer target={patrol} onLoad={loadPatrol} onArchive={handleAlarmsDispose}
+        onClose={() => setPatrol(null)} onRepair={work.create} onSendPrompt={onSendPrompt} />}
 
       {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}
       <div ref={contentRef} className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -933,6 +941,7 @@ export function SmartLightCanvasPane({
               cabinetCount={briefing?.scale.cabinets ?? undefined}
               onMatrix={(missing) => setDirectory(missing ? "missing" : "matrix")}
               onHistory={openHistory}
+              onPatrol={setPatrol}
               loading={loadingMap.topology}
               isActive={activeTab === "topology"}
               focus={focus}
@@ -977,6 +986,7 @@ export function SmartLightCanvasPane({
               setAlarmFilter(next);
             }}
             onDispose={handleAlarmsDispose}
+            onPatrol={setPatrol}
             onCalibrate={handleAlarmsCalibrate}
             onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
             onNavigateTab={onSelectTab}

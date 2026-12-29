@@ -462,6 +462,21 @@ function createFixtureRpcResponder() {
         singleClusterDisposed = true;
         return { disposed_count: 1, raw_archived: 53, alarms: buildAlarms() };
 
+      case "smartlight.canvas.pole_patrol": {
+        const p = { cop_date: "2026-12-29 00:10:14", switch_on: true, dimming: 50, voltage_v: 225.9,
+          current_a: 0.15, active_w: 32.19, power_factor: 0.95, event_kind: "alarm", event_tag: "欠流报警触发" };
+        const old = { ...p, cop_date: "2026-11-17 05:14:06" };
+        return { ...payload, road: "测试路", cabinet_code: "0044", cabinet_name: "爱民南路", verdict_tone: "warn",
+          verdict_text: "电流低于阈值，仍有亮灯记录。", past_alarms: [], alarms: singleClusterDisposed ? [] : [{
+            alarm_id: "A", event_id: payload.pole_code === "测试路003" ? "PLAN-A" : "LAMP-AL001",
+            name: "欠流报警", archivable: true, first_at: "2026-11-17 05:18:14", last_at: p.cop_date,
+            alone_lamp_id: "second", effect: "辅道灯", trigger_points: [old], nearest_point_ts: p.cop_date,
+            tag: "调光低流", trigger_snapshot: "调光 50%", reason: "请核对阈值",
+          }], arms: [{ alone_lamp_id: "first", effect: "主道灯", rated_w: 200, points: [] },
+            { alone_lamp_id: "second", effect: "辅道灯", rated_w: 60,
+              points: [p, { ...p, cop_date: "2026-12-29 00:25:14", event_kind: "normal", event_tag: "" }] }] };
+      }
+
       case "smartlight.canvas.plans_overview":
         return {
           sunset: "18:00", sunrise: "06:30", disabled: 2, expired: 1,
@@ -1267,7 +1282,8 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     const send = vi.fn();
     const navigate = vi.fn();
     const history = vi.fn();
-    const view = render(<TopologySpatialView onHistory={history} data={normalizeTopology(fixture)} loading={false}
+    const patrol = vi.fn();
+    const view = render(<TopologySpatialView onPatrol={patrol} onHistory={history} data={normalizeTopology(fixture)} loading={false}
       focus={null} focusSeq={0} onQuery={onQuery} onNavigateTab={navigate} onSendPrompt={send} />);
     try {
       const diagram = within(screen.getByRole("region", { name: "配电箱模拟接线图" }));
@@ -1308,6 +1324,12 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(panel).toHaveTextContent("0.280 A / 功率因数 0.95");
       expect(panel).toHaveTextContent("北京时间）2026-12-27 21:00:00");
       expect(panel).toHaveTextContent("通信异常");
+      expect(panel).toHaveTextContent("按调光比例估算约 30W");
+      expect(panel).not.toHaveTextContent("-50.0%");
+      fireEvent.click(within(panel).getByText("历史巡测曲线与告警核验"));
+      expect(patrol).toHaveBeenCalledWith({ pole_code: first.pole_code });
+      fireEvent.click(within(panel).getByText("告警 通信异常"));
+      expect(patrol).toHaveBeenCalledWith({ pole_code: first.pole_code, effect: "辅道灯", event: "通信异常" });
       expect(within(panel).getAllByText(/调光 100% 时功率偏低/)).toHaveLength(1);
       fireEvent.click(within(panel).getByRole("button", { name: "让小羲深度诊断此杆电参" }));
       expect(send).toHaveBeenCalledWith(expect.stringContaining("调光 50%"));
@@ -2737,6 +2759,39 @@ describe("Lighting asset shortcuts", () => {
     </ClientProvider>);
     return { socket, close: () => { view.unmount(); client.close(); } };
   }
+
+  it("opens the matching arm from a threshold alarm, views its original trigger and archives only this pole", async () => {
+    const { socket, close } = workspace();
+    try {
+      fireEvent.click(await screen.findByTestId("smartlight-tab-alarms"));
+      expect(within(await screen.findByTestId("alarm-cluster-LAMP-AL001")).getByText("核验巡测")).toBeEnabled();
+      fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
+      expect(within(screen.getByTestId("alarm-cluster-PLAN-B")).queryByText("核验巡测")).toBeNull();
+      fireEvent.click(within(screen.getByTestId("alarm-cluster-PLAN-A")).getByText("核验巡测"));
+      expect(await screen.findByTestId("patrol-cursor")).toHaveTextContent("00:10:14");
+      const drawer = within(screen.getByTestId("pole-patrol-drawer"));
+      expect(drawer.getByText("辅道灯", { selector: "button" })).toHaveAttribute("aria-pressed", "true");
+      fireEvent.change(drawer.getByLabelText("逐点查看巡测"), { target: { value: "1" } });
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("00:25:14");
+      fireEvent.click(drawer.getByText("仅调光切换与告警点"));
+      expect(drawer.getAllByRole("row")).toHaveLength(2);
+      fireEvent.click(drawer.getByText(/查看首次触发/));
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("05:14:06");
+      fireEvent.click(drawer.getByText("主道灯"));
+      expect(drawer.getByText("暂无对应巡测记录")).toBeVisible();
+      fireEvent.click(drawer.getByText("调光低流"));
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("00:10:14");
+      fireEvent.click(drawer.getByText("48 小时"));
+      await drawer.findByText(/48 小时分臂巡测曲线/);
+      expect(socket.sent).toContainEqual(expect.objectContaining({ action: "smartlight.canvas.pole_patrol",
+        payload: { pole_code: "测试路003", hours: 48 } }));
+      fireEvent.click(drawer.getByText("确认误报并本地归档"));
+      fireEvent.click(drawer.getByText("确认本地归档"));
+      await drawer.findByText("该杆暂无未消告警");
+      expect(socket.sent).toContainEqual(expect.objectContaining({ action: "smartlight.canvas.alarms_dispose",
+        payload: { local_pole: "测试路003", event_ids: ["PLAN-A"] } }));
+    } finally { close(); }
+  });
 
   it("separates threshold records, calibrates and restores without changing true fault counts", async () => {
     const { socket, close } = workspace();

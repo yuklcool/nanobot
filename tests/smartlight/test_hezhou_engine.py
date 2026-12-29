@@ -135,6 +135,99 @@ def test_alarm_attribution_requires_physical_evidence() -> None:
     assert "互感器" in boxes[0]["evidence"] and "10条独立单灯待办" in boxes[0]["evidence"]
 
 
+async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from nanobot.webui.smartlight_routes import CANVAS_ACTIONS, _dispatch_validated
+
+    code = "城西路（八达路段）006"
+    arm = dict(alone_lamp_id="main", lamp_effect_name="主道灯", rated_w=60,
+               cop_date="2026-12-29 06:13:56", measured_dimming=None, dimming_value=100,
+               active_power_w=32.21, is_switch_on=100)
+    pole = dict(lamp_post_id="post", lamp_post_code=code, street_name="城西路", rtu_code="07740044",
+                control_cabinet_code="0044", control_cabinet_name="爱民南路", arms=[arm, dict(
+                    arm, alone_lamp_id="side", lamp_effect_name="辅道灯", measured_dimming=100)])
+    outage = dict(alarm_id="report", origin_tbl="report", lamp_post_code=code, alone_lamp_id="main", rtu_code="07740044",
+                  hitch_name="进缆无电故障", occur_time="2026-11-17 05:18:14", last_seen_time="2026-12-29 06:16:42")
+    low = dict(outage, alarm_id="low", origin_tbl="live", hitch_name="欠流报警", rated_w=60, voltage=225,
+               active_power=32.21, lamp_isp=0.15, is_switch_on=100, sample_at=arm["cop_date"],
+               occur_time="2026-12-29 00:10:14", last_seen_time=arm["cop_date"])
+    sample = dict(alone_lamp_id="main", switch_on=True, voltage_v=233.4, current_a=0.15, active_w=32.21, dimming=50)
+    samples = [dict(sample, cop_date=t) for t in ["2026-11-17T05:14:06", "2026-12-29T00:10:14", arm["cop_date"]]]
+    samples.insert(1, dict(sample, alone_lamp_id="side", cop_date=low["occur_time"], active_w=0))
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        key, text = body["request_id"], body["sql"]
+        rows: list[dict[str, Any]] = []
+        if key == "patrol-pole" or ("canvas-topo" in key and "pole" in key):
+            rows = [pole]
+        elif key == "topology-dimming":
+            assert "TIMESTAMP '2026-12-29 06:13:56'" in text and "side" not in text and "NOW()" not in text
+            assert "h.cop_date = requested.stamp" in text
+            rows = [{"alone_lamp_id": "main", "cop_date": arm["cop_date"], "dimming": 50}]
+        elif key == "patrol-history":
+            assert "FROM sl.l_his_coplog" in text and "lamp_post_id = 'post'" in text
+            assert "is_online" not in text and "NOW()" not in text and "NULLIF(dimming_value, -1)" in text
+            assert "TIMESTAMP '2026-12-28 20:00:00'" in text and "TIMESTAMP '2026-12-29 20:00:00'" in text
+            if "2026-11-17" in text:
+                assert "04:48:14" in text and "05:48:14" in text
+            rows = [{"samples": samples}]
+        elif key.endswith("alarms"):
+            rows = [{**_alarm_data(), "snapshot_at": "2026-12-29 20:00:00", "lamps": [outage, low]}]
+        elif key == "canvas-topo-sun":
+            rows = [{"is_daytime_cut": True}]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql),
+                                 clock=lambda: datetime.fromisoformat("2026-12-29T12:00:00+00:00"))
+    rpc = "smartlight.canvas.pole_patrol"
+    assert rpc in CANVAS_ACTIONS
+    for payload in [{}, {"pole_code": " "}, {"pole_code": code, "hours": 25}, {"pole_code": code, "hours": "24"}]:
+        with pytest.raises(ValidationError):
+            await _dispatch_validated(svc, rpc, payload)
+    result = await _dispatch_validated(svc, rpc, {"pole_code": code})
+    assert result["cabinet_code"] == "0044" and result["hours"] == 24
+    assert len(result["arms"][0]["points"]) == 2
+    assert result["arms"][1]["points"][0]["event_kind"] == "normal"
+    events = {e["event_id"]: e for e in result["alarms"]}
+    assert events["PLAN-low"]["tag"] == "调光低流" and "0.15A" in result["verdict_text"]
+    assert events["LAMP-report"]["nearest_point_ts"] == arm["cop_date"]
+    assert "05:14:06" in events["LAMP-report"]["trigger_snapshot"]
+    assert "32.21W" in events["LAMP-report"]["refresh_snapshot"]
+    topo = await svc.get_canvas_topology(pole_code=code)
+    assert [(a["dimming"], a["dimming_measured"]) for a in topo["poles"][0]["arms"]] == [(50, True), (100, True)]
+    with pytest.raises(SmartLightConflictError):
+        await svc.dispose_canvas_alarms(local_pole="另一杆", event_ids=list(events))
+    with pytest.raises(SmartLightConflictError):
+        await svc.dispose_canvas_alarms(local_pole=code, event_ids=["CAB-07740085"])
+    archived = await _dispatch_validated(svc, "smartlight.canvas.alarms_dispose",
+                                         {"event_ids": list(events), "local_pole": code})
+    assert archived["rehearsal"] and archived["raw_archived"] == 2
+    assert not (await svc.get_canvas_pole_patrol(pole_code=code))["alarms"]
+    visible = build_q2_2_poles_sql(pole_code=code, disposed_alarm_ids=["archived-id"])
+    before, merged = visible.split("merged_active_lamp_alarms AS")
+    assert "archived-id" not in before.split("active_lamp_rep_dedup AS")[1]
+    assert "FROM active_lamp_rep_dedup WHERE alarm_id NOT IN ('archived-id')" in merged
+    assert "FROM active_lamp_live_only WHERE alarm_id NOT IN ('archived-id')" in merged
+
+
+def test_patrol_missing_readings_and_historical_switches() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    arm = {"alone_lamp_id": "a", "lamp_effect_name": "主道灯"}
+    first = {"alarm_id": "a1", "occur_time": "2026-12-29 00:10:00", "hitch_name": "欠流报警"}
+    start, end = datetime(2026, 12, 28), datetime(2026, 12, 30)
+    missing = assemble_patrol({}, [arm], [first], [], start, end)
+    assert "亮灭待核" in missing["verdict_text"] and missing["alarms"][0]["nearest_point_ts"] is None
+    samples = [{**arm, "cop_date": f"2026-12-29 00:{minute}:00", "dimming": dim}
+               for minute, dim in [("00", 100), ("10", 60), ("25", 50)]]
+    history = assemble_patrol({}, [arm], [dict(first, historical=True)], samples, start, end)
+    assert not history["alarms"] and history["hours"] == 48
+    assert [p["event_kind"] for p in history["arms"][0]["points"]] == ["normal", "alarm", "switch"]
+    assert history["past_alarms"][0]["nearest_point_ts"] == first["occur_time"]
+
+
 async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Path) -> None:
     from pydantic import ValidationError
 
@@ -3200,7 +3293,8 @@ async def test_dimmed_power_and_confirmed_scheduled_off_are_not_arm_faults() -> 
         ]
         return httpx.Response(200, json={"ok": True, "rows": rows})
 
-    service = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(answer))
+    service = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(answer),
+                                      clock=lambda: datetime(2026, 12, 29, 23, 30))
     result = await service.query_poles(only_abnormal=True)
     assert [r["灯杆编号"] for r in result.records] == ["满亮偏低", "非计划", "硬件告警", "硬件告警"]
 
