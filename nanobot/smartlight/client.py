@@ -42,6 +42,7 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+from nanobot.smartlight.plan_governance import PlanGovernance
 from nanobot.smartlight.pole_patrol import assemble_patrol, cluster_alarms
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.work_orders import LocalMaintenance
@@ -291,7 +292,7 @@ class SmartWebClient:
         return confirmed
 
 
-class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance):
+class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance, PlanGovernance):
     """Live SmartWeb-backed SmartLightService implementing exact contract schemas."""
 
     source_mode: SourceMode = "live"
@@ -1506,6 +1507,8 @@ class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
         main_dimming: int = 100,
         aux_enabled: bool = True,
         aux_dimming: int = 50,
+        dim_start: str = "22:30",
+        dim_end: str | None = None,
     ) -> dict[str, Any]:
         sel = (target or "").strip()
         if not sel and target_type == "street":
@@ -1537,7 +1540,8 @@ class LiveSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
                 "monthly_saved_cny": None,
                 "curve": [
                     {"time": "18:15", "main_pct": 100, "aux_pct": 100},
-                    {"time": "22:30", "main_pct": eff_main, "aux_pct": eff_aux},
+                    {"time": dim_start, "main_pct": eff_main, "aux_pct": eff_aux},
+                    *([{"time": dim_end, "main_pct": 100, "aux_pct": 100}] if dim_end else []),
                     {"time": "06:30", "main_pct": 0, "aux_pct": 0},
                 ],
             },

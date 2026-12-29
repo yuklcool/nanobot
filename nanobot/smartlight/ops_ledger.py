@@ -38,6 +38,15 @@ CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
 """
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS local_plan_overrides (
+    plan_id TEXT PRIMARY KEY, plan_name TEXT NOT NULL, renewed_end_date TEXT,
+    conflict_resolved TEXT, custom_steps_json TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_road_plans (
+    road_name TEXT PRIMARY KEY, plan_name TEXT NOT NULL, end_date TEXT NOT NULL,
+    template_key TEXT NOT NULL, steps_json TEXT NOT NULL,
+    sync_dimming_rating INTEGER NOT NULL CHECK(sync_dimming_rating IN (0,1)), updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS local_circuit_configs (
     rturoad_id TEXT PRIMARY KEY, rtu_code TEXT NOT NULL, circuit_addr TEXT NOT NULL,
     mode TEXT NOT NULL CHECK(mode IN ('mute_empty','tune_rating')),
@@ -180,6 +189,43 @@ class SmartLightOpsLedger:
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
+
+    def plan_records(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        with self._lock:
+            return (
+                {r["plan_id"]: dict(r) for r in self._conn.execute("SELECT * FROM local_plan_overrides")},
+                {r["road_name"]: dict(r) for r in self._conn.execute("SELECT * FROM local_road_plans")},
+            )
+
+    def save_plans(self, overrides: list[dict[str, Any]], roads: list[dict[str, Any]]) -> None:
+        stamp = datetime.now(_BEIJING).isoformat(timespec="microseconds")
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.executemany(
+                """INSERT OR REPLACE INTO local_plan_overrides VALUES
+                   (:plan_id,:plan_name,:renewed_end_date,:conflict_resolved,:custom_steps_json,:stamp)""",
+                [dict(row, stamp=stamp) for row in overrides],
+            )
+            db.executemany(
+                """INSERT OR REPLACE INTO local_road_plans VALUES
+                   (:road_name,:plan_name,:end_date,:template_key,:steps_json,:sync_dimming_rating,:stamp)""",
+                [dict(row, stamp=stamp) for row in roads],
+            )
+
+    def restore_plans(self, *, plan_id: str | None, road: str | None, renewals_only: bool) -> None:
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            if renewals_only:
+                db.execute("UPDATE local_plan_overrides SET renewed_end_date=NULL,updated_at=? WHERE renewed_end_date IS NOT NULL",
+                           (datetime.now(_BEIJING).isoformat(timespec="microseconds"),))
+                db.execute("DELETE FROM local_plan_overrides WHERE conflict_resolved IS NULL AND custom_steps_json IS NULL")
+            elif plan_id:
+                db.execute("DELETE FROM local_plan_overrides WHERE plan_id=?", (plan_id,))
+            elif road:
+                db.execute("DELETE FROM local_road_plans WHERE road_name=?", (road,))
+            else:
+                db.execute("DELETE FROM local_plan_overrides")
+                db.execute("DELETE FROM local_road_plans")
 
     def circuit_records(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         with self._lock:

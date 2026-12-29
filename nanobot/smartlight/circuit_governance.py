@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -75,7 +76,7 @@ def _recommend(c: Row, box: Row, powers: list[float], dimmed: bool) -> None:
         return
     basis = f"近 48 小时 19:00 至 22:00 稳态中位 {full:.2f}A，留 12% 裕度"
     if (c.get("dn") or 0) >= 3 and c.get("dlo") and c["dhi"] <= c["dlo"] * 1.15:
-        if dimmed or 0.35 < c["dim_a"] < full * 0.9:
+        if 0.35 < c["dim_a"] < full * (1 if dimmed else 0.9):
             c["dimmed_a"] = round(c["dim_a"] * 1.12, 2)
             basis += f"。01:00 至 04:00 实测中位 {c['dim_a']:.2f}A"
     c.update(mode="tune_rating", recommended_a=round(full * 1.12, 2), basis=basis)
@@ -205,6 +206,13 @@ class CircuitGovernance:
 
     async def _circuit_state(self, *, refresh: bool = False) -> list[Row]:
         rows = await self._circuit_rows(refresh=refresh)
+        _, local = self._ledger.plan_records()
+        today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+        marked = {road for road, plan in local.items() if plan["sync_dimming_rating"] and plan["end_date"] >= today}
+        if marked:
+            # Preserve the independent 48-hour evidence gates. A local plan never fabricates a measured current.
+            rows = [dict(b, heads=[[*h[:5], h[5] or h[2] in marked]
+                                  for h in cast(list[list[Any]], b.get("heads") or [])]) for b in rows]
         return assemble(rows, *self._ledger.circuit_records())
 
     async def get_canvas_circuits_preview(self, *, rtu_code: str | None = None, road: str | None = None) -> Row:

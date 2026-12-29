@@ -1652,6 +1652,9 @@ target_lamps AS (
            al.lamp_effect_id,
            COALESCE(eff.lamp_effect_name, '未分类') AS lamp_effect_name,
            COALESCE(al.lamp_power, 0)::float8 AS lamp_power,
+           (NULLIF(al.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
+             AND lc.cop_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '2 hours'
+                                 AND (NOW() AT TIME ZONE 'Asia/Shanghai')) AS recent_online,
            COALESCE(lc.is_switch_on, 0) AS is_switch_on,
            COALESCE(lc.active_power, 0)::float8 AS active_power
     FROM sl.l_lamppost lp
@@ -1677,6 +1680,7 @@ SELECT MIN(tl.street_id) AS street_id,
        COUNT(DISTINCT tl.lamp_post_id) AS pole_count,
        COUNT(DISTINCT tl.alone_lamp_control_id) AS controller_count,
        COUNT(tl.alone_lamp_id) AS lamp_count,
+       COUNT(*) FILTER (WHERE tl.recent_online) AS online_lamps,
        COUNT(*) FILTER (WHERE tl.lamp_power <= 0) AS missing_rated_power,
        COALESCE(SUM(tl.lamp_power), 0)::float8 AS total_rated_w,
        ROUND((COALESCE(SUM(tl.lamp_power), 0) / 1000.0)::numeric, 2)::float8 AS total_rated_kw,
@@ -1788,7 +1792,7 @@ enabled AS (
     FROM sl.l_onoff_plan
     WHERE is_enable = 1 AND (end_date IS NULL OR end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date)
 ), steps AS MATERIALIZED (
-    SELECT p.plan_id, t.start_time, t.strat_time_type, COALESCE(t.start_adjust_time, 0) AS start_adjust_min,
+    SELECT p.plan_id, u.control_unit_id AS unit, t.start_time, t.strat_time_type, COALESCE(t.start_adjust_time, 0) AS start_adjust_min,
            u.on_off_model, u.power_model,
            {_PLAN_ACTION_SQL},
            string_to_array(f.street_filter, ',') AS streets, string_to_array(f.street_side_filter, ',') AS sides,
@@ -1881,6 +1885,9 @@ WITH {_PLAN_CTES}, local_time AS (
 ), inventory AS (
     SELECT p.street_id, p.road, p.street_side_id AS side, p.number, a.lamp_effect_id AS effect_id,
            e.lamp_effect_name AS effect, ARRAY_AGG(DISTINCT p.pole) AS poles, COUNT(*) AS lamps,
+           (NULLIF(a.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
+             AND lc.cop_date BETWEEN stamp - INTERVAL '2 hours' AND stamp) IS TRUE AS online,
+           ARRAY_AGG(DISTINCT NULLIF(a.alone_lamp_control_id,'')) AS controllers,
            SUM(a.lamp_power)::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated,
            JSON_AGG(JSON_BUILD_ARRAY(
                TO_CHAR(lc.cop_date, 'HH24:MI'),
@@ -1893,7 +1900,7 @@ WITH {_PLAN_CTES}, local_time AS (
     LEFT JOIN sl.b_alonelamp_effect e USING (lamp_effect_id)
     LEFT JOIN sl.l_coplog lc USING (alone_lamp_id)
     CROSS JOIN local_time
-    GROUP BY 1,2,3,4,5,6
+    GROUP BY 1,2,3,4,5,6,9
 )
 SELECT (SELECT TO_CHAR(stamp, 'YYYY-MM-DD HH24:MI') FROM local_time) AS as_of,
        (SELECT JSON_OBJECT_AGG(lamp_effect_id,lamp_effect_name) FROM sl.b_alonelamp_effect) AS effects,
@@ -1906,6 +1913,14 @@ SELECT (SELECT TO_CHAR(stamp, 'YYYY-MM-DD HH24:MI') FROM local_time) AS as_of,
        (SELECT sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = (SELECT stamp::date FROM local_time) LIMIT 1) AS sunset,
        (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date = (SELECT stamp::date FROM local_time) LIMIT 1) AS sunrise
 """
+
+
+def include_renewed(sql: str, renewed: list[str], prefix: str = "") -> str:
+    if not renewed:
+        return sql
+    condition = f"{prefix}end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date"
+    ids = ",".join(sql_quote(key) for key in renewed)
+    return sql.replace(condition, f"{condition} OR {prefix}onoff_plan_id IN ({ids})", 1)
 
 
 def build_q3_3_street_plans_sql(

@@ -34,7 +34,8 @@ from nanobot.smartlight.operations import (
     compute_revision,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
-from nanobot.smartlight.plans import plans_overview
+from nanobot.smartlight.plan_governance import PlanGovernance
+from nanobot.smartlight.plans import night_minute
 from nanobot.smartlight.pole_patrol import assemble_patrol, cluster_alarms
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
@@ -152,7 +153,7 @@ def _normalize_effect(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance):
+class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance, PlanGovernance):
     """Stateful deterministic SmartLight digital twin for offline / demo usage."""
 
     source_mode: SourceMode = "demo"
@@ -2206,6 +2207,8 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
         main_dimming: int = 100,
         aux_enabled: bool = True,
         aux_dimming: int = 50,
+        dim_start: str = "22:30",
+        dim_end: str | None = None,
     ) -> dict[str, Any]:
         sel = (target or "").strip()
         if not sel:
@@ -2222,7 +2225,10 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
         eff_m = main_dimming if main_enabled else 100
         eff_a = aux_dimming if aux_enabled else 100
         eligible = bool((main_enabled and main_l) or (aux_enabled and aux_l))
-        saved_night = (main_kw * (100 - eff_m) / 100.0 + aux_kw * (100 - eff_a) / 100.0) * 8.0
+        hours = (night_minute(dim_end or "06:30") - night_minute(dim_start)) / 60
+        if hours <= 0:
+            raise SmartLightError("调光时段无效。")
+        saved_night = (main_kw * (100 - eff_m) / 100.0 + aux_kw * (100 - eff_a) / 100.0) * hours
         return {
             "targets": [
                 {
@@ -2278,7 +2284,8 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
                 "monthly_saved_cny": round(round(saved_night * 30.0, 1) * 0.78, 1) if eligible else None,
                 "curve": [
                     {"time": "18:15", "main_pct": 100, "aux_pct": 100},
-                    {"time": "22:30", "main_pct": eff_m, "aux_pct": eff_a},
+                    {"time": dim_start, "main_pct": eff_m, "aux_pct": eff_a},
+                    *([{"time": dim_end, "main_pct": 100, "aux_pct": 100}] if dim_end else []),
                     {"time": "06:30", "main_pct": 0, "aux_pct": 0},
                 ],
             },
@@ -2452,9 +2459,9 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
     async def _coordinate_rows(self) -> list[dict[str, Any]]:
         return (await self._demo_directory())[1]
 
-    async def get_canvas_plans_overview(self) -> dict[str, Any]:
+    async def _plan_data(self, renewed: list[str]) -> dict[str, Any]:
         groups = [{"street_id": a.road_id, "road": a.road_name, "side": "", "effect": a.effect,
-                   "effect_id": a.effect, "poles": [a.pole_code], "lamps": 1, "rated": True, "watts": a.rated_power_w}
+                   "online": a.comm_online, "controllers": [a.pole_code], "effect_id": a.effect, "poles": [a.pole_code], "lamps": 1, "rated": True, "watts": a.rated_power_w}
                   for a in self._lamps]
         plans: list[dict[str, Any]] = []
         steps: list[dict[str, Any]] = []
@@ -2471,10 +2478,10 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
                     "on_off_model": 3 if kind == 2 else 1 if not kind and "隔一" in road.control_mode else 0,
                     "power_model": 2, "dimming_pct": pct, "action_label": f"调光 {pct}%",
                 })
-        return plans_overview({
+        return {"as_of": self._now().strftime("%Y-%m-%d %H:%M"), "sides": {},
             "inventory": groups, "plans": plans, "steps": steps,
             "sunset": "18:15", "sunrise": "06:30", "disabled": 0, "expired": 0,
-        }, midnight_hours=8.0)
+        }
 
     async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
         boxes, _ = await self._demo_directory()
@@ -2601,6 +2608,7 @@ class DemoSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGover
                 }
             ],
             "health_cards": health_cards,
+            "plan_checks": (await self.get_canvas_plans_overview())["plan_checks"],
             "health_summary": health_summary(health_cards),
             "health_detail": detail,
         }

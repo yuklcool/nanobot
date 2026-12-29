@@ -13,6 +13,7 @@ import type {
   CanvasControlSimResponse,
   CanvasControlTargetOption,
   CanvasControlTargetType,
+  PlanRequest,
   SmartLightCanvasFocusTarget,
 } from "./types";
 
@@ -73,10 +74,13 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
   const protectedCount = relays.filter((r) => r.protected_24h).length;
   const unbound = relays.every((r) => r.target_lamps != null)
     ? lamps - relays.reduce((sum, r) => sum + (r.target_lamps ?? 0), 0) : 0;
-  const hidden = relays.length - Math.max(6, protectedCount);
+  const important = (r: CanvasControlRelay) => r.protected_24h || relayState(r.state) === "分闸反馈待核";
+  const priority = relays.filter(important).length;
+  const compact = !priority && relays.length > 0;
+  const hidden = relays.length - Math.max(6, priority);
   const visible = new Set([...relays].sort((a, b) =>
-    Number(b.protected_24h) - Number(a.protected_24h) || a.rtu_code.localeCompare(b.rtu_code) || a.relay_no - b.relay_no
-  ).slice(0, Math.max(6, protectedCount)));
+    Number(important(b)) - Number(important(a)) || a.rtu_code.localeCompare(b.rtu_code) || a.relay_no - b.relay_no
+  ).slice(0, Math.max(6, priority)));
   for (const relay of relays) {
     const key = relay.cabinet_code || relay.rtu_code;
     const rows = groups.get(key);
@@ -86,18 +90,24 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
 
   return (
     <section className="min-w-0 space-y-2 text-xs" data-testid="control-relay-panel" aria-label="关联配电箱支路安全锁">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
+      {compact ? <button type="button" className="w-full rounded-lg bg-muted px-2 py-2 text-left"
+        data-testid="control-relays-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        关联支路 {relays.length} 路（{RELAY_STATES.flatMap((s, i) => {
+          const n = relays.filter(r => relayState(r.state) === s).length;
+          return n || i < 2 ? [s.replace("当前", "") + " " + n] : [];
+        }).join(" / ")}）<span className="font-medium text-primary">{expanded ? "收起" : "展开"}支路明细</span>
+      </button> : <div className="flex flex-wrap items-center justify-between gap-1.5">
         <h3 className="whitespace-nowrap font-semibold">关联配电箱支路安全锁</h3>
         <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-primary">
           <ShieldCheck className="size-3.5" aria-hidden />24h 外接电支路自动保护（台账 {protectedCount} 路）
         </span>
-      </div>
+      </div>}
       {unbound > 0 && <p className="text-muted-foreground">目标中 {unbound} 盏未匹配本箱支路</p>}
-      {relays.length ? (
+      {compact && !expanded ? null : relays.length ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="font-medium tabular-nums">共关联 {groups.size} 座配电箱 / {relays.length} 路支路</span>
-            {hidden > 0 && (
+            {!compact && hidden > 0 && (
               <button type="button" data-testid="control-relays-expand" aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)} className="whitespace-nowrap py-1 font-medium text-primary hover:underline">
                 {expanded ? "收起其余支路" : `展开其余 ${hidden} 路支路`}
@@ -167,6 +177,7 @@ export function ControlSimulatorView({
   onSimulate,
   onControlAct,
   loadPlans,
+  actPlans,
   plansRevision,
   onSendPrompt,
 }: {
@@ -175,6 +186,8 @@ export function ControlSimulatorView({
   focus: SmartLightCanvasFocusTarget | null;
   focusSeq: number;
   onSimulate: (params: {
+    dim_start?: string;
+    dim_end?: string;
     target_type: CanvasControlTargetType;
     target: string;
     main_enabled: boolean;
@@ -183,6 +196,7 @@ export function ControlSimulatorView({
     aux_dimming: number;
   }, debounce?: boolean) => void;
   loadPlans: () => Promise<unknown>;
+  actPlans?: (request: PlanRequest) => Promise<unknown>;
   plansRevision?: number;
   onControlAct: (params: {
     step: "prepare" | "confirm" | "revert";
@@ -198,6 +212,8 @@ export function ControlSimulatorView({
 }) {
   const showPlans = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
   const [plansOpen, setPlansOpen] = useState(showPlans);
+  const [dimStart, setDimStart] = useState("22:30");
+  const [dimEnd, setDimEnd] = useState("");
   const tabsRef = useRef<HTMLDivElement>(null);
   const [targetType, setTargetType] = useState<CanvasControlTargetType>("street");
   const [targetValue, setTargetValue] = useState<string>("");
@@ -239,6 +255,8 @@ export function ControlSimulatorView({
       focus.target ?? focus.pole_code ?? focus.cabinet_code ?? focus.rtu_code ?? focus.road ?? "";
     if (showPlans || nextTarget) setPlansOpen(showPlans);
     if (nextTarget) {
+      setDimStart(focus.dim_start ?? "22:30");
+      setDimEnd(focus.dim_end ?? "");
       setTargetType(nextType);
       setTargetValue(nextTarget);
       setContextRoad(focus.road ?? "");
@@ -262,8 +280,9 @@ export function ControlSimulatorView({
     immediate = false,
   ) {
     if (!next.target) return;
-    if (immediate) onSimulate(next);
-    else onSimulate(next, true);
+    const params = { ...next, ...(validWindow ? windowParams(dimStart, dimEnd) : {}) };
+    if (immediate) onSimulate(params);
+    else onSimulate(params, true);
   }
 
   const streetOptions = useMemo(
@@ -453,11 +472,33 @@ export function ControlSimulatorView({
     return ((h ?? 0) + 12) % 24 * 60 + (m ?? 0);
   };
   const duration = minute(sunrise) - minute(sunset);
-  const change = duration > 0 ? Math.round(46 + (minute("22:30") - minute(sunset)) * 336 / duration) : 158;
-  const curvePoints = [{ time: sunset, x: 46 }, { time: "22:30", x: change }, { time: sunrise, x: 382 }];
+  const valid = (start: string, stop: string) => !!start && minute(start) >= minute(sunset) &&
+    minute(start) < minute(stop || sunrise) && minute(stop || sunrise) <= minute(sunrise);
+  const validWindow = valid(dimStart, dimEnd);
+  const windowParams = (start: string, stop: string) => ({
+    ...(start !== "22:30" && { dim_start: start }), ...(stop && { dim_end: stop }),
+  });
+  function setWindow(start: string, stop: string) {
+    setDimStart(start);
+    setDimEnd(stop);
+    setStage({ kind: "draft" });
+    if (valid(start, stop) && effectiveTarget) onSimulate({
+      target: effectiveTarget, target_type: targetType, main_enabled: mainEnabled, main_dimming: mainDimming,
+      aux_enabled: auxEnabled, aux_dimming: auxDimming, ...windowParams(start, stop),
+    }, true);
+  }
+  const hours = (minute(dimEnd || sunrise) - minute(dimStart)) / 60;
+  const xFor = (clock: string) => Math.round(46 + (minute(clock) - minute(sunset)) * 336 / duration);
+  const change = xFor(dimStart);
+  const stopX = xFor(dimEnd || sunrise);
+  const curvePoints = [{ time: sunset, x: 46 },
+    ...(change > 90 && change < 338 ? [{ time: dimStart, x: change }] : []),
+    ...(stopX < 338 && stopX - change > 40 ? [{ time: dimEnd, x: stopX }] : []), { time: sunrise, x: 382 }];
   const line = (level: number) => {
+    if (!validWindow) return "";
     const y = Math.round(106 - 0.74 * level);
-    return `46,32 ${change},32 ${change},${y} 382,${y} 382,106`;
+    const resume = stopX < 382 ? `${stopX},32 382,32 ` : "";
+    return `46,32 ${change},32 ${change},${y} ${stopX},${y} ${resume}382,106`;
   };
 
   const viewSwitch = (
@@ -474,7 +515,7 @@ export function ControlSimulatorView({
     <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
       <CityPlansTimelinePanel key={focusSeq} revision={plansRevision} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
-        onImport={(road) => applyPreset(100, 50, road)} />
+        act={actPlans} onImport={(road) => applyPreset(100, 50, road)} />
     </div>
   );
 
@@ -779,13 +820,25 @@ export function ControlSimulatorView({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
               <span className="font-semibold text-foreground">
-                22:30 至日出 / 按 30 晚估算
+                调光生效时段（仅仿真）
               </span>
+              <fieldset disabled={busyStep !== null || stage.kind !== "draft"} className="flex min-w-0 w-full flex-wrap items-center gap-1.5">
+                <input aria-label="调光开始时间" type="time" value={dimStart} className="rounded border bg-background p-1"
+                  onChange={e => setWindow(e.target.value, dimEnd)} />
+                至
+                <input aria-label="调光结束时间" type="time" value={dimEnd || sunrise} className="rounded border bg-background p-1"
+                  onChange={e => setWindow(dimStart, e.target.value)} />
+                <Button size="sm" variant="outline" aria-pressed={!dimEnd} onClick={() => setWindow(dimStart, "")}>至日出</Button>
+              </fieldset>
+              <p>{validWindow ? "每晚 " + Number(hours.toFixed(2)) + " 小时，按 30 晚估算" : "请在日落至次日日出之间选择起止时间"}</p>
+              {sel?.online_lamps === 0 && <p className="w-full text-orange-700 dark:text-orange-300">
+                暂无在线单控，建议按配电箱支路时控管理。
+              </p>}
               <span
                 data-testid="control-savings-readout"
                 className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold text-primary"
               >
-                {loading ? "正在测算..." : !affectedLamps ? "未选中可调灯臂" : sim && sim.nightly_saved_kwh !== null && sim.monthly_saved_kwh !== null && sim.monthly_saved_cny !== null ? (
+                {!validWindow ? "时段无效，暂停估算" : loading ? "正在测算..." : !affectedLamps ? "未选中可调灯臂" : sim && sim.nightly_saved_kwh !== null && sim.monthly_saved_kwh !== null && sim.monthly_saved_cny !== null ? (
                   <>
                     较满亮每晚省 {sim.nightly_saved_kwh.toLocaleString()} kWh | 月省{" "}
                     {sim.monthly_saved_kwh.toLocaleString()} kWh (¥
@@ -795,7 +848,7 @@ export function ControlSimulatorView({
               </span>
             </div>
 
-            {!!affectedLamps && !loading && sim && sim.incremental_saving_kwh_month !== undefined ? (
+            {validWindow && !!affectedLamps && !loading && sim && sim.incremental_saving_kwh_month !== undefined ? (
               <div className="text-[11px] text-muted-foreground">
                 {sim.incremental_saving_kwh_month < 0 ? "较现行方案每月增加" : "较现行方案每月节省"}{" "}
                 <strong className="font-mono text-foreground">
@@ -803,7 +856,7 @@ export function ControlSimulatorView({
                 </strong>
                 <p>按选中灯臂分时估算，未覆盖按满亮，隔杆按半数亮。</p>
               </div>
-            ) : affectedLamps && !loading && data?.existing_plans.length ? (
+            ) : validWindow && affectedLamps && !loading && data?.existing_plans.length ? (
               <p className="text-xs text-muted-foreground">所选灯臂无可比方案或指令冲突，暂不比较。</p>
             ) : null}
 
@@ -864,7 +917,7 @@ export function ControlSimulatorView({
             data-testid="control-confirm-gate"
             className="space-y-2.5 rounded-xl border border-primary/50 bg-card p-3"
           >
-            {!affectedLamps ? (
+          {!validWindow ? <p className="text-xs">请先核对调光时段</p> : !affectedLamps ? (
               <p className="text-xs text-muted-foreground">
                 {!sel ? "请选择有效目标" : !sel.main_lamps && !sel.aux_lamps
                   ? "该目标没有主道灯或辅道灯，无法预览" : "请勾选要控制的灯臂"}
@@ -902,7 +955,7 @@ export function ControlSimulatorView({
                     disabled={loading || busyStep !== null}
                     onClick={() =>
                       onSendPrompt(
-                        `请评估${targetType === "street" ? "道路" : targetType === "cabinet" ? "配电箱" : "灯杆"} ${effectiveTarget} 的仿真草案，${affectedLamps} 盏，22:30 至日出，`
+                        `请评估${targetType === "street" ? "道路" : targetType === "cabinet" ? "配电箱" : "灯杆"} ${effectiveTarget} 的仿真草案，${affectedLamps} 盏，${dimStart} 至${dimEnd || "日出"}，`
                         + [mainEnabled && `主道灯 ${mainDimming}%`, auxEnabled && `辅道灯 ${auxDimming}%`].filter(Boolean).join("、")
                         + (sim?.monthly_saved_kwh != null ? `，按 30 晚比全亮预计省 ${sim.monthly_saved_kwh} kWh` : "，节电量待核")
                         + (inactive ? "。配电箱停用" : sel?.cabinet_state === "offline" ? "。终端离线" : "")

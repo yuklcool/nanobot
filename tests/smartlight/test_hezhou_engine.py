@@ -1363,7 +1363,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                 },
             )
 
-        if req_id in {"coordinate-roads", "circuit-gaps"}:
+        if req_id in {"coordinate-roads", "circuit-gaps", "canvas-plans"}:
             return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unhandled SQL in mock ({req_id}):\n{sql}")
 
@@ -2891,7 +2891,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
             return httpx.Response(200, json={"ok": True, "rows": []})
         if "energy_anomaly_type" in sql:
             return httpx.Response(200, json={"ok": True, "rows": all_131_energy})
-        if "json_agg(points) AS entries" in sql or "AS line_key" in sql:
+        if "json_agg(points) AS entries" in sql or "AS line_key" in sql or "JSON_AGG(inventory)" in sql:
             return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unexpected SQL:\n{sql}")
 
@@ -3828,7 +3828,8 @@ async def test_city_plan_night_order_scope_and_energy() -> None:
     assert plan["verification"] == {"same": 1, "different": 1, "uncertain": 1}
     assert single["monthly_kwh"] == 180
     assert single["unmatched_roads"] == ["丙"] and result["gaps"][0]["unmatched"]
-    assert result["gaps"][0]["road"] == "丙" and result["potential_kwh"] == 112.5
+    assert result["gaps"][0]["road"] == "丙" and result["potential_kwh"] == 0
+    assert result["gaps"][0]["monthly_kwh"] is None  # No confirmed online controls and an unmatched plan.
 
 
 def test_matrix_coordinates_use_only_complete_hezhou_gcj_pairs() -> None:

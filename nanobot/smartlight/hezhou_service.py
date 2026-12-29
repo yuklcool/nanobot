@@ -81,6 +81,8 @@ from nanobot.smartlight.hezhou_sql import (
     build_resolve_rtu_relays_sql,
     build_trend_days_sql,
     build_wiring_sql,
+    include_renewed,
+    sql_cabinet_match_expr,
     sql_quote,
 )
 from nanobot.smartlight.models import MAX_RECORDS, SmartLightReadResult, make_record
@@ -97,7 +99,8 @@ from nanobot.smartlight.operations import (
     selected_arms,
 )
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
-from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, plans_overview, schedule_baseline
+from nanobot.smartlight.plan_governance import PlanGovernance, apply_steps, road_steps
+from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, night_minute, schedule_baseline
 from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.trends import cabinet_history, city_trends
@@ -498,7 +501,7 @@ def _relay_revision(rows: list[dict[str, Any]]) -> str:
     ])
 
 
-class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance):
+class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGovernance, PlanGovernance):
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
     source_mode: SourceMode = "live"
@@ -2133,6 +2136,10 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         reg_roads = _to_int(cockpit.get("street_total"), len(catalog_rows))
         active_roads = _to_int(cockpit.get("active_street_total"), len(catalog_rows))
         active_plans = _to_int(cockpit.get("active_plans"))
+        checks: dict[str, Any] = {}
+        if any(self._ledger.plan_records()):
+            checks = (await self.get_canvas_plans_overview())["plan_checks"]
+            active_plans = checks["active"]
 
         # Insight 1: Critical Root-Cause Outage (cross-verify tonight's live status & NEVER glue unrelated cabinets!)
         live_by_road = {str(s.get("street_name") or ""): s for s in catalog_rows if s.get("street_name")}
@@ -2308,7 +2315,9 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
                 "relays": _to_int(cockpit.get("relay_total")),
                 "rated_kw": round(_to_float(cockpit.get("total_rated_kw")), 2) if cockpit.get("total_rated_kw") is not None else None,
                 "active_plans": active_plans,
-                "expiring_plans": cockpit.get("expiring_plans"),
+                "expiring_plans": checks.get("expiring", cockpit.get("expiring_plans")),
+                "native_expiring": cockpit.get("expiring_plans"),
+                "renewed": checks.get("renewed", 0), "configured": checks.get("configured", 0),
             },
             "health_summary": summary,
             "kpis": {
@@ -3308,6 +3317,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         main_dimming: int = 100,
         aux_enabled: bool = True,
         aux_dimming: int = 50,
+        dim_start: str = "22:30",
+        dim_end: str | None = None,
     ) -> dict[str, Any]:
         """Tab 3: ``smartlight.canvas.control_sim`` (supports street / cabinet / pole + all 96 streets)."""
         ttype: Literal["street", "cabinet", "pole"] = (
@@ -3348,6 +3359,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
 
         relay_rows: list[dict[str, Any]] = []
         plan_rows: list[dict[str, Any]] = []
+        overrides, local_roads = self._ledger.plan_records()
+        today = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
         if ttype == "cabinet" or resolved_street:
             pole = sel_target if ttype == "pole" else None
             cab_code = sel_target if ttype == "cabinet" else (str(effect_rows[0].get("rtu_code") or "") if pole else None)
@@ -3357,7 +3370,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
                     max_rows=200, request_id="canvas-sim-q32",
                 ),
                 self._sql.query(
-                    build_q3_3_street_plans_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole),
+                    include_renewed(build_q3_3_street_plans_sql(street_name=resolved_street, cabinet_code=cab_code, pole_code=pole),
+                                    [k for k, v in overrides.items() if (v["renewed_end_date"] or "") >= today], "p."),
                     max_rows=200, request_id="canvas-sim-q33",
                 ),
             )
@@ -3379,7 +3393,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             l_cnt = _to_int(r.get("lamp_count"))
             w_val = _to_float(r.get("total_rated_w"))
             if (main_enabled and "主道" in eff_name) or (aux_enabled and "辅道" in eff_name):
-                if w_val <= 0 or _to_int(r.get("missing_rated_power")):
+                if w_val <= 0 or _to_int(r.get("missing_rated_power")) or r.get("online_lamps") == 0:
                     power_known = False
             if "主道" in eff_name:
                 main_lamps += l_cnt
@@ -3402,13 +3416,45 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
 
         m_dim = max(0, min(100, int(main_dimming)))
         a_dim = max(0, min(100, int(aux_dimming)))
-        low_traffic_hours = _calc_midnight_hours(sunrise)
+        stop = dim_end or sunrise
+        if not night_minute(sunset) <= night_minute(dim_start) < night_minute(stop) <= night_minute(sunrise):
+            raise SmartLightError("调光时段应在日落和次日日出之间。")
+        low_traffic_hours = _calc_midnight_hours(stop, dim_start)
         for step in plan_rows:
             step["clock"] = _format_plan_step_time(step, sunrise=sunrise, sunset=sunset)
             if _hhmm_to_minutes(step["clock"], -1) < 0:
                 raise SmartLightError("有方案缺少有效的动作时间，请核对。")
+        if overrides:
+            plan_rows = [edited for row in plan_rows for edited in apply_steps(
+                [dict(row, unit=row.get("control_unit_id"))], overrides.get(str(row.get("onoff_plan_id")), {}))]
+        if local_roads:
+            active = {r["street_name"] for r in plan_rows}
+            names = [n for n, v in local_roads.items() if n not in active and v["end_date"] >= today
+                     and (ttype == "cabinet" or n == resolved_street)]
+            if names:
+                where = "s.street_name IN (" + ",".join(sql_quote(n) for n in names) + ")"
+                if ttype == "cabinet":
+                    where += " AND " + sql_cabinet_match_expr("c", "r", sel_target)
+                elif ttype == "pole":
+                    where += " AND lp.lamp_post_code=" + sql_quote(sel_target)
+                local_groups = await self._sql.query(f"""
+                    SELECT street_name, json_agg(json_build_array(num, effect, watts)) AS lamps
+                    FROM (SELECT s.street_name, -row_number() OVER () AS num, e.lamp_effect_name AS effect, a.lamp_power AS watts
+                      FROM sl.l_lamppost lp JOIN sl.b_street s USING(street_id)
+                      JOIN sl.l_alonelamp a USING(lamp_post_id) JOIN sl.l_coplog lc USING(alone_lamp_id)
+                      JOIN sl.b_alonelamp_effect e ON e.lamp_effect_id=a.lamp_effect_id
+                      JOIN sl.r_control_cabinet c ON c.control_cabinet_id=lp.transformer_id
+                      JOIN sl.r_rtu r ON r.control_cabinet_id=c.control_cabinet_id
+                      WHERE {where} AND NULLIF(a.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
+                      AND lc.cop_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai') - interval '2 hours'
+                                          AND (NOW() AT TIME ZONE 'Asia/Shanghai')) scope
+                    GROUP BY street_name""", request_id="canvas-sim-local")
+                for group in local_groups:
+                    record = local_roads[group["street_name"]]
+                    plan_rows.extend(dict(step, onoff_plan_name=record["plan_name"], matched_lamps=group["lamps"])
+                                     for step in road_steps(record, sunset, sunrise))
         plan_rows.sort(key=lambda step: (_hhmm_to_minutes(step["clock"], 0) - 720) % 1440)
-        baseline = schedule_baseline(plan_rows, sunrise, main_enabled, aux_enabled)
+        baseline = schedule_baseline(plan_rows, stop, main_enabled, aux_enabled, dim_start)
         main_saved, aux_saved = baseline or (0.0, 0.0)
         cur_main_pct = round(100 - main_saved * 100000 / main_w, 2) if main_w else 100
         cur_aux_pct = round(100 - aux_saved * 100000 / aux_w, 2) if aux_w else 100
@@ -3548,9 +3594,10 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
 
         curve = [
             {"time": sunset, "main_pct": 100, "aux_pct": 100},
-            {"time": "22:30", "main_pct": 100, "aux_pct": 100},
-            {"time": "22:30", "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
-            {"time": sunrise, "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
+            {"time": dim_start, "main_pct": 100, "aux_pct": 100},
+            {"time": dim_start, "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
+            {"time": stop, "main_pct": eff_main_pct, "aux_pct": eff_aux_pct},
+            *([{"time": stop, "main_pct": 100, "aux_pct": 100}] if stop != sunrise else []),
             {"time": sunrise, "main_pct": 0, "aux_pct": 0},
         ]
 
@@ -3567,6 +3614,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
                 "target_type": ttype,
                 "target": sel_target,
                 "cabinet_state": target_state,
+                "online_lamps": sum(_to_int(r.get("online_lamps")) for r in effect_rows),
                 "poles": poles_max,
                 "main_lamps": main_lamps,
                 "main_kw": main_kw,
@@ -3937,8 +3985,8 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             "alarms": fresh,
         }
 
-    async def get_canvas_plans_overview(self) -> dict[str, Any]:
-        data = await self._sql.query_one(PLANS_OVERVIEW_SQL, request_id="canvas-plans")
+    async def _plan_data(self, renewed: list[str]) -> dict[str, Any]:
+        data = await self._sql.query_one(include_renewed(PLANS_OVERVIEW_SQL, renewed), request_id="canvas-plans")
         sunrise = data["sunrise"] = _fmt_hhmm(data.get("sunrise"), "")
         sunset = data["sunset"] = _fmt_hhmm(data.get("sunset"), "")
         if not sunrise or not sunset:
@@ -3947,7 +3995,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             step["clock"] = _format_plan_step_time(step, sunrise=sunrise, sunset=sunset)
             if _hhmm_to_minutes(step["clock"], -1) < 0:
                 raise SmartLightError("有方案缺少有效的动作时间，请核对。")
-        return plans_overview(data, midnight_hours=_calc_midnight_hours(sunrise))
+        return data
 
     async def get_canvas_cabinet_matrix(self) -> dict[str, Any]:
         result = await self._sql.query_one(build_directory_sql(self._disposed_raw_ids()), request_id="canvas-matrix")
@@ -4086,6 +4134,12 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         pages["pole_coords"] = (pending, len(pending))
         return readings, cabinets, pages
 
+    async def _audit_plan_checks(self) -> dict[str, Any] | None:
+        try:
+            return (await self.get_canvas_plans_overview())["plan_checks"]
+        except SmartLightError:
+            return None  # A missing solar calendar must not prevent viewing the meter checks.
+
     async def get_canvas_audit(
         self,
         *,
@@ -4097,9 +4151,10 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
         selected_spec: DiagnosisNodeSpec | None = DIAGNOSIS_NODE_BY_KEY.get(active_node) if active_node else None
 
         coordinate_counts: dict[str, int] = {}
-        rate_rows, (energy_rows, cab_rows, live_pages) = await asyncio.gather(
+        rate_rows, (energy_rows, cab_rows, live_pages), city = await asyncio.gather(
             self._sql.query(Q5_1_MULTI_DAY_RATES, max_rows=150, request_id="canvas-audit-q51"),
             self._health_inputs(self._disposed_raw_ids(), active_node, coordinate_counts=coordinate_counts),
+            self._audit_plan_checks(),
         )
 
         rate_ranking: list[dict[str, Any]] = []
@@ -4165,6 +4220,7 @@ class HezhouSmartLightService(LocalMaintenance, CoordinateGovernance, CircuitGov
             "rate_ranking": rate_ranking,
             "energy_anomalies": energy_anomalies,
             "health_cards": health_cards,
+            "plan_checks": city,
             "health_summary": health_summary(health_cards),
             "health_detail": health_detail,
         }

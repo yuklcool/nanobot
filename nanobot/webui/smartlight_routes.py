@@ -25,6 +25,7 @@ from nanobot.smartlight.errors import (
     SmartLightUnavailableError,
 )
 from nanobot.smartlight.operations import clip
+from nanobot.smartlight.plan_governance import CLOCK, PlanAction
 from nanobot.smartlight.work_orders import NOTE_ACTION, ORDER_ACTION, WorkQuery
 
 if TYPE_CHECKING:
@@ -70,6 +71,8 @@ class CanvasTopologyRequest(BaseModel):
 
 
 class CanvasControlSimRequest(BaseModel):
+    dim_start: str | None = Field(default=None, pattern=CLOCK)
+    dim_end: str | None = Field(default=None, pattern=CLOCK)
     model_config = ConfigDict(extra="forbid", strict=True)
 
     target_type: Literal["street", "cabinet", "pole"] | None = None
@@ -329,6 +332,10 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             kwargs["target_type"] = req.target_type
         if (target := _strip_or_none(req.target)) is not None:
             kwargs["target"] = target
+        if req.dim_start:
+            kwargs["dim_start"] = req.dim_start
+        if req.dim_end:
+            kwargs["dim_end"] = req.dim_end
         if req.main_enabled is not None:
             kwargs["main_enabled"] = req.main_enabled
         if req.main_dimming is not None:
@@ -405,6 +412,8 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
     if action == "smartlight.canvas.shift_note_act":
         return await service.act_canvas_shift_note(NOTE_ACTION.validate_python(payload))
 
+    if action == "smartlight.canvas.plans_act":
+        return await service.act_canvas_plans(PlanAction.model_validate(payload))
     if action == "smartlight.canvas.plans_overview":
         CanvasBriefingRequest.model_validate(payload)
         method = getattr(service, "get_canvas_plans_overview", None)
@@ -478,6 +487,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.work_order_act",
         "smartlight.canvas.shift_note_act",
         "smartlight.canvas.plans_overview",
+        "smartlight.canvas.plans_act",
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",
         "smartlight.canvas.pole_patrol",

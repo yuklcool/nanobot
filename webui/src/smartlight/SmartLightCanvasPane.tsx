@@ -353,6 +353,8 @@ export function SmartLightCanvasPane({
         road?: string;
         main_enabled?: boolean;
         main_dimming?: number;
+        dim_start?: string;
+        dim_end?: string;
         aux_enabled?: boolean;
         aux_dimming?: number;
       } = {},
@@ -372,6 +374,8 @@ export function SmartLightCanvasPane({
         const payload: Record<string, unknown> = {};
         if (params.target_type) payload.target_type = params.target_type;
         if (params.target) payload.target = params.target;
+        if (params.dim_start) payload.dim_start = params.dim_start;
+        if (params.dim_end) payload.dim_end = params.dim_end;
         if (typeof params.main_enabled === "boolean") payload.main_enabled = params.main_enabled;
         if (typeof params.main_dimming === "number") payload.main_dimming = params.main_dimming;
         if (typeof params.aux_enabled === "boolean") payload.aux_enabled = params.aux_enabled;
@@ -971,6 +975,13 @@ export function SmartLightCanvasPane({
           <ControlSimulatorView
             data={controlSim}
             loadPlans={loadPlans}
+            actPlans={async request => {
+              const result = await client.requestMutation("smartlight.canvas.plans_act", request);
+              loadedTabsRef.current.delete("audit");
+              void fetchBriefing();
+              void fetchControlSim(lastControlQuery.current);
+              return result;
+            }}
             plansRevision={plansRevision}
             loading={loadingMap.control}
             focus={focusSeq <= lastOtherTabSeq ? lastControlQuery.current

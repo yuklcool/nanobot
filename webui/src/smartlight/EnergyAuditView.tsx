@@ -547,6 +547,12 @@ export function EnergyAuditView({
           <span className="font-normal text-muted-foreground">点击体检项查看明细或导出整改台账</span>
         </div>
 
+        {data?.plan_checks ? <section className="grid gap-2 text-xs sm:grid-cols-2" aria-label="节能方案检查">
+          <p className="rounded-lg border p-2">临期方案 <strong>{data.plan_checks.expiring} 套</strong>
+            <span className="block text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span></p>
+          <p className="rounded-lg border p-2">空白道路 <strong>{data.plan_checks.gaps} 条</strong>
+            <span className="block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
+        </section> : <p className="text-xs text-muted-foreground">暂未取得节能方案检查结果</p>}
         {data?.health_summary && (
           <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={(next) => {
             setFilter(next);

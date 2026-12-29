@@ -17,6 +17,7 @@ from nanobot.smartlight.operations import (
     OperationResult,
     SourceMode,
 )
+from nanobot.smartlight.plan_governance import PlanAction
 from nanobot.smartlight.sandbox import DemoSmartLightService
 from nanobot.smartlight.work_orders import NoteAction, OrderAction, WorkQuery
 
@@ -104,6 +105,7 @@ class SmartLightService(Protocol):
     async def execute_operation(self, proposal: OperationProposal) -> OperationResult: ...
 
     # Split-pane canvas queries and actions
+    async def act_canvas_plans(self, req: PlanAction) -> dict[str, Any]: ...
     async def get_canvas_plans_overview(self) -> dict[str, Any]: ...
     async def get_canvas_briefing(self) -> dict[str, Any]: ...
     async def get_canvas_pole_patrol(self, *, pole_code: str, hours: int = 24) -> dict[str, Any]: ...
@@ -123,6 +125,8 @@ class SmartLightService(Protocol):
         main_dimming: int = 100,
         aux_enabled: bool = True,
         aux_dimming: int = 50,
+        dim_start: str = "22:30",
+        dim_end: str | None = None,
     ) -> dict[str, Any]: ...
     async def act_canvas_control(
         self,

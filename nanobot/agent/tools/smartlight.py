@@ -517,7 +517,7 @@ class SmartLightScheduleTool(_SmartLightTool):
                          "月节电潜力(kWh)": g["monthly_kwh"], "已选道路但未匹配灯具": g["unmatched"]}
                         for g in city["gaps"]
                     ]
-                    summary = f"共 {len(rows)} 条节能空白道路。节电量按辅道灯 22:30 至日出调至 50% 与满亮对比估算。"
+                    summary = f"共 {len(rows)} 条空白或未匹配道路。仅按在线灯具 22 点调至 70%、零点至日出 50% 估算。"
                 return _json_dumps({"records": rows, "summary": summary,
                                     "source_mode": self._service.source_mode, "truncated": False})
             res = await self._service.schedule(road=road)

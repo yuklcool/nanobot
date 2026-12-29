@@ -17,6 +17,7 @@ import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
 import { BriefingView } from "../../smartlight/BriefingView";
 import { CabinetHistoryDrawer } from "../../smartlight/CabinetHistoryDrawer";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
+import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import {
   TILE_SIZE,
@@ -487,7 +488,7 @@ function createFixtureRpcResponder() {
             end_date: "2026-12-31", expiring: true, effects: ["辅道灯"], lamps: 150, poles: 150,
             segments: [{ minutes: 240, brightness: 100 }, { minutes: 510, brightness: 0 }],
             steps: [{ time: "22:00", action: "关灯", effects: ["辅道灯"], sides: ["北侧"], lamps: 150 }] }],
-          gaps: [{ road: "潇贺大道西段", unmatched: true, main_lamps: 25, aux_lamps: 25, poles: 25, kw: 4, monthly_kwh: 240 }],
+          gaps: [{ road: "潇贺大道西段", unmatched: true, online: 25, controllers: 25, main_lamps: 25, aux_lamps: 25, poles: 25, kw: 4 }],
         };
       case "smartlight.canvas.cabinet_matrix":
       case "smartlight.canvas.global_search":
@@ -3291,6 +3292,59 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("keeps the custom window in simulation only and collapses uncomplicated relay feedback", () => {
+    const data = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim", { target: "景观大道" }));
+    data.relays = data.relays.filter(r => !r.protected_24h);
+    const simulate = vi.fn();
+    const control = vi.fn();
+    const view = render(<ToastProvider><ControlSimulatorView data={data} loading={false} focus={null} focusSeq={0}
+      loadPlans={vi.fn()} onSimulate={simulate} onControlAct={control} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      const toggle = screen.getByTestId("control-relays-expand");
+      expect(toggle).toHaveTextContent("合闸 1 / 分闸 0");
+      expect(screen.queryByTestId("relay-position")).toBeNull();
+      fireEvent.click(toggle);
+      expect(screen.getByTestId("relay-position")).toHaveTextContent("当前合闸");
+      fireEvent.change(screen.getByLabelText("调光开始时间"), { target: { value: "00:00" } });
+      fireEvent.change(screen.getByLabelText("调光结束时间"), { target: { value: "04:30" } });
+      expect(simulate).toHaveBeenLastCalledWith(expect.objectContaining({ dim_start: "00:00", dim_end: "04:30" }), true);
+      expect(screen.getByText(/每晚 4.5 小时/)).toBeVisible();
+      fireEvent.change(screen.getByLabelText("调光结束时间"), { target: { value: "23:00" } });
+      expect(screen.getByTestId("control-savings-readout")).toHaveTextContent("时段无效");
+      expect(simulate).toHaveBeenCalledTimes(2);
+      expect(control).not.toHaveBeenCalled();
+    } finally { view.unmount(); }
+  });
+
+  it("renews locally, resolves a conflicting command and limits road configuration to online controls", async () => {
+    const plan = { plan_id: "test", name: "景观节能", end_date: "2026-12-31", conflicts: true,
+      resolution_preview: "23:58 保留调光 50%", expiring: true };
+    const initial = { sunset: "18:00", sunrise: "06:00", plans: [plan], plan_checks: { expiring: 1, eligible: 1 },
+      gaps: [{ road: "江北路", online: 2, controllers: 3, eligible: true }, { road: "离线路", online: 0 }] };
+    const renewed = { ...plan, expiring: false, renewed: true, end_date: "2027-12-31" };
+    const act = vi.fn().mockResolvedValueOnce({ ...initial, plans: [renewed] }).mockResolvedValueOnce({ ...initial,
+      plans: [{ ...renewed, conflicts: false, resolution: plan.resolution_preview, monthly_kwh: 99, monthly_cny: 77 }] })
+      .mockResolvedValue(initial);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const view = render(<ToastProvider><CityPlansTimelinePanel load={vi.fn().mockResolvedValue(initial)} act={act}
+      onImport={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      fireEvent.click(await screen.findByText(/一键批量续期/));
+      expect(act).toHaveBeenCalledWith({ action: "renew", scope: "all_expiring" });
+      expect(await screen.findByText(/2027-12-31 到期（工作台已续期）/)).toBeVisible();
+      fireEvent.click(screen.getByText("一键消解同刻冲突"));
+      expect(act).toHaveBeenCalledWith({ action: "resolve_conflict", plan_id: "test" });
+      expect(await screen.findByText(/月省 99 kWh/)).toBeVisible();
+      fireEvent.click(screen.getByText(/未覆盖空白路段/));
+      expect(screen.getByText(/暂无在线单控/)).toBeVisible();
+      fireEvent.click(screen.getByText("自定义时段配置"));
+      fireEvent.change(screen.getByLabelText("动作亮度1"), { target: { value: "65" } });
+      fireEvent.click(screen.getByText("保存到工作台"));
+      await waitFor(() => expect(act).toHaveBeenLastCalledWith({ action: "configure_road_plan", road: "江北路",
+        template_key: "custom", sync_dimming_rating: true, steps: [{ time: "22:00", brightness: 65 }, { time: "00:00", brightness: 50 }] }));
+    } finally { confirm.mockRestore(); view.unmount(); }
+  });
+
   it("loads the city timeline on demand, filters by coverage and imports only a simulation", async () => {
     const { socket, close } = workspace();
     try {
@@ -3312,7 +3366,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByText(/分时动作与适用范围/));
       expect(screen.getByText(/北侧/)).toBeVisible();
       expect(screen.getByText(/辅道灯.*关灯/, { selector: "li" })).toBeVisible();
-      fireEvent.click(screen.getByRole("button", { name: /节能空白高潜道路榜/ }));
+      fireEvent.click(screen.getByRole("button", { name: /未覆盖空白路段/ }));
       expect(screen.getByText(/方案已选该路/)).toBeVisible();
       expect(screen.getByText("让小羲定制节能草案")).toBeVisible();
       const sims = () => socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim");

@@ -205,6 +205,9 @@ export function BriefingView({
             {expiring === undefined ? "临期情况待核实" : expiring > 0 ? (
               <strong className="text-orange-800 dark:text-orange-300">7 天内到期 {expiring} 套</strong>
             ) : "7 天内无到期方案"}
+            {!!(scale.renewed || scale.configured) && <span className="block">
+              原台账临期 {scale.native_expiring ?? 0} 套，工作台续期 {scale.renewed} 套、新配 {scale.configured} 条路
+            </span>}
           </div>
         </button>
 

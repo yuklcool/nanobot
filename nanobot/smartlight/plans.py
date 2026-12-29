@@ -8,11 +8,10 @@ from typing import Any
 from nanobot.smartlight.errors import SmartLightUnavailableError
 
 Row = dict[str, Any]
-GAP_MIN_KW = 10
 TARIFF_CNY_PER_KWH = 0.78
 
 
-def _minute(clock: str) -> int:
+def night_minute(clock: str) -> int:
     hour, minute = map(int, clock.split(":")[:2])
     return (hour - 12) % 24 * 60 + minute  # Noon to noon, so midnight never breaks a night.
 
@@ -24,16 +23,16 @@ def _level(step: Row) -> int:
 
 
 def schedule_baseline(
-    steps: list[Row], sunrise: str, main: bool, aux: bool,
+    steps: list[Row], sunrise: str, main: bool, aux: bool, dim_start: str = "22:30",
 ) -> tuple[float, float] | None:
-    """Rated kW saved vs full load, averaged over the same 22:30-to-sunrise window."""
-    start, end = _minute("22:30"), _minute(sunrise)
+    """Rated kW saved vs full load, averaged over the selected night window."""
+    start, end = night_minute(dim_start), night_minute(sunrise)
     if end <= start:
         return None
     schedules: dict[int, dict[int, tuple[int, int]]] = defaultdict(dict)
     lamps: dict[int, tuple[int, float]] = {}
     for step in steps:
-        minute = _minute(step["clock"])
+        minute = night_minute(step["clock"])
         if minute >= end:
             continue
         for lamp, effect, watts in step.get("matched_lamps") or ():
@@ -64,7 +63,7 @@ def _verify(groups: list[Row], latest: dict[int, tuple[int, int | None]], overla
             uncertain += groups[i]["lamps"]
             continue
         for clock, actual in groups[i].get("samples") or ():
-            if actual is None or _minute(clock) < minute:
+            if actual is None or night_minute(clock) < minute:
                 continue
             if actual == level:
                 same += 1
@@ -81,11 +80,11 @@ def _simulated_plan(
     actions: list[Row] = []
     hits: list[set[int]] = []
     latest: dict[int, tuple[int, int | None]] = {}
-    now = _minute(data["as_of"][-5:]) if data.get("as_of") else -1
+    now = night_minute(data["as_of"][-5:]) if data.get("as_of") else -1
     unmatched: set[str] = set()
     conflicts = False
     commands: dict[tuple[int, int], tuple[int, int]] = {}
-    for step in sorted(steps, key=lambda s: _minute(s["clock"])):
+    for step in sorted(steps, key=lambda s: night_minute(s["clock"])):
         model = step["on_off_model"]
         pct, label = _level(step), step["action_label"]
         if model == 3:
@@ -103,10 +102,11 @@ def _simulated_plan(
             if (not step["sides"] or groups[i]["side"] in step["sides"])
             and (not step["numbers"] or groups[i]["number"] in step["numbers"])
             and (not step["effects"] or groups[i]["effect_id"] in step["effects"])
+            and (not plan.get("local_road") or groups[i].get("online"))
         }
         if step.get("pole_group"):
             raise SmartLightUnavailableError("方案包含未核实的灯杆分组，暂无法计算覆盖范围。")
-        minute = _minute(step["clock"])
+        minute = night_minute(step["clock"])
         for i in hit:
             conflict = commands.setdefault((i, minute), (model, pct)) != (model, pct)
             conflicts |= conflict
@@ -140,7 +140,7 @@ def _simulated_plan(
     saved_wh = 0.0
     cursor = start
     for index in range(len(actions) + 1):
-        stop = min(end, _minute(actions[index]["time"])) if index < len(actions) else end
+        stop = min(end, night_minute(actions[index]["time"])) if index < len(actions) else end
         if stop > cursor:
             used = sum((groups[i]["watts"] or 0) * level / 100 for i, level in levels.items())
             saved_wh += (watts - used) * (stop - cursor) / 60
@@ -160,16 +160,16 @@ def _simulated_plan(
         **plan, "steps": actions, "segments": segments, "monthly_kwh": kwh,
         "monthly_cny": round(kwh * TARIFF_CNY_PER_KWH, 1) if kwh is not None else None,
         "effects": sorted({groups[i]["effect"] or "其他" for i in levels}),
-        "roads": sorted({groups[i]["road"] for i in levels}),
+        "roads": sorted({groups[i]["road"] for i in levels}) or ([plan["local_road"]] if plan.get("local_road") else []),
         "poles": len({pole for i in levels for pole in groups[i]["poles"]}),
         "lamps": sum(groups[i]["lamps"] for i in levels),
         "unmatched_effects": sorted(unmatched), "conflicts": conflicts,
     }, set(levels), latest
 
 
-def plans_overview(data: Row, *, midnight_hours: float) -> Row:
+def plans_overview(data: Row) -> Row:
     groups: list[Row] = data.get("inventory") or []
-    start, end = _minute(data["sunset"]), _minute(data["sunrise"])
+    start, end = night_minute(data["sunset"]), night_minute(data["sunrise"])
     if not groups or end <= start:
         raise SmartLightUnavailableError("夜间时段或灯具台账不完整，暂无法计算节能覆盖。")
     steps: dict[str, list[Row]] = defaultdict(list)
@@ -194,6 +194,8 @@ def plans_overview(data: Row, *, midnight_hours: float) -> Row:
         requested = {s for step in steps[plan["plan_id"]] for s in step["streets"] or () if s in by_street}
         configured.update(requested)
         served = {groups[i]["street_id"] for i in hit}
+        if plan.get("local_road"):
+            served.update(requested)
         item["unmatched_roads"] = sorted(groups[by_street[s][0]]["road"] for s in requested - served)
         for street in served:
             road_plans[street].append(item)
@@ -211,11 +213,16 @@ def plans_overview(data: Row, *, midnight_hours: float) -> Row:
         assets = [groups[i] for i in indices]
         kw = sum(g["watts"] or 0 for g in assets) / 1000
         aux = [g for g in assets if g["effect"] == "辅道灯"]
-        if not aux and kw < GAP_MIN_KW:
-            continue
-        aux_kw = sum(g["watts"] or 0 for g in aux) / 1000
-        kwh = round(aux_kw * 0.5 * midnight_hours * 30, 1) if all(g["rated"] for g in aux) else None
+        online = [g for g in assets if g.get("online")]
+        controllers = {c for g in assets for c in g.get("controllers", []) if c}
+        live = {c for g in online for c in g.get("controllers", []) if c}
+        eligible = bool(live) and street not in configured
+        hours = (0.3 * (night_minute("00:00") - night_minute("22:00")) + 0.5 * (end - night_minute("00:00"))) / 60
+        kwh = (round(sum(g["watts"] for g in online) / 1000 * hours * 30, 1)
+               if eligible and all(g["rated"] for g in online) else None)
         gaps.append({
+            "lamps": sum(g["lamps"] for g in assets), "controllers": len(controllers), "online": len(live),
+            "online_lamps": sum(g["lamps"] for g in online), "eligible": eligible,
             "road": road, "poles": len({p for g in assets for p in g["poles"]}),
             "main_lamps": sum(g["lamps"] for g in assets if g["effect"] == "主道灯"),
             "aux_lamps": sum(g["lamps"] for g in aux), "kw": round(kw, 2) if all(g["rated"] for g in assets) else None,
@@ -225,7 +232,7 @@ def plans_overview(data: Row, *, midnight_hours: float) -> Row:
     gaps.sort(key=lambda r: (-(r["monthly_kwh"] or 0), -(r["kw"] or 0), r["road"]))
     return {
         "as_of": data.get("as_of"), "sunset": data["sunset"], "sunrise": data["sunrise"], "plans": plans, "gaps": gaps,
-        "disabled": data["disabled"], "expired": data["expired"], "gap_min_kw": GAP_MIN_KW,
+        "disabled": data["disabled"], "expired": data["expired"],
         "tariff": TARIFF_CNY_PER_KWH, "total_roads": len(by_street), "covered_roads": len(road_plans),
         "total_lamps": sum(g["lamps"] for g in groups), "covered_lamps": sum(groups[i]["lamps"] for i in covered),
         "potential_cny": round(sum(r["monthly_cny"] or 0 for r in gaps), 1),

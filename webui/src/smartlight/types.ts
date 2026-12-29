@@ -11,6 +11,8 @@ export type CanvasControlTargetType = "street" | "cabinet" | "pole";
 
 export interface SmartLightCanvasFocusTarget
   extends Omit<WireSmartLightCanvasFocusTarget, "target_type"> {
+  dim_start?: string;
+  dim_end?: string;
   event_id?: string;
   target_type?: CanvasControlTargetType;
   scope_mode?: CanvasTopologyScopeMode;
@@ -38,6 +40,9 @@ export interface CanvasScale {
   rated_kw: number | null;
   active_plans: number | null;
   expiring_plans?: number;
+  native_expiring?: number;
+  renewed?: number;
+  configured?: number;
 }
 
 export interface CanvasKpis {
@@ -318,6 +323,7 @@ export interface CanvasControlTargetOption {
 }
 
 export interface CanvasControlSelectedTarget {
+  online_lamps?: number;
   cabinet_state?: string;
   target_type: CanvasControlTargetType;
   target: string;
@@ -612,6 +618,7 @@ export function normalizeTrends(value: unknown): CanvasTrends {
 }
 
 export interface CanvasAuditResponse {
+  plan_checks?: ReturnType<typeof planChecks>;
   rate_ranking: CanvasRateRankRow[];
   energy_anomalies: CanvasEnergyAnomalyRow[];
   health_summary?: HealthSummary;
@@ -761,6 +768,7 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       rated_kw: asOptNum(scale.rated_kw) ?? null,
       active_plans: asOptNum(scale.active_plans) ?? null,
       expiring_plans: asOptNum(scale.expiring_plans),
+      native_expiring: asOptNum(scale.native_expiring), renewed: asNum(scale.renewed), configured: asNum(scale.configured),
     },
     kpis: {
       open_rate_pct: asOptNum(kpis.open_rate_pct) ?? null,
@@ -1168,6 +1176,7 @@ export function normalizeControlSim(raw: unknown): CanvasControlSimResponse {
     selected_target: {
       target_type: selType,
       cabinet_state: asStr(sel.cabinet_state),
+      online_lamps: asOptNum(sel.online_lamps),
       target: asStr(sel.target, targets[0]?.value ?? ""),
       ...(selLabel ? { label: selLabel } : {}),
       ...(selRoad ? { road: selRoad } : {}),
@@ -1502,6 +1511,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
 
   return {
     rate_ranking: rateRanking,
+    plan_checks: data.plan_checks ? planChecks(data.plan_checks) : undefined,
     energy_anomalies: energyAnomalies,
     health_summary: normalizeHealthSummary(data.health_summary),
     health_cards: healthCards,
@@ -1632,6 +1642,22 @@ export interface DirectoryActions {
   onNavigate: (tab: SmartLightCanvasTab, focus: SmartLightCanvasFocusTarget) => void;
 }
 
+function planChecks(raw: unknown) {
+  const p = asRecord(raw);
+  return {
+    expiring: asNum(p.expiring), renewed: asNum(p.renewed), native_expiring: asNum(p.native_expiring),
+    gaps: asNum(p.gaps), native_gaps: asNum(p.native_gaps), configured: asNum(p.configured),
+    eligible: asNum(p.eligible), overrides: asNum(p.overrides),
+  };
+}
+
+export type PlanRequest = {
+  action: "renew" | "resolve_conflict" | "update_plan_steps" | "configure_road_plan" | "restore";
+  plan_id?: string; road?: string; scope?: "all_expiring" | "renewals" | "all" | "all_online_gaps";
+  steps?: { time: string; brightness: number }[];
+  template_key?: "three_stage" | "half_night" | "custom"; sync_dimming_rating?: boolean;
+};
+
 export function normalizePlansOverview(raw: unknown) {
   const data = asRecord(raw);
   if (!Array.isArray(data.plans) || !Array.isArray(data.gaps) || !data.sunset || !data.sunrise) {
@@ -1643,12 +1669,14 @@ export function normalizePlansOverview(raw: unknown) {
     total_roads: asNum(data.total_roads), covered_roads: asNum(data.covered_roads),
     total_lamps: asNum(data.total_lamps), covered_lamps: asNum(data.covered_lamps),
     as_of: asStr(data.as_of), potential_cny: asOptNum(data.potential_cny),
-    potential_kwh: asNum(data.potential_kwh), gap_min_kw: asNum(data.gap_min_kw), tariff: asNum(data.tariff),
+    potential_kwh: asNum(data.potential_kwh), checks: planChecks(data.plan_checks), tariff: asNum(data.tariff),
     plans: asArray(data.plans).map((value) => {
       const p = asRecord(value);
       const check = asRecord(p.verification);
       return {
         days_left: asOptNum(p.days_left), conflicts: asBool(p.conflicts), unmatched_effects: strings(p.unmatched_effects),
+        modified: asBool(p.modified), renewed: asBool(p.renewed), localRoad: asStr(p.local_road),
+        sync: asBool(p.sync_dimming_rating), resolution: asStr(p.resolution), preview: asStr(p.resolution_preview),
         same: asNum(check.same), different: asNum(check.different), uncertain: asNum(check.uncertain),
         plan_id: asStr(p.plan_id), name: asStr(p.name), end_date: asStr(p.end_date), expiring: asBool(p.expiring),
         effects: strings(p.effects), roads: strings(p.roads), overlap_roads: strings(p.overlap_roads),
@@ -1671,6 +1699,8 @@ export function normalizePlansOverview(raw: unknown) {
     gaps: asArray(data.gaps).map((value) => {
       const g = asRecord(value);
       return { road: asStr(g.road), unmatched: asBool(g.unmatched), poles: asNum(g.poles), main_lamps: asNum(g.main_lamps),
+        controllers: asNum(g.controllers), online: asNum(g.online), onlineLamps: asNum(g.online_lamps),
+        lamps: asNum(g.lamps), eligible: asBool(g.eligible),
         aux_lamps: asNum(g.aux_lamps), kw: asOptNum(g.kw), monthly_cny: asOptNum(g.monthly_cny), monthly_kwh: asOptNum(g.monthly_kwh) };
     }),
   };
