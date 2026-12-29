@@ -28,8 +28,11 @@ from nanobot.runtime_context import (
     RuntimeContextProvider,
     wrap_runtime_context_lines,
 )
+from nanobot.smartlight.alarm_triage import dispatch_report
 from nanobot.smartlight.errors import SmartLightError
+from nanobot.smartlight.hezhou_service import HezhouSmartLightService
 from nanobot.smartlight.operations import OPERATION_KINDS, OperationKind, build_preview_records
+from nanobot.smartlight.pole_patrol import patrol_report
 from nanobot.smartlight.service import SmartLightService, get_smartlight_service
 from nanobot.smartlight.work_orders import CreateNote, CreateOrder, WorkQuery
 
@@ -87,13 +90,106 @@ class _SmartLightTool(Tool):
         return cls(service=service, config=cfg)
 
 
+@tool_parameters(tool_parameters_schema(
+    required=["pole_code"],
+    pole_code=StringSchema("完整灯杆编号，含道路和编号前导零，例如城西路（八达路段）006。"),
+    hours=IntegerSchema(description="近24或48小时，默认24小时。", enum=[24, 48], nullable=True),
+))
+class SmartLightPolePatrolTool(_SmartLightTool):
+    _plugin_discoverable = True
+    name = "smartlight_pole_patrol"  # pyright: ignore[reportAssignmentType]
+    description = (  # pyright: ignore[reportAssignmentType]
+        "核验某根灯杆为什么报警、是否亮灯、调光变化和巡测曲线。按灯臂对照首次告警和末次刷新电参，缺测不猜。只读。"
+    )
+
+    @property
+    def read_only(self) -> bool:
+        return True
+
+    async def execute(self, pole_code: str, hours: int | None = None) -> str:
+        try:
+            period = 24 if hours is None else hours
+            if not pole_code.strip() or period not in (24, 48):
+                raise SmartLightError("请提供完整灯杆编号和24或48小时的巡测时段。")
+            data = await self._service.get_canvas_pole_patrol(pole_code=pole_code.strip(), hours=period)
+            return _json_dumps(patrol_report(data))
+        except SmartLightError as exc:
+            return ToolResult.error(exc.message, error_code=exc.code)
+
+
+@tool_parameters(tool_parameters_schema())
+class SmartLightGovernanceOverviewTool(_SmartLightTool):
+    _plugin_discoverable = True
+    name = "smartlight_governance_overview"  # pyright: ignore[reportAssignmentType]
+    description = (  # pyright: ignore[reportAssignmentType]
+        "查询有哪些噪声告警和缺失配置可一键处理，列出告警规则、坐标、回路、补绑、控灯方案、灯臂瓦数六项治理进度。只读，不执行配置。"
+    )
+
+    @property
+    def read_only(self) -> bool:
+        return True
+
+    async def execute(self) -> str:
+        try:
+            service = self._service
+            if isinstance(service, HezhouSmartLightService):
+                data = await service.snapshots.read("governance_overview", {}, service.get_canvas_governance_overview)
+            else:
+                data = await service.get_canvas_governance_overview()
+            totals = data["totals"]
+            return _json_dumps({
+                "summary": (f"全城可一键配置 {totals['automatic']} 项，已生效 {totals['applied']} 项，"
+                            f"需人工确认 {totals['manual']} 项。待核销噪声 {data['pending_noise']} 条，"
+                            f"真故障待办 {data['actionable_faults']} 项。配置按动作计数，告警按规则计。"),
+                "records": [
+                    {"治理项目": d["title"], "原始问题": d["original"], "可一键配置": d["automatic"],
+                     "已生效": d["applied"], "需人工": d["manual"], "说明": d["note"]}
+                    for d in data["domains"]
+                ],
+                "告警规则": data.get("noise_rules", []),
+            })
+        except SmartLightError as exc:
+            return ToolResult.error(exc.message, error_code=exc.code)
+
+
+@tool_parameters(tool_parameters_schema(
+    nature=StringSchema("全部真故障、紧急漏电与配电箱、灭灯硬件、通信离线维保。",
+                        enum=["all", "urgent", "hardware", "communication"], nullable=True),
+    page=IntegerSchema(description="页码，从1开始。", minimum=1, nullable=True),
+    limit=IntegerSchema(description="每页条数，默认20，最多50。", minimum=1, maximum=50, nullable=True),
+))
+class SmartLightDispatchFaultsTool(_SmartLightTool):
+    _plugin_discoverable = True
+    name = "smartlight_dispatch_faults"  # pyright: ignore[reportAssignmentType]
+    description = (  # pyright: ignore[reportAssignmentType]
+        "查询真正需要派人修的告警，返回派修单同口径的真故障总数、分级统计及分页清单。优先列紧急漏电与配电箱，"
+        "再列灭灯硬件和通信离线。不含已归档、非当前、配置噪声及已转专账项。只读。"
+    )
+
+    @property
+    def read_only(self) -> bool:
+        return True
+
+    async def execute(self, nature: str | None = None, page: int | None = None, limit: int | None = None) -> str:
+        try:
+            service = self._service
+            if isinstance(service, HezhouSmartLightService):
+                data = await service.get_canvas_alarms(filter="all", snapshot_id=service.current_alarm_snapshot_id())
+            else:
+                data = await service.get_canvas_alarms(filter="all")
+            return _json_dumps(dispatch_report(data, nature or "all", 1 if page is None else page,
+                                               20 if limit is None else limit))
+        except SmartLightError as exc:
+            return ToolResult.error(exc.message, error_code=exc.code)
+
+
 @tool_parameters(tool_parameters_schema())
 class SmartLightOverviewTool(_SmartLightTool):
     _plugin_discoverable = True
     name = "smartlight_overview"  # pyright: ignore[reportAssignmentType]
     description = (  # pyright: ignore[reportAssignmentType]
         "查询智慧照明全区运行总览核心指标，包括纳管灯杆总数、单灯亮灯率、单灯在线率、"
-        "RTU在线率、未处置报警总数及昨日用电量。只读查询。"
+        "终端在线率、原始未处置报警总数及最近日结用电量。派修待办请用真故障工具。只读查询。"
     )
 
     @property
@@ -119,6 +215,9 @@ class SmartLightOverviewTool(_SmartLightTool):
                 f"当前数据源：{mode_desc}。",
                 "白天断电规则：白天非亮灯时段，常规路灯控制箱支路处于正常断开状态，下游单灯控制器离线、电压为0、功率为0属正常现象（24小时常电外接支路除外）；排查故障、在线率和亮灯率时须结合夜间亮灯窗口判断，切勿把白天正常断电误判为故障。",
                 "表达规范：向用户回复时仅使用清晰易懂的中文照明业务术语，严禁暴露数据库表名、字段名、SQL语句、内部接口路径、工具名称或内部代码标识。",
+                "用户问单杆为何报警、单灯巡测或调光变化时，使用 smartlight_pole_patrol，保留完整杆号。"
+                "询问噪声或缺失配置用 smartlight_governance_overview。询问派修、真故障或紧急漏电用 smartlight_dispatch_faults，"
+                "不要把原始未处置条数当派修数。分页结果要说明本页范围。以上查询均不执行配置或归档。",
                 "工单和交接备忘使用 smartlight_work_orders。只在用户明确要求时写入本地台账，不能据此宣称现场已派人、已消警或已复亮。",
                 "安全控灯红线：任何单灯开关/调光、解除临时控制、RTU支路合分闸或报警批量处置，都必须先调用 smartlight_propose_operation 生成预览与确认卡片，由运维人员在界面点击「确认执行」后才会真正执行；在用户点击确认前，严禁声称操作已生效。遇到跨区同名道路（例如多个区域的「人民路」）时，必须先向用户确认所属区域。",
             ]
@@ -681,6 +780,9 @@ class SmartLightProposeOperationTool(_SmartLightTool):
 __all__ = [
     "SmartLightToolsConfig",
     "SmartLightOverviewTool",
+    "SmartLightPolePatrolTool",
+    "SmartLightGovernanceOverviewTool",
+    "SmartLightDispatchFaultsTool",
     "SmartLightAlarmSummaryTool",
     "SmartLightAlarmListTool",
     "SmartLightLightingRateTool",

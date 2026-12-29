@@ -549,7 +549,7 @@ export function AlarmsFunnelView({
           type="search"
           ref={searchRef}
           aria-label="搜索告警"
-          placeholder="搜索道路、箱号、RTU、杆号或故障标题"
+          placeholder="搜索道路、箱号、终端号、杆号或故障标题"
           value={keyword}
           onChange={(event) => {
             setFocusedEvent(undefined);

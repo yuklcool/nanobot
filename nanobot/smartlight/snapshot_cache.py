@@ -43,6 +43,13 @@ class SnapshotCache:
         self._entries: OrderedDict[Key, _Snapshot] = OrderedDict()
         self._pending: dict[Key, tuple[asyncio.Task[_Snapshot | None], bool]] = {}
 
+    def invalidate(self, action: str) -> None:
+        """Discard dependent results. Superseded readers will rejoin a fresh flight."""
+        for key in self._entries.keys() | self._pending.keys():
+            if key[1] == action:
+                self._entries.pop(key, None)
+                self._pending.pop(key, None)
+
     async def read(
         self, action: str, params: dict[str, Any], load: Callable[[], Awaitable[Any]], *, force: bool = False,
         accept_gzip: bool = False,

@@ -183,8 +183,9 @@ async def test_tool_loader_discovery_and_runtime_context() -> None:
     )
     loader.load(ctx_enabled, reg_enabled)
     sl_names = sorted(name for name in reg_enabled.tool_names if name.startswith("smartlight_"))
-    assert sl_names == sorted([*TOOL_COLUMNS, "smartlight_work_orders"])
-    assert len(sl_names) == 13
+    canvas_queries = ["smartlight_pole_patrol", "smartlight_governance_overview", "smartlight_dispatch_faults"]
+    assert sl_names == sorted([*TOOL_COLUMNS, "smartlight_work_orders", *canvas_queries])
+    assert len(sl_names) == 16
 
     providers = []
     for name in sl_names:
@@ -209,4 +210,5 @@ async def test_tool_loader_discovery_and_runtime_context() -> None:
     assert "真实系统" in block.content
     assert "演示环境" not in block.content
     assert "白天" in block.content
+    assert all(name in block.content for name in canvas_queries)
     assert "smartlight_propose_operation" in block.content

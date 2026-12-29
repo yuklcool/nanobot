@@ -564,7 +564,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._brief_health = None
         if action in {"governance_overview", "topology", "briefing", "audit", "alarms"}:
             self._line_cache = None
-        if action == "governance_overview":
+        if action in {"governance_overview", "briefing"}:
             self._power_cache = None
 
     @property
@@ -2176,6 +2176,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
     async def get_canvas_briefing(self) -> dict[str, Any]:
         briefing, alarms, _ = await self._briefing_snapshot()
+        # The center opened after refresh must reuse this briefing's exact fault and health probes.
+        self.snapshots.invalidate("governance_overview")
         return {**briefing, "alarm_snapshot_id": alarms["snapshot_id"]}
 
     async def _briefing_snapshot(self, *, handover: bool = False) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
@@ -4179,6 +4181,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         )
         return dict(cabinet_matrix(_parse_json_list(result.get("cabinets"))),
                     window_mode=window_mode, replay_window_label=replay.label if replay else "")
+
+    def current_alarm_snapshot_id(self) -> str | None:
+        snapshot = self._recent_alarm_snapshot()
+        return str(snapshot["snapshot_id"]) if snapshot else None
 
     def _recent_alarm_snapshot(self) -> dict[str, Any] | None:
         cached = self._alarm_read_cache

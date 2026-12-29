@@ -9,6 +9,7 @@ from typing import Any
 
 from nanobot.smartlight.alarm_evidence import cabinet_description
 from nanobot.smartlight.electrical import reading
+from nanobot.smartlight.errors import SmartLightError
 
 RULES = ("under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing")
 OFFLINE_RULE = "chronic_offline_ledger"
@@ -360,3 +361,35 @@ def separate_plan_alarms(
             **({"reference_w": row["reference_w"]} if row.get("reference_w") else {}),
         })
     return remaining
+
+
+def dispatch_report(data: Row, nature: str, page: int, limit: int) -> Row:
+    labels = {"urgent": "紧急漏电与配电箱", "hardware": "灭灯与硬件故障", "communication": "通信离线待维保"}
+    if (nature != "all" and nature not in labels) or page < 1 or not 1 <= limit <= 50:
+        raise SmartLightError("请核对故障类别和页码，每页最多50条。")
+    groups: dict[str, list[Row]] = {key: [] for key in labels}
+    for item in data["clusters"]:
+        if item["kind"] not in ("cabinet", "lamp") or item["disposed"] or item["recovered"]:
+            continue
+        key = item.get("nature") or ("urgent" if item["kind"] == "cabinet" else "hardware")
+        groups[key].append(item)
+    funnel = data["funnel"]
+    total = sum(map(len, groups.values()))
+    if total != funnel["active_clusters"] + funnel["isolated_faults"] or total != funnel.get("actionable_events", total):
+        raise SmartLightError("派修清单与待办数量不一致，请刷新后核对。")
+    items = [(labels[key], item) for key, rows in groups.items() if nature in ("all", key) for item in rows]
+    offset = (page - 1) * limit
+    selected = items[offset:offset + limit]
+    return {
+        "summary": (f"全城真故障待办 {total} 项，配电箱 {funnel['active_clusters']} 项，"
+                    f"独立单灯 {funnel['isolated_faults']} 项。{labels.get(nature, '全部真故障')}共 {len(items)} 项，"
+                    f"第 {page} 页列出 {len(selected)} 项。通信离线不等于灭灯。"),
+        "分级统计": {labels[k]: len(v) for k, v in groups.items()},
+        "已转通信维保专账": funnel.get("maintenance_count", 0),
+        "还有下一页": offset + limit < len(items),
+        "records": [
+            {"类别": label, "故障": c["title"], "道路": c.get("road") or "待核",
+             "箱号": c.get("rtu_code") or "待核", "设备": c.get("device_code") or "待核",
+             "依据": c.get("evidence") or "待现场核实"} for label, c in selected
+        ],
+    }

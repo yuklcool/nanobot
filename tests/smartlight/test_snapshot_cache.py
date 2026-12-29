@@ -55,6 +55,10 @@ async def test_singleflight_cancel_force_and_immutable_results() -> None:
     assert await other == {"rows": [2]}
     assert refreshed[1] == await read() == {"rows": [2]}
     assert await cache.read("topology", {"road": "建设路", "window_mode": "last_night"}, load) == {"rows": [3]}
+    cache.invalidate("governance_overview")
+    assert await read() == {"rows": [2]}
+    cache.invalidate("topology")
+    assert await read() == {"rows": [4]}
 
 
 @pytest.mark.asyncio

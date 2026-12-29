@@ -118,7 +118,11 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
     applied = sum(p["applied"] for p in power)
     add("power", len(power), len(power)-applied, applied, "按同臂三次稳态巡测折算，校准仅影响工作台参考值和节电估算")
     health = data["health"]
-    return dict(domains=domains, power=power, recent=_recent(saved), pending_noise=remaining, actionable_faults=faults,
+    noise_rules = [
+        {"规则": RULE_NAMES[r["rule_key"]], "当前活跃": r["active"], "周期记录": r["periodic"],
+         "已启用": "是" if r["calibrated"] else "否"} for r in rules
+    ]
+    return dict(domains=domains, noise_rules=noise_rules, power=power, recent=_recent(saved), pending_noise=remaining, actionable_faults=faults,
                 totals={k: sum(d[k] for d in domains) for k in ("original", "automatic", "applied", "manual", "saved")},
                 comparisons=[
                     dict(title=title, before=before, after=after) for title, before, after in (

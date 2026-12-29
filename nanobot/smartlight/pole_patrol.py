@@ -37,7 +37,13 @@ def patrol_windows(start: datetime, end: datetime, alarms: list[Row]) -> list[tu
             when = _time(row.get(key))
             if when and when < start:
                 windows.add((when - _RADIUS, min(when + _RADIUS, end)))
-    return sorted(windows)
+    merged: list[tuple[datetime, datetime]] = []
+    for left, right in sorted(windows):
+        if merged and left <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(right, merged[-1][1])
+        else:
+            merged.append((left, right))
+    return merged
 
 
 def _lit(point: Row) -> bool:
@@ -200,3 +206,23 @@ def assemble_patrol(
     return {**pole, "arms": arms, "alarms": [e for e in events if not e["historical"]],
             "past_alarms": [e for e in events if e["historical"]], "verdict_tone": tone, "verdict_text": verdict,
             "hours": int((end - start).total_seconds() / 3600)}
+
+
+def patrol_report(data: Row) -> Row:
+    return {
+        "summary": f"{data['pole_code']}近{data['hours']}小时巡测核验：{data['verdict_text']}",
+        "道路": data.get("road"), "配电箱": data.get("cabinet_name"), "终端号": data.get("rtu_code"),
+        "分臂巡测": [
+            {"灯臂": a["effect"], "采样次数": len(a["points"]), "亮灯记录": sum(_lit(p) for p in a["points"]),
+             "末次巡测": _snapshot(a["points"][-1]) if a["points"] else "缺测，亮灭待核"}
+            for a in data["arms"]
+        ],
+        "未消告警数": len(data["alarms"]),
+        "records": [
+            {"状态": "历史记录" if e["historical"] else "未消告警", "告警": e["name"], "灯臂": e["effect"],
+             "首次发生": e["first_at"], "首次附近巡测": e["trigger_snapshot"],
+             "末次刷新": e["last_at"], "刷新附近巡测": e["refresh_snapshot"],
+             "研判": e["tag"], "说明": e["reason"]}
+            for e in data["alarms"] + data["past_alarms"]
+        ],
+    }

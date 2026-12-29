@@ -465,12 +465,12 @@ export function SmartLightCanvasPane({
   const [governanceLoading, setGovernanceLoading] = useState(false);
   const [governanceError, setGovernanceError] = useState(false);
   const governanceSeq = useRef(0);
-  const fetchGovernance = useCallback(async (force = false) => {
+  const fetchGovernance = useCallback(async () => {
     const seq = ++governanceSeq.current;
     setGovernanceLoading(true);
     setGovernanceError(false);
     try {
-      const result = await client.requestMutation<GovernanceOverview>("smartlight.canvas.governance_overview", force ? { force_refresh: true } : {});
+      const result = await client.requestMutation<GovernanceOverview>("smartlight.canvas.governance_overview", {});
       if (!result?.domains || !result.totals) throw new Error("缺少治理汇总");
       if (mountedRef.current && seq === governanceSeq.current) setGovernance(result);
     } catch {
@@ -499,7 +499,8 @@ export function SmartLightCanvasPane({
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
       const result = normalizeBriefing(raw);
       briefingAlarmSnapshot.current = result.alarm_snapshot_id;
-      void fetchGovernance(force);
+      // The new briefing invalidates the center and supplies its alarm snapshot.
+      void fetchGovernance();
       if (auditSeq === reqSeqRef.current.audit) {
         setBriefing(result);
         loadedTabsRef.current.delete("audit");
@@ -564,8 +565,10 @@ export function SmartLightCanvasPane({
     if (!open || client.status !== "open") return;
     const hasUnconsumedFocus = focusSeq > consumedFocusSeqRef.current && focus !== null;
     if (hasUnconsumedFocus) {
-      setGovernanceFocus(undefined);
-      setPatrol(null);
+      const category = focus.category;
+      setGovernanceFocus(category === "governance" ? "all" : undefined);
+      setPatrol(focus.pole_code && (category === "pole_patrol" || category === "pole_patrol_48")
+        ? { pole_code: focus.pole_code, hours: category === "pole_patrol_48" ? 48 : 24 } : null);
       setHistoryCode("");
       setDirectory(null);
       consumedFocusSeqRef.current = focusSeq;
@@ -634,7 +637,8 @@ export function SmartLightCanvasPane({
     if (activeTab === "alarms") {
       if (hasUnconsumedFocus && focus && focus.category !== "work_orders") {
         const kind = focus.category;
-        setAlarmFilter(!focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "plan_false" || kind === "disposed") ? kind : "all");
+        setAlarmFilter(!focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "plan_false" || kind === "disposed"
+          || kind === "urgent" || kind === "hardware" || kind === "communication") ? kind : "all");
         setAlarmKeyword(focus.event_id ? "" : [
           focus.pole_code || focus.cabinet_code || focus.rtu_code || focus.device || focus.road,
           focus.alarm_type,
@@ -1024,7 +1028,7 @@ export function SmartLightCanvasPane({
       {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal replay={replay} revision={matrixRevision} missing={directory === "missing"} {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
         onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
-      {patrol && <PolePatrolDrawer target={patrol} onLoad={loadPatrol} onArchive={handleAlarmsDispose}
+      {patrol && <PolePatrolDrawer key={patrol.pole_code + ":" + patrol.hours} target={patrol} onLoad={loadPatrol} onArchive={handleAlarmsDispose}
         onClose={() => setPatrol(null)} onRepair={work.create} onSendPrompt={onSendPrompt} />}
 
       {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}

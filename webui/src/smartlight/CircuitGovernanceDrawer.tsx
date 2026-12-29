@@ -115,6 +115,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
 }) {
   const [data, setData] = useState<Preview>();
   const [code, setCode] = useState(initialBox);
+  const [boxQuery, setBoxQuery] = useState("");
   const [binding, setBinding] = useState(!!initialBinding);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -136,6 +137,10 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
   const unbound = data?.boxes.flatMap(b => b.lamps).filter(h => h.road === road && !h.rturoad_id).length;
   const scope = code ? { scope: "cabinet" as const, rtu_code: code } : { scope: "all" as const };
   const region = code ? "本箱" : "全城";
+  const term = boxQuery.trim().toLowerCase();
+  const matches = code ? [] : data?.boxes.filter(b =>
+    (binding ? b.lamps.length : b.circuits.length) && (!term || (b.rtu_code + b.name).toLowerCase().includes(term)
+      || b.lamps.some(h => (h.road + h.pole_code).toLowerCase().includes(term)))) ?? [];
 
   function apply(label: string, request: Request) {
     if (busy || !window.confirm((box?.name || region) + "，确认" + label + "？仅更新工作台。")) return;
@@ -210,11 +215,19 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
             </article>;
           })}
         </>}
-        {!code && data.boxes.map(b => {
+        {!code && <label className="block space-y-1">
+          <span>查找配电箱（仅筛选下方列表，全城操作范围不变）</span>
+          <input className={field} type="search" placeholder="箱号、箱名或未绑灯杆的道路、杆号"
+            value={boxQuery} onChange={e => setBoxQuery(e.target.value)} />
+          {!matches.length && <span className="block">没有符合条件的配电箱</span>}
+        </label>}
+        {matches.map(b => {
           const todo = b.lamps.filter(h => !h.rturoad_id);
           const candidates = b.circuits.filter(c => c.mode && !c.saved);
-          const n = binding ? b.lamps.length : b.circuits.length;
-          return n > 0 && <button key={b.rtu_code} type="button" onClick={() => setCode(b.rtu_code)}
+          return <button key={b.rtu_code} type="button" onClick={e => {
+            e.currentTarget.closest("fieldset")?.querySelector("select")?.focus();
+            setCode(b.rtu_code);
+          }}
             className="flex w-full flex-wrap justify-between gap-2 rounded-lg border p-3 text-left hover:bg-muted">
             <strong>{b.rtu_code} {b.name}</strong>
             {binding ? "未绑 " + todo.length + " 盏，可推算 " + todo.filter(h => h.suggested_id).length + " 盏"

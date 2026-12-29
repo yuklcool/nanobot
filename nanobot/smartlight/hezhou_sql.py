@@ -2503,17 +2503,21 @@ def build_alarm_patrol_sql(lamps: set[str], boxes: set[str], start: datetime, en
 
 def build_pole_patrol_sql(post_id: str, windows: list[tuple[datetime, datetime]]) -> str:
     """Literal local bounds let PostgreSQL eliminate unrelated inherited partitions."""
-    bounds = " OR ".join(
-        f"(cop_date >= TIMESTAMP '{start}' AND cop_date <= TIMESTAMP '{end}')" for start, end in windows
-    )
-    return f"""
-SELECT COALESCE(JSON_AGG(x ORDER BY x.cop_date), '[]') AS samples FROM (
+    # Each disjoint time range must be prunable on its own. A single OR
+    # across two months can make the planner scan the inherited partitions.
+    queries: list[str] = []
+    for start, end in windows:
+        queries.append(f"""
     SELECT alone_lamp_id, cop_date, NULLIF(is_switch_on, -1) > 0 AS switch_on,
            NULLIF(dimming_value, -1) AS dimming, NULLIF(voltage, -1) AS voltage_v,
            NULLIF(lamp_isp, -1) AS current_a, NULLIF(active_power, -1) AS active_w,
            NULLIF(power_factor, -1) AS power_factor
     FROM sl.l_his_coplog
-    WHERE lamp_post_id = {sql_quote(post_id)} AND ({bounds})
+    WHERE lamp_post_id = {sql_quote(post_id)}
+      AND cop_date >= TIMESTAMP '{start}' AND cop_date <= TIMESTAMP '{end}'""")
+    return f"""
+SELECT COALESCE(JSON_AGG(x ORDER BY x.cop_date), '[]') AS samples FROM (
+    {" UNION ALL ".join(queries)}
 ) x
 """
 

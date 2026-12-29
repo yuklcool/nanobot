@@ -1579,7 +1579,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
     try {
       expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent(
-        "AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> RTU -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）",
+        "AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> 终端 -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）",
       );
       const row = screen.getByTestId("drawer-pole-row-爱莲西路001");
       expect(row).toHaveTextContent("历史 219V/111W");
@@ -3096,6 +3096,27 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByTestId("alarm-locate-PLAN-B"));
       await waitFor(() => expect(socket.sent.find((r) => r.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
+    } finally { close(); }
+  });
+
+  it("opens the requested governance, graded queue and patrol views from AI results", async () => {
+    const { socket, close } = workspace();
+    const push = (tab: string, category: string, extra = {}) => act(() => socket.push({
+      event: "smartlight.canvas_focus", chat_id: "hz-chat-1", tab, focus: { category, ...extra }, turn_id: category,
+    }));
+    try {
+      await screen.findByTestId("governance-summary");
+      push("briefing", "governance");
+      expect(await screen.findByTestId("governance-details-coords")).toBeVisible();
+      push("alarms", "urgent");
+      await waitFor(() => expect(screen.getByTestId("alarm-filter-urgent")).toHaveAttribute("aria-pressed", "true"));
+      expect(screen.queryByTestId("governance-drawer")).not.toBeInTheDocument();
+      push("topology", "pole_patrol_48", { pole_code: "测试路003" });
+      await screen.findByText(/48 小时分臂巡测曲线/);
+      expect(socket.sent).toContainEqual(expect.objectContaining({ action: "smartlight.canvas.topology",
+        payload: { accept_gzip: true, search: "测试路003" } }));
+      push("topology", "pole_patrol", { pole_code: "测试路003" });
+      await screen.findByText(/24 小时分臂巡测曲线/);
     } finally { close(); }
   });
 

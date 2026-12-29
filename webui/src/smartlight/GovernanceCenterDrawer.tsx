@@ -105,10 +105,10 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
             <Button size="sm" disabled={!d.automatic} onClick={() => void change(false, d)}>本项一键配置</Button>
             <Button size="sm" variant="outline" disabled={!d.saved} onClick={() => void change(true, d)}>本项撤销</Button>
             {d.domain !== "power" && <Button size="sm" variant="ghost" className="text-primary"
-              onClick={() => details(d.domain)}>打开专项明细配置 →</Button>}
+              data-testid={"governance-details-" + d.domain} onClick={() => details(d.domain)}>打开专项明细配置 →</Button>}
           </div>
           {d.domain === "power" && <details open={focus === "power"} className="space-y-2">
-            <summary className="cursor-pointer font-medium text-primary">查看灯臂与巡测依据</summary>
+            <summary data-testid="governance-details-power" className="cursor-pointer font-medium text-primary">查看灯臂与巡测依据</summary>
             <input className="h-8 w-full rounded-md border bg-background px-2" value={query}
               aria-label="筛选校准灯臂" placeholder="搜索杆号或灯臂" onChange={e => { setQuery(e.target.value); setLimit(20); }} />
             <div className="max-h-80 divide-y overflow-y-auto">

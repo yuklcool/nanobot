@@ -271,7 +271,7 @@ export function SpatialAssetDrawer({
                   onExecuteGlobalSearch(filterQuery.trim());
                 }
               }}
-              placeholder="筛选当前范围杆号/RTU..."
+              placeholder="筛选当前范围杆号/终端号..."
               className="h-7 w-full rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
           </div>
@@ -712,7 +712,7 @@ function PinnedCabinetInspector({
         onClick={() => onHistory(cabinet.rtu_code || cabinet.cabinet_code)}>历史电流与用电曲线</Button>}
 
       <div className="font-mono text-[11px] text-muted-foreground">
-        箱号 {cabinet.cabinet_code} | RTU {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
+        箱号 {cabinet.cabinet_code} | 终端号 {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
       </div>
 
       <div className="space-y-0.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-[11px] tabular-nums">

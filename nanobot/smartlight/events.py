@@ -22,6 +22,9 @@ SMARTLIGHT_CANVAS_TABS: tuple[SmartLightCanvasTab, ...] = (
 
 _TOOL_TO_TAB: dict[str, tuple[SmartLightCanvasTab, str]] = {
     "smartlight_overview": ("briefing", "overview"),
+    "smartlight_pole_patrol": ("topology", "pole_patrol"),
+    "smartlight_governance_overview": ("briefing", "governance"),
+    "smartlight_dispatch_faults": ("alarms", "all"),
     "smartlight_work_orders": ("alarms", "work_orders"),
     "smartlight_schedule": ("briefing", "schedule"),
     "smartlight_query_poles": ("topology", "poles"),
@@ -145,6 +148,13 @@ def canvas_focus_from_tool_call(
             focus["scope_mode"] = "road" if road and road_scope else "cabinet"
         if args.get("only_abnormal") is True and tool_name == "smartlight_query_poles" and not pole_code and (road or cabinet_code):
             focus["category"] = "fault_poles"
+    if tool_name == "smartlight_pole_patrol":
+        if not pole_code:
+            return None
+        focus["category"] = "pole_patrol_48" if args.get("hours") == 48 else "pole_patrol"
+    if tool_name == "smartlight_dispatch_faults":
+        nature = args.get("nature")
+        focus["category"] = nature if nature in ("urgent", "hardware", "communication") else "all"
     if tool_name in {"smartlight_alarm_list", "smartlight_alarm_summary"}:
         source = args.get("source")
         focus["category"] = "cabinet" if source in ("rtu", "cabinet") else "lamp" if source == "lamp" else "all"

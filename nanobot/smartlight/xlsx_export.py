@@ -283,7 +283,7 @@ def build_multi_sheet_xlsx_bytes(sheets: Sequence[Sheet], *, force_stdlib: bool 
         if not columns or name.casefold() in names:
             raise ValueError("Sheets require columns and distinct names")
         names.add(name.casefold())
-        normalized.append((name, [[_normalize_cell(col) for col in columns], *_normalize_rows(columns, rows)]))
+        normalized.append((name, [[_normalize_cell(col.replace("RTU编号", "终端编号")) for col in columns], *_normalize_rows(columns, rows)]))
     if not force_stdlib:
         try:
             return _build_with_openpyxl(normalized)

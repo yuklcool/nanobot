@@ -687,7 +687,7 @@ export function EnergyAuditView({
                           key={col}
                           className="whitespace-nowrap border-b border-border/70 px-2.5 py-1.5 font-medium"
                         >
-                          {col}
+                          {col === "RTU编号" ? "终端编号" : col}
                         </th>
                       ))}
                       {anyLocatableDetailRow || onRepair ? (

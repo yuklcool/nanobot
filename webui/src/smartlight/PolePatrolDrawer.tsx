@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { hasValidCoord } from "./map-geometry";
 import type { CreateRepair } from "./types";
 
-export type PatrolTarget = { pole_code: string; event?: string; effect?: string };
+export type PatrolTarget = { pole_code: string; hours?: 24 | 48; event?: string; effect?: string };
 type Point = {
   cop_date: string; switch_on: boolean | null; dimming: number | null; voltage_v: number | null;
   current_a: number | null; active_w: number | null; power_factor: number | null;
@@ -221,7 +221,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
   onClose: () => void; onSendPrompt: (prompt: string) => void; onRepair: CreateRepair;
   onArchive: (request: { event_ids: string[]; local_pole: string }) => Promise<unknown>;
 }) {
-  const [hours, setHours] = useState(24);
+  const [hours, setHours] = useState<number>(target.hours ?? 24);
   const [data, setData] = useState<PatrolData | null>(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);

@@ -171,6 +171,8 @@ export function TopologySpatialView({
       setCircuitBox(focus.category === "configure_coords" ? null : "");
       return;
     }
+    setCircuitBox(null);
+    setInitialBinding(false);
     setCity(focus.category === "city_map");
     setFlyTarget(null);
     setSelection(null);
@@ -720,7 +722,7 @@ export function TopologySpatialView({
               aria-label="搜索道路或设备编码"
               value={searchInput}
               onChange={(ev) => setSearchInput(ev.target.value)}
-              placeholder="搜全城道路/RTU/灯杆号..."
+              placeholder="搜全城道路/终端号/灯杆号..."
               className="h-8 w-36 rounded-lg border border-border/80 bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-44"
             />
             <Button type="submit" size="sm" variant="outline" disabled={loading} className="h-8 px-2.5 text-xs">
@@ -923,7 +925,7 @@ export function TopologySpatialView({
           <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
             <h3 className="min-w-0 basis-full whitespace-normal break-words leading-5">
               <Zap className="mr-1 inline-block h-3.5 w-3.5 text-primary" aria-hidden />
-              {"AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> RTU -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）"}
+              {"AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> 终端 -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）"}
             </h3>
             {allCabinets.length >= 2 && activeCabinet && !singlePole && (
               <>
