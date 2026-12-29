@@ -1,6 +1,7 @@
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { CityCabinetMap } from "./CityCabinetMap";
-import type { CreateRepair } from "./types";
+import type { CoordAction, CoordItem, CoordPreview, CreateRepair } from "./types";
+import { CoordGovernanceDrawer } from "./CoordGovernanceDrawer";
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { RefreshCw, Search, Zap } from "@/icons";
@@ -59,6 +60,7 @@ export function TopologySpatialView({
   focusSeq,
   onQuery,
   onMatrix,
+  onCoordinates,
   client,
   matrixRevision = 0,
   cabinetCount,
@@ -74,6 +76,7 @@ export function TopologySpatialView({
   focus: SmartLightCanvasFocusTarget | null;
   focusSeq: number;
   onMatrix?: (missing?: boolean) => void;
+  onCoordinates?: (preview: CoordPreview) => void;
   client?: NanobotClient;
   matrixRevision?: number;
   cabinetCount?: number;
@@ -90,6 +93,12 @@ export function TopologySpatialView({
   onSendPrompt: (prompt: string) => void;
 }) {
   const [city, setCity] = useState(false);
+  const [coordOpen, setCoordOpen] = useState(false);
+  const [positions, setPositions] = useState<CoordPreview | null>(null);
+  const [picking, setPicking] = useState<CoordItem | null>(null);
+  const [coordBusy, setCoordBusy] = useState(false);
+  const [coordMessage, setCoordMessage] = useState("");
+  const coordPending = useRef(false);
   const [roadInput, setRoadInput] = useState<string>("");
   const [originRoad, setOriginRoad] = useState<string>("");
   const [scopeMode, setScopeMode] = useState<CanvasTopologyScopeMode>("road");
@@ -141,6 +150,8 @@ export function TopologySpatialView({
   useEffect(() => {
     if (!isActive || !focus || focusSeq <= consumedLocalFocusSeqRef.current) return;
     consumedLocalFocusSeqRef.current = focusSeq;
+    setPicking(null);
+    setCoordOpen(false);
     setCity(focus.category === "city_map");
     setFlyTarget(null);
     setSelection(null);
@@ -403,6 +414,7 @@ export function TopologySpatialView({
   );
 
   function handleRoadChange(nextRoad: string) {
+    setPicking(null);
     setFlyTarget(null);
     setRoadInput(nextRoad);
     setOriginRoad(nextRoad);
@@ -455,6 +467,77 @@ export function TopologySpatialView({
   function handleShowFullRoadSummary() {
     handleSwitchToRoadScope(activeRoadName);
   }
+
+  async function coordinates(request?: CoordAction) {
+    if (!client || coordPending.current) return;
+    coordPending.current = true;
+    setCoordBusy(true);
+    setCoordMessage("");
+    try {
+      const result = await client.requestMutation(request ? "smartlight.canvas.coords_act"
+        : "smartlight.canvas.coords_preview", request ?? {}) as CoordPreview;
+      setPositions(result);
+      if (!request) return;
+      onCoordinates?.(result);
+      setCoordMessage(request.action === "restore" ? "已撤销 " + result.changed + " 杆补录"
+        : "工作台已补录 " + result.changed + " 杆");
+      if (request.action !== "restore") {
+        if (statusFilter === "unmapped") setStatusFilter("all");
+        if ("pole_code" in request && !coordOpen) {
+          const point = result.items.find(i => i.pole_code === request.pole_code);
+          if (point?.lng && point.lat) {
+            setPicking(null);
+            setSelectedKey("pole:" + point.pole_code);
+            triggerFlyTo(point.lng, point.lat, 19);
+            mapPanel.current?.scrollIntoView?.({ block: "nearest" });
+          }
+        }
+      }
+    } catch {
+      setCoordMessage(request ? "未能确认补录结果，请刷新后核对。" : "坐标台账读取失败，请重新打开。");
+    } finally {
+      coordPending.current = false;
+      setCoordBusy(false);
+    }
+  }
+
+  function startPick(item: CoordItem) {
+    setCoordOpen(false);
+    setCoordMessage("");
+    setCity(false);
+    resetFilters();
+    setSelection(null);
+    if (!allPoles.some(p => p.pole_code === item.pole_code)) handleRoadChange(item.road);
+    setSelectedKey("pole:" + item.pole_code);
+    setPicking(item);
+  }
+
+  const pickedPole = picking && allPoles.find(p => p.pole_code === picking.pole_code);
+  useEffect(() => {
+    if (!picking) return;
+    if (!isActive || city || (!loading && (!pickedPole || selectedEntity?.kind !== "pole"
+      || selectedEntity.item.pole_code !== picking.pole_code))) {
+      setPicking(null);
+      return;
+    }
+    if (loading) return;
+    const x = picking.lng || picking.suggested_lng || picking.cabinet_lng;
+    const y = picking.lat || picking.suggested_lat || picking.cabinet_lat;
+    if (x && y) triggerFlyTo(x, y, picking.lng || picking.suggested_lng ? 19 : 17);
+    mapPanel.current?.scrollIntoView?.({ block: "nearest" });
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !coordPending.current) setPicking(null);
+    };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [city, isActive, loading, pickedPole, picking, selectedEntity, triggerFlyTo]);
+
+  const coordActions = client && {
+    open: () => { setPicking(null); setPositions(null); setCoordOpen(true); void coordinates(); },
+    act: (req: CoordAction) => { void coordinates(req); },
+    pick: startPick,
+    busy: coordBusy || loading,
+  };
 
   const relay = activeCabinet && selection?.cabinet === activeCabinet.rtu_code
     ? activeCabinet.wiring?.relays.find((r) => r.relay_no === selection.relay) : undefined;
@@ -538,6 +621,11 @@ export function TopologySpatialView({
         ))}
       </div>
       {onMatrix && <Button size="sm" variant="outline" onClick={() => onMatrix()}>配电箱健康矩阵</Button>}
+      {coordActions && <Button size="sm" variant="outline" data-testid="coord-open"
+        disabled={coordActions.busy} onClick={coordActions.open}>坐标一键补齐</Button>}
+      {coordActions && coordOpen && <CoordGovernanceDrawer data={positions} actions={coordActions}
+        message={coordMessage} close={() => { setCoordOpen(false); setCoordMessage(""); }} />}
+      {!coordOpen && !picking && coordMessage && <span role="status" className="text-xs">{coordMessage}</span>}
     </div>
   );
 
@@ -680,6 +768,17 @@ export function TopologySpatialView({
           className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-map-col")}
         >
           <LeafletMapCanvas
+            picking={pickedPole && !loading ? {
+              code: pickedPole.pole_code, busy: coordBusy, message: coordMessage,
+              cancel: () => { setPicking(null); setCoordMessage(""); },
+              save: (lng, lat) => {
+                if (lng < 110.5 || lng > 112.5 || lat < 23.5 || lat > 25.5) {
+                  setCoordMessage("请在贺州市范围内选点。");
+                  return;
+                }
+                void coordinates({ action: "set_point", pole_code: pickedPole.pole_code, lng, lat });
+              },
+            } : undefined}
             layer={mapLayer}
             expanded={expanded}
             loading={loading}
@@ -710,6 +809,7 @@ export function TopologySpatialView({
 
         <div className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-drawer-col")}>
           <SpatialAssetDrawer
+            coordinates={coordActions}
             cabinets={allCabinets}
             poles={wiredPoles}
             matchedPoles={visiblePoles}

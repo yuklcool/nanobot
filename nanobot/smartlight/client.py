@@ -15,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.coord_governance import CoordinateGovernance, overlay, preview
 from nanobot.smartlight.diagnosis_client import health_summary
 from nanobot.smartlight.directory import search_results
 from nanobot.smartlight.electrical import arm_readings, cabinet_wiring, reading
@@ -289,7 +290,7 @@ class SmartWebClient:
         return confirmed
 
 
-class LiveSmartLightService(LocalMaintenance):
+class LiveSmartLightService(LocalMaintenance, CoordinateGovernance):
     """Live SmartWeb-backed SmartLightService implementing exact contract schemas."""
 
     source_mode: SourceMode = "live"
@@ -697,6 +698,7 @@ class LiveSmartLightService(LocalMaintenance):
     async def _fetch_poles_raw(
         self,
         *,
+        page: int = 1,
         road: str | None = None,
         pole_code: str | None = None,
         cabinet_code: str | None = None,
@@ -713,7 +715,7 @@ class LiveSmartLightService(LocalMaintenance):
             "/lLamppost/getLampDetialList",
             {"json": filt},
             paged=True,
-            page_num=1,
+            page_num=page,
             page_size=min(limit, MAX_RECORDS),
         )
         return _extract_list_and_total(raw)
@@ -1394,6 +1396,23 @@ class LiveSmartLightService(LocalMaintenance):
             ],
         }
 
+    @staticmethod
+    def _point(post: dict[str, Any]) -> dict[str, Any]:
+        return {"pole_code": str(_pick(post, "LampPostCode", "lampPostCode", default="")),
+                "road": str(_pick(post, "StreetName", "streetName", default="")),
+                "cabinet_code": str(post.get("rtuCode") or post.get("controlCabinetCode") or ""),
+                "lng": reading(_pick(post, "gcjxTude", "gcjXTude", "GcjxTude")),
+                "lat": reading(_pick(post, "gcjyTude", "gcjYTude", "GcjyTude"))}
+
+    async def _coordinate_rows(self) -> list[dict[str, Any]]:
+        posts, total = await self._fetch_poles_raw()
+        for page in range(2, (total + MAX_RECORDS - 1) // MAX_RECORDS + 1):
+            batch, _ = await self._fetch_poles_raw(page=page)
+            posts.extend(batch)
+        if len(posts) != total:
+            raise SmartLightError("灯杆台账不完整，请刷新后重试。")
+        return [self._point(p) for p in posts]
+
     async def get_canvas_topology(
         self,
         *,
@@ -1451,11 +1470,12 @@ class LiveSmartLightService(LocalMaintenance):
                                    factor=lamp.get("powerFactor"), last_at=last, alarms=str(lamp.get("warningInfo") or "")),
                 })
             poles.append({
-                "pole_id": code, "pole_code": code, "road": street,
+                **self._point(post), "pole_id": code,
                 "cabinet_code": str(post.get("rtuCode") or cabinet_code or ""),
                 "status": "lit" if any(a["switch_on"] for a in arms) else "unlit",
                 "power_w": sum(a["active_w"] for a in arms), "arms": arms,
             })
+        overlay(poles, preview(poles, self._ledger.pole_coordinates())["items"])
         focused = next(
             (c for c in cabs if cabinet_code and cabinet_code in {c["rtu_code"], c["cabinet_code"]}),
             None,

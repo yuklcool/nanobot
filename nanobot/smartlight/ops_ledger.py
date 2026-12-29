@@ -38,6 +38,14 @@ CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
 """
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS local_pole_coordinates (
+    pole_code TEXT PRIMARY KEY,
+    lng REAL NOT NULL CHECK(lng BETWEEN 110.5 AND 112.5),
+    lat REAL NOT NULL CHECK(lat BETWEEN 23.5 AND 25.5),
+    source TEXT NOT NULL CHECK(source IN ('interpolated','map_picked')),
+    basis TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS repair_orders (
     serial INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id TEXT UNIQUE NOT NULL,
@@ -162,6 +170,25 @@ class SmartLightOpsLedger:
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
             self._conn.commit()
+
+    def pole_coordinates(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {r["pole_code"]: dict(r) for r in self._conn.execute("SELECT * FROM local_pole_coordinates")}
+
+    def save_pole_coordinates(self, updates: list[tuple[str, float, float, str, str]], deletes: list[str]) -> int:
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            before = db.total_changes
+            db.executemany("DELETE FROM local_pole_coordinates WHERE pole_code=?", [(code,) for code in deletes])
+            stamp = datetime.now(_BEIJING).isoformat(timespec="seconds")
+            db.executemany(
+                """INSERT INTO local_pole_coordinates(pole_code,lng,lat,source,basis,updated_at)
+                   VALUES(?,?,?,?,?,?) ON CONFLICT(pole_code) DO UPDATE SET
+                   lng=excluded.lng, lat=excluded.lat, source=excluded.source,
+                   basis=excluded.basis, updated_at=excluded.updated_at WHERE excluded.source='map_picked'""",
+                [(*entry, stamp) for entry in updates],
+            )
+            return db.total_changes - before
 
     def work_orders(self, *, status: str | None = None, query: str = "") -> dict[str, Any]:
         """Return filtered orders, global counters and seven Beijing dates plus older pinned notes."""

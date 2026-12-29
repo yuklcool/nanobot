@@ -200,7 +200,53 @@ export type CanvasPoleStatus =
   | "daytime_off"
   | "alarm";
 
+export type LocalCoordSource = "interpolated" | "map_picked";
+export interface CoordItem {
+  pole_code: string;
+  road: string;
+  cabinet_code: string;
+  cabinet_lng?: number | null;
+  cabinet_lat?: number | null;
+  current_source?: LocalCoordSource | null;
+  lng?: number | null;
+  lat?: number | null;
+  basis: string;
+  suggested_lng?: number | null;
+  suggested_lat?: number | null;
+}
+
+type CoordCounts = { original: number; remaining: number; filled: number; suggested: number; manual: number };
+export interface CoordPreview {
+  summary: CoordCounts;
+  roads: (CoordCounts & { road: string })[];
+  items: CoordItem[];
+  changed?: number;
+}
+
+export type CoordAction =
+  | { action: "set_point"; pole_code: string; lng: number; lat: number }
+  | ({ action: "apply_suggested" | "restore" } & (
+    { scope: "all" } | { scope: "road"; road: string } | { scope: "pole"; pole_code: string }
+  ));
+
+export function withCoordinates(data: CanvasTopologyResponse, preview: CoordPreview): CanvasTopologyResponse {
+  const lookup = new Map(preview.items.map(item => [item.pole_code, item]));
+  return { ...data, poles: data.poles.map(p => {
+    const item = lookup.get(p.pole_code);
+    if (!item || p.coord_source === "catalog") return p;
+    return { ...p, lng: item.lng ?? 0, lat: item.lat ?? 0, coord_source: item.current_source ?? undefined,
+      cabinet_lng: item.cabinet_lng ?? undefined, cabinet_lat: item.cabinet_lat ?? undefined, coord_basis: item.basis,
+      suggested_coord: !item.current_source && item.suggested_lng && item.suggested_lat
+        ? { lng: item.suggested_lng, lat: item.suggested_lat } : undefined };
+  }) };
+}
+
 export interface CanvasPoleNode {
+  coord_source?: "catalog" | LocalCoordSource;
+  coord_basis?: string;
+  suggested_coord?: { lng: number; lat: number };
+  cabinet_lng?: number;
+  cabinet_lat?: number;
   pole_id: string;
   pole_code: string;
   road: string;
@@ -946,9 +992,16 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         : asArray(rec.alarm_names).map((n) => asStr(n).trim()).filter(Boolean);
     const alarmCount = asOptNum(rec.alarm_count);
     const lastNightStatus = asStr(rec.last_night_status);
+    const suggestion = asRecord(rec.suggested_coord);
 
     return {
       pole_id: asStr(rec.pole_id, `pole-${idx}`),
+      coord_source: rec.coord_source === "interpolated" || rec.coord_source === "map_picked"
+        || rec.coord_source === "catalog" ? rec.coord_source : undefined,
+      coord_basis: asStr(rec.coord_basis),
+      cabinet_lng: asOptNum(rec.cabinet_lng), cabinet_lat: asOptNum(rec.cabinet_lat),
+      suggested_coord: suggestion.lng && suggestion.lat
+        ? { lng: asNum(suggestion.lng), lat: asNum(suggestion.lat) } : undefined,
       pole_code: asStr(rec.pole_code, `杆-${idx + 1}`),
       road: asStr(rec.road),
       cabinet_code: asStr(rec.cabinet_code),
@@ -1547,6 +1600,7 @@ export function normalizeSearch(raw: unknown) {
     poles: asArray(data.poles).map((v) => {
       const p = asRecord(v);
       return { pole_code: asStr(p.pole_code), road: asStr(p.road), cabinet_code: asStr(p.cabinet_code),
+        coord_source: asStr(p.coord_source),
         status: asStr(p.status), alarms: asStr(p.alarms), sub_status: asStr(p.sub_status),
         has_coplog: typeof p.has_coplog === "boolean" ? p.has_coplog : undefined,
         historical_reading: asBool(p.historical_reading) };

@@ -29,6 +29,22 @@ from nanobot.smartlight.errors import SmartLightConfigError, SmartLightUnavailab
 
 SQL_MAX_ROWS_CEILING = 500
 
+# One row per affected road keeps every native anchor within the gateway row limit.
+COORDINATE_ROADS = """
+WITH points AS (
+SELECT lp.lamp_post_code AS pole_code, COALESCE(s.street_name, '') AS road, COALESCE(r.rtu_code, cc.control_cabinet_code) AS cabinet_code,
+       lp.gcjx_tude::float8 AS lng, lp.gcjy_tude::float8 AS lat,
+       cc.gcjx_tude::float8 AS cabinet_lng, cc.gcjy_tude::float8 AS cabinet_lat,
+       r.gcjx_tude::float8 AS rtu_lng, r.gcjy_tude::float8 AS rtu_lat
+FROM sl.l_lamppost lp
+LEFT JOIN sl.b_street s ON s.street_id=lp.street_id
+LEFT JOIN sl.r_control_cabinet cc ON cc.control_cabinet_id=lp.transformer_id
+LEFT JOIN sl.r_rtu r ON r.control_cabinet_id=cc.control_cabinet_id
+)
+SELECT road, json_agg(points) AS entries FROM points GROUP BY road
+HAVING bool_or(NOT COALESCE(lng BETWEEN 110.5 AND 112.5 AND lat BETWEEN 23.5 AND 25.5, false))
+"""
+
 
 def sql_quote(value: str) -> str:
     """Safely quote a string literal for read-only PostgreSQL queries."""
@@ -904,9 +920,11 @@ streets AS (
     GROUP BY s.street_id, s.street_name ORDER BY LENGTH(s.street_name), s.street_name LIMIT {int(limit)}
 ), matched AS (
     SELECT p.lamp_post_code AS pole_code, s.street_name AS road, c.control_cabinet_code AS cabinet_code,
+           lp.gcjx_tude::float8 AS lng, lp.gcjy_tude::float8 AS lat,
            r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms, p.sub_status,
            p.has_coplog, p.has_coplog AND (p.is_daytime_cut OR NOT p.fresh_tonight) AS historical_reading
     FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id
+    JOIN sl.l_lamppost lp ON lp.lamp_post_id=p.lamp_post_id
     LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = p.control_cabinet_id
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = p.control_cabinet_id
     WHERE p.lamp_post_code ILIKE {pattern}

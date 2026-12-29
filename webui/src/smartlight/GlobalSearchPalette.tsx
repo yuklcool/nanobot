@@ -34,7 +34,9 @@ function hits(raw: unknown): Hit[] {
       group: "灯杆", title: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
       detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, p.status === "lit" || p.status === "lit_alarm"
         || p.status === "unlit" || p.status === "unmonitored" || p.status === "daytime_off"
-        ? poleStatusLabel({ ...p, status: p.status }) : "未知", p.alarms].filter(Boolean).join(" / "),
+        ? poleStatusLabel({ ...p, status: p.status }) : "未知",
+      p.coord_source === "interpolated" ? "推算补录坐标" : p.coord_source === "map_picked" ? "人工选点坐标"
+        : !p.coord_source && "无坐标", p.alarms].filter(Boolean).join(" / "),
     })),
     ...data.alarms.map((a) => ({
       group: "待办告警", title: a.title.replace(/\s*·\s*/g, " / "), focus: { event_id: a.event_id, alarm_type: a.title },

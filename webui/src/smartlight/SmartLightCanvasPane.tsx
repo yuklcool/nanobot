@@ -24,6 +24,7 @@ import { ControlSimulatorView } from "./ControlSimulatorView";
 import { EnergyAuditView } from "./EnergyAuditView";
 import { TopologySpatialView } from "./TopologySpatialView";
 import {
+  withCoordinates,
   normalizeAlarms,
   normalizeAlarmsDispose,
   normalizeAudit,
@@ -938,6 +939,10 @@ export function SmartLightCanvasPane({
         {visitedTopology || activeTab === "topology" ? (
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
+              onCoordinates={(positions) => {
+                setTopology(prev => prev && withCoordinates(prev, positions));
+                void fetchBriefing();
+              }}
               onRepair={work.create}
               data={topology}
               client={client}

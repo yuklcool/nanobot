@@ -1,4 +1,5 @@
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
+import type { CoordinateActions } from "./CoordGovernanceDrawer";
 import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useEffect, useMemo, useState } from "react";
@@ -66,6 +67,7 @@ function poleBadgeClass(pole: CanvasPoleNode): string {
 }
 
 export function SpatialAssetDrawer({
+  coordinates,
   cabinets,
   poles,
   coveragePoles = poles,
@@ -91,6 +93,7 @@ export function SpatialAssetDrawer({
   onAskAi,
 }: {
   cabinets: readonly CanvasCabinetNode[];
+  coordinates?: CoordinateActions;
   coveragePoles?: readonly CanvasPoleNode[];
   matchedPoles: readonly CanvasPoleNode[];
   statusFilter: PoleStatusFilter;
@@ -325,6 +328,9 @@ export function SpatialAssetDrawer({
               })}
             </div>
 
+            {coordinates && (poleCounts.unmapped > 0 || statusFilter === "unmapped") &&
+              <Button size="sm" variant="outline" className="w-full" disabled={coordinates.busy}
+                onClick={coordinates.open}>坐标一键补齐</Button>}
             {poleCounts.unmonitored > 0 && (
               <p className="text-[11px] leading-4 text-muted-foreground">待回传表示暂无法判断亮灭，不计入异常。无坐标只影响地图定位。</p>
             )}
@@ -583,6 +589,7 @@ export function SpatialAssetDrawer({
           />
         ) : selectedEntity?.kind === "pole" ? (
           <PinnedPoleInspector
+            coordinates={coordinates}
             pole={selectedEntity.item}
             onPatrol={onPatrol}
             onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
@@ -844,17 +851,21 @@ function ArmReadings({ arm, verify }: { arm: CanvasPoleArm; verify?: (name: stri
 }
 
 function PinnedPoleInspector({
+  coordinates,
   pole,
   onPatrol,
   onSendToControl,
   onAskAi,
 }: {
   pole: CanvasPoleNode;
+  coordinates?: CoordinateActions;
   onPatrol?: (target: PatrolTarget) => void;
   onSendToControl: () => void;
   onAskAi: () => void;
 }) {
   const mapped = hasValidCoord(pole.lng, pole.lat);
+  const local = pole.coord_source === "interpolated" || pole.coord_source === "map_picked";
+  const point = pole.suggested_coord;
 
   return (
     <div className="space-y-1.5">
@@ -881,6 +892,27 @@ function PinnedPoleInspector({
         </Button>
       </div>
 
+      {coordinates && (!mapped || local) && (
+        <section className="space-y-1.5 rounded-lg border border-primary/30 bg-primary/5 p-2 text-xs">
+          <p className="font-medium tabular-nums">{local
+            ? (pole.coord_source === "map_picked" ? "人工选点坐标 " : "推算补录坐标 ") + pole.lng + ", " + pole.lat
+            : point ? "推荐推算坐标 " + point.lng + ", " + point.lat : "需地图选点确认"}</p>
+          {(point || local) && <p className="text-muted-foreground">{pole.coord_basis}</p>}
+          <div className="flex flex-wrap gap-1.5">
+            {point && <Button size="sm" disabled={coordinates.busy} onClick={() => coordinates.act({
+              action: "apply_suggested", scope: "pole", pole_code: pole.pole_code,
+            })}>一键采用推算坐标</Button>}
+            <Button size="sm" variant="outline" disabled={coordinates.busy} className="h-auto whitespace-normal py-1.5"
+              onClick={() => coordinates.pick({ ...pole, basis: pole.coord_basis || "",
+                suggested_lng: point?.lng, suggested_lat: point?.lat })}>
+              {local ? "地图重新选点" : point || !pole.cabinet_lng ? "在地图上点选位置" : "飞往关联配电箱并在地图选点"}
+            </Button>
+            {local && <Button size="sm" variant="outline" disabled={coordinates.busy} onClick={() => coordinates.act({
+              action: "restore", scope: "pole", pole_code: pole.pole_code,
+            })}>撤销补录</Button>}
+          </div>
+        </section>
+      )}
       {onPatrol && <Button type="button" size="sm" className="h-8 w-full text-xs"
         onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史巡测曲线与告警核验</Button>}
       {pole.alarm_names && pole.alarm_names.length > 0 ? (
@@ -903,7 +935,7 @@ function PinnedPoleInspector({
         </div>
       ) : <p className="text-muted-foreground">暂无分臂巡测数据</p>}
 
-      {!mapped ? (
+      {!mapped && !coordinates ? (
         <div
           data-testid="inspector-unmapped-pole-note"
           className="rounded border border-border/70 bg-muted/50 px-2 py-1 text-[10.5px] text-muted-foreground"

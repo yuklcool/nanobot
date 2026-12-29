@@ -170,6 +170,19 @@ class CanvasAuditRequest(BaseModel):
     health_node: Annotated[str, Field(max_length=120)] | None = None
 
 
+class CanvasCoordPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, allow_inf_nan=False)
+    road: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class CanvasCoordAct(CanvasCoordPreview):
+    action: Literal["apply_suggested", "set_point", "restore"]
+    scope: Literal["pole", "road", "all"] = "pole"
+    pole_code: str | None = Field(default=None, min_length=1, max_length=160)
+    lng: float | None = Field(default=None, ge=110.5, le=112.5)
+    lat: float | None = Field(default=None, ge=23.5, le=25.5)
+
+
 class CanvasExportXlsxRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
@@ -272,6 +285,10 @@ def _strip_or_none(value: str | None) -> str | None:
 
 
 async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]) -> Any:
+    if action == "smartlight.canvas.coords_preview":
+        return await service.get_canvas_coords_preview(**CanvasCoordPreview.model_validate(payload).model_dump())
+    if action == "smartlight.canvas.coords_act":
+        return await service.act_canvas_coords(**CanvasCoordAct.model_validate(payload).model_dump())
     if action == "smartlight.canvas.briefing":
         CanvasBriefingRequest.model_validate(payload)
         method = getattr(service, "get_canvas_briefing", None)
@@ -440,6 +457,8 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
 
 CANVAS_ACTIONS: frozenset[str] = frozenset(
     {
+        "smartlight.canvas.coords_preview",
+        "smartlight.canvas.coords_act",
         "smartlight.canvas.briefing",
         "smartlight.canvas.topology",
         "smartlight.canvas.control_sim",

@@ -194,6 +194,7 @@ function setPoleSize(pin: PolePin, base: number, selected: boolean) {
 }
 
 export function LeafletMapCanvas({
+  picking,
   layer,
   expanded,
   loading,
@@ -221,6 +222,7 @@ export function LeafletMapCanvas({
 }: {
   layer: GisBasemapLayer;
   expanded: boolean;
+  picking?: { code: string; busy: boolean; message: string; cancel: () => void; save: (lng: number, lat: number) => void };
   loading: boolean;
   isActive?: boolean;
   showCables: boolean;
@@ -704,6 +706,14 @@ export function LeafletMapCanvas({
     }
   }, [flyTarget]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !picking || picking.busy) return;
+    const save = (e: L.LeafletMouseEvent) => picking.save(e.latlng.lng, e.latlng.lat);
+    map.on("click", save);
+    return () => { map.off("click", save); };
+  }, [picking]);
+
   // Keep the same paths when a diagnostic response brings back the same road.
   const darkSurface = layer === "satellite" || layer === "patrol" || offlineFallback;
   useEffect(() => {
@@ -1018,7 +1028,12 @@ export function LeafletMapCanvas({
 
   return (
     <>
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
+    {picking ? <section data-testid="map-picking" className="mb-2 flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs text-primary-foreground">
+      <p className="min-w-0 flex-1 break-words" role="status"><strong>正在为 {picking.code} 点选坐标</strong>
+        {picking.busy ? "，正在保存…" : "。点击地图即可保存，可切换卫星图对准灯杆。按 Esc 退出。"}
+        {picking.message}</p>
+      <button type="button" disabled={picking.busy} onClick={picking.cancel} className="rounded border px-3 py-1.5">取消</button>
+    </section> : <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-card p-1">
         <TriangleAlert className="ml-1 h-3.5 w-3.5 text-destructive" aria-hidden />
         <span>异常巡航</span>
@@ -1035,7 +1050,7 @@ export function LeafletMapCanvas({
         className={cn("rounded-full border px-3 py-1.5", faultOnly && "bg-primary text-primary-foreground")}>
         仅看异常杆 / 显示 {mappedPoles.length} 杆
       </button>}
-    </div>
+    </div>}
     <div
       data-testid="leaflet-map-shell"
       data-active={isActive}
@@ -1068,7 +1083,7 @@ export function LeafletMapCanvas({
         data-map-layer={offlineFallback ? "offline" : layer}
         data-map-zoom={zoom.toFixed(2)}
         data-show-cables={showCables ? "true" : "false"}
-        className="relative z-[2] h-full w-full"
+        className={cn("relative z-[2] h-full w-full", picking && "!cursor-crosshair [&_.leaflet-interactive]:!pointer-events-none")}
       />
 
       {/* Top-Left Floating Status & Cross-District / Offline Banners */}
@@ -1324,7 +1339,7 @@ export function LeafletMapCanvas({
       ) : null}
 
       {/* Empty / Loading Overlay */}
-      {!cityPoints?.length && mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
+      {!picking && !cityPoints?.length && mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 z-[1050] flex items-center justify-center p-4 text-center">
           <span className="rounded-lg bg-slate-900/95 px-3 py-1.5 text-xs text-slate-200">
             {loading ? "正在加载贺州空间拓扑点位..." : "当前筛选范围内暂无已录入坐标的空间点位（可在右侧列表查看无坐标台账）"}

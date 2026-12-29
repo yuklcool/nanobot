@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import L from "leaflet";
-import { Profiler } from "react";
+import { Profiler, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import manifest from "../../../../nanobot/openui/generated/chat-library.json";
@@ -32,7 +32,7 @@ import {
 } from "../../smartlight/SlippyMapCanvas";
 import { createLabelGrid, poleStatusLabel } from "../../smartlight/map-geometry";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
-import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, type CanvasTopologyResponse } from "../../smartlight/types";
+import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, withCoordinates, type CanvasTopologyResponse, type CoordAction } from "../../smartlight/types";
 
 class MockCanvasSocket {
   static instances: MockCanvasSocket[] = [];
@@ -1132,6 +1132,64 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       },
     };
   }
+
+  it("reviews, adopts, adjusts and restores missing positions without replacing existing pole pins", async () => {
+    const fixture = makeCorridorTopology();
+    const first = fixture.poles[0]!;
+    const code = first.pole_code;
+    Object.assign(first, { lng: 0, lat: 0, suggested_coord: { lng: 111.51, lat: 24.4 }, coord_basis: "同路插值" });
+    const setup = vi.spyOn(L.Map.prototype, "setView");
+    const requestMutation = vi.fn(async (_method: string, payload: CoordAction) => {
+      const manual = payload.action === "set_point";
+      const saved = manual || payload.action === "apply_suggested";
+      const summary = { original: 1, filled: +saved, suggested: +!saved, manual: 0, remaining: +!saved };
+      return { summary, roads: [{ road: first.road, ...summary }], changed: 1,
+        items: [{ road: first.road, pole_code: code, cabinet_code: "0084", basis: "同路插值",
+          current_source: manual ? "map_picked" : saved ? "interpolated" : null,
+          lng: manual ? payload.lng : saved ? 111.51 : null, lat: manual ? payload.lat : saved ? 24.4 : null,
+          suggested_lng: 111.51, suggested_lat: 24.4 }] };
+    });
+    function Workbench() {
+      const [data, setData] = useState(normalizeTopology(fixture));
+      return <TopologySpatialView data={data} loading={false} client={{ requestMutation } as unknown as NanobotClient}
+        onCoordinates={next => setData(p => withCoordinates(p, next))} focus={null} focusSeq={0}
+        onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />;
+    }
+    const view = render(<Workbench />);
+    try {
+      const map = setup.mock.instances[0] as L.Map;
+      const existing = screen.getByTestId("map-pole-潇贺大道西段002");
+      fireEvent.click(screen.getByTestId("drawer-pole-row-" + code));
+      fireEvent.click(screen.getByText("一键采用推算坐标"));
+      expect(await screen.findByText(/推算补录坐标/)).toBeInTheDocument();
+      expect(screen.getByTestId("map-pole-" + code)).toBeInTheDocument();
+      expect(screen.getByTestId("map-pole-潇贺大道西段002")).toBe(existing);
+      fireEvent.click(screen.getByText("地图重新选点"));
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByTestId("map-picking")).toBeNull();
+      fireEvent.click(screen.getByText("地图重新选点"));
+      act(() => { map.fire("click", { latlng: L.latLng(22, 100) }); });
+      expect(requestMutation).toHaveBeenCalledTimes(1);
+      act(() => { map.fire("click", { latlng: L.latLng(24.42, 111.52) }); });
+      expect(await screen.findByText(/人工选点坐标 111.52, 24.42/)).toBeInTheDocument();
+      expect(requestMutation).toHaveBeenLastCalledWith("smartlight.canvas.coords_act",
+        { action: "set_point", pole_code: code, lng: 111.52, lat: 24.42 });
+      fireEvent.click(screen.getByText("撤销补录"));
+      await waitFor(() => expect(screen.queryByTestId("map-pole-" + code)).toBeNull());
+      fireEvent.click(screen.getByTestId("coord-open"));
+      fireEvent.click(await screen.findByText("一键补齐全部可推算灯杆坐标"));
+      fireEvent.click(await screen.findByText("撤销全部本地补录"));
+      fireEvent.click(screen.getByText("确认撤销"));
+      await waitFor(() => expect(screen.queryByText("确认撤销")).toBeNull());
+      fireEvent.click(within(screen.getByTestId("coord-drawer")).getByText(first.road));
+      fireEvent.click(screen.getByText("一键补齐本路推算坐标"));
+      expect(requestMutation).toHaveBeenLastCalledWith("smartlight.canvas.coords_act",
+        { action: "apply_suggested", scope: "road", road: first.road });
+    } finally {
+      view.unmount();
+      setup.mockRestore();
+    }
+  });
 
   it("keeps Leaflet layers and lazy tooltips across zoom, selection and refreshed diagnostic data", () => {
     const tips = vi.spyOn(L.Layer.prototype, "bindTooltip");

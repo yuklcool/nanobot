@@ -76,6 +76,88 @@ def _hezhou_config(*, allow_live_control: bool = False) -> SmartLightToolsConfig
     )
 
 
+def test_coordinate_anchor_guards() -> None:
+    from nanobot.smartlight.coord_governance import preview
+
+    def pole(i: int, x: float | None = None, road: str = "江北路") -> dict[str, Any]:
+        return dict(pole_code=f"{road}{i:03}", road=road, lng=x, lat=24, cabinet_code="0085")
+
+    def first(*anchors: dict[str, Any]) -> float | None:
+        return preview([pole(5), *anchors], {})["items"][0]["suggested_lng"]
+
+    assert first(pole(3, 111), pole(4, 111.001), pole(7, 111.004)) == 111.002
+    assert first(pole(4, 111.001), pole(6, 111.003)) == 111.002
+    assert first(pole(3, 111), pole(4, 111.001)) == 111.002
+    assert first(pole(1, 111), pole(2, 111.001)) is None
+    assert first(pole(3, 111), pole(4, 111.002)) is None
+    assert first(pole(3, 111), pole(7, 111.007)) is None
+    assert first(pole(3, 111), pole(7, 111.001, "创业路")) is None
+    assert first(pole(3, 110.499), pole(7, 110.501)) is None
+    assert first() is None
+
+
+@pytest.mark.asyncio
+async def test_coordinates_rpc_overlay_and_rollback(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from nanobot.smartlight.errors import SmartLightError
+    from nanobot.webui.smartlight_routes import CANVAS_ACTIONS, _dispatch_validated
+
+    code = "江北路003"
+    rows = [dict(pole_code=f"江北路{i:03}", road="江北路", cabinet_code="0085", lng=x, lat=24)
+            for i, x in ((1, 111), (3, None), (5, 111.002), (7, None), (9, 111.004))]
+    rows.append(dict(pole_code="建设路中001", road="建设路中", cabinet_lng=111.5, cabinet_lat=24))
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        rid = json.loads(req.content)["request_id"]
+        data: list[dict[str, Any]] = []
+        if rid == "coordinate-roads":
+            data = [{"entries": rows}]
+        elif rid == "search-assets":
+            data = [{"poles": [rows[1]]}]
+        elif rid == "search-alarms":
+            data = [_alarm_data()]
+        elif "pole" in rid:
+            data = [dict(lamp_post_code=code, street_name="江北路")]
+        return httpx.Response(200, json={"ok": True, "rows": data})
+
+    def service() -> HezhouSmartLightService:
+        return HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql),
+                                       diagnosis_transport=httpx.MockTransport(lambda _: httpx.Response(503)))
+
+    svc = service()
+    read, write = "smartlight.canvas.coords_preview", "smartlight.canvas.coords_act"
+    assert {read, write} <= CANVAS_ACTIONS
+    report = await _dispatch_validated(svc, read, {"road": "建设路中"})
+    assert report["summary"] == dict(original=3, filled=0, remaining=3, suggested=2, manual=1)
+    assert len(report["items"]) == 1 and report["items"][0]["cabinet_lng"] == 111.5
+    request = dict(action="set_point", pole_code=code, lng=111.5, lat=24.5)
+    for invalid in [dict(lng=113), dict(lat=0), dict(lng=float("nan")), dict(scope="all"),
+                    dict(pole_code="江北路001"), dict(road="建设路中")]:
+        with pytest.raises((ValidationError, SmartLightError)):
+            await _dispatch_validated(svc, write, request | invalid)
+    initial = (await svc.get_canvas_topology(pole_code=code))["poles"][0]
+    assert initial["suggested_coord"]["lng"] == 111.001 and not initial["lng"]
+    overview = await svc.get_canvas_audit()
+    assert next(c["count"] for c in overview["health_cards"] if c["node"] == "pole_coords") == 3
+    assert (await _dispatch_validated(svc, write, request))["changed"] == 1
+    assert (await svc.act_canvas_coords(action="apply_suggested", scope="all"))["changed"] == 1
+    svc.ledger.close()
+    svc = service()
+    current = (await svc.get_canvas_topology(pole_code=code))["poles"][0]
+    assert current["coord_source"] == "map_picked" and current["lng"] == 111.5
+    assert (await svc.get_canvas_global_search(query=code))["poles"][0]["lat"] == 24.5
+    audit = await svc.get_canvas_audit(health_node="pole_coords")
+    assert audit["health_detail"]["total_count"] == 1
+    assert "已补录 2 杆" in next(c["summary"] for c in audit["health_cards"] if c["node"] == "pole_coords")
+    assert (await svc.act_canvas_coords(action="restore", pole_code=code))["changed"] == 1
+    assert (await svc.act_canvas_coords(action="apply_suggested", pole_code=code))["changed"] == 1
+    assert (await svc.act_canvas_coords(action="restore", scope="road", road="江北路"))["changed"] == 2
+    assert (await svc.act_canvas_coords(action="apply_suggested", scope="road", road="江北路"))["changed"] == 2
+    assert (await svc.act_canvas_coords(action="restore", scope="all"))["summary"]["remaining"] == 3
+    svc.ledger.close()
+
+
 def _alarm_data() -> dict[str, Any]:
     return {
         "underload": [],
@@ -1281,6 +1363,8 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
                 },
             )
 
+        if req_id == "coordinate-roads":
+            return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unhandled SQL in mock ({req_id}):\n{sql}")
 
     return httpx.MockTransport(handler), recorded
@@ -2248,6 +2332,8 @@ async def test_honest_missing_coord_returns_zero_without_fake_hezhou_center_offs
                     ],
                 },
             )
+        if "json_agg(points) AS entries" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
         if "diagnosis_verdict" in sql:
             return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unexpected SQL:\n{sql}")
@@ -2805,6 +2891,8 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
             return httpx.Response(200, json={"ok": True, "rows": []})
         if "energy_anomaly_type" in sql:
             return httpx.Response(200, json={"ok": True, "rows": all_131_energy})
+        if "json_agg(points) AS entries" in sql:
+            return httpx.Response(200, json={"ok": True, "rows": []})
         raise AssertionError(f"Unexpected SQL:\n{sql}")
 
     def diag_1230_handler(request: httpx.Request) -> httpx.Response:

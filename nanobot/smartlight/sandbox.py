@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
+from nanobot.smartlight.coord_governance import CoordinateGovernance
 from nanobot.smartlight.diagnosis_client import FAST_DIAGNOSIS_NODES, health_summary
 from nanobot.smartlight.directory import cabinet_matrix, search_results
 from nanobot.smartlight.electrical import arm_readings, phase_readings
@@ -150,7 +151,7 @@ def _normalize_effect(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-class DemoSmartLightService(LocalMaintenance):
+class DemoSmartLightService(LocalMaintenance, CoordinateGovernance):
     """Stateful deterministic SmartLight digital twin for offline / demo usage."""
 
     source_mode: SourceMode = "demo"
@@ -2116,6 +2117,8 @@ class DemoSmartLightService(LocalMaintenance):
                     "cabinet_code": arms_l[0].cabinet_code,
                     "lng": round(111.541 + idx * 0.0008, 6),
                     "lat": round(24.411 + (idx % 2) * 0.0005, 6),
+                    "coord_source": "catalog",
+                    "coord_basis": "演示台账",
                     "status": "lit" if any_lit else ("daytime_off" if _is_daytime(now) else "unlit"),
                     "voltage": 222.0 if any_lit else 0.0,
                     "current_a": round(tot_w / 220.0, 2) if any_lit else 0.0,
@@ -2425,10 +2428,14 @@ class DemoSmartLightService(LocalMaintenance):
                 faults = "、".join(a["alarm_names"] for a in pole["arms"] if a["alarm_names"])
                 poles.append({
                     "pole_code": pole["pole_code"], "road": pole["road"], "cabinet_code": cab.cabinet_code,
+                    "lng": pole["lng"], "lat": pole["lat"], "coord_source": "catalog",
                     "rtu_code": cab.rtu_code, "alarms": faults,
                     "status": "lit_alarm" if faults and pole["status"] == "lit" else pole["status"],
                 })
         return boxes, poles
+
+    async def _coordinate_rows(self) -> list[dict[str, Any]]:
+        return (await self._demo_directory())[1]
 
     async def get_canvas_plans_overview(self) -> dict[str, Any]:
         groups = [{"street_id": a.road_id, "road": a.road_name, "side": "", "effect": a.effect,
