@@ -486,7 +486,7 @@ export function SpatialAssetDrawer({
                   data-testid={`drawer-pole-row-${pole.pole_code}`}
                   onClick={() => onSelectPole(pole, { flyTo: mapped })}
                   className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+                    "flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
                     isSelected
                       ? "border-primary bg-secondary/75"
                       : "border-border/60 bg-card hover:border-primary/40",
@@ -506,7 +506,7 @@ export function SpatialAssetDrawer({
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1.5 font-mono text-[11px] tabular-nums">
+                  <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 font-mono text-[11px] tabular-nums">
                     <span className="text-muted-foreground">
                       {pole.historical_reading && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
@@ -842,8 +842,8 @@ function PinnedPoleInspector({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-1.5">
-        <span className="truncate font-bold text-foreground">{pole.pole_code}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <span className="break-all font-bold text-foreground">{pole.pole_code}</span>
         <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", poleBadgeClass(pole))}>
           {poleStatusLabel(pole)}
         </span>

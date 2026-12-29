@@ -180,10 +180,11 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
     if (pole.sub_status === "box_offline") return "上游箱离线待核";
     if (pole.sub_status === "upstream_deenergized") return "上游供电待核";
     if (pole.has_coplog === false) return pole.alarm_count ? "仅告警待核" : "供电待核";
-    if (pole.historical_reading || pole.recent_controllers === 0) return "旧记录待核";
     if (pole.sub_status === "invalid_reading") return "巡测无效待核";
     if (pole.sub_status === "off_with_power") return "关灯位有功率";
     if (pole.sub_status === "no_voltage") return "未测到电压";
+    if (pole.sub_status === "night_off") return "昨晚回报关灯";
+    if (pole.historical_reading || pole.recent_controllers === 0) return "旧记录待核";
     if (pole.sub_status === "coplog_off") return "实测关灯";
     return pole.sub_status === "dark_alarm" ? "灭灯告警待核" : "未亮或待核";
   }
@@ -193,7 +194,7 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
   if (isUnmonitoredPole(pole)) {
     return pole.sub_status === "patrol_pending" ? "巡测回传中" : "无远传/待回传";
   }
-  if (pole.status === "daytime_off") return "白天静默";
+  if (pole.status === "daytime_off") return pole.sub_status === "daytime_lit" ? "白天静默（昨晚亮灯记录）" : "白天静默";
   return pole.historical_reading ? "上次亮灯" : "正常点亮";
 }
 

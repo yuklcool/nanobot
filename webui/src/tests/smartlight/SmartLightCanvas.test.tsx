@@ -741,7 +741,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       await waitFor(() =>
         expect(screen.getByTestId("smartlight-scale-badge")).toHaveTextContent("96路 / 131箱 / 6,276杆"),
       );
-      expect(screen.getByTestId("smartlight-clock-badge")).toHaveTextContent("白天断电静默期");
+      expect(screen.getByTestId("smartlight-clock-badge")).toHaveTextContent("白天静默期");
       expect(screen.getByTestId("smartlight-mode-badge")).toHaveTextContent("真实数据·安全预演");
 
       // S-01: Before Tab 4 loads, top alarm badge equals actionable_events = 66 + 100 = 166 (not bare 66, never counting REC-*)
@@ -1192,7 +1192,11 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       invalid_reading: "巡测无效待核", off_with_power: "关灯位有功率", no_voltage: "未测到电压",
     })) {
       expect(poleStatusLabel({ ...pole, sub_status: reason, historical_reading: false })).toBe(label);
+      expect(poleStatusLabel({ ...pole, sub_status: reason, historical_reading: true })).toBe(label);
     }
+    expect(poleStatusLabel({ ...pole, sub_status: "night_off" })).toBe("昨晚回报关灯");
+    expect(poleStatusLabel({ ...pole, status: "daytime_off", sub_status: "daytime_lit" }))
+      .toBe("白天静默（昨晚亮灯记录）");
     expect(poleStatusLabel({ ...pole, sub_status: "no_coplog_alarm" })).toBe("仅告警待核");
     expect(poleStatusLabel({ ...pole, status: "unmonitored", sub_status: "patrol_pending" })).toBe("巡测回传中");
     expect(poleFillColor(pole.status, pole.sub_status)).not.toBe(poleFillColor("unlit"));

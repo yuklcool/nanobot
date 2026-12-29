@@ -1227,7 +1227,7 @@ export function LeafletMapCanvas({
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
-            <span>白天分闸静默</span>
+            <span>白天静默（昨晚亮灯记录）</span>
           </span>
           </>}
         </div>

@@ -44,13 +44,13 @@ from nanobot.smartlight.errors import (
 )
 from nanobot.smartlight.hezhou_sql import (
     PLANS_OVERVIEW_SQL,
-    Q1_1_COCKPIT_SUMMARY,
     Q1_2_STREET_RATES,
     Q2_1_ALL_CABINETS,
     Q4_ALARM_SNAPSHOT,
     Q5_1_MULTI_DAY_RATES,
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     SQL_MAX_ROWS_CEILING,
+    SUN_CLOCK_SQL,
     HezhouSqlClient,
     build_alarm_summary_sql,
     build_daily_energy_sql,
@@ -182,6 +182,7 @@ def classify_pole_state(
     box_offline: bool = False,
     is_daytime_cut: bool = False,
     fresh_tonight: bool = False,
+    daytime_sample: bool = False,
     in_patrol_window: bool = False,
     partial_arm_dark: bool = False,
 ) -> tuple[PoleStatus, bool, bool, str, NightPoleStatus]:
@@ -190,10 +191,16 @@ def classify_pole_state(
     Returns ``(status, is_lit, is_fault, sub_status, last_night_status)``.
     """
     if (
+        not active_hw_alarms and not has_dark_alarm
+        and (not has_coplog or (is_daytime_cut and not fresh_tonight and (lit_arms > 0 or daytime_sample)))
+    ):
+        last_night: NightPoleStatus = "unmonitored"
+        base_sub = "no_controller"
+    elif (
         in_patrol_window and not is_daytime_cut and not fresh_tonight and has_coplog
         and not active_hw_alarms and not has_dark_alarm and (lit_arms > 0 or upstream_energized)
     ):
-        last_night: NightPoleStatus = "unmonitored"
+        last_night = "unmonitored"
         base_sub = "patrol_pending"
     elif lit_arms > 0 and (upstream_energized or fresh_tonight):
         if active_hw_alarms > 0:
@@ -210,7 +217,7 @@ def classify_pole_state(
         base_sub = "no_coplog_alarm"
     elif fresh_tonight and has_coplog and lit_arms == 0:
         last_night = "unlit"
-        base_sub = "coplog_off"
+        base_sub = "night_off" if is_daytime_cut else "coplog_off"
     elif not upstream_energized:
         last_night = "unlit"
         base_sub = "box_offline" if box_offline else "upstream_deenergized"
@@ -300,6 +307,7 @@ def _convert_pole_row(
     is_daytime: bool,
     now_dt: datetime | None = None,
     sunset_hhmm: str = "17:53",
+    sunrise_hhmm: str = "07:15",
 ) -> dict[str, Any]:
     lng, lat = _resolve_coord(p)
     raw_arms = _parse_arms(p.get("arms"))
@@ -341,14 +349,19 @@ def _convert_pole_row(
     in_patrol_window = bool(p.get("in_patrol_window", False))
     partial_arm_dark = bool(p.get("partial_arm_dark", False))
 
-    if now_dt is not None and not is_daytime and "pole_status" not in p:
+    is_daytime = bool(p.get("is_daytime_cut", is_daytime))
+    daytime_sample = bool(p.get("daytime_sample"))
+    if now_dt is not None and "pole_status" not in p:
+        sunrise_min = _hhmm_to_minutes(sunrise_hhmm, 7 * 60 + 15)
+        sunrise_dt = now_dt.replace(hour=sunrise_min // 60, minute=sunrise_min % 60, second=0, microsecond=0)
         sunset_min = _hhmm_to_minutes(sunset_hhmm, 17 * 60 + 53)
         sunset_dt = now_dt.replace(hour=sunset_min // 60, minute=sunset_min % 60, second=0, microsecond=0)
         if now_dt < sunset_dt:
             sunset_dt -= timedelta(days=1)
         cop_ts = _parse_timestamp(p.get("last_telemetry_time"))
-        if cop_ts is not None and cop_ts >= sunset_dt:
-            fresh_tonight = True
+        if cop_ts is not None:
+            daytime_sample = is_daytime and sunrise_dt <= cop_ts <= now_dt
+            fresh_tonight = sunset_dt <= cop_ts <= now_dt and not daytime_sample
         if (
             sunset_dt <= now_dt <= sunset_dt + timedelta(minutes=45) and has_coplog
             and cop_ts is not None and now_dt - timedelta(hours=24) <= cop_ts < sunset_dt
@@ -370,12 +383,13 @@ def _convert_pole_row(
         box_offline=bool(p.get("box_offline")),
         is_daytime_cut=is_daytime,
         fresh_tonight=fresh_tonight,
+        daytime_sample=daytime_sample,
         in_patrol_window=in_patrol_window,
         partial_arm_dark=partial_arm_dark,
     )
 
     # SQL compares only arms observed this night, before rounding or mixing in older readings.
-    if sub_status == "coplog_off" and fresh_tonight and p.get("sub_status") in {
+    if sub_status in {"coplog_off", "night_off"} and fresh_tonight and p.get("sub_status") in {
         "invalid_reading", "off_with_power", "no_voltage",
     }:
         sub_status = str(p["sub_status"])
@@ -419,7 +433,7 @@ def _convert_pole_row(
         "sub_status": sub_status,
         "last_night_status": last_night_status,
         "has_coplog": has_coplog,
-        "historical_reading": has_coplog and not fresh_tonight,
+        "historical_reading": has_coplog and (is_daytime or not fresh_tonight),
         "last_report_at": str(p.get("last_report_at") or p.get("last_telemetry_time") or "")[:19] if has_coplog else "",
         "registered_controllers": p.get("registered_controllers"),
         "reporting_controllers": p.get("reporting_controllers"),
@@ -664,9 +678,9 @@ class HezhouSmartLightService(LocalMaintenance):
         sunset = _fmt_hhmm(row.get("sunset_time"), "17:53")
         is_daytime = bool(row.get("is_daytime_cut"))
         period_note = (
-            f"当前为白天断电静默期（{sunrise}–{sunset}），常规回路正常断电，亮灯率/在线率按最新日报（{report_date}）评估"
+            f"白天静默期（{sunrise} 至 {sunset}），末次巡测不代表当前供电，亮灯率/在线率按最新日报（{report_date}）评估"
             if is_daytime
-            else f"当前为夜间带电运行期（{sunset}–次日{sunrise}）"
+            else "夜间巡测期，供电状态以实测为准"
         )
         road_note = (
             f"覆盖贺州{active_streets}条在管有杆道路（总登记{reg_streets}条）、{rtu_total}台配电箱/RTU，共{lamps}盏灯具"
@@ -980,7 +994,7 @@ class HezhouSmartLightService(LocalMaintenance):
         eff_filter = _normalize_effect_filter(lamp_effect)
         disposed_raw = self._disposed_raw_ids()
         sun_row, pole_rows = await asyncio.gather(
-            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="tool-poles-sun"),
+            self._sql.query_one(SUN_CLOCK_SQL, request_id="tool-poles-sun"),
             self._query_all_poles_q2_2(
                 road=road, cabinet_code=cabinet_code, pole_code=pole_code,
                 disposed_alarm_ids=disposed_raw, request_prefix="tool-poles",
@@ -999,6 +1013,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 is_daytime=is_daytime,
                 now_dt=self._now(),
                 sunset_hhmm=sunset,
+                sunrise_hhmm=_fmt_hhmm(sun_row.get("sunrise_time"), "07:15"),
             )
             pcode = converted["pole_code"]
             sname = converted["road"]
@@ -1019,7 +1034,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 # A reduced setpoint is not a full-power test. Never suppress a pole alarm.
                 full_power = arm.get("measured_dimming", dim) == 100
                 power_dev = full_power and was_lit and rated_w >= 40.0 and 0.0 < power_w < rated_w * 0.45
-                unexpected_off = reported and not was_lit and not arm.get("scheduled_off")
+                unexpected_off = reported and not is_daytime and not was_lit and not arm.get("scheduled_off")
                 is_abn = pole_is_fault or (converted["sub_status"] != "patrol_pending" and (unexpected_off or power_dev))
                 if only_abnormal and not is_abn:
                     continue
@@ -1205,7 +1220,7 @@ class HezhouSmartLightService(LocalMaintenance):
 
     async def schedule(self, *, road: str | None = None) -> SmartLightReadResult:
         sun_row, plan_rows, cab_rows = await asyncio.gather(
-            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="tool-sched-sun"),
+            self._sql.query_one(SUN_CLOCK_SQL, request_id="tool-sched-sun"),
             self._sql.query(build_q3_3_street_plans_sql(street_name=road), max_rows=200, request_id="tool-sched-plans"),
             self._sql.query(Q2_1_ALL_CABINETS, max_rows=150, request_id="tool-sched-cabs"),
         )
@@ -1282,7 +1297,7 @@ class HezhouSmartLightService(LocalMaintenance):
         kind: OperationKind,
         params: dict[str, Any],
     ) -> OperationProposal:
-        sun_row = await self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="tool-prop-sun")
+        sun_row = await self._sql.query_one(SUN_CLOCK_SQL, request_id="tool-prop-sun")
         is_daytime = bool(sun_row.get("is_daytime_cut"))
         warnings: list[str] = []
         if not self._config.allow_live_control:
@@ -1353,7 +1368,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 action_text = "解除临时控制恢复原方案"
 
             if is_daytime:
-                warnings.append("当前为白天断电静默期，常规回路未上电，远程指令待晚间合闸带电后生效")
+                warnings.append("白天静默期，请在送电后核对现场状态")
             if effect:
                 warnings.append(clip(f"双臂独立保护：仅控制「{effect}」，同杆其他灯臂保持原状态不变", 120))
 
@@ -1923,7 +1938,7 @@ class HezhouSmartLightService(LocalMaintenance):
         briefing, alarms, _ = await self._briefing_snapshot()
         return {**briefing, "alarm_snapshot_id": alarms["snapshot_id"]}
 
-    async def _briefing_snapshot(self) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    async def _briefing_snapshot(self, *, handover: bool = False) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
         """The briefing and handover details must use the same alarms and meter readings."""
         disposed_raw = self._disposed_raw_ids()
         (
@@ -1937,9 +1952,12 @@ class HezhouSmartLightService(LocalMaintenance):
             self._sql.query(Q1_2_STREET_RATES, max_rows=20, request_id="canvas-brief-q12"),
             self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-brief-streets"),
             self._load_full_alarms_snapshot(),
-            self._health_inputs(disposed_raw, source="brief"),
+            self._health_inputs(disposed_raw, source="handover" if handover else "brief"),
         )
-        cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy_rows], cab_rows, live_pages)
+        summary = None
+        if not handover:
+            cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy_rows], cab_rows, live_pages)
+            summary = health_summary(cards)
         power_dev_page = live_pages.get("power_deviation")
 
         funnel = cast(dict[str, Any], alarms_snap["funnel"])
@@ -2146,7 +2164,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 "active_plans": active_plans,
                 "expiring_plans": cockpit.get("expiring_plans"),
             },
-            "health_summary": health_summary(cards),
+            "health_summary": summary,
             "kpis": {
                 "open_rate_pct": round(_to_float(cockpit.get("open_rate_pct")), 2) if cockpit.get("open_rate_pct") is not None else None,
                 "online_rate_pct": round(_to_float(cockpit.get("online_rate_pct")), 2) if cockpit.get("online_rate_pct") is not None else None,
@@ -2199,7 +2217,7 @@ class HezhouSmartLightService(LocalMaintenance):
             return None
 
         sun_row, street_rows, all_cab_rows, prefetched = await asyncio.gather(
-            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="canvas-topo-sun"),
+            self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-topo-sun"),
             self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-topo-streets"),
             self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id="canvas-topo-cabs"),
             scoped_rows(),
@@ -2387,6 +2405,7 @@ class HezhouSmartLightService(LocalMaintenance):
                 is_daytime=is_daytime,
                 now_dt=now_dt,
                 sunset_hhmm=sunset,
+                sunrise_hhmm=_fmt_hhmm(sun_row.get("sunrise_time"), "07:15"),
             )
             for p in pole_rows
         ]
@@ -2944,8 +2963,8 @@ class HezhouSmartLightService(LocalMaintenance):
             verdict_detail = "待回传灯杆亮灭待核实，不计入异常。"
         elif is_daytime_cut and not unmonitored_poles:
             verdict_level = "daytime_cut"
-            verdict_title = f"白天断电静默期：{road_name or '当前路段'}末次巡测 {lit_poles}/{total_poles} 杆有亮灯记录"
-            verdict_detail = "当前处于日出至日落常规分闸断电时段，离线灯具的末次读数不代表当前供电。"
+            verdict_title = f"白天静默期，{road_name or '当前路段'}末次巡测 {lit_poles}/{total_poles} 杆有亮灯记录"
+            verdict_detail = "末次巡测不代表当前供电。"
         elif total_poles > 0 and unmonitored_poles == total_poles:
             verdict_level = "healthy"
             verdict_title = f"{road_name or '当前路段'} {total_poles} 杆亮灭待核实"
@@ -3117,7 +3136,7 @@ class HezhouSmartLightService(LocalMaintenance):
         )
         disposed_raw = self._disposed_raw_ids()
         sun_row, street_rows, cab_rows = await asyncio.gather(
-            self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="canvas-sim-sun"),
+            self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-sim-sun"),
             self._sql.query(build_q_streets_catalog_sql(disposed_raw), max_rows=150, request_id="canvas-sim-streets"),
             self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id="canvas-sim-cabs"),
         )
@@ -3430,7 +3449,7 @@ class HezhouSmartLightService(LocalMaintenance):
             m_dim = max(0, min(100, int(main_dimming)))
             a_dim = max(0, min(100, int(aux_dimming)))
             sun_row, matched_lamps = await asyncio.gather(
-                self._sql.query_one(Q1_1_COCKPIT_SUMMARY, request_id="canvas-act-sun"),
+                self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-act-sun"),
                 self._resolve_all_target_lamps(
                     scope=ttype,
                     street=clean_target if ttype == "street" else None,
@@ -3452,7 +3471,7 @@ class HezhouSmartLightService(LocalMaintenance):
             if not self._config.allow_live_control:
                 warnings.append("安全预演模式（实控开关未开启）：确认后写入本地审计账本，不会动作现场电闸")
             if bool(sun_row.get("is_daytime_cut")):
-                warnings.append("当前处于白天断电静默期，常规支路未带电")
+                warnings.append("白天静默期，请核实支路供电状态")
             if not (main_enabled and aux_enabled):
                 locked_arm = "辅道灯" if main_enabled else "主道灯"
                 warnings.append(f"双臂防误关保护：未勾选的「{locked_arm}」及其他灯臂保持原状态不变")
@@ -3747,8 +3766,15 @@ class HezhouSmartLightService(LocalMaintenance):
     ) -> tuple[
         list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[list[dict[str, Any]], int] | None],
     ]:
+        energy = self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id=f"canvas-{source}-q52")
+        if source == "handover":
+            # Only the power deviation sample and meter exceptions appear in the five sheets.
+            readings, page = await asyncio.gather(
+                energy, self._diag.get_paged(DIAGNOSIS_NODE_BY_KEY["power_deviation"].path, page_size=3),
+            )
+            return readings, [], {"power_deviation": page}
         return await asyncio.gather(
-            self._sql.query(Q5_2_DEDUP_ENERGY_ANOMALIES, max_rows=200, request_id=f"canvas-{source}-q52"),
+            energy,
             self._sql.query(build_q2_1_cabinets_sql(disposed_raw), max_rows=150, request_id=f"canvas-{source}-cabs"),
             self._diag.get_live_node_pages(audit=True, selected=selected),
         )
@@ -3840,7 +3866,7 @@ class HezhouSmartLightService(LocalMaintenance):
         today_str = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
 
         if kind in {"repair_sheet", "shift_handover"}:
-            handover = await self._briefing_snapshot() if kind == "shift_handover" else None
+            handover = await self._briefing_snapshot(handover=True) if kind == "shift_handover" else None
             snapshot = handover[1] if handover else await self._load_full_alarms_snapshot()
             clusters = cast(list[dict[str, Any]], snapshot["all_clusters"])
             details = snapshot["repair_details"]

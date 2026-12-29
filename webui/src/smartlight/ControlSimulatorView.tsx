@@ -945,7 +945,7 @@ export function ControlSimulatorView({
                   </li>
                   <li>{data?.live_control ? "确认后下发临时调光指令，不更改分时计划" : "确认后只记录预演，不改变现场照明"}</li>
                   {sim?.is_daytime_cut ? (
-                    <li>白天断电提醒：当前处于 {sim.sunrise}~{sim.sunset} 静默期，请在送电后核对现场状态</li>
+                    <li>白天静默期（{sim.sunrise} 至 {sim.sunset}），请先核实现场供电</li>
                   ) : null}
                   {stage.proposal.warnings.map((w, idx) => (
                     <li key={idx}>{w}</li>

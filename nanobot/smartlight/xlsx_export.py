@@ -101,7 +101,7 @@ def _widths(matrix: _Matrix) -> list[int]:
 
 def _build_with_openpyxl(sheets: _Workbook) -> bytes:
     import openpyxl
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.styles import Alignment, Border, Font, NamedStyle, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     wb = openpyxl.Workbook()
@@ -113,6 +113,8 @@ def _build_with_openpyxl(sheets: _Workbook) -> bytes:
     wrapped = Alignment(horizontal="general", vertical="center", wrap_text=True)
     thin = Side(border_style="thin", color="CBD5E1")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    wb.add_named_style(NamedStyle(name="Header", font=header_font, border=border, fill=header_fill, alignment=centered))
+    wb.add_named_style(NamedStyle(name="Body", font=body_font, border=border, alignment=wrapped))
 
     for title, matrix in sheets:
         ws = wb.create_sheet(title)
@@ -134,11 +136,7 @@ def _build_with_openpyxl(sheets: _Workbook) -> bytes:
             ws.append(row_vals)
             for col_idx in range(1, len(row_vals) + 1):
                 cell = ws.cell(row=r_idx, column=col_idx)
-                cell.font = header_font if r_idx == 1 else body_font
-                cell.border = border
-                if r_idx == 1:
-                    cell.fill = header_fill
-                cell.alignment = centered if r_idx == 1 else wrapped
+                cell.style = "Header" if r_idx == 1 else "Body"
         ws.freeze_panes = "A2"
         for idx, width in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(idx)].width = width

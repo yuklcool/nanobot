@@ -344,6 +344,23 @@ lamp_readings AS NOT MATERIALIZED (
 )"""
 
 
+# A night starts at sunset and ends just before sunrise. Keep that evidence throughout the day.
+_SUN_CTES = """sun_today AS (
+    SELECT stamp, stamp::date AS today,
+           COALESCE((SELECT sunrise_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = stamp::date LIMIT 1),
+                    '07:15'::time) AS sunrise_t,
+           COALESCE((SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = stamp::date LIMIT 1),
+                    '17:53'::time) AS sunset_t
+    FROM (SELECT NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp) local_clock
+),
+sun AS (
+    SELECT today::text AS sun_date, sunrise_t::text AS sunrise_time, sunset_t::text AS sunset_time,
+           stamp::time >= sunrise_t AND stamp::time < sunset_t AS is_daytime_cut
+    FROM sun_today
+)"""
+SUN_CLOCK_SQL = f"WITH {_SUN_CTES} SELECT * FROM sun"
+
+
 def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, scoped: bool = False) -> str:
     """Canonical 5-state orthogonal pole classification CTE shared across Q_STREETS_CATALOG, Q2.1, and Q2.2."""
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
@@ -356,29 +373,17 @@ def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, sco
     ) if scoped else ""
     return f"""
 {_lamp_readings(scope=scope)},
-sun_today AS (
-    SELECT COALESCE(
-               (SELECT sunrise_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
-               '07:15'::time
-           ) AS sunrise_t,
-           COALESCE(
-               (SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
-               '17:53'::time
-           ) AS sunset_t,
-           (CURRENT_TIME BETWEEN
-               COALESCE((SELECT sunrise_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1), '07:15'::time)
-               AND COALESCE((SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1), '17:53'::time)
-           ) AS is_daytime_cut
-),
+{_SUN_CTES},
 sun_window AS (
-    SELECT st.*,
-           CASE WHEN LOCALTIME < st.sunrise_t THEN
-               CURRENT_DATE - 1 + COALESCE(
-                   (SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE - 1 LIMIT 1),
+    SELECT st.*, sun.is_daytime_cut,
+           st.today + st.sunrise_t AS sunrise_ts,
+           CASE WHEN st.stamp::time < st.sunset_t THEN
+               st.today - 1 + COALESCE(
+                   (SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = st.today - 1 LIMIT 1),
                    st.sunset_t)
-               ELSE CURRENT_DATE + st.sunset_t
+               ELSE st.today + st.sunset_t
            END AS sunset_ts
-    FROM sun_today st
+    FROM sun_today st CROSS JOIN sun
 ),
 disabled_rtus_pole AS (
     SELECT r.rtu_id, r.control_cabinet_id
@@ -452,17 +457,22 @@ pole_coplog_agg AS (
            COUNT(al.alone_lamp_id) FILTER (WHERE COALESCE(lc.is_switch_on, 0) > 0) AS lit_arms,
            MAX(lc.cop_date) AS max_cop_date,
            MAX(lc.cop_date) FILTER (WHERE lc.is_switch_on > 0) AS last_lit_date,
-           COUNT(*) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW() AND lc.is_switch_on > 0) AS night_lit,
-           COUNT(*) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW() AND lc.is_switch_on = 0
+           COUNT(*) FILTER (WHERE obs.in_night) AS night_samples,
+           COUNT(*) FILTER (WHERE obs.in_night AND lc.is_switch_on > 0) AS night_lit,
+           COUNT(*) FILTER (WHERE obs.in_night AND lc.is_switch_on = 0
                             AND lc.active_power = 0 AND lc.voltage >= 0) AS night_off,
-           BOOL_OR(lc.active_power > 0) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW()) AS has_watts,
-           BOOL_OR(lc.voltage > 0) FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW()) AS has_volts,
+           BOOL_OR(lc.active_power > 0) FILTER (WHERE obs.in_night) AS has_watts,
+           BOOL_OR(lc.voltage > 0) FILTER (WHERE obs.in_night) AS has_volts,
            BOOL_OR(lc.active_power IS NULL OR lc.voltage IS NULL OR lc.is_switch_on IS DISTINCT FROM 0)
-               FILTER (WHERE lc.cop_date BETWEEN sw.sunset_ts AND NOW()) AS uncertain_off
+               FILTER (WHERE obs.in_night) AS uncertain_off
     FROM sl.l_alonelamp al
     {"JOIN target_poles tp ON tp.lamp_post_id = al.lamp_post_id" if scoped else ""}
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     CROSS JOIN sun_window sw
+    CROSS JOIN LATERAL (
+        SELECT lc.cop_date BETWEEN sw.sunset_ts AND sw.stamp
+               AND (NOT sw.is_daytime_cut OR lc.cop_date < sw.sunrise_ts) AS in_night
+    ) obs
     GROUP BY al.lamp_post_id COLLATE "C"
 ),
 pole_obs_base AS (
@@ -472,7 +482,7 @@ pole_obs_base AS (
            COALESCE(pca.arm_count, 0) AS arm_count,
            COALESCE(pca.has_coplog, FALSE) AS has_coplog,
            COALESCE(pca.live_online_arms, 0) AS live_online_arms,
-           CASE WHEN NOT sw.is_daytime_cut AND pca.max_cop_date >= sw.sunset_ts THEN pca.night_lit
+           CASE WHEN pca.night_samples > 0 THEN pca.night_lit
                 ELSE COALESCE(pca.lit_arms, 0) END AS lit_arms,
            COALESCE(cls.cab_state = 'offline', FALSE) AS box_offline,
            pca.max_cop_date, pca.has_watts, pca.has_volts, pca.uncertain_off,
@@ -480,18 +490,18 @@ pole_obs_base AS (
            COALESCE(pha.has_dark_alarm, FALSE) AS has_dark_alarm,
            COALESCE(pha.has_daytime_fault, FALSE) AS has_daytime_fault,
            COALESCE(pha.active_alarm_names, '') AS active_alarm_names,
-           (NOT sw.is_daytime_cut AND pca.max_cop_date IS NOT NULL AND pca.max_cop_date >= sw.sunset_ts) AS fresh_tonight,
+           COALESCE(pca.night_samples > 0, FALSE) AS fresh_tonight,
            (NOT sw.is_daytime_cut
-            AND CURRENT_TIME >= sw.sunset_t
-            AND CURRENT_TIME <= (sw.sunset_t + INTERVAL '45 minutes')
+            AND sw.stamp::time >= sw.sunset_t
+            AND sw.stamp::time <= (sw.sunset_t + INTERVAL '45 minutes')
             AND pca.max_cop_date IS NOT NULL AND pca.max_cop_date >= NOW() - INTERVAL '24 hours'
             AND pca.max_cop_date < sw.sunset_ts
             AND (pca.last_lit_date >= NOW() - INTERVAL '24 hours' OR pca.lit_arms = 0)
             AND drp.lamp_post_id IS NULL AND COALESCE(cls.cab_state, '') <> 'disabled'
            ) AS in_patrol_window,
            (NOT sw.is_daytime_cut
-            AND CURRENT_TIME >= sw.sunset_t
-            AND CURRENT_TIME < '22:00'::time
+            AND sw.stamp::time >= sw.sunset_t
+            AND sw.stamp::time < '22:00'::time
             AND COALESCE(pca.night_lit, 0) > 0
             AND COALESCE(pca.night_off, 0) > 0
            ) AS partial_arm_dark,
@@ -502,7 +512,7 @@ pole_obs_base AS (
                WHEN sw.is_daytime_cut OR cls.i_sum > 0.5 OR cls.has_on_relay OR NOT cls.has_rtu_alarm THEN TRUE
                ELSE FALSE
            END AS upstream_energized,
-           sw.is_daytime_cut
+           sw.is_daytime_cut, (pca.max_cop_date BETWEEN sw.sunrise_ts AND sw.stamp) AS daytime_sample
     FROM sl.l_lamppost lp
     {"JOIN target_poles tp ON tp.lamp_post_id = lp.lamp_post_id" if scoped else ""}
     CROSS JOIN sun_window sw
@@ -514,6 +524,10 @@ pole_obs_base AS (
 pole_night_eval AS (
     SELECT pob.*,
            CASE
+               WHEN pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm AND (
+                   NOT pob.has_coplog OR (pob.is_daytime_cut AND NOT pob.fresh_tonight
+                       AND (pob.lit_arms > 0 OR pob.daytime_sample))
+               ) THEN 'unmonitored'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'unmonitored'
                WHEN pob.lit_arms > 0 AND (pob.upstream_energized OR pob.fresh_tonight) THEN
@@ -527,6 +541,7 @@ pole_night_eval AS (
                ELSE 'unmonitored'
            END AS last_night_status,
            CASE
+               WHEN NOT pob.has_coplog AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm THEN 'no_controller'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'patrol_pending'
                WHEN pob.lit_arms > 0 AND (pob.upstream_energized OR pob.fresh_tonight) THEN
@@ -540,7 +555,7 @@ pole_night_eval AS (
                    CASE WHEN pob.has_watts THEN 'off_with_power'
                         WHEN pob.uncertain_off THEN 'invalid_reading'
                         WHEN NOT pob.has_volts THEN 'no_voltage'
-                        ELSE 'coplog_off' END
+                        WHEN pob.is_daytime_cut THEN 'night_off' ELSE 'coplog_off' END
                WHEN pob.box_offline THEN 'box_offline'
                WHEN NOT pob.upstream_energized THEN 'upstream_deenergized'
                WHEN pob.has_dark_alarm THEN 'dark_alarm'
@@ -619,25 +634,7 @@ WITH {dedup_ctes},
 disabled_rtus_q1 AS (
     SELECT r.rtu_id FROM sl.r_rtu r WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
 ),
-sun AS (
-    SELECT COALESCE(
-               (SELECT sunrise_set_date::text FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
-               CURRENT_DATE::text
-           ) AS sun_date,
-           COALESCE(
-               (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
-               '07:15'
-           ) AS sunrise_time,
-           COALESCE(
-               (SELECT sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
-               '17:53'
-           ) AS sunset_time,
-           COALESCE(
-               (SELECT (CURRENT_TIME BETWEEN sunrise_time::time AND sunset_time::time)
-                FROM sl.b_sunrise_set WHERE sunrise_set_date = CURRENT_DATE LIMIT 1),
-               (CURRENT_TIME BETWEEN '07:15'::time AND '17:53'::time)
-           ) AS is_daytime_cut
-),
+{_SUN_CTES},
 rtu_agg AS (
     SELECT COUNT(DISTINCT c.control_cabinet_id) AS cabinet_total,
            COUNT(r.rtu_id) AS rtu_total,
@@ -928,7 +925,7 @@ streets AS (
 ), matched AS (
     SELECT p.lamp_post_code AS pole_code, s.street_name AS road, c.control_cabinet_code AS cabinet_code,
            r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms, p.sub_status,
-           p.has_coplog, p.has_coplog AND NOT p.fresh_tonight AS historical_reading
+           p.has_coplog, p.has_coplog AND (p.is_daytime_cut OR NOT p.fresh_tonight) AS historical_reading
     FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id
     LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = p.control_cabinet_id
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = p.control_cabinet_id
@@ -939,7 +936,7 @@ streets AS (
 WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query))},
 poles AS MATERIALIZED (
     SELECT pc.control_cabinet_id, pc.street_id, pc.pole_status
-           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code, pc.has_coplog, pc.sub_status, pc.fresh_tonight" if query else ""}
+           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code, pc.has_coplog, pc.sub_status, pc.fresh_tonight, pc.is_daytime_cut" if query else ""}
     FROM pole_classified pc
 ), coverage AS (
     SELECT p.control_cabinet_id, COUNT(*) AS downstream_poles,
@@ -1276,6 +1273,7 @@ SELECT tp.*,
        COALESCE(pc.upstream_energized, TRUE) AS upstream_energized,
        COALESCE(pc.box_offline, FALSE) AS box_offline,
        COALESCE(pc.in_patrol_window, FALSE) AS in_patrol_window,
+       pc.is_daytime_cut, pc.daytime_sample,
        COALESCE(pc.fresh_tonight, FALSE) AS fresh_tonight,
        COALESCE(pc.partial_arm_dark, FALSE) AS partial_arm_dark,
        COALESCE(pc.pole_status, 'unmonitored') AS pole_status,
@@ -1330,7 +1328,7 @@ GROUP BY tp.lamp_post_id, tp.lamp_post_code, tp.lamp_post_number, tp.street_side
          tp.gcj_lng, tp.gcj_lat, tp.wgs84_lng, tp.wgs84_lat, tp.bd09_lng, tp.bd09_lat,
          pc.arm_count, pc.has_coplog, pc.live_online_arms, pc.lit_arms,
          pc.active_hw_alarms, pc.active_alarm_names, pc.has_dark_alarm, pc.has_daytime_fault,
-         pc.upstream_energized, pc.box_offline, pc.in_patrol_window, pc.fresh_tonight, pc.partial_arm_dark,
+         pc.upstream_energized, pc.box_offline, pc.in_patrol_window, pc.is_daytime_cut, pc.daytime_sample, pc.fresh_tonight, pc.partial_arm_dark,
          pc.pole_status, pc.sub_status, pc.last_night_status
 ORDER BY tp.lamp_post_number NULLS LAST, tp.lamp_post_code;
 """

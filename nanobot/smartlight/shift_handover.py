@@ -30,7 +30,7 @@ def export_shift_handover(
     counts = board["counts"]
     overview: list[list[Any]] = [
         ["交接日期", day],
-        ["巡检窗口", f"{clock['sunset']} 至次日 {clock['sunrise']}"],
+        ["今日天文时刻", f"日出 {clock['sunrise']}，日落 {clock['sunset']}"],
         ["亮灯考核日期", kpis.get("report_date") or "暂无"],
         ["设施规模", "，".join(
             f"{scale[key]} {unit}" for key, unit in (

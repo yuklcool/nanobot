@@ -210,7 +210,7 @@ def _make_sql_mock() -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
             return httpx.Response(200, json={"ok": True, "rows": [_alarm_data()]})
 
         # Q1.1 Unified Cockpit Summary
-        if "yesterday_total_kwh" in sql:
+        if "yesterday_total_kwh" in sql or "SELECT * FROM sun" in sql:
             return httpx.Response(
                 200,
                 json={
@@ -1408,7 +1408,7 @@ async def test_jiangbei_road_cabinet_click_scoping_and_three_tier_cabinet_colors
         body = json.loads(request.content.decode("utf-8"))
         sql = str(body["sql"])
 
-        if "yesterday_total_kwh" in sql:
+        if "yesterday_total_kwh" in sql or "SELECT * FROM sun" in sql:
             return httpx.Response(
                 200,
                 json={
@@ -1850,7 +1850,7 @@ async def test_honest_missing_coord_returns_zero_without_fake_hezhou_center_offs
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         sql = str(body["sql"])
-        if "yesterday_total_kwh" in sql:
+        if "yesterday_total_kwh" in sql or "SELECT * FROM sun" in sql:
             return httpx.Response(
                 200,
                 json={"ok": True, "rows": [{"sun_date": "2026-12-26", "is_daytime_cut": True}]},
@@ -2069,7 +2069,7 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         sql = str(body["sql"])
-        if "yesterday_total_kwh" in sql:
+        if "yesterday_total_kwh" in sql or "SELECT * FROM sun" in sql:
             return httpx.Response(200, json={"ok": True, "rows": [{"sun_date": "2026-12-26", "sunrise_time": "07:15", "sunset_time": "17:53", "is_daytime_cut": False}]})
         if "st_assets" in sql:
             return httpx.Response(
@@ -2387,7 +2387,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     def sql_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         sql = str(body["sql"])
-        if "yesterday_total_kwh" in sql:
+        if "yesterday_total_kwh" in sql or "SELECT * FROM sun" in sql:
             return httpx.Response(
                 200,
                 json={
@@ -2868,7 +2868,8 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     await svc.act_canvas_work_order(CreateOrder(action="create", title="补换驱动", road="桃源路"))
     exported = await svc.export_canvas_xlsx(kind="shift_handover")
     assert exported["filename"] == "贺州照明早班值班交接单_20261226.xlsx"
-    for request_id in ("canvas-alarms", "canvas-brief-q52"):
+    assert not any(call["request_id"] in {"canvas-brief-cabs", "canvas-handover-cabs"} for call in calls)
+    for request_id in ("canvas-alarms", "canvas-handover-q52"):
         assert sum(call["request_id"] == request_id for call in calls) == 1
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
     assert wb.sheetnames == ["值班总览与研判", "待处置配电箱与单灯", "能耗异动与缺抄表", "本班操作与消警台账", "抢修工单全量台账"]
@@ -3037,6 +3038,39 @@ def test_offline_box_is_not_an_outage_during_evening_patrol() -> None:
         fresh = observe(at, last_telemetry_time="2026-12-28 23:00:49", last_lit_arms=1)
         assert fresh["status"] == "lit" and not fresh["historical_reading"]
         assert observe(at, last_telemetry_time="2026-12-28 23:00:49", active_hw_alarms=1)["status"] == "lit_alarm"
+
+
+def test_sunrise_preserves_last_night_evidence_until_sunset() -> None:
+    sql = build_q2_2_poles_sql(road="建设路")
+    assert "stamp::time >= sunrise_t AND stamp::time < sunset_t" in sql
+    assert "st.stamp::time < st.sunset_t" in sql and "lc.cop_date < sw.sunrise_ts" in sql
+    for at, expected in (
+        ("06:30", "normal"), ("07:00", "normal"), ("07:15:59", "normal"),
+        ("07:16", "daytime_lit"), ("07:30", "daytime_lit"), ("08:47", "daytime_lit"),
+        ("17:54:59", "daytime_lit"), ("17:55", "patrol_pending"),
+    ):
+        day = "07:16" <= at < "17:55"
+        sample = "2026-12-28 23:29" if at < "07:00" else "2026-12-29 07:00"
+
+        def observe(**overrides: Any) -> dict[str, Any]:
+            p: dict[str, Any] = dict(lamp_post_code="建设路245", arm_count=2, last_lit_arms=2,
+                                     last_telemetry_time=sample, box_offline=True, upstream_energized=False)
+            return _convert_pole_row(p | overrides, fallback_road="建设路", is_daytime=day,
+                                     now_dt=datetime.fromisoformat(f"2026-12-29 {at}"),
+                                     sunrise_hhmm="07:16", sunset_hhmm="17:55")
+
+        pole = observe()
+        assert pole["sub_status"] == expected and not pole["is_fault"] and not pole["live_online"]
+        assert pole["historical_reading"] == (day or at == "17:55")
+        assert observe(active_hw_alarms=1)["is_fault"]
+        assert observe(last_telemetry_time=None, last_lit_arms=0)["last_night_status"] == "unmonitored"
+        if day:
+            assert observe(last_lit_arms=0)["sub_status"] == "night_off"
+            assert not observe(last_telemetry_time="2026-12-29 07:16", last_lit_arms=0)["is_fault"]
+            assert observe(last_telemetry_time="2026-12-27 23:29")["sub_status"] != "daytime_lit"
+            for reason in ("invalid_reading", "off_with_power", "no_voltage", "night_off"):
+                off = observe(last_lit_arms=0, fresh_tonight=True, pole_status="unlit", sub_status=reason)
+                assert off["is_fault"] and off["sub_status"] == reason and off["historical_reading"]
 
 
 def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:

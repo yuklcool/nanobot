@@ -512,7 +512,7 @@ export function SmartLightCanvasPane({
           scope_mode: focus.scope_mode ?? (cabCode && !focus.road ? "cabinet" : undefined),
         });
       } else if (hasUnconsumedFocus || !loadedTabsRef.current.has("topology")) {
-        void fetchTopology();
+        void fetchTopology(hasUnconsumedFocus ? {} : lastTopologyQuery.current ?? {});
       }
       return;
     }
@@ -544,7 +544,7 @@ export function SmartLightCanvasPane({
           aux_dimming: focus.aux_dimming,
         });
       } else if (!loadedTabsRef.current.has("control")) {
-        void fetchControlSim();
+        void fetchControlSim(lastControlQuery.current);
       }
       return;
     }
@@ -688,6 +688,24 @@ export function SmartLightCanvasPane({
     : "连接贺州实测台账...";
   const clock = briefing?.clock;
 
+  // Refresh a desk left open across sunrise, sunset or midnight using the city's calendar.
+  useEffect(() => {
+    if (!open || !clock || client.status !== "open") return;
+    const midnight = Date.parse(`${clock.date}T00:00:00+08:00`);
+    const now = Date.now();
+    const next = [clock.sunrise, clock.sunset]
+      .map((time) => Date.parse(`${clock.date}T${time}:00+08:00`))
+      .concat(midnight + 86400000)
+      .find((boundary) => boundary > now);
+    if (!next) return;
+    const timer = window.setTimeout(() => {
+      if (activeTab !== "topology") loadedTabsRef.current.delete("topology");
+      if (activeTab !== "control") loadedTabsRef.current.delete("control");
+      handleRefresh();
+    }, next - now + 1000);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, client.status, clock, handleRefresh, open]);
+
   // Canonical invariant S-01: actionable_events strictly excludes kind==="recovered" and never mutates on Tab 4 filter clicks
   const activeAlarmCount =
     alarms?.funnel.actionable_events
@@ -754,8 +772,8 @@ export function SmartLightCanvasPane({
               />
               <span>
                 {clock.is_daytime_cut
-                  ? `白天断电静默期 (${clock.sunrise}-${clock.sunset})`
-                  : `夜间带电运行 (${clock.sunset}-${clock.sunrise})`}
+                  ? `白天静默期 (${clock.sunrise}-${clock.sunset})`
+                  : `夜间巡测期 (${clock.sunset}-${clock.sunrise})`}
               </span>
             </span>
           ) : null}
