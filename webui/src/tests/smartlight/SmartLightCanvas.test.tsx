@@ -1165,7 +1165,11 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(screen.getByTestId("map-pole-" + code)).toBeInTheDocument();
       expect(screen.getByTestId("map-pole-潇贺大道西段002")).toBe(existing);
       fireEvent.click(screen.getByText("地图重新选点"));
-      fireEvent.keyDown(window, { key: "Escape" });
+      const sheetEscape = vi.fn();
+      document.addEventListener("keydown", sheetEscape, true);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      document.removeEventListener("keydown", sheetEscape, true);
+      expect(sheetEscape).not.toHaveBeenCalled();
       expect(screen.queryByTestId("map-picking")).toBeNull();
       fireEvent.click(screen.getByText("地图重新选点"));
       act(() => { map.fire("click", { latlng: L.latLng(22, 100) }); });

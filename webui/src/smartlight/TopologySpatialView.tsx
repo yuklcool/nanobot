@@ -526,10 +526,17 @@ export function TopologySpatialView({
     if (x && y) triggerFlyTo(x, y, picking.lng || picking.suggested_lng ? 19 : 17);
     mapPanel.current?.scrollIntoView?.({ block: "nearest" });
     const cancel = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !coordPending.current) setPicking(null);
+      if (event.key !== "Escape") return;
+      // The mobile workbench itself is a Sheet. Cancel only the innermost map interaction.
+      event.preventDefault();
+      event.stopPropagation();
+      if (!coordPending.current) {
+        setPicking(null);
+        setCoordMessage("");
+      }
     };
-    window.addEventListener("keydown", cancel);
-    return () => window.removeEventListener("keydown", cancel);
+    window.addEventListener("keydown", cancel, true);
+    return () => window.removeEventListener("keydown", cancel, true);
   }, [city, isActive, loading, pickedPole, picking, selectedEntity, triggerFlyTo]);
 
   const coordActions = client && {
