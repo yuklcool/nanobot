@@ -2,7 +2,8 @@ import { LocalToastViewport, ToastProvider } from "@/components/ui/toast";
 import "./leaflet-overrides.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { Columns2, PanelRightClose, RefreshCw, Search, Sparkles, X } from "@/icons";
+import { ThemeToggleIcon } from "@/components/icons/ThemeToggleIcon";
+import { Columns2, Maximize2, MessageCircle, PanelRightClose, RefreshCw, Search, Sparkles, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useRegisterSidebarPanel } from "@/components/ui/sidebar-panel";
 import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
@@ -58,6 +59,24 @@ import {
 import { useSmartLightCanvasResize } from "./useSmartLightCanvasResize";
 
 const CANVAS_OPEN_STORAGE_KEY = "nanobot.smartlight.canvasOpen.v1";
+
+const CANVAS_FULLSCREEN_KEY = "nanobot.smartlight.canvasFullscreen.v1";
+
+export function readStoredCanvasFullscreen(): boolean {
+  try {
+    return localStorage.getItem(CANVAS_FULLSCREEN_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function writeStoredCanvasFullscreen(value: boolean): void {
+  try {
+    localStorage.setItem(CANVAS_FULLSCREEN_KEY, String(value));
+  } catch {
+    // The layout still works when storage is disabled.
+  }
+}
 
 export function readStoredCanvasOpen(): boolean {
   try {
@@ -150,6 +169,11 @@ export function SmartLightCanvasPane({
   capability,
   shellRef,
   mode,
+  onChangeLayout,
+  theme,
+  onToggleTheme,
+  chatOpen,
+  onToggleChat,
   open,
   activeTab,
   focus,
@@ -162,7 +186,12 @@ export function SmartLightCanvasPane({
   client: NanobotClient;
   capability: SmartLightCapability;
   shellRef: RefObject<HTMLElement>;
-  mode: "docked" | "sheet";
+  mode: "fullscreen" | "docked" | "sheet";
+  onChangeLayout: (fullscreen: boolean) => void;
+  theme: "light" | "dark";
+  onToggleTheme?: () => void;
+  chatOpen: boolean;
+  onToggleChat: () => void;
   open: boolean;
   activeTab: SmartLightCanvasTab;
   focus: SmartLightCanvasFocusTarget | null;
@@ -172,7 +201,8 @@ export function SmartLightCanvasPane({
   onClose: () => void;
   onSendPrompt: (prompt: string) => void;
 }) {
-  useRegisterSidebarPanel(mode === "docked" && open);
+  const fullscreen = mode === "fullscreen";
+  useRegisterSidebarPanel(mode !== "sheet" && open);
   const { width, panelRef, startResize } = useSmartLightCanvasResize(shellRef, mode === "docked" && open);
   const beginAttempt = useToastAttempt("smartlight-canvas-rpc");
 
@@ -293,13 +323,14 @@ export function SmartLightCanvasPane({
       setHistoryCode("");
       return;
     }
-    if (historyCode || directory || governanceFocus) return;
+    if (historyCode || directory || governanceFocus || patrol) return;
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || event.altKey
         || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       const target = event.target;
       if (target instanceof Element && target.closest("input,textarea,[contenteditable=true]")
-        && !target.closest('[data-testid="smartlight-canvas-surface"]')) return;
+        && !target.closest('[data-testid="smartlight-canvas-surface"]')
+        && !(fullscreen && target.closest('[data-testid="lighting-chat"]'))) return;
       const modal = document.querySelector('[role="dialog"][data-state="open"]');
       if (modal && !modal.querySelector('[data-testid="smartlight-canvas-surface"]')) return;
       event.preventDefault();
@@ -308,7 +339,7 @@ export function SmartLightCanvasPane({
     // Claim the workspace shortcut before the app's session search handles the bubble phase.
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [open, directory, historyCode, governanceFocus]);
+  }, [open, directory, historyCode, governanceFocus, patrol, fullscreen]);
 
   function openHistory(code: string) {
     setDirectory(null);
@@ -934,6 +965,28 @@ export function SmartLightCanvasPane({
                 : "真实数据·安全预演"}
           </span>
 
+          {fullscreen && (
+            <button type="button" data-testid="lighting-chat-toggle" aria-expanded={chatOpen}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+              onClick={onToggleChat}>
+              <MessageCircle className="size-4" aria-hidden />{chatOpen ? "收起小羲" : "问小羲"}
+            </button>
+          )}
+          {fullscreen && onToggleTheme && (
+            <button type="button" data-testid="lighting-theme" className="rounded-lg p-2 hover:bg-accent"
+              aria-label={theme === "dark" ? "切换浅色主题" : "切换深色主题"}
+              title={theme === "dark" ? "切换浅色主题" : "切换深色主题"} onClick={onToggleTheme}>
+              <ThemeToggleIcon theme={theme} className="size-4" />
+            </button>
+          )}
+          {mode !== "sheet" && (
+            <button type="button" data-testid="lighting-layout"
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border bg-card px-2.5 text-xs font-medium hover:bg-accent"
+              onClick={() => onChangeLayout(!fullscreen)}>
+              {fullscreen ? <Columns2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
+              {fullscreen ? "切回左右分栏" : "全屏铺满"}
+            </button>
+          )}
           <button
             type="button"
             aria-label="刷新照明工作台数据"
@@ -1204,10 +1257,13 @@ export function SmartLightCanvasPane({
       ref={panelRef}
       aria-label="小羲·AI智慧照明工作台"
       data-testid="smartlight-canvas-pane"
-      style={{ width: `${width}px` }}
-      className="relative flex min-h-0 shrink-0 flex-col pt-[var(--sidebar-top-inset,0.5rem)] pr-2 pb-2"
+      data-fullscreen={fullscreen}
+      style={fullscreen ? undefined : { width: `${width}px` }}
+      className={cn("flex min-h-0 shrink-0 flex-col", fullscreen
+        ? "sl-fullscreen fixed inset-0 z-30 h-dvh w-screen bg-background"
+        : "relative pt-[var(--sidebar-top-inset,0.5rem)] pr-2 pb-2")}
     >
-      <button
+      {!fullscreen && <button
         type="button"
         aria-label="调整照明工作台宽度"
         onPointerDown={startResize}
@@ -1217,9 +1273,9 @@ export function SmartLightCanvasPane({
           aria-hidden
           className="h-24 w-1 rounded-full bg-foreground/20 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
         />
-      </button>
+      </button>}
 
-      <div className={cn(sidePanelSurfaceClassName, "flex min-h-0 flex-1 flex-col border border-border/60")}>
+      <div className={cn("flex min-h-0 flex-1 flex-col", !fullscreen && sidePanelSurfaceClassName, !fullscreen && "border border-border/60")}>
         {workspaceBody}
       </div>
     </aside>

@@ -610,7 +610,7 @@ export function AlarmsFunnelView({
           <p className="text-muted-foreground">
             仅在本地应用，搜索不限制配置范围。校准不改现场保护值，过流仍须核对线路容量。
           </p>
-          <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
+          <div className="sl-rule-grid grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
             {data?.plan_rules?.map((rule) => {
               const count = rule.active + rule.periodic;
               const key = rule.rule_key;

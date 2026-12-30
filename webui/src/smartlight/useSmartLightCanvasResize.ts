@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -8,8 +9,7 @@ import {
 } from "react";
 
 const MIN_CANVAS_WIDTH = 460;
-const MAX_CANVAS_WIDTH = 1240;
-const MIN_COPILOT_WIDTH = 380;
+const MIN_COPILOT_WIDTH = 360;
 const STORAGE_KEY = "nanobot.smartlight.canvasWidth.v1";
 
 function readStoredWidth(): number | null {
@@ -38,10 +38,7 @@ function resolveShellWidth(shell: HTMLElement | null): number {
 }
 
 function clampCanvasWidth(desired: number, shellWidth: number): number {
-  const maxAllowed = Math.max(
-    MIN_CANVAS_WIDTH,
-    Math.min(MAX_CANVAS_WIDTH, Math.floor(shellWidth - MIN_COPILOT_WIDTH)),
-  );
+  const maxAllowed = Math.max(MIN_CANVAS_WIDTH, Math.floor(shellWidth - MIN_COPILOT_WIDTH));
   return Math.min(Math.max(Math.round(desired), MIN_CANVAS_WIDTH), maxAllowed);
 }
 
@@ -66,7 +63,10 @@ export function useSmartLightCanvasResize(
     cleanupRef.current?.();
   }, []);
 
-  useEffect(() => cancelResize, [cancelResize]);
+  useLayoutEffect(() => {
+    if (!active) cancelResize();
+    return cancelResize;
+  }, [active, cancelResize]);
 
   useEffect(() => {
     const syncWidth = () => {
@@ -94,7 +94,8 @@ export function useSmartLightCanvasResize(
       const panel = panelRef.current;
       const originalCursor = document.body.style.cursor;
       const originalSelect = document.body.style.userSelect;
-      let nextWidth = widthRef.current;
+      const initialWidth = widthRef.current;
+      let nextWidth = initialWidth;
       let rafId: number | null = null;
 
       document.body.style.cursor = "col-resize";
@@ -123,8 +124,9 @@ export function useSmartLightCanvasResize(
           rafId = null;
         }
         if (panel) {
-          panel.style.width = `${nextWidth}px`;
+          panel.style.width = panel.dataset.fullscreen === "true" ? "" : `${commit ? nextWidth : initialWidth}px`;
         }
+        if (!commit) widthRef.current = initialWidth;
         if (commit) {
           setUserWidth(nextWidth);
           writeStoredWidth(nextWidth);

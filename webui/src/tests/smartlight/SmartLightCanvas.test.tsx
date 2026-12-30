@@ -2968,6 +2968,44 @@ describe("Lighting asset shortcuts", () => {
     return { socket, close: () => { view.unmount(); client.close(); } };
   }
 
+  it("fills the desktop, preserves the conversation and draft, and remembers the split preference", async () => {
+    const { close } = workspace();
+    try {
+      const pane = await screen.findByTestId("smartlight-canvas-pane");
+      expect(pane).toHaveAttribute("data-fullscreen", "true");
+      expect(screen.queryByLabelText("调整照明工作台宽度")).toBeNull();
+      fireEvent.click(screen.getByTestId("lighting-chat-launcher"));
+      const conversation = screen.getByTestId("lighting-chat");
+      const input = within(conversation).getByRole("textbox");
+      fireEvent.change(input, { target: { value: "核实这条回路" } });
+      fireEvent.click(within(conversation).getByLabelText("收起对话"));
+      expect(conversation).toHaveAttribute("aria-hidden", "true");
+      fireEvent.click(screen.getByTestId("lighting-chat-toggle"));
+      expect(screen.getByTestId("lighting-chat")).toBe(conversation);
+      fireEvent.click(within(conversation).getByText("切换左右分栏"));
+      expect(screen.getByLabelText("调整照明工作台宽度")).toBeVisible();
+      expect(input).toHaveValue("核实这条回路");
+      expect(input.closest(".thread-conversation")).toBe(conversation);
+      expect(screen.getByTestId("smartlight-canvas-pane")).toBe(pane);
+    } finally { close(); }
+    const restored = workspace();
+    try {
+      expect(await screen.findByLabelText("调整照明工作台宽度")).toBeVisible();
+      fireEvent.click(screen.getByText("全屏铺满"));
+      expect(screen.getByTestId("lighting-chat-launcher")).toBeVisible();
+      const insight = await screen.findByTestId("briefing-insight-critical");
+      fireEvent.click(within(insight).getByRole("button", { name: /让小羲研判/ }));
+      const panel = screen.getByTestId("lighting-chat");
+      expect(panel).not.toHaveAttribute("aria-hidden");
+      await waitFor(() => expect(restored.socket.sent.some(r => r.type === "message")).toBe(true));
+      act(() => restored.socket.push({ event: "smartlight.canvas_focus", chat_id: "hz-chat-1",
+        tab: "alarms", focus: { category: "urgent" } }));
+      await screen.findByTestId("alarm-filter-urgent");
+      expect(screen.getByTestId("lighting-chat")).toBe(panel);
+      expect(panel).not.toHaveAttribute("aria-hidden");
+    } finally { restored.close(); }
+  });
+
   it("opens the matching arm from a threshold alarm, views its original trigger and archives only this pole", async () => {
     const { socket, close } = workspace();
     try {

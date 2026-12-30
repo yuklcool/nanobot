@@ -37,6 +37,8 @@ import {
   SmartLightCanvasPane,
   SmartLightCanvasToggleButton,
   readStoredCanvasOpen,
+  readStoredCanvasFullscreen,
+  writeStoredCanvasFullscreen,
   writeStoredCanvasOpen,
 } from "@/smartlight/SmartLightCanvasPane";
 import type { SmartLightCanvasFocusTarget, SmartLightCanvasTab } from "@/smartlight/types";
@@ -103,6 +105,7 @@ import { ThreadMessageCache } from "@/lib/thread-message-cache";
 import { MessageEditingProvider } from "@/components/thread/MessageEditing";
 import { providerDisplayLabel } from "@/lib/provider-brand";
 import { cn } from "@/lib/utils";
+import { Columns2, MessageCircle, Sparkles, X } from "@/icons";
 import { useFilePreviewResize } from "@/hooks/useFilePreviewResize";
 import { hasAnyOverlayMounted } from "@/lib/dom-overlays";
 import { composerContextSnapshots } from "@/lib/context-graph";
@@ -525,27 +528,10 @@ function ThreadShellContent({
   const smartLightCanvasEnabled =
     smartLightEnabled && smartLightCapability?.canvas === true && !temporary && !temporaryChatEnabled;
   const isDesktopCanvasViewport = useMediaQuery("(min-width: 1024px)", true);
-  const [canvasShellWidth, setCanvasShellWidth] = useState<number>(() =>
-    typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280,
-  );
-  useLayoutEffect(() => {
-    if (!smartLightCanvasEnabled) return;
-    const measure = () => {
-      const rectW = contextSidebarHost?.getBoundingClientRect().width ?? 0;
-      setCanvasShellWidth(
-        rectW > 0 ? rectW : (typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280),
-      );
-    };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" || !contextSidebarHost ? null : new ResizeObserver(measure);
-    if (contextSidebarHost) observer?.observe(contextSidebarHost);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [contextSidebarHost, smartLightCanvasEnabled]);
-  const canDockSmartLightCanvas = isDesktopCanvasViewport && canvasShellWidth >= 960 && !multiplePanes;
+  const canDockSmartLightCanvas = isDesktopCanvasViewport && !multiplePanes;
+  const [preferFullscreen, setPreferFullscreen] = useState(readStoredCanvasFullscreen);
+  const [lightingChatOpen, setLightingChatOpen] = useState(false);
+  const [lightingUnread, setLightingUnread] = useState(false);
   const [desktopCanvasPrefOpen, setDesktopCanvasPrefOpen] = useState<boolean>(() => readStoredCanvasOpen());
   const [mobileCanvasOpen, setMobileCanvasOpen] = useState<boolean>(false);
   const [canvasActiveTab, setCanvasActiveTab] = useState<SmartLightCanvasTab>("briefing");
@@ -556,6 +542,8 @@ function ThreadShellContent({
   const [mobileCanvasUnreadFocus, setMobileCanvasUnreadFocus] = useState<boolean>(false);
   const desktopCanvasOpen =
     smartLightCanvasEnabled && canDockSmartLightCanvas && desktopCanvasPrefOpen && !legacyPreviewSidebarOpen;
+  const lightingFullscreen = desktopCanvasOpen && preferFullscreen;
+  const chatCollapsed = lightingFullscreen && !lightingChatOpen;
   const sidebarOpen = legacyPreviewSidebarOpen || desktopCanvasOpen;
   const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
   const [composerMount] = useState(() => document.createElement("div"));
@@ -808,6 +796,46 @@ function ThreadShellContent({
     || recoveryState?.status === "failed";
   const currentRunStartedAt = messagesReady ? runStartedAt : null;
   const turnActive = messagesReady && isStreaming;
+  const streamingChat = useRef<string | null>(null);
+  useEffect(() => {
+    if (!lightingFullscreen) setLightingChatOpen(false);
+    if (!chatCollapsed || turnActive || !messagesReady) setLightingUnread(false);
+    if (chatCollapsed && messagesReady && !turnActive && chatId && streamingChat.current === chatId) {
+      const last = displayMessages.at(-1);
+      setLightingUnread(last?.role === "assistant" && last.kind !== "trace");
+    }
+    streamingChat.current = turnActive ? chatId ?? null : null;
+  }, [chatCollapsed, chatId, displayMessages, lightingFullscreen, messagesReady, turnActive]);
+
+  useLayoutEffect(() => {
+    if (!conversationElement || !chatCollapsed) return;
+    conversationElement.inert = true;
+    return () => { conversationElement.inert = false; };
+  }, [chatCollapsed, conversationElement]);
+
+  useEffect(() => {
+    if (!lightingFullscreen || !lightingChatOpen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.key !== "Escape") return;
+      if (hasAnyOverlayMounted()) return;
+      event.preventDefault();
+      setLightingChatOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightingChatOpen, lightingFullscreen]);
+
+  function changeLightingLayout(fullscreen: boolean) {
+    setLightingChatOpen(false);
+    setPreferFullscreen(fullscreen);
+    writeStoredCanvasFullscreen(fullscreen);
+  }
+
+  function openLightingChat() {
+    setLightingChatOpen(true);
+    setComposerFocusSignal(value => value + 1);
+  }
+
   const restoredViewportTurnId = useMemo(
     () => turnActive ? latestActiveTurnId(displayMessages, currentRunStartedAt) : null,
     [currentRunStartedAt, displayMessages, turnActive],
@@ -913,6 +941,7 @@ function ThreadShellContent({
     ? () => onInspectImagePreset(activeModelPreset)
     : onOpenModelSettings, [activeModelPreset, onInspectImagePreset, onOpenModelSettings]);
   const beginPresetError = useToastAttempt(inspectImagePreset);
+  const beginLightingPrompt = useToastAttempt("lighting-prompt");
   const emptyFinalKey = streamError?.kind === "model_request_failed" && emptyFinalMessageKey(streamError.errorKind);
   const imageRequestError = streamError?.kind === "model_request_failed" && isImageRequestFailure(streamError.errorKind)
     ? streamError
@@ -1632,6 +1661,45 @@ function ThreadShellContent({
     [historyKey, visibleWindow],
   );
 
+  const threadNotices = (
+    <ThreadToastViewport>
+      {session && messagesReady && (recoveryNeedsDecision && recoveryState ? (
+        <RecoveryNotice key={chatId} state={recoveryState} onContinue={continueRecovery} onDismiss={dismissRecovery}
+          onOpenSettings={onOpenModelSettings} onInspectImagePreset={inspectImagePreset} imageInputBlocked={imageInputBlocked}
+          providerLabel={recoveryState.failure_provider
+            ? providerDisplayLabel(settings?.providers ?? [], recoveryState.failure_provider)
+            : undefined} />
+      ) : emptyFinalKey ? (
+        <PersistentToast tone="error" message={t(emptyFinalKey)} secondaryAction={{ label: t("recovery.dismiss"), run: dismissStreamError }} />
+      ) : null)}
+      {streamError && !emptyFinalKey && !imageRequestError && !hasInlineDeliveryError(messages, streamError) ? (
+        <StreamErrorNotice
+          error={streamError}
+          onDismiss={dismissStreamError}
+          onOpenSettings={onOpenModelSettings}
+        />
+      ) : null}
+      {modelFallback?.chatId === chatId && !modelFallback.dismissed ? (
+        <ModelFallbackNotice
+          model={modelFallback.model}
+          reauthProvider={modelFallback.reauthProvider}
+          reauthProviderLabel={modelFallback.reauthProvider
+            ? providerDisplayLabel(settings?.providers ?? [], modelFallback.reauthProvider)
+            : undefined}
+          onOpenSettings={onOpenModelSettings}
+          onDismiss={() => setModelFallback((current) => current && { ...current, dismissed: true })}
+        />
+      ) : null}
+      {sandboxNotice.issue && onOpenSandboxSettings && !streamError && !recoveryState ? (
+        <SandboxNotice issue={sandboxNotice.issue} onDismiss={sandboxNotice.dismiss}
+          backend={settingsSnapshot?.advanced.exec_sandbox_status?.supported_backend}
+          onOpenSettings={() => onOpenSandboxSettings(
+            sandboxNotice.issue === "missing" || sandboxNotice.issue === "path" ? "sandbox-launcher" : "sandbox",
+          )} />
+      ) : null}
+    </ThreadToastViewport>
+  );
+
   return (
     <OpenUIChatProvider client={client} chatId={temporary ? null : chatId} disabled={temporary} messages={displayMessages} send={sendToThread}>
     <SubagentTasksProvider client={client} token={token}
@@ -1643,10 +1711,15 @@ function ThreadShellContent({
       active={composerActive}
       enabled={!temporary && !!session?.key.startsWith("websocket:") && webuiCapabilities.includes("webui.subagents.v1")}>
     <section ref={setSidebarHost} data-preview-open={legacyPreviewSidebarOpen || undefined} data-temporary-readonly={temporaryReadOnly || undefined} className="thread-preview-layout relative flex min-h-0 flex-1 overflow-hidden">
-      <div ref={setConversationElement} className={cn(
-        "thread-conversation relative flex min-w-0 flex-1 flex-col overflow-hidden",
-        headerPortalTarget === undefined && !hideHeader && "thread-workspace",
-      )}>
+      <div ref={setConversationElement}
+        data-testid={lightingFullscreen ? "lighting-chat" : undefined}
+        aria-hidden={chatCollapsed || undefined}
+        className={cn(
+          "thread-conversation flex min-w-0 flex-col overflow-hidden",
+          lightingFullscreen ? "sl-floating-chat fixed bottom-5 right-5 z-40 rounded-2xl border bg-background shadow-2xl" : "relative flex-1",
+          chatCollapsed && "pointer-events-none translate-x-6 opacity-0",
+          headerPortalTarget === undefined && !hideHeader && "thread-workspace",
+        )}>
         {hideHeaderTitle && multiplePanes && !temporary && session?.handle ? (
           <div
             aria-label={`Session @${session.handle.name}`}
@@ -1659,7 +1732,19 @@ function ThreadShellContent({
             </span>
           </div>
         ) : null}
-        {headerPortalTarget === undefined ? threadHeader : null}
+        {lightingFullscreen ? (
+          <div className="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-4 py-3 text-xs">
+            <Sparkles className="size-4 text-primary" aria-hidden />
+            <strong className="text-sm">小羲 AI 照明助手</strong>
+            <span role="status" className="text-primary">{turnActive && "正在分析…"}</span>
+            <button type="button" className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-accent"
+              onClick={() => changeLightingLayout(false)}>
+              <Columns2 className="size-4" aria-hidden />切换左右分栏
+            </button>
+            <button type="button" className="rounded-lg p-2 hover:bg-accent" aria-label="收起对话" title="收起对话"
+              onClick={() => setLightingChatOpen(false)}><X className="size-4" aria-hidden /></button>
+          </div>
+        ) : headerPortalTarget === undefined ? threadHeader : null}
         <FilePreviewAvailabilityProvider
           resolve={previewSessionKey ? resolveFilePreviewAvailability : undefined}
         >
@@ -1672,42 +1757,7 @@ function ThreadShellContent({
           <LinkPreviewProvider token={webuiCapabilities.includes("webui.link-preview.v1") ? token : undefined}>
           <ThreadViewport
             ref={viewportRef}
-            toastViewport={<ThreadToastViewport>
-              {session && messagesReady && (recoveryNeedsDecision && recoveryState ? (
-                <RecoveryNotice key={chatId} state={recoveryState} onContinue={continueRecovery} onDismiss={dismissRecovery}
-                  onOpenSettings={onOpenModelSettings} onInspectImagePreset={inspectImagePreset} imageInputBlocked={imageInputBlocked}
-                  providerLabel={recoveryState.failure_provider
-                    ? providerDisplayLabel(settings?.providers ?? [], recoveryState.failure_provider)
-                    : undefined} />
-              ) : emptyFinalKey ? (
-                <PersistentToast tone="error" message={t(emptyFinalKey)} secondaryAction={{ label: t("recovery.dismiss"), run: dismissStreamError }} />
-              ) : null)}
-              {streamError && !emptyFinalKey && !imageRequestError && !hasInlineDeliveryError(messages, streamError) ? (
-                <StreamErrorNotice
-                  error={streamError}
-                  onDismiss={dismissStreamError}
-                  onOpenSettings={onOpenModelSettings}
-                />
-              ) : null}
-              {modelFallback?.chatId === chatId && !modelFallback.dismissed ? (
-                <ModelFallbackNotice
-                  model={modelFallback.model}
-                  reauthProvider={modelFallback.reauthProvider}
-                  reauthProviderLabel={modelFallback.reauthProvider
-                    ? providerDisplayLabel(settings?.providers ?? [], modelFallback.reauthProvider)
-                    : undefined}
-                  onOpenSettings={onOpenModelSettings}
-                  onDismiss={() => setModelFallback((current) => current && { ...current, dismissed: true })}
-                />
-              ) : null}
-              {sandboxNotice.issue && onOpenSandboxSettings && !streamError && !recoveryState ? (
-                <SandboxNotice issue={sandboxNotice.issue} onDismiss={sandboxNotice.dismiss}
-                  backend={settingsSnapshot?.advanced.exec_sandbox_status?.supported_backend}
-                  onOpenSettings={() => onOpenSandboxSettings(
-                    sandboxNotice.issue === "missing" || sandboxNotice.issue === "path" ? "sandbox-launcher" : "sandbox",
-                  )} />
-              ) : null}
-            </ThreadToastViewport>}
+            toastViewport={lightingFullscreen ? null : threadNotices}
             messages={displayMessages}
             messagesKey={messagesKey}
             navigation={promptNavigation}
@@ -1817,7 +1867,12 @@ function ThreadShellContent({
           client={client}
           capability={smartLightCapability}
           shellRef={shellRef}
-          mode={canDockSmartLightCanvas ? "docked" : "sheet"}
+          mode={lightingFullscreen ? "fullscreen" : canDockSmartLightCanvas ? "docked" : "sheet"}
+          onChangeLayout={changeLightingLayout}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          chatOpen={lightingChatOpen}
+          onToggleChat={() => lightingChatOpen ? setLightingChatOpen(false) : openLightingChat()}
           open={canDockSmartLightCanvas ? desktopCanvasOpen : mobileCanvasOpen}
           activeTab={canvasActiveTab}
           focus={canvasFocus}
@@ -1832,14 +1887,34 @@ function ThreadShellContent({
               setMobileCanvasOpen(false);
             }
           }}
-          onSendPrompt={(prompt) => {
+          onSendPrompt={async (prompt) => {
+            if (lightingFullscreen) setLightingChatOpen(true);
             if (!canDockSmartLightCanvas) {
               setMobileCanvasOpen(false);
             }
-            void (session ? handleThreadSend : handleWelcomeSend)(prompt);
+            const attempt = beginLightingPrompt();
+            try {
+              const accepted = await (session ? handleThreadSend : handleWelcomeSend)(prompt);
+              if (!accepted) attempt.show?.({ tone: "error", message: t("openui.smartlight.sendFailed") });
+            } catch {
+              attempt.show?.({ tone: "error", message: t("openui.smartlight.sendFailed") });
+            }
           }}
         />
       ) : null}
+      {lightingFullscreen && (
+        <div className="pointer-events-none fixed inset-0 z-50">{threadNotices}</div>
+      )}
+      {chatCollapsed && (
+        <button type="button" data-testid="lighting-chat-launcher" onClick={openLightingChat}
+          className="fixed bottom-5 right-6 z-40 inline-flex h-11 items-center gap-2 rounded-full border border-background/30 bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-lg transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring">
+          <MessageCircle className="size-5" aria-hidden />问小羲
+          {(turnActive || lightingUnread) && <span role="status" className="inline-flex items-center gap-1.5 text-xs">
+            <span className="size-2 rounded-full bg-current motion-safe:animate-pulse" />
+            {turnActive ? "分析中" : "新回复"}
+          </span>}
+        </button>
+      )}
     </section>
     </SubagentTasksProvider>
     </OpenUIChatProvider>

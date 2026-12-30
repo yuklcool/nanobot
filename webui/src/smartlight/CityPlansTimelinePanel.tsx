@@ -268,34 +268,36 @@ export function CityPlansTimelinePanel({ load, act, revision, initialGaps = fals
               "为全城 " + data.checks.eligible + " 条可调光空白道路配置三段式方案？")}>
             批量为可调光空白道路一键配齐方案（{data.checks.eligible} 条）
           </Button>
-          {roads.map((g) => (
-            <article key={g.road} className={card}>
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <h4 className="text-sm font-semibold">{g.road}</h4>
-                <strong className="text-emerald-800 dark:text-emerald-300">
-                  {g.monthly_kwh == null ? "暂不估算" : `月可省 ${fmt(g.monthly_kwh)} kWh${g.monthly_cny == null ? "" : " / " + fmt(g.monthly_cny) + " 元"}`}
-                </strong>
-              </div>
-              {g.unmatched && <p className={warning}>方案已选该路，但未匹配灯具。请核对路侧、杆序和灯具用途。</p>}
-              <p>{g.poles} 杆 / {g.lamps} 盏 / 主道 {g.main_lamps} 盏 / 辅道 {g.aux_lamps} 盏 / {g.kw == null ? "额定功率待核实" : g.kw + " kW"}</p>
-              <p>单控在线率 {ratio(g.online, g.controllers)}（{g.online}/{g.controllers}） / 在线灯具 {g.onlineLamps} 盏</p>
-              {!g.online && <p className={warning}>暂无在线单控，建议按配电箱支路时控管理。</p>}
-              {g.eligible && <div className="flex flex-wrap gap-2">
-                <Button size="sm" onClick={() => void save({ action: "configure_road_plan", road: g.road })}>
-                  一键配置三段式节能方案
-                </Button>
-                <StepEditor road={g.road} save={save} />
-              </div>}
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                  disabled={!g.aux_lamps || !g.online} onClick={() => onImport(g.road)}>{g.aux_lamps ? "导入沙盘仿真" : "无辅道灯"}</button>
-                <button type="button" className="rounded-lg border border-border px-3 py-2 hover:bg-accent"
-                  onClick={() => onSendPrompt(`请为${g.road}定制夜间节能草案。${g.unmatched ? "已有方案但未匹配灯臂，请先核对路侧与绑定" : "该路未匹配有效节能方案"}，有主道灯${g.main_lamps}盏、辅道灯${g.aux_lamps}盏。${g.aux_lamps ? "评估22:30至日出主道100%、辅道50%的照度安全和节电收益。" : "没有辅道灯，请评估主道安全调光范围。"}请先核实当前运行情况，无照度实测不判断达标，只给草案，不执行控灯。`)}>
-                  让小羲定制节能草案
-                </button>
-              </div>
-            </article>
-          ))}
+          <div className="sl-plan-grid grid gap-3">
+            {roads.map((g) => (
+              <article key={g.road} className={card}>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <h4 className="text-sm font-semibold">{g.road}</h4>
+                  <strong className="text-emerald-800 dark:text-emerald-300">
+                    {g.monthly_kwh == null ? "暂不估算" : `月可省 ${fmt(g.monthly_kwh)} kWh${g.monthly_cny == null ? "" : " / " + fmt(g.monthly_cny) + " 元"}`}
+                  </strong>
+                </div>
+                {g.unmatched && <p className={warning}>方案已选该路，但未匹配灯具。请核对路侧、杆序和灯具用途。</p>}
+                <p>{g.poles} 杆 / {g.lamps} 盏 / 主道 {g.main_lamps} 盏 / 辅道 {g.aux_lamps} 盏 / {g.kw == null ? "额定功率待核实" : g.kw + " kW"}</p>
+                <p>单控在线率 {ratio(g.online, g.controllers)}（{g.online}/{g.controllers}） / 在线灯具 {g.onlineLamps} 盏</p>
+                {!g.online && <p className={warning}>暂无在线单控，建议按配电箱支路时控管理。</p>}
+                {g.eligible && <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => void save({ action: "configure_road_plan", road: g.road })}>
+                    一键配置三段式节能方案
+                  </Button>
+                  <StepEditor road={g.road} save={save} />
+                </div>}
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="rounded-lg bg-primary px-3 py-2 text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                    disabled={!g.aux_lamps || !g.online} onClick={() => onImport(g.road)}>{g.aux_lamps ? "导入沙盘仿真" : "无辅道灯"}</button>
+                  <button type="button" className="rounded-lg border border-border px-3 py-2 hover:bg-accent"
+                    onClick={() => onSendPrompt(`请为${g.road}定制夜间节能草案。${g.unmatched ? "已有方案但未匹配灯臂，请先核对路侧与绑定" : "该路未匹配有效节能方案"}，有主道灯${g.main_lamps}盏、辅道灯${g.aux_lamps}盏。${g.aux_lamps ? "评估22:30至日出主道100%、辅道50%的照度安全和节电收益。" : "没有辅道灯，请评估主道安全调光范围。"}请先核实当前运行情况，无照度实测不判断达标，只给草案，不执行控灯。`)}>
+                    让小羲定制节能草案
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
           {!roads.length && <p>没有符合条件的节能空白道路</p>}
         </>
       ) : (
@@ -315,7 +317,9 @@ export function CityPlansTimelinePanel({ load, act, revision, initialGaps = fals
             ))}
             <span className="text-muted-foreground">按额定功率加权的相对负荷</span>
           </div>
-          {plans.map((plan) => <Timeline key={version + plan.plan_id} plan={plan} save={save} sunrise={data.sunrise} sunset={data.sunset} />)}
+          <div className="sl-plan-grid grid gap-3">
+            {plans.map((plan) => <Timeline key={version + plan.plan_id} plan={plan} save={save} sunrise={data.sunrise} sunset={data.sunset} />)}
+          </div>
           {!plans.length && <p>没有符合条件的有效方案</p>}
         </>
       )}

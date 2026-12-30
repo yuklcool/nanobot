@@ -314,7 +314,7 @@ export function BriefingView({
             本次暂无重点提示。
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="sl-insights grid gap-2.5">
             {insights.map((insight) => {
               const resolvedFocus = resolveInsightFocus(insight);
               return (
