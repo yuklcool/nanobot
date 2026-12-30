@@ -1,7 +1,8 @@
 /* SmartLight Container Queries & Scoped Leaflet GIS Overrides */
 
 /* Scheme 1: Modern Tech-Blue-White Cockpit Design System (Light + Dark) */
-.smartlight-canvas-pane,
+[data-testid="smartlight-canvas-pane"],
+[data-testid="smartlight-canvas-surface"],
 .sl-floating-chat,
 [data-testid="lighting-chat-launcher"] {
   --background: 218 55% 96.8%;
@@ -24,7 +25,8 @@
   --sl-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.045), 0 6px 18px rgba(37, 99, 235, 0.04);
 }
 
-.dark .smartlight-canvas-pane,
+.dark [data-testid="smartlight-canvas-pane"],
+.dark [data-testid="smartlight-canvas-surface"],
 .dark .sl-floating-chat,
 .dark [data-testid="lighting-chat-launcher"] {
   --background: 218 55% 8%;
@@ -54,13 +56,13 @@
 }
 
 /* Keep portaled SmartLight drawers and modals on the same Tech-Blue brand accent */
-body:has(.smartlight-canvas-pane) [role="dialog"] {
+body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
   --primary: 221.2 83.2% 53.3%;
   --primary-foreground: 0 0% 100%;
   --ring: 221.2 83.2% 53.3%;
 }
 
-.dark body:has(.smartlight-canvas-pane) [role="dialog"] {
+.dark body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
   --primary: 217.2 91.2% 59.8%;
   --primary-foreground: 0 0% 100%;
   --ring: 217.2 91.2% 59.8%;
