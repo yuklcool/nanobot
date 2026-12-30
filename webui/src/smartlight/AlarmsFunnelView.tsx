@@ -208,8 +208,11 @@ export function AlarmsFunnelView({
     return allClusters.filter((c) => {
       const recovered = c.recovered || c.kind === "recovered";
       if (filter === "plan_false") {
-        if (c.kind !== "plan_false" || (!showCalibrated && (c.circuit_resolved || (c.rule_key && calibrated.has(c.rule_key))))) return false;
-        if (detailRule && c.rule_key !== detailRule) return false;
+        if (c.kind !== "plan_false") return false;
+        if (!focusedEvent) {
+          if (!showCalibrated && (c.circuit_resolved || (c.rule_key && calibrated.has(c.rule_key)))) return false;
+          if (detailRule && c.rule_key !== detailRule) return false;
+        }
       } else if (c.kind === "plan_false") {
         return false;
       } else if (filter === "disposed") {
@@ -545,7 +548,9 @@ export function AlarmsFunnelView({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
           <span>{!loading && !filteredClusters.length ? "指定告警已不在当前待办中" : "当前仅查看指定告警"}</span>
           <button type="button" className="font-medium text-primary underline underline-offset-2"
-            onClick={() => handleSelectFilterPill("all")}>显示全部待办</button>
+            onClick={() => handleSelectFilterPill(filter === "plan_false" || filter === "recovered" || filter === "disposed" ? filter : "all")}>
+            {filter === "plan_false" ? "显示本类全部记录" : filter === "recovered" ? "显示全部非当前记录" : "显示全部待办"}
+          </button>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 text-xs">

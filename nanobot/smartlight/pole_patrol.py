@@ -82,6 +82,7 @@ def _assess(
     cleared: datetime | None = None,
     rated_w: float | None = None,
     threshold_a: float = 0.15,
+    non_current: bool = False,
 ) -> tuple[str, str]:
     if "漏电" in name or "过流" in name or "接地" in name:
         return "安全隐患", "即使有亮灯记录，仍需现场复核线路安全。"
@@ -92,6 +93,7 @@ def _assess(
         arm_spec = f"额定 {rated_w:g}W，" if rated_w and rated_w > 0 else ""
         power_note = f"（仍有 {watts:g}W 功率）" if watts else "（仍有功率）"
         clear_note = ""
+        pending_note = "当前转为非当前状态（尚未解除），" if non_current else ""
         if cleared and clear and (clear.get("current_a") or 0) > threshold_a:
             clear_dim = clear.get("dimming")
             if clear_dim is not None:
@@ -108,20 +110,20 @@ def _assess(
             if dim is not None and 0 < dim < 100:
                 return "调光低流", (
                     f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A，触发现行欠流阈值 {threshold_a:g}A{power_note}。"
-                    f"{clear_note or '请核对调光档位与欠流阈值。'}"
+                    f"{clear_note or (pending_note + '请核对调光档位与欠流阈值。')}"
                 )
             return "带电低流", (
                 f"{arm_spec}巡测实测 {amps:g}A{power_note}，触发现行欠流阈值 {threshold_a:g}A。"
-                f"{clear_note or '请核对灯具额定功率与欠流阈值。'}"
+                f"{clear_note or (pending_note + '请核对灯具额定功率与欠流阈值。')}"
             )
         if dim is not None and 0 < dim < 100:
             return "调光低流", (
                 f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
-                f"{clear_note or '请结合欠流参数变更复核。'}"
+                f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
             )
         return "带电低流", (
             f"{arm_spec}巡测实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
-            f"{clear_note or '请结合欠流参数变更复核。'}"
+            f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
         )
     if trigger and (trigger.get("voltage_v") or 0) > 100 and trigger.get("active_w") == 0 and trigger.get("current_a") == 0:
         return "有电无流", "触发附近有电压、无电流和功率，请核对关灯指令、驱动与光源。"
@@ -180,8 +182,9 @@ def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
     for event in events:
         if event["tag"] in {"调光低流", "清晨刷新待核"}:
             field = "first_at" if event["tag"] == "调光低流" else "last_at"
-            prefix = "历史" if event["historical"] else ""
-            summaries.append(event[field][11:16] + " " + prefix + event["name"] + "，" + event["reason"])
+            stamp_txt = event[field][5:16] if len(event[field]) >= 16 else event[field][11:16]
+            prefix = "已解除历史" if event["historical"] else ("非当前未解除" if event.get("non_current") else "")
+            summaries.append(stamp_txt + " " + prefix + event["name"] + "，" + event["reason"])
     if not summaries:
         return "warn", "暂无分臂巡测，亮灭待核。"
     return tone, "".join(dict.fromkeys(summaries))
@@ -235,6 +238,7 @@ def assemble_patrol(
         first, last = _time(row.get("occur_time")), _time(row.get("last_seen_time"))
         cleared = _time(row.get("cleared_time"))
         historical = bool(row.get("historical"))
+        non_current = bool(row.get("non_current")) and not historical
         if historical and (not first or not (
             start <= first <= end
             or (cleared and start <= cleared <= end)
@@ -271,14 +275,14 @@ def assemble_patrol(
         clear = clear_hit or (parse_elecparam_point(row.get("conduct_elecparam"), cleared) if historical else None)
         tag, reason = _assess(
             name, trigger, refresh, last,
-            clear=clear, cleared=cleared, rated_w=rated_w, threshold_a=threshold_a,
+            clear=clear, cleared=cleared, rated_w=rated_w, threshold_a=threshold_a, non_current=non_current,
         )
         selected = trigger if first and start <= first <= end else refresh
         if not selected or not start <= datetime.fromisoformat(selected["cop_date"]) <= end:
             selected = trigger if first and first < start else None
         events.append({
             "alarm_id": row["alarm_id"], "event_id": row.get("event_id"), "archivable": bool(row.get("archivable")),
-            "alone_lamp_id": key, "name": name, "historical": historical,
+            "alone_lamp_id": key, "name": name, "historical": historical, "non_current": non_current,
             "effect": effect or (arm_meta["effect"] if arm_meta else "灯臂待核"),
             "first_at": str(first) if first else "", "last_at": str(last) if last else "",
             "cleared_at": str(cleared) if historical and cleared else "",
@@ -307,7 +311,8 @@ def patrol_report(data: Row) -> Row:
         "未消告警数": len(data["alarms"]),
         "records": [
             {
-                "状态": "历史记录" if e["historical"] else "未消告警", "告警": e["name"], "灯臂": e["effect"],
+                "状态": "已解除历史记录" if e["historical"] else ("非当前（未解除）" if e.get("non_current") else "未消告警"),
+                "告警": e["name"], "灯臂": e["effect"],
                 "首次发生": e["first_at"], "首次附近巡测": e["trigger_snapshot"],
                 "末次刷新": e["last_at"], "刷新附近巡测": e["refresh_snapshot"],
                 **({"解除时间": e["cleared_at"], "解除附近巡测": e["clear_snapshot"]} if e.get("cleared_at") else {}),

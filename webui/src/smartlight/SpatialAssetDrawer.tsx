@@ -797,7 +797,8 @@ function poleContext(pole: CanvasPoleNode) {
   const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armDetail(arm), arm.alarm_names].filter(Boolean).join("，")).join("；");
   return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
     + (pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
-    + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "");
+    + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "")
+    + (pole.non_current_alarm_names?.length ? "。非当前未解除告警：" + pole.non_current_alarm_names.join("、") : "");
 }
 
 function armMeasurement(arm: CanvasPoleArm) {
@@ -878,6 +879,11 @@ function ArmReadings({ arm, verify, power, pole }: {
         <button type="button" key={name} disabled={!verify} className="mr-1 font-medium text-destructive hover:underline"
           onClick={() => verify?.(name)}>告警 {name}</button>
       ))}
+      {arm.non_current_alarms?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
+        <button type="button" key={`nc-${name}`} disabled={!verify}
+          className="mr-1 font-medium text-orange-700 hover:underline dark:text-orange-300"
+          onClick={() => verify?.(name)}>非当前未解除 {name}</button>
+      ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
     </div>
   );
@@ -950,14 +956,22 @@ function PinnedPoleInspector({
       )}
       {onPatrol && <Button type="button" size="sm" className="h-8 w-full text-xs"
         onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史巡测曲线与告警核验</Button>}
-      {pole.alarm_names && pole.alarm_names.length > 0 ? (
+      {(pole.alarm_names && pole.alarm_names.length > 0) || (pole.non_current_alarm_names && pole.non_current_alarm_names.length > 0) ? (
         <div className="flex flex-wrap gap-1">
-          {pole.alarm_names.map((name, idx) => (
+          {pole.alarm_names?.map((name, idx) => (
             <button type="button" disabled={!onPatrol} onClick={() => onPatrol?.({ pole_code: pole.pole_code, event: name })}
               key={`${name}-${idx}`}
               className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10.5px] font-medium text-destructive"
             >
               {name}
+            </button>
+          ))}
+          {pole.non_current_alarm_names?.map((name, idx) => (
+            <button type="button" disabled={!onPatrol} onClick={() => onPatrol?.({ pole_code: pole.pole_code, event: name })}
+              key={`nc-${name}-${idx}`}
+              className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-orange-800 dark:text-orange-200"
+            >
+              非当前未解除：{name}
             </button>
           ))}
         </div>

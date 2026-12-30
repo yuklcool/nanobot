@@ -69,20 +69,40 @@ def search_results(
     def order(c: dict[str, Any]) -> int:
         return 0 if term in {str(c.get(k)).casefold() for k in ("cabinet_code", "rtu_code", "name")} else 1
 
-    alarms: list[dict[str, Any]] = []
+    def alarm_tier(event: dict[str, Any]) -> int:
+        kind = str(event.get("kind") or "lamp")
+        if kind in {"cabinet", "lamp"} and not event.get("recovered"):
+            return 0
+        if kind == "plan_false" and not event.get("periodic"):
+            return 1
+        return 2
+
+    matched_alarms: list[tuple[int, dict[str, Any]]] = []
     for event in clusters:
-        if event.get("disposed") or event.get("recovered") or event.get("kind") == "recovered":
+        if event.get("disposed"):
             continue
         title = str(event["title"])
         evidence = str(event.get("evidence") or "")
         if matches(title, event.get("road"), event.get("device_code"), event.get("rtu_code"), evidence,
                    (title + evidence).replace("欠电流", "欠流"), *(event.get("related_poles") or [])):
-            hit = {k: event.get(k) for k in ("event_id", "title", "device_code", "road", "raw_count")}
-            if evidence and (event.get("kind") == "cabinet" or (not matches(title) and matches(evidence))):
+            kind = str(event.get("kind") or "lamp")
+            periodic = bool(event.get("periodic"))
+            recovered = bool(event.get("recovered") or kind == "recovered")
+            hit: dict[str, Any] = {
+                **{k: event.get(k) for k in ("event_id", "title", "device_code", "road", "raw_count")},
+                "kind": kind,
+                "periodic": periodic,
+                "recovered": recovered,
+            }
+            if evidence and (
+                kind in {"cabinet", "plan_false", "recovered"}
+                or recovered
+                or (not matches(title) and matches(evidence))
+            ):
                 hit["detail"] = evidence
-            alarms.append(hit)
-            if len(alarms) >= limit:
-                break
+            matched_alarms.append((alarm_tier(event), hit))
+    matched_alarms.sort(key=lambda pair: pair[0])
+    alarms = [hit for _, hit in matched_alarms[:limit]]
     return {
         "streets": streets[:limit], "cabinets": [cabinet_row(r) for r in sorted(cabinets, key=order)[:limit]],
         "poles": poles[:limit], "alarms": alarms,

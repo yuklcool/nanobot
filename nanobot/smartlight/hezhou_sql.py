@@ -963,6 +963,7 @@ def build_directory_sql(disposed: Iterable[str], query: str = "", limit: int = 8
     """Share the topology classifier across road, cabinet and pole results in one pass."""
     excluded = _clean_disposed_sql_list(disposed)
     alarm_filter = f"AND hitch_alarm_id NOT IN ({excluded})" if excluded else ""
+    la_alarm_filter = f"AND la.hitch_alarm_id NOT IN ({excluded})" if excluded else ""
     pattern = sql_ilike_contains(query)
     matches = targets = restrict = ""
     if query:
@@ -996,7 +997,15 @@ streets AS (
 ), matched AS (
     SELECT p.lamp_post_code AS pole_code, s.street_name AS road, c.control_cabinet_code AS cabinet_code,
            lp.gcjx_tude::float8 AS lng, lp.gcjy_tude::float8 AS lat,
-           r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms, p.sub_status,
+           r.rtu_code, p.pole_status AS status, p.active_alarm_names AS alarms,
+           (
+               SELECT COALESCE(STRING_AGG(DISTINCT d.hitch_name, '、'), '')
+               FROM sl.l_hitch_alarm la
+               JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
+               WHERE la.lamp_post_id = p.lamp_post_id
+                 AND la.alarm_state = 1 {la_alarm_filter}
+           ) AS non_current_alarms,
+           p.sub_status,
            p.has_coplog, p.has_coplog AND (p.is_daytime_cut OR NOT p.fresh_tonight) AS historical_reading
     FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id
     JOIN sl.l_lamppost lp ON lp.lamp_post_id=p.lamp_post_id
@@ -1303,6 +1312,8 @@ def build_q2_2_poles_sql(
     off = max(0, int(offset))
     offset_sql = f"OFFSET {off}" if off > 0 else ""
     pole_cte = build_pole_classified_cte_sql(disposed_alarm_ids, scoped=not ranked_catalog, replay=replay)
+    disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
+    nc_disp_filter = f"AND la.hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
 
     poles = f"""
 WITH target_poles AS (
@@ -1372,6 +1383,24 @@ controller_counts AS (
 arm_faults AS (
     SELECT lamp_post_id, eff_key, STRING_AGG(DISTINCT hitch_name, '、') AS names
     FROM merged_pole_hw_raw WHERE eff_key <> '' GROUP BY lamp_post_id, eff_key
+),
+raw_non_current AS (
+    SELECT la.lamp_post_id,
+           COALESCE(la.lamp_effect_id, al_nc.lamp_effect_id, '') AS eff_key,
+           COALESCE(d.hitch_name, '单灯故障') AS hitch_name
+    FROM target_poles tp
+    JOIN sl.l_hitch_alarm la ON la.lamp_post_id = tp.lamp_post_id
+    LEFT JOIN sl.l_alonelamp al_nc ON al_nc.alone_lamp_id = la.alone_lamp_id
+    LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
+    WHERE la.alarm_state = 1 {nc_disp_filter}
+),
+arm_non_current AS (
+    SELECT lamp_post_id, eff_key, STRING_AGG(DISTINCT hitch_name, '、') AS names
+    FROM raw_non_current WHERE eff_key <> '' GROUP BY lamp_post_id, eff_key
+),
+pole_non_current AS (
+    SELECT lamp_post_id, STRING_AGG(DISTINCT hitch_name, '、') AS names
+    FROM raw_non_current GROUP BY lamp_post_id
 )
 SELECT tp.*,
        COALESCE(MAX(cnt.registered_controllers), 0) AS registered_controllers,
@@ -1390,6 +1419,7 @@ SELECT tp.*,
        COALESCE(pc.active_hw_alarms, 0) AS active_alarm_count,
        COALESCE(pc.active_hw_alarms, 0) AS active_hw_alarms,
        COALESCE(pc.active_alarm_names, '') AS active_alarm_names,
+       COALESCE(pnc.names, '') AS non_current_alarm_names,
        COALESCE(pc.has_dark_alarm, FALSE) AS has_dark_alarm,
        COALESCE(pc.has_daytime_fault, FALSE) AS has_daytime_fault,
        COALESCE(pc.upstream_energized, TRUE) AS upstream_energized,
@@ -1426,6 +1456,7 @@ SELECT tp.*,
                    'power_factor', lc.power_factor::float8,
                    'has_power', lc.active_power IS NOT NULL,
                    'alarm_names', af.names,
+                   'non_current_alarms', anc.names,
                    'last_energized_at', (CASE WHEN lc.voltage > 0 THEN lc.cop_date
                                               {"" if replay else "WHEN le.voltage > 0 THEN le.cop_date"} END)::text,
                    'cop_date', lc.cop_date::text,
@@ -1439,10 +1470,12 @@ SELECT tp.*,
 FROM target_poles tp
 LEFT JOIN controller_counts cnt ON cnt.lamp_post_id = tp.lamp_post_id
 LEFT JOIN pole_classified pc ON pc.lamp_post_id = tp.lamp_post_id
+LEFT JOIN pole_non_current pnc ON pnc.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
 LEFT JOIN sl.b_enum_item lt ON lt.enum_item_id = al.lamp_type_id
 LEFT JOIN arm_faults af ON af.lamp_post_id = al.lamp_post_id AND af.eff_key = al.lamp_effect_id
+LEFT JOIN arm_non_current anc ON anc.lamp_post_id = al.lamp_post_id AND anc.eff_key = al.lamp_effect_id
 LEFT JOIN sl.l_alonelamp_control ctrl ON ctrl.alone_lamp_control_id = al.alone_lamp_control_id
 LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
 LEFT JOIN planned_off po ON po.alone_lamp_id = al.alone_lamp_id
@@ -1451,7 +1484,7 @@ GROUP BY tp.lamp_post_id, tp.lamp_post_code, tp.lamp_post_number, tp.street_side
          tp.control_cabinet_id, tp.control_cabinet_code, tp.control_cabinet_name, tp.rtu_id, tp.rtu_code,
          tp.gcj_lng, tp.gcj_lat, tp.wgs84_lng, tp.wgs84_lat, tp.bd09_lng, tp.bd09_lat,
          pc.arm_count, pc.has_coplog, pc.live_online_arms, pc.lit_arms,
-         pc.active_hw_alarms, pc.active_alarm_names, pc.has_dark_alarm, pc.has_daytime_fault,
+         pc.active_hw_alarms, pc.active_alarm_names, pnc.names, pc.has_dark_alarm, pc.has_daytime_fault,
          pc.upstream_energized, pc.box_offline, pc.in_patrol_window, pc.is_daytime_cut, pc.daytime_sample, pc.fresh_tonight, pc.partial_arm_dark,
          pc.pole_status, pc.sub_status, pc.last_night_status
 ORDER BY tp.lamp_post_number NULLS LAST, tp.lamp_post_code
@@ -2755,6 +2788,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(s.street_name, r.rtu_name, '') AS road_name,
                    COALESCE(ra.occur_date, ra.last_date)::text AS occur_time,
                    CASE WHEN ra.conduct_statue = 1 THEN 1 ELSE 0 END AS db_disposed_or_recovered,
+                   CASE WHEN ra.conduct_statue = 1 THEN 1 ELSE 0 END AS non_current_unresolved,
                    COALESCE(NULLIF(ra.hitch_intro, ''), d.hitch_name, '控制箱终端告警') AS alarm_info
             FROM sl.r_hitch_alarm ra
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = ra.hitch_dic_id
@@ -2776,6 +2810,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(NULLIF(m.street_name, ''), m.rtu_name, '') AS road_name,
                    COALESCE(m.occur_date, m.last_date)::text AS occur_time,
                    0 AS db_disposed_or_recovered,
+                   0 AS non_current_unresolved,
                    m.alarm_info
             FROM merged_active_lamp_alarms m
             UNION ALL
@@ -2789,6 +2824,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(lr.street_name, s.street_name, '') AS road_name,
                    COALESCE(lr.occur_date, lr.last_date)::text AS occur_time,
                    1 AS db_disposed_or_recovered,
+                   0 AS non_current_unresolved,
                    COALESCE(NULLIF(lr.hitch_intro, ''), d.hitch_name, lr.hitch_name, '单灯运行告警') AS alarm_info
             FROM sl.l_hitch_alarm_report lr
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = lr.hitch_dic_id
@@ -2806,6 +2842,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(s.street_name, r.rtu_name, '') AS road_name,
                    COALESCE(la.alarm_add_date, la.last_date)::text AS occur_time,
                    1 AS db_disposed_or_recovered,
+                   1 AS non_current_unresolved,
                    COALESCE(NULLIF(la.hitch_intro, ''), d.hitch_name, '非当前单灯告警') AS alarm_info
             FROM sl.l_hitch_alarm la
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
@@ -2889,6 +2926,7 @@ SELECT alarm_id,
        road_name,
        occur_time,
        is_disposed_final AS db_disposed_or_recovered,
+       non_current_unresolved,
        alarm_info,
        COUNT(*) OVER() AS total_matching_count
 FROM unified_alarms

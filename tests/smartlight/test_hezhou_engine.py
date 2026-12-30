@@ -4260,3 +4260,209 @@ async def test_dynamic_undercurrent_thresholds_and_historical_clear_snapshot(tmp
     assert "LED ≤120W 为 0.08A、>120W 为 0.25A" in u_rule["threshold_note"]
     assert "0.5A" not in alarms_view["clusters"][0]["evidence"]
     assert "触发现行欠流阈值 0.08A" in alarms_view["clusters"][0]["evidence"]
+
+
+@pytest.mark.asyncio
+async def test_xinxing_beilu_055_surfaces_all_unresolved_alarms_across_search_patrol_and_topology(tmp_path: Path) -> None:
+    """新兴北路055 regression: surface both active (alarm_state=0) and non-current unresolved (alarm_state=1) alarms,
+    while keeping truly cleared (alarm_state=2) episodes strictly in past_alarms.
+    """
+    from nanobot.smartlight.directory import search_results
+    from nanobot.smartlight.pole_patrol import patrol_report
+
+    clusters = [
+        {
+            "event_id": "REC-other",
+            "kind": "recovered",
+            "recovered": True,
+            "disposed": False,
+            "title": "新兴北路055 辅道灯 / 进缆无电故障",
+            "road": "新兴北路",
+            "device_code": "新兴北路055",
+            "rtu_code": "07740046",
+            "raw_count": 1,
+            "evidence": "首次告警 2026-12-30 01:00:00。",
+        },
+        {
+            "event_id": "PLAN-b1ad17af",
+            "kind": "plan_false",
+            "rule_key": "under05",
+            "periodic": True,
+            "recovered": False,
+            "disposed": False,
+            "title": "新兴北路055 主道灯（07740046）· 欠流报警",
+            "road": "新兴北路",
+            "device_code": "新兴北路055",
+            "rtu_code": "07740046",
+            "raw_count": 1,
+            "evidence": "额定 60W，调光 50% 时实测 0.15A（32.2W），触发现行欠流阈值 0.15A。",
+        },
+        {
+            "event_id": "LAMP-8eb3f87e",
+            "kind": "lamp",
+            "recovered": False,
+            "disposed": False,
+            "title": "新兴北路055 主道灯 / 灯杆漏电",
+            "road": "新兴北路",
+            "device_code": "新兴北路055",
+            "rtu_code": "07740046",
+            "raw_count": 1,
+            "evidence": "首次告警 2026-12-30 04:00:07。配电箱 07740046。",
+        },
+    ]
+    res = search_results(
+        "新兴北路055", 8, [], [],
+        [{"pole_code": "新兴北路055", "road": "新兴北路", "status": "lit_alarm",
+          "alarms": "灯杆漏电", "non_current_alarms": "欠流报警"}],
+        clusters,
+    )
+    assert [a["event_id"] for a in res["alarms"]] == ["LAMP-8eb3f87e", "REC-other", "PLAN-b1ad17af"] or (
+        res["alarms"][0]["event_id"] == "LAMP-8eb3f87e"
+        and {a["event_id"] for a in res["alarms"]} == {"LAMP-8eb3f87e", "PLAN-b1ad17af", "REC-other"}
+    )
+    plan_hit = next(a for a in res["alarms"] if a["event_id"] == "PLAN-b1ad17af")
+    assert plan_hit["kind"] == "plan_false" and plan_hit["periodic"] is True
+    assert "0.15A" in plan_hit["detail"]
+
+    pole_row = {
+        "lamp_post_id": "lp055",
+        "lamp_post_code": "新兴北路055",
+        "street_name": "新兴北路",
+        "rtu_code": "07740046",
+        "control_cabinet_code": "0046",
+        "control_cabinet_name": "前进路",
+        "pole_status": "lit_alarm",
+        "sub_status": "hw_alarm",
+        "active_hw_alarms": 1,
+        "active_alarm_names": "灯杆漏电",
+        "non_current_alarm_names": "欠流报警",
+        "arms": [{
+            "alone_lamp_id": "arm055",
+            "lamp_effect_name": "主道灯",
+            "lamp_type_name": "LED灯",
+            "rated_w": 60,
+            "is_switch_on": 100,
+            "dimming_value": 100,
+            "measured_dimming": 100,
+            "voltage_v": 212.4,
+            "current_a": 0.28,
+            "active_power_w": 58.88,
+            "alarm_names": "灯杆漏电",
+            "non_current_alarms": "欠流报警",
+            "cop_date": "2026-12-30 07:00:26",
+        }],
+    }
+    alarm_snapshot = {
+        **_alarm_data(),
+        "snapshot_at": "2026-12-30 12:00:00",
+        "undercurrent_params": [{"lamp_type_name": "LED灯", "power_max": 100, "isp_min": 0.15}],
+        "cabinets": [],
+        "lamps": [{
+            "alarm_id": "8eb3f87e",
+            "origin_tbl": "live",
+            "lamp_post_code": "新兴北路055",
+            "alone_lamp_id": "arm055",
+            "lamp_effect_name": "主道灯",
+            "rtu_code": "07740046",
+            "hitch_name": "灯杆漏电",
+            "occur_time": "2026-12-30 04:00:07",
+            "last_seen_time": "2026-12-30 07:00:26",
+        }],
+        "recovered": [{
+            "alarm_id": "b1ad17af",
+            "origin_tbl": "live",
+            "lamp_post_code": "新兴北路055",
+            "alone_lamp_id": "arm055",
+            "lamp_effect_name": "主道灯",
+            "lamp_type_name": "LED灯",
+            "rtu_code": "07740046",
+            "hitch_name": "欠流报警",
+            "hitch_dic_id": "htch003",
+            "rated_w": 60,
+            "voltage": 212.4,
+            "active_power": 58.88,
+            "lamp_isp": 0.28,
+            "is_switch_on": 100,
+            "occur_time": "2026-12-30 04:00:07",
+            "last_seen_time": "2026-12-30 06:36:59",
+            "sample_at": "2026-12-30 07:00:26",
+        }],
+    }
+    patrol_samples = [
+        {"alone_lamp_id": "arm055", "cop_date": "2026-12-29 00:10:07", "switch_on": True,
+         "voltage_v": 221.1, "current_a": 0.15, "active_w": 31.51, "dimming": 50},
+        {"alone_lamp_id": "arm055", "cop_date": "2026-12-29 06:48:43", "switch_on": True,
+         "voltage_v": 220.6, "current_a": 0.15, "active_w": 31.44, "dimming": 50},
+        {"alone_lamp_id": "arm055", "cop_date": "2026-12-29 18:05:18", "switch_on": True,
+         "voltage_v": 208.9, "current_a": 0.24, "active_w": 48.63, "dimming": 80},
+        {"alone_lamp_id": "arm055", "cop_date": "2026-12-30 04:00:07", "switch_on": True,
+         "voltage_v": 223.6, "current_a": 0.15, "active_w": 32.2, "dimming": 50},
+        {"alone_lamp_id": "arm055", "cop_date": "2026-12-30 06:36:59", "switch_on": True,
+         "voltage_v": 220.1, "current_a": 0.15, "active_w": 31.36, "dimming": 50},
+        {"alone_lamp_id": "arm055", "cop_date": "2026-12-30 07:00:26", "switch_on": True,
+         "voltage_v": 212.4, "current_a": 0.28, "active_w": 58.88, "dimming": 100},
+    ]
+    cleared_history = [{
+        "alarm_id": "34dc4d12",
+        "alone_lamp_id": "arm055",
+        "lamp_effect_name": "主道灯",
+        "lamp_type_name": "LED灯",
+        "rated_w": 60,
+        "hitch_name": "欠流报警",
+        "occur_time": "2026-12-29 00:10:07",
+        "last_seen_time": "2026-12-29 06:48:43",
+        "cleared_time": "2026-12-29 18:05:18",
+        "conduct_elecparam": json.dumps({
+            "voltage": 208.9, "dimmingValue": 80, "lampIsp": 0.24, "activePower": 48.63, "isSwitchOn": 100,
+        }),
+    }]
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        rid = body["request_id"]
+        rows: list[dict[str, Any]] = []
+        if rid == "patrol-pole" or ("canvas-topo" in rid and "pole" in rid):
+            assert "non_current_alarm_names" in body["sql"]
+            rows = [pole_row]
+        elif rid == "search-assets":
+            assert "AS non_current_alarms" in body["sql"]
+            rows = [{"cabinets": [], "streets": [], "poles": [{
+                "pole_code": "新兴北路055", "road": "新兴北路", "cabinet_code": "0046",
+                "lng": 111.55, "lat": 24.41, "status": "lit_alarm",
+                "alarms": "灯杆漏电", "non_current_alarms": "欠流报警",
+            }]}]
+        elif rid.endswith("alarms"):
+            rows = [alarm_snapshot]
+        elif rid == "patrol-history":
+            rows = [{"samples": patrol_samples}]
+        elif rid == "patrol-past":
+            rows = cleared_history
+        elif rid == "patrol-alarm-params":
+            rows = [{"lamp_type_name": "LED灯", "power_max": 100, "isp_min": 0.15}]
+        elif rid == "canvas-topo-sun":
+            rows = [{"is_daytime_cut": True}]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    svc = HezhouSmartLightService(
+        _hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql),
+        clock=lambda: datetime.fromisoformat("2026-12-30T04:00:00+00:00"),
+    )
+    gsearch = await svc.get_canvas_global_search(query="新兴北路055", limit=8)
+    assert gsearch["poles"][0]["non_current_alarms"] == "欠流报警"
+    assert [a["event_id"] for a in gsearch["alarms"]] == ["LAMP-8eb3f87e", "PLAN-b1ad17af"]
+
+    patrol_48 = await svc.get_canvas_pole_patrol(pole_code="新兴北路055", hours=48)
+    assert [a["alarm_id"] for a in patrol_48["alarms"]] == ["8eb3f87e", "b1ad17af"]
+    nc_ev = next(a for a in patrol_48["alarms"] if a["alarm_id"] == "b1ad17af")
+    assert nc_ev["non_current"] is True and nc_ev["historical"] is False and nc_ev["cleared_at"] == ""
+    assert "当前转为非当前状态（尚未解除）" in nc_ev["reason"]
+    assert [a["alarm_id"] for a in patrol_48["past_alarms"]] == ["34dc4d12"]
+    assert patrol_48["past_alarms"][0]["cleared_at"] == "2026-12-29 18:05:18"
+    assert "12-30 04:00 非当前未解除欠流报警" in patrol_48["verdict_text"]
+    assert "12-29 00:10 已解除历史欠流报警" in patrol_48["verdict_text"]
+    rep_48 = patrol_report(patrol_48)
+    assert [r["状态"] for r in rep_48["records"]] == ["未消告警", "非当前（未解除）", "已解除历史记录"]
+
+    topo = await svc.get_canvas_topology(pole_code="新兴北路055")
+    assert topo["poles"][0]["non_current_alarm_names"] == ["欠流报警"]
+    assert topo["poles"][0]["arms"][0]["non_current_alarms"] == "欠流报警"

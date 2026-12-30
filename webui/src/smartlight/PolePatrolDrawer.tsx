@@ -18,7 +18,7 @@ type Arm = {
 };
 type Alarm = {
   alarm_id: string; event_id: string | null; archivable: boolean; alone_lamp_id: string | null;
-  name: string; effect: string; historical: boolean; first_at: string; last_at: string;
+  name: string; effect: string; historical: boolean; non_current?: boolean; first_at: string; last_at: string;
   cleared_at?: string; pending_days: number | null;
   trigger_snapshot: string; refresh_snapshot: string; clear_snapshot?: string;
   threshold_a?: number | null;
@@ -154,7 +154,17 @@ function Verification({ data, target, archive, busy, repair }: {
         <button type="button" className="block w-full space-y-1 break-words p-2.5 text-left hover:bg-muted/60"
           aria-pressed={selected} onClick={() => locate(a)}>
           <span className="flex flex-wrap items-center gap-1.5">
-            <strong className={a.historical ? "" : "text-destructive"}>{a.name}</strong>{a.effect}
+            <strong className={a.historical ? "" : a.non_current ? "text-orange-700 dark:text-orange-300" : "text-destructive"}>{a.name}</strong>{a.effect}
+            {a.non_current && (
+              <span className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[11px] font-medium text-orange-800 dark:text-orange-200">
+                非当前（未解除）
+              </span>
+            )}
+            {a.historical && (
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                已解除
+              </span>
+            )}
             {a.pending_days != null && <span>{a.pending_days ? "持续 " + a.pending_days + " 天" : "不足 1 天"}</span>}
             <span className="ml-auto rounded bg-muted px-1.5 py-0.5 font-medium">{a.tag}</span>
           </span>
@@ -180,7 +190,7 @@ function Verification({ data, target, archive, busy, repair }: {
       {target.event && !requested && <p>指定告警已不在本次记录中，请核对时间范围或归档状态。</p>}
       {data.alarms.map(card)}
       {!data.alarms.length && <p className="text-muted-foreground">该杆暂无未消告警</p>}
-      {data.past_alarms.length > 0 && <><p className="text-muted-foreground">本时段历史记录，已退出当前告警</p>{data.past_alarms.map(card)}</>}
+      {data.past_alarms.length > 0 && <><p className="text-muted-foreground">本时段已解除历史记录</p>{data.past_alarms.map(card)}</>}
     </section>
     <section ref={chart} className="space-y-2">
       <h3 className="font-semibold">② {old ? "首次触发附近" : "近 " + data.hours + " 小时"}分臂巡测曲线</h3>
@@ -277,7 +287,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
     }
   }
 
-  const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + " " + a.effect + "，触发附近 " + a.trigger_snapshot)].join(" ");
+  const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (a.non_current ? "（非当前未解除）" : "") + " " + a.effect + "，触发附近 " + a.trigger_snapshot)].join(" ");
   return (
     <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-4 overflow-y-auto bg-card px-3 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[660px] sm:px-5"

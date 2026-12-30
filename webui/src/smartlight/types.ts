@@ -195,6 +195,7 @@ export interface CanvasPoleArm {
   has_power_reading?: boolean;
   energized?: boolean;
   alarm_names?: string;
+  non_current_alarms?: string;
   last_energized_at?: string;
   effect: string;
   rated_w: number;
@@ -277,6 +278,7 @@ export interface CanvasPoleNode {
   recent_controllers?: number;
   alarm_count?: number;
   alarm_names?: string[];
+  non_current_alarm_names?: string[];
   voltage: number;
   current_a: number;
   power_w: number;
@@ -1023,6 +1025,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
 
     const arms = asArray(rec.arms).map((arm): CanvasPoleArm => {
       const a = asRecord(arm);
+      const nonCurrentAlarms = asStr(a.non_current_alarms);
       return {
         effect: asStr(a.effect, "未分类"),
         voltage_v: asOptNum(a.voltage_v),
@@ -1035,6 +1038,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         dimming_measured: a.dimming_measured !== false && typeof a.dimming === "number",
         has_power_reading: asBool(a.has_power_reading, asOptNum(a.active_w) !== undefined),
         alarm_names: asStr(a.alarm_names),
+        ...(nonCurrentAlarms ? { non_current_alarms: nonCurrentAlarms } : {}),
         last_energized_at: asStr(a.last_energized_at),
         rated_w: asNum(a.rated_w, 0),
         reference_w: asOptNum(a.reference_w),
@@ -1053,6 +1057,13 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
             .map((n) => n.trim())
             .filter(Boolean)
         : asArray(rec.alarm_names).map((n) => asStr(n).trim()).filter(Boolean);
+    const nonCurrentAlarmNames =
+      typeof rec.non_current_alarm_names === "string"
+        ? rec.non_current_alarm_names
+            .split(/[、,;，；]+/)
+            .map((n) => n.trim())
+            .filter(Boolean)
+        : asArray(rec.non_current_alarm_names).map((n) => asStr(n).trim()).filter(Boolean);
     const alarmCount = asOptNum(rec.alarm_count);
     const lastNightStatus = asStr(rec.last_night_status);
     const suggestion = asRecord(rec.suggested_coord);
@@ -1080,6 +1091,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
       recent_controllers: asOptNum(rec.recent_controllers),
       ...(alarmCount !== undefined ? { alarm_count: alarmCount } : {}),
       ...(alarmNames.length > 0 ? { alarm_names: alarmNames } : {}),
+      ...(nonCurrentAlarmNames.length > 0 ? { non_current_alarm_names: nonCurrentAlarmNames } : {}),
       voltage: asNum(rec.voltage, 0),
       current_a: asNum(rec.current_a, 0),
       power_w: asNum(rec.power_w, 0),
@@ -1679,14 +1691,19 @@ export function normalizeSearch(raw: unknown) {
       const p = asRecord(v);
       return { pole_code: asStr(p.pole_code), road: asStr(p.road), cabinet_code: asStr(p.cabinet_code),
         coord_source: asStr(p.coord_source),
-        status: asStr(p.status), alarms: asStr(p.alarms), sub_status: asStr(p.sub_status),
+        status: asStr(p.status), alarms: asStr(p.alarms), non_current_alarms: asStr(p.non_current_alarms),
+        sub_status: asStr(p.sub_status),
         has_coplog: typeof p.has_coplog === "boolean" ? p.has_coplog : undefined,
         historical_reading: asBool(p.historical_reading) };
     }),
     alarms: asArray(data.alarms).map((v) => {
       const a = asRecord(v);
+      const rawKind = asStr(a.kind, "lamp");
+      const kind: "cabinet" | "lamp" | "recovered" | "plan_false" =
+        rawKind === "cabinet" || rawKind === "recovered" || rawKind === "plan_false" ? rawKind : "lamp";
       return { event_id: asStr(a.event_id), title: asStr(a.title), detail: asStr(a.detail), raw_count: asNum(a.raw_count, 1),
-        road: asStr(a.road), device_code: asStr(a.device_code) };
+        road: asStr(a.road), device_code: asStr(a.device_code),
+        kind, periodic: asBool(a.periodic), recovered: asBool(a.recovered, kind === "recovered") };
     }),
   };
 }
@@ -1694,6 +1711,7 @@ export function normalizeSearch(raw: unknown) {
 export interface DirectoryActions {
   onClose: () => void;
   onHistory: (code: string) => void;
+  onPatrol?: (poleCode: string) => void;
   onNavigate: (tab: SmartLightCanvasTab, focus: SmartLightCanvasFocusTarget) => void;
 }
 

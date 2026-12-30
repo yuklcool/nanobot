@@ -12,6 +12,7 @@ interface Hit {
   detail: string;
   focus: SmartLightCanvasFocusTarget;
   code?: string;
+  poleCode?: string;
 }
 
 function hits(raw: unknown): Hit[] {
@@ -31,22 +32,30 @@ function hits(raw: unknown): Hit[] {
       ].filter(Boolean).join("\n"),
     })),
     ...data.poles.map((p) => ({
-      group: "灯杆", title: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
+      group: "灯杆", title: p.pole_code, poleCode: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
       detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, p.status === "lit" || p.status === "lit_alarm"
         || p.status === "unlit" || p.status === "unmonitored" || p.status === "daytime_off"
         ? poleStatusLabel({ ...p, status: p.status }) : "未知",
       p.coord_source === "interpolated" ? "推算补录坐标" : p.coord_source === "map_picked" ? "人工选点坐标"
-        : !p.coord_source && "无坐标", p.alarms].filter(Boolean).join(" / "),
+        : !p.coord_source && "无坐标", p.alarms, p.non_current_alarms && "非当前未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
     })),
-    ...data.alarms.map((a) => ({
-      group: "待办告警", title: a.title.replace(/\s*·\s*/g, " / "), focus: { event_id: a.event_id, alarm_type: a.title },
-      detail: [!a.title.includes(a.road) && !a.device_code.includes(a.road) && a.road,
-        !a.title.includes(a.device_code) && a.device_code, a.raw_count + " 条告警", a.detail].filter(Boolean).join(" / "),
-    })),
+    ...data.alarms.map((a) => {
+      const isPlan = a.kind === "plan_false";
+      const isRec = !isPlan && (a.kind === "recovered" || a.recovered);
+      const group = isPlan ? "未解除告警（配置与阈值类）" : isRec ? "未解除告警（非当前）" : "待办告警";
+      const category = isPlan ? "plan_false" : isRec ? "recovered" : undefined;
+      const stateLabel = isPlan ? (a.periodic ? "非当前未解除" : "当前未解除") : isRec ? "非当前未解除" : "";
+      return {
+        group, title: a.title.replace(/\s*·\s*/g, " / "),
+        focus: { event_id: a.event_id, alarm_type: a.title, ...(category ? { category } : {}) },
+        detail: [!a.title.includes(a.road) && !a.device_code.includes(a.road) && a.road,
+          !a.title.includes(a.device_code) && a.device_code, stateLabel, a.raw_count + " 条告警", a.detail].filter(Boolean).join(" / "),
+      };
+    }),
   ];
 }
 
-export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory }: DirectoryActions & { client: NanobotClient }) {
+export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, onPatrol }: DirectoryActions & { client: NanobotClient }) {
   const [input, setInput] = useState("");
   const [results, setResults] = useState<Hit[] | null>(null);
   const [index, setIndex] = useState(0);
@@ -116,6 +125,9 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory }: 
                   <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onHistory(item.code!)}>历史曲线</button>
                   <button className="rounded-md border bg-card px-2 py-1.5" type="button"
                     onClick={() => onNavigate("control", { target_type: "cabinet", target: item.code, cabinet_code: item.code })}>控灯沙盘</button>
+                </div>}
+                {item.poleCode && onPatrol && <div className="flex gap-1 py-1">
+                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onPatrol(item.poleCode!)}>巡测核验</button>
                 </div>}
               </div>
             </div>

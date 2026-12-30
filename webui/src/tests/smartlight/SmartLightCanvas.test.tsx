@@ -3894,4 +3894,237 @@ describe("Lighting asset shortcuts", () => {
     expect(screen.getByTestId("pole-patrol-drawer").textContent).not.toContain("0.5A");
     patrolView.unmount();
   });
+
+  it("surfaces non-current unresolved alarms in global search, patrol drawer, alarms funnel, and topology inspector", async () => {
+    const { socket, close } = workspace();
+    try {
+      const baseRespond = socket.autoRespond!;
+      socket.autoRespond = (action, payload) => {
+        if (action === "smartlight.canvas.global_search" && payload.query === "新兴北路055") {
+          return {
+            streets: [],
+            cabinets: [],
+            poles: [{
+              pole_code: "新兴北路055",
+              road: "新兴北路",
+              cabinet_code: "0046",
+              coord_source: "catalog",
+              status: "lit_alarm",
+              alarms: "灯杆漏电",
+              non_current_alarms: "欠流报警",
+            }],
+            alarms: [
+              {
+                event_id: "LAMP-AL001",
+                kind: "lamp",
+                periodic: false,
+                recovered: false,
+                title: "新兴北路055 主道灯 / 灯杆漏电",
+                road: "新兴北路",
+                device_code: "新兴北路055",
+                raw_count: 1,
+                detail: "首次告警 2026-12-30 04:00:07。",
+              },
+              {
+                event_id: "PLAN-A",
+                kind: "plan_false",
+                periodic: true,
+                recovered: false,
+                title: "测试路003 欠流报警",
+                road: "新兴北路",
+                device_code: "新兴北路055",
+                raw_count: 1,
+                detail: "额定 60W，调光 50% 时实测 0.15A（32.2W），触发现行欠流阈值 0.15A。",
+              },
+              {
+                event_id: "REC-07740012",
+                kind: "recovered",
+                periodic: false,
+                recovered: true,
+                title: "八达路3#配电箱 疑似漏电",
+                road: "八达路",
+                device_code: "07740012",
+                raw_count: 12,
+                detail: "00:00后电压稳定恢复至229V",
+              },
+            ],
+          };
+        }
+        return baseRespond(action, payload);
+      };
+
+      const trigger = await screen.findByRole("button", { name: /搜路\/箱/ });
+      fireEvent.click(trigger);
+      const input = await screen.findByLabelText("搜索道路、配电箱、灯杆或告警");
+      fireEvent.change(input, { target: { value: "新兴北路055" } });
+
+      const palette = within(screen.getByRole("dialog", { name: "全域搜索" }));
+      await palette.findByText("未解除告警（配置与阈值类）");
+      expect(palette.getByText("未解除告警（非当前）")).toBeVisible();
+      expect(palette.getByText(/非当前未解除：欠流报警/)).toBeVisible();
+      expect(palette.getByRole("button", { name: "巡测核验" })).toBeVisible();
+
+      fireEvent.click(palette.getByText("测试路003 欠流报警"));
+      await screen.findByTestId("alarm-cluster-PLAN-A");
+      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      close();
+    }
+
+    const patrolView = render(
+      <ToastProvider>
+        <PolePatrolDrawer
+          target={{ pole_code: "新兴北路055", hours: 48 }}
+          onLoad={vi.fn().mockResolvedValue({
+            pole_code: "新兴北路055",
+            road: "新兴北路",
+            cabinet_code: "0046",
+            cabinet_name: "前进路",
+            rtu_code: "07740046",
+            hours: 48,
+            verdict_tone: "err",
+            verdict_text: "主道灯共 62 次巡测。12-30 04:00 非当前未解除欠流报警，当前转为非当前状态（尚未解除）。12-29 00:10 已解除历史欠流报警，已自动消警。",
+            arms: [{
+              alone_lamp_id: "arm055",
+              effect: "主道灯",
+              rated_w: 60,
+              points: [
+                { cop_date: "2026-12-30 04:00:07", switch_on: true, dimming: 50, voltage_v: 223.6, current_a: 0.15, active_w: 32.2, power_factor: 0.9, event_kind: "alarm", event_tag: "灯杆漏电触发、欠流报警触发" },
+              ],
+            }],
+            alarms: [
+              {
+                alarm_id: "8eb3f87e",
+                event_id: "LAMP-8eb3f87e",
+                archivable: true,
+                alone_lamp_id: "arm055",
+                name: "灯杆漏电",
+                effect: "主道灯",
+                historical: false,
+                non_current: false,
+                first_at: "2026-12-30 04:00:07",
+                last_at: "2026-12-30 07:00:26",
+                pending_days: 0,
+                trigger_snapshot: "12-30 04:00:07 / 223.6V / 0.15A / 32.2W / 调光 50%",
+                refresh_snapshot: "12-30 07:00:26 / 212.4V / 0.28A / 58.88W / 调光 100%",
+                nearest_point_ts: "2026-12-30 04:00:07",
+                tag: "安全隐患",
+                reason: "即使有亮灯记录，仍需现场复核线路安全。",
+                trigger_points: [],
+              },
+              {
+                alarm_id: "b1ad17af",
+                event_id: "PLAN-b1ad17af",
+                archivable: false,
+                alone_lamp_id: "arm055",
+                name: "欠流报警",
+                effect: "主道灯",
+                historical: false,
+                non_current: true,
+                first_at: "2026-12-30 04:00:07",
+                last_at: "2026-12-30 06:36:59",
+                pending_days: 0,
+                trigger_snapshot: "12-30 04:00:07 / 223.6V / 0.15A / 32.2W / 调光 50%",
+                refresh_snapshot: "12-30 06:36:59 / 220.1V / 0.15A / 31.36W / 调光 50%",
+                nearest_point_ts: "2026-12-30 04:00:07",
+                tag: "调光低流",
+                reason: "额定 60W，调光 50% 时实测 0.15A，触发现行欠流阈值 0.15A（仍有 32.2W 功率）。当前转为非当前状态（尚未解除），请核对调光档位与欠流阈值。",
+                trigger_points: [],
+              },
+            ],
+            past_alarms: [
+              {
+                alarm_id: "34dc4d12",
+                event_id: null,
+                archivable: false,
+                alone_lamp_id: "arm055",
+                name: "欠流报警",
+                effect: "主道灯",
+                historical: true,
+                non_current: false,
+                first_at: "2026-12-29 00:10:07",
+                last_at: "2026-12-29 06:48:43",
+                cleared_at: "2026-12-29 18:05:18",
+                pending_days: null,
+                trigger_snapshot: "12-29 00:10:07 / 221.1V / 0.15A / 31.51W / 调光 50%",
+                refresh_snapshot: "12-29 06:48:43 / 220.6V / 0.15A / 31.44W / 调光 50%",
+                clear_snapshot: "12-29 18:05:18 / 208.9V / 0.24A / 48.63W / 调光 80%",
+                nearest_point_ts: null,
+                tag: "调光低流",
+                reason: "已自动消警。",
+                trigger_points: [],
+              },
+            ],
+          })}
+          onClose={vi.fn()}
+          onSendPrompt={vi.fn()}
+          onArchive={vi.fn()}
+          onRepair={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    const patrolDrawer = within(await screen.findByTestId("pole-patrol-drawer"));
+    await patrolDrawer.findByText("① 未消告警触发时刻对照（2 条）");
+    expect(patrolDrawer.getByText("非当前（未解除）")).toBeVisible();
+    expect(patrolDrawer.getByText("本时段已解除历史记录")).toBeVisible();
+    expect(patrolDrawer.getByText("已解除")).toBeVisible();
+    patrolView.unmount();
+
+    const onPatrol = vi.fn();
+    const topoData = normalizeTopology({
+      streets: [{ street_id: "s1", street_name: "新兴北路", pole_count: 1, lamp_count: 1, open_rate_pct: 100 }],
+      selected: { road: "新兴北路", cabinet_code: "07740046", pole_code: "新兴北路055", scope_mode: "road" },
+      cabinets: [{ cabinet_id: "c46", cabinet_code: "0046", rtu_id: "r46", rtu_code: "07740046", name: "前进路", road: "新兴北路", lng: 111.55, lat: 24.41, status: "online", alarm_count: 0, cop_date: "2026-12-30 07:00:00" }],
+      poles: [{
+        pole_id: "lp055",
+        pole_code: "新兴北路055",
+        road: "新兴北路",
+        cabinet_code: "07740046",
+        lng: 111.55,
+        lat: 24.41,
+        status: "lit_alarm",
+        is_lit: true,
+        has_coplog: true,
+        last_report_at: "2026-12-30 07:00:26",
+        alarm_count: 1,
+        alarm_names: ["灯杆漏电"],
+        non_current_alarm_names: ["欠流报警"],
+        voltage: 212.4,
+        current_a: 0.28,
+        power_w: 58.88,
+        arms: [{
+          alone_lamp_id: "arm055",
+          effect: "主道灯",
+          rated_w: 60,
+          active_w: 58.88,
+          voltage_v: 212.4,
+          current_a: 0.28,
+          switch_on: true,
+          dimming: 100,
+          alarm_names: "灯杆漏电",
+          non_current_alarms: "欠流报警",
+        }],
+      }],
+      causal_chain: { verdict_level: "isolated_lamp", verdict_title: "单灯告警", verdict_detail: "", nodes: [] },
+    });
+    const topoView = render(
+      <ToastProvider>
+        <TopologySpatialView
+          data={topoData}
+          loading={false}
+          focus={null}
+          focusSeq={0}
+          onPatrol={onPatrol}
+          onQuery={vi.fn()}
+          onNavigateTab={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    const nonCurrentBtn = screen.getByRole("button", { name: "非当前未解除：欠流报警" });
+    expect(nonCurrentBtn).toBeVisible();
+    fireEvent.click(nonCurrentBtn);
+    expect(onPatrol).toHaveBeenCalledWith({ pole_code: "新兴北路055", event: "欠流报警" });
+    topoView.unmount();
+  });
 });

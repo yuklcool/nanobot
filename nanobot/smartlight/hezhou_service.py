@@ -429,6 +429,7 @@ def _convert_pole_row(
     last_v = round(_to_float(p.get("last_energized_v")), 1)
     arms_out: list[dict[str, Any]] = []
     for arm in raw_arms:
+        nc_arm = str(arm.get("non_current_alarms") or "").strip()
         arms_out.append(
             {
                 "effect": str(arm.get("lamp_effect_name") or "未分类"),
@@ -439,6 +440,7 @@ def _convert_pole_row(
                     current=arm.get("measured_a", arm.get("current_a")), factor=arm.get("power_factor"),
                     last_at=arm.get("last_energized_at"), alarms=str(arm.get("alarm_names") or ""),
                 ),
+                **({"non_current_alarms": nc_arm} if nc_arm else {}),
                 "rated_w": round(_to_float(arm.get("rated_w")), 1),
                 "reference_w": arm.get("reference_w"),
                 "alone_lamp_id": arm.get("alone_lamp_id"),
@@ -454,6 +456,12 @@ def _convert_pole_row(
     alarm_names_list = [
         part.strip()
         for part in alarm_names.replace(",", "、").replace(";", "、").split("、")
+        if part.strip()
+    ]
+    non_current_raw = str(p.get("non_current_alarm_names") or "")
+    non_current_list = [
+        part.strip()
+        for part in non_current_raw.replace(",", "、").replace(";", "、").split("、")
         if part.strip()
     ]
     return {
@@ -477,6 +485,7 @@ def _convert_pole_row(
         "live_online": live_online > 0,
         "alarm_count": active_alarms,
         "alarm_names": alarm_names_list,
+        **({"non_current_alarm_names": non_current_list} if non_current_list else {}),
         "voltage": last_v,
         "current_a": round(_to_float(p.get("last_energized_i")), 2),
         "power_w": round(_to_float(p.get("last_energized_w")), 1),
@@ -897,10 +906,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         sql_total = _to_int(rows[0].get("total_matching_count")) if rows and "total_matching_count" in rows[0] else None
         for r in rows:
             aid = str(r.get("alarm_id") or "")
+            is_non_current = bool(aid not in disposed_raw and _to_int(r.get("non_current_unresolved")) > 0)
             is_disp = bool(_to_int(r.get("db_disposed_or_recovered")) > 0 or aid in disposed_raw)
-            st_label = "已处置" if is_disp else "未处置"
-            if status in {"未处置", "已处置"} and st_label != status:
+            filter_label = "已处置" if is_disp else "未处置"
+            if status in {"未处置", "已处置"} and filter_label != status:
                 continue
+            st_label = "非当前（未解除）" if (is_non_current and status != "已处置") else filter_label
             filtered.append(
                 make_record(
                     "smartlight_alarm_list",
@@ -2160,17 +2171,21 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                   for aid in ids["lamp_report_ids"] + ids["lamp_live_ids"]}
         plans = {m["event_id"].removeprefix("PLAN-"): m["event_id"] for m in matches if m["has_pole"]}
         by_pole: dict[str, list[dict[str, Any]]] = {}
-        for item in lamps + past_lamps:
-            aid = str(item["alarm_id"])
-            code = item.get("lamp_post_code")
-            past = item.get("item_category") == "SELF_RECOVERED"
-            owner = plans.get(aid) or owners.get(aid)
-            if not code or owner in disposed_map or aid in disposed_raw or (past and aid not in plans):
-                continue
-            by_pole.setdefault(code, []).append({
-                **{k: v for k, v in item.items() if k not in {"samples", "cut_samples"}}, "event_id": owner, "historical": past,
-                "archivable": bool(owner and not past and not owner.startswith("CAB-") and not self._config.allow_live_control),
-            })
+        for past, rows_list in ((False, lamps), (True, past_lamps)):
+            for item in rows_list:
+                aid = str(item["alarm_id"])
+                code = item.get("lamp_post_code")
+                is_past = past or item.get("item_category") == "SELF_RECOVERED"
+                owner = plans.get(aid) or owners.get(aid) or (f"REC-{aid}" if is_past else None)
+                if not code or owner in disposed_map or aid in disposed_raw:
+                    continue
+                by_pole.setdefault(code, []).append({
+                    **{k: v for k, v in item.items() if k not in {"samples", "cut_samples"}},
+                    "event_id": owner,
+                    "historical": False,
+                    "non_current": is_past,
+                    "archivable": bool(owner and not is_past and not owner.startswith("CAB-") and not self._config.allow_live_control),
+                })
         # Share only the read model. Disposal always verifies fresh source rows.
         snapshot = {
             "snapshot_id": uuid.uuid4().hex,
@@ -4268,7 +4283,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
     async def _active_search_clusters(self) -> list[dict[str, Any]]:
         snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("search-alarms")
-        return snap["all_clusters"]
+        return [
+            *cast(list[dict[str, Any]], snap["all_clusters"]),
+            *cast(list[dict[str, Any]], snap["plan_records"]),
+        ]
 
     async def _power_candidates(self, *, refresh: bool = False) -> list[dict[str, Any]]:
         async with self._power_lock:
@@ -4378,7 +4396,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._sql.query(build_past_undercurrent_sql(post, start, end), request_id="patrol-past"),
             self._sql.query(UNDERCURRENT_PARAMS_SQL, request_id="patrol-alarm-params"),
         )
-        alarms.extend({**item, "historical": True} for item in history)
+        alarms.extend({**item, "historical": True, "non_current": False} for item in history)
         uc_params = parse_undercurrent_params(param_rows) or snapshot.get("undercurrent_params")
         return assemble_patrol(
             pole, _parse_arms(raw.get("arms")), alarms, _parse_json_list(samples.get("samples")),

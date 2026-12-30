@@ -685,8 +685,13 @@ export function SmartLightCanvasPane({
     if (activeTab === "alarms") {
       if (hasUnconsumedFocus && focus && focus.category !== "work_orders") {
         const kind = focus.category;
-        setAlarmFilter(!focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "plan_false" || kind === "disposed"
-          || kind === "urgent" || kind === "hardware" || kind === "communication") ? kind : "all");
+        setAlarmFilter(
+          kind === "plan_false" || kind === "recovered" || kind === "disposed"
+            ? kind
+            : !focus.event_id && (kind === "cabinet" || kind === "lamp" || kind === "urgent" || kind === "hardware" || kind === "communication")
+              ? kind
+              : "all",
+        );
         setAlarmKeyword(focus.event_id ? "" : [
           focus.pole_code || focus.cabinet_code || focus.rtu_code || focus.device || focus.road,
           focus.alarm_type,
@@ -887,10 +892,20 @@ export function SmartLightCanvasPane({
 
   const directoryActions = {
     client, onClose: () => setDirectory(null), onHistory: openHistory,
+    onPatrol: (code: string) => {
+      setDirectory(null);
+      setPatrol({ pole_code: code });
+    },
     onNavigate: (tab: SmartLightCanvasTab, next: SmartLightCanvasFocusTarget) => {
       setDirectory(null);
       if (contentRef.current) contentRef.current.scrollTop = 0;
-      if (tab === "alarms") setAlarmFilter("all");
+      if (tab === "alarms") {
+        setAlarmFilter(
+          next.category === "plan_false" || next.category === "recovered" || next.category === "disposed"
+            ? next.category
+            : "all",
+        );
+      }
       onSelectTab(tab, next);
     },
   };
