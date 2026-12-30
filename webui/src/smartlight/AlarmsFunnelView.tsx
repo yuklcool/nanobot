@@ -1,7 +1,7 @@
 import { repairStates, type CreateRepair, type WorkBoard } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Zap } from "@/icons";
+import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Wrench, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
@@ -379,19 +379,20 @@ export function AlarmsFunnelView({
   ];
 
   return (
-    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-alarms">
+    <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-alarms">
       {/* Header & Primary Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="sl-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl p-3.5">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">告警降噪处置台</h2>
+          <h2 className="text-sm font-bold text-foreground">告警降噪处置台</h2>
           <p className="text-xs text-muted-foreground">
             漏电、低压过流和真实失电优先核查。
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {onOrders && <Button type="button" size="sm" className="h-8 text-xs" onClick={() => onOrders()}>
-            🔧 抢修工单看板 (待办 {board?.pending ?? "..."})
+          {onOrders && <Button type="button" size="sm" variant="outline" className="h-8 gap-1.5 border-primary/30 bg-primary/5 text-xs font-semibold text-primary hover:bg-primary/10" onClick={() => onOrders()}>
+            <Wrench className="h-3.5 w-3.5" aria-hidden />
+            <span>抢修工单看板 (待办 {board?.pending ?? "..."})</span>
           </Button>}
           <Button
             type="button"
@@ -409,7 +410,7 @@ export function AlarmsFunnelView({
             size="sm"
             disabled={busyKey !== null}
             onClick={() => { void handleExportXlsx(); }}
-            className="h-8 gap-1 px-2.5 text-xs"
+            className="h-8 gap-1 px-2.5 text-xs font-semibold shadow-sm"
           >
             <Download className="h-3.5 w-3.5" aria-hidden />
             <span>{busyKey === "export-xlsx" ? "正在生成 Excel..." : "导出 Excel 现场抢修单"}</span>
@@ -426,21 +427,21 @@ export function AlarmsFunnelView({
             }
             className="h-8 gap-1 px-2.5 text-xs"
           >
-            <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+            <MessageSquare className="h-3.5 w-3.5 text-primary" aria-hidden />
             <span>让小羲生成抢修方案</span>
           </Button>
         </div>
       </div>
 
       <div className="sl-funnel-grid text-xs leading-5" data-testid="alarms-funnel-cards">
-        <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">① 原始告警总数</h3>
-          <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
+        <section className="sl-card rounded-xl border-l-4 border-l-slate-400 p-3">
+          <h3 className="font-semibold text-muted-foreground">① 原始告警总数</h3>
+          <p className="my-1 font-mono text-xl font-bold tabular-nums text-foreground">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
           <p className="text-muted-foreground">含非当前记录，单灯按杆号、类型和灯臂去重。</p>
         </section>
-        <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">② 非当前与单独建账</h3>
-          <p className="my-1 text-lg font-semibold tabular-nums">{funnel ? excluded.toLocaleString() : "…"} 条</p>
+        <section className="sl-card rounded-xl border-l-4 border-l-sky-500 p-3">
+          <h3 className="font-semibold text-muted-foreground">② 非当前与单独建账</h3>
+          <p className="my-1 font-mono text-xl font-bold tabular-nums text-foreground">{funnel ? excluded.toLocaleString() : "…"} 条</p>
           {funnel && <p className="text-muted-foreground">
             非当前 {funnel.self_recovered} / 停用 {funnel.disabled_excluded ?? 0} / 已归档 {funnel.archived_active ?? 0}
             <br />离线不足 72 小时 {funnel.recent_offline ?? 0} / {funnel.maintenance_count === undefined
@@ -448,34 +449,34 @@ export function AlarmsFunnelView({
           </p>}
           {!!data?.offline_ledger?.length && (
             <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
-              className="mt-1 font-medium text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
+              className="mt-1 font-semibold text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
           )}
         </section>
-        <section className="rounded-xl border bg-muted/30 p-3">
-          <h3 className="font-medium">③ 上游断电连带</h3>
-          <p className="my-1 text-lg font-semibold tabular-nums">{funnel?.clustered_lamp_alarms.toLocaleString() ?? "…"} 条</p>
+        <section className="sl-card rounded-xl border-l-4 border-l-primary p-3">
+          <h3 className="font-semibold text-muted-foreground">③ 上游断电连带</h3>
+          <p className="my-1 font-mono text-xl font-bold tabular-nums text-foreground">{funnel?.clustered_lamp_alarms.toLocaleString() ?? "…"} 条</p>
           <p className="text-muted-foreground">并入对应箱体故障，不重复派单。</p>
         </section>
         <button type="button" onClick={() => handleSelectFilterPill("plan_false")} aria-pressed={filter === "plan_false"}
-          className="flex flex-col items-start rounded-xl border border-orange-500/50 bg-orange-500/5 p-3 text-left hover:bg-orange-500/10 aria-pressed:ring-2 aria-pressed:ring-orange-500">
-          <span className="font-medium text-orange-800 dark:text-orange-300">④ 配置与阈值降噪</span>
-          <strong className="my-1 text-lg tabular-nums">{funnel ? (funnel.plan_total ?? 0).toLocaleString() : "…"} 条</strong>
+          className="sl-card flex flex-col items-start rounded-xl border-l-4 border-l-orange-500 p-3 text-left transition-colors hover:bg-orange-500/5 aria-pressed:ring-2 aria-pressed:ring-orange-500">
+          <span className="font-semibold text-orange-800 dark:text-orange-300">④ 配置与阈值降噪</span>
+          <strong className="my-1 font-mono text-xl tabular-nums text-foreground">{funnel ? (funnel.plan_total ?? 0).toLocaleString() : "…"} 条</strong>
           <span className="text-muted-foreground">待治理 {planPending} / 已校准 {resolved}</span>
         </button>
         <button type="button" onClick={() => handleSelectFilterPill("all")} aria-pressed={filter === "all"}
-          className="flex flex-col items-start rounded-xl border border-destructive/40 bg-destructive/5 p-3 text-left hover:bg-destructive/10 aria-pressed:ring-2 aria-pressed:ring-destructive/60">
-          <span className="font-medium">⑤ 真故障待处置</span>
-          <strong className="my-1 text-lg text-destructive tabular-nums">{funnel ? pending.toLocaleString() : "…"} 项</strong>
-          {funnel && <span>配电箱 {funnel.active_clusters} + 独立单灯 {funnel.isolated_faults}</span>}
+          className="sl-card flex flex-col items-start rounded-xl border-l-4 border-l-destructive p-3 text-left transition-colors hover:bg-destructive/5 aria-pressed:ring-2 aria-pressed:ring-destructive/60">
+          <span className="font-semibold text-destructive">⑤ 真故障待处置</span>
+          <strong className="my-1 font-mono text-xl text-destructive tabular-nums">{funnel ? pending.toLocaleString() : "…"} 项</strong>
+          {funnel && <span className="text-muted-foreground">配电箱 {funnel.active_clusters} + 独立单灯 {funnel.isolated_faults}</span>}
         </button>
       </div>
-      {funnel && <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
+      {funnel && <p className="sl-card rounded-xl px-3.5 py-2 text-xs leading-5 text-muted-foreground">
         <strong className="mr-2 text-foreground">全城核算</strong>
         {funnel.raw_total} - {excluded} - {funnel.clustered_lamp_alarms} - {funnel.plan_total ?? 0} = {pending} 项待办
         （配电箱 {funnel.active_clusters} + 单灯 {funnel.isolated_faults}）。非当前不代表已修复。
       </p>}
       {funnel?.maintenance_eligible !== undefined && <section aria-label="通信维保分流"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs">
+        className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs">
         <div className="min-w-0 space-y-1">
           <strong>通信维保专账</strong> 符合 {funnel.maintenance_eligible} 条，已转 {funnel.maintenance_count} 条
           <p className="text-muted-foreground">仅分流失联满 7 天且同杆无其他故障的记录，随抢修单另附明细。</p>
@@ -667,12 +668,20 @@ export function AlarmsFunnelView({
               const target = buildTopologyFocusForCluster(cluster);
               const related = cluster.related_poles?.length ? cluster.related_poles : cluster.sample_poles;
               const unmatched = cluster.has_pole === false && cluster.kind === "lamp";
+              const stripeCls = plan
+                ? "border-l-4 border-l-orange-500"
+                : cluster.severity === "critical" || cluster.severity === "high"
+                  ? "border-l-4 border-l-destructive"
+                  : cluster.severity === "recovered"
+                    ? "border-l-4 border-l-slate-300 dark:border-l-slate-600"
+                    : "border-l-4 border-l-orange-500";
               return (
                 <div
                   key={cluster.event_id}
                   data-testid={`alarm-cluster-${cluster.event_id}`}
                   className={cn(
-                    "rounded-xl border border-border/70 bg-muted/30 p-3 transition-opacity",
+                    "sl-card rounded-xl p-3 transition-opacity",
+                    stripeCls,
                     cluster.disposed && "opacity-60",
                   )}
                 >
@@ -787,7 +796,7 @@ export function AlarmsFunnelView({
                           {order.order_id} / {repairStates[order.status]}
                         </button>
                       ) : onRepair && !plan && !cluster.disposed && !cluster.recovered && cluster.kind !== "recovered" ? (
-                        <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+                        <Button type="button" size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs"
                           onClick={() => onRepair({
                             source_kind: "alarm_cluster", source_ref: cluster.event_id, title: cluster.title,
                             road: resolveClusterValidRoad(cluster) ?? (cluster.road || undefined), severity: cluster.severity,
@@ -796,7 +805,7 @@ export function AlarmsFunnelView({
                             pole_code: cluster.kind === "lamp" && !unmatched ? cluster.sample_poles[0] || (cluster.rtu_code ? undefined : cluster.device_code) : undefined,
                             diagnosis: [cluster.evidence, cluster.kind === "cabinet" && related.length
                               ? "关联灯杆 " + related.join("、") : ""].filter(Boolean).join("\n"),
-                          })}>🔧 一键转抢修工单</Button>
+                          })}><Wrench className="h-3 w-3 text-primary" aria-hidden /><span>一键转抢修工单</span></Button>
                       ) : null}
                       {!plan && !cluster.disposed ? (
                         <Button

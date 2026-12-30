@@ -145,8 +145,9 @@ export function CabinetWiringDiagram({
     ? "满亮复盘 " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，窗口内缺测")
     : (cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 ")
       + (cabinet.cop_date || "时间未知");
+  const singleRelayHorizontal = wiring.relays.length === 1;
   return (
-    <section aria-label="配电箱模拟接线图" className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
+    <section aria-label="配电箱模拟接线图" className="sl-card min-w-0 space-y-3 rounded-xl p-3.5 text-xs tabular-nums sm:p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="break-words text-sm font-semibold">{name} / 单箱接线图<span className="inline-block">（{wiring.relays.length} 支路，{count} 回路）</span></h3>
@@ -217,7 +218,7 @@ export function CabinetWiringDiagram({
         ))}
       </div>
       {wiring.relays.length === 0 && <p className="text-muted-foreground">暂无支路接线记录</p>}
-      <div className="grid gap-y-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,206px),1fr))]">
+      <div className={cn(!singleRelayHorizontal && "grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))]")}>
         {wiring.relays.map((r) => {
           const isSelected = selection?.relay === r.relay_no;
           const containsPole = (codes: string[]) => !!selectedPole && codes.includes(selectedPole);
@@ -234,152 +235,196 @@ export function CabinetWiringDiagram({
           const inconsistent = measured && r.current_a !== undefined && Math.abs(sum - r.current_a) > 0.005;
           const key = { cabinet: cabinet.rtu_code, relay: r.relay_no };
           const visible = showAll ? r.circuits : r.circuits.filter(c => !folded.has(c));
+          const relayButton = (
+            <button
+              type="button" disabled={loading || !hasPoles}
+              aria-pressed={isSelected && !selection?.circuit}
+              onClick={() => {
+                if (relayOtherOnly && onSwitchToCabinetScope) {
+                  onSwitchToCabinetScope(key);
+                  return;
+                }
+                onSelect(isSelected && !selection?.circuit ? null : key);
+              }}
+              className={cn(
+                "w-full rounded-xl border border-border border-l-4 border-l-primary bg-muted/35 p-3 text-left transition-colors enabled:hover:border-primary disabled:cursor-not-allowed disabled:bg-muted/50 disabled:text-muted-foreground",
+                relayOtherOnly && !r.alarm && "border-dashed border-l-muted-foreground bg-muted/25 text-muted-foreground",
+                (isSelected || connected) && "border-primary bg-primary/10 ring-1 ring-inset ring-primary/30",
+              )}
+            >
+              <span className="flex flex-wrap items-center justify-between gap-1 font-bold text-foreground">
+                <span>支路 {r.relay_no}{r.name && r.name !== r.relay_no ? " " + r.name.replace(/^支路\s*\d+/, "") : ""}</span>
+                <span className={cn(
+                  "rounded px-1.5 py-0.5 text-[11px] font-semibold",
+                  r.state === "合闸" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-card text-muted-foreground",
+                )}>
+                  {r.state === "未知" ? "状态待回传" : "反馈" + r.state}
+                </span>
+              </span>
+              <span className="mt-1.5 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
+                <span>负载 <strong className="text-foreground">{value(r.current_a, " A")}</strong></span>
+                <span>漏电 <strong className="text-foreground">{value(r.leak_ma, " mA")}</strong></span>
+              </span>
+              {relayOtherOnly && (
+                <span className="mt-1 block text-[11px] text-muted-foreground">
+                  本路 0 杆（他路 {relayWiredCodes.size} 杆）
+                </span>
+              )}
+              {r.protected_24h && <span className="mt-1.5 flex items-center gap-1 font-medium text-primary">
+                <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <rect x="3" y="7" width="10" height="8" rx="2" /><path d="M5 7V4a3 3 0 0 1 6 0v3M8 10v2" />
+                </svg>24h 外接电保护
+              </span>}
+              {!r.enabled && <span className="mt-1 block font-medium text-muted-foreground">已停用</span>}
+              {r.alarm_labels?.map((label) => (
+                <span key={label} className="mt-1 block break-words font-semibold text-destructive">{label}</span>
+              ))}
+              {mismatch && <span className="mt-1 block text-orange-700 dark:text-orange-300">有电流，核对开关反馈</span>}
+              {inconsistent && <span className="mt-1 block text-orange-700 dark:text-orange-300">回路合计 {sum.toFixed(2)}A，读数不符</span>}
+            </button>
+          );
+
+          const renderCircuitCard = (c: (typeof visible)[number], index: number) => {
+            const pressed = isSelected && selection?.circuit === c.circuit_no && selection.phase === c.phase;
+            const linked = containsPole(c.pole_codes);
+            const roadPoles = isCrossStreetRoadView && roadScope
+              ? c.pole_codes.filter((pcode) => roadScope.roadPoleCodes.has(pcode)).length
+              : c.pole_count;
+            const otherPoles = isCrossStreetRoadView ? c.pole_count - roadPoles : 0;
+            const otherOnly = isCrossStreetRoadView && roadPoles === 0 && otherPoles > 0;
+            const hasPoleLampsMap = Boolean(c.pole_lamps && Object.keys(c.pole_lamps).length > 0);
+            const roadLamps = isCrossStreetRoadView && roadScope && hasPoleLampsMap
+              ? c.pole_codes.reduce((acc, pcode) => (
+                  roadScope.roadPoleCodes.has(pcode) ? acc + (c.pole_lamps?.[pcode] ?? 0) : acc
+                ), 0)
+              : undefined;
+            const nextCircuitSelection = { ...key, circuit: c.circuit_no, phase: c.phase };
+            const phaseColor = PHASE_COLOR[c.phase as keyof typeof PHASE_COLOR];
+            const cardBtn = (
+              <button type="button" disabled={loading || !c.pole_count} aria-pressed={pressed}
+                aria-current={linked ? "true" : undefined}
+                className={cn(
+                  "flex h-full w-full flex-col justify-between rounded-xl border border-border bg-card p-2.5 text-left transition-all enabled:hover:border-primary enabled:hover:shadow-sm",
+                  !c.alarm && "disabled:bg-muted/25 disabled:opacity-80",
+                  otherOnly && !c.alarm && "border-dashed bg-muted/25 text-muted-foreground",
+                  (pressed || linked) && "border-primary bg-primary/10 ring-1 ring-inset ring-primary/30",
+                )}
+                onClick={() => {
+                  if (otherOnly && onSwitchToCabinetScope) {
+                    onSwitchToCabinetScope(nextCircuitSelection);
+                    return;
+                  }
+                  onSelect(pressed ? null : nextCircuitSelection);
+                }}
+              >
+                <div className="w-full space-y-1">
+                  <span className="flex flex-wrap items-center justify-between gap-1 font-semibold">
+                    <span className="inline-flex items-center gap-1.5">
+                      {phaseColor && <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: phaseColor }} aria-hidden />}
+                      <span>{c.phase && c.phase + " 相 "}回路 {c.circuit_no}</span>
+                    </span>
+                    {!isCrossStreetRoadView || c.pole_count === 0 ? (
+                      <span className={cn("rounded px-1.5 py-0.5 text-[11px]", linked ? "bg-primary/15 font-bold text-primary" : "bg-muted text-muted-foreground")}>{c.pole_count} 杆</span>
+                    ) : roadPoles > 0 && otherPoles > 0 ? (
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        <span className={cn("rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-bold text-primary", linked && "ring-1 ring-primary")}>
+                          本路 {roadPoles} 杆
+                        </span>
+                        <span className="font-normal text-muted-foreground">
+                          （全回路 {c.pole_count} 杆）
+                        </span>
+                      </span>
+                    ) : roadPoles > 0 ? (
+                      <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-bold text-primary">
+                        本路 {roadPoles} 杆
+                      </span>
+                    ) : (
+                      <span className="font-normal text-muted-foreground">
+                        本路 0 杆（他路 {otherPoles} 杆）
+                      </span>
+                    )}
+                  </span>
+                  {c.name && c.name !== c.circuit_no && <span className="block break-words text-muted-foreground">{c.name}</span>}
+                  {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未挂杆</span>}
+                  {!c.pole_count && (c.current_a ?? 0) <= 0.35 && (c.peak_a ?? 0) > 0.35 &&
+                    <span className="block text-orange-700 dark:text-orange-300">未挂杆，48 小时峰值 {value(c.peak_a, "A")}</span>}
+                  {c.mode && <span className="block text-emerald-700 dark:text-emerald-400" title={c.basis}>
+                    {c.mode === "mute_empty" ? "空载已屏蔽" : "已整定"}（原额定 {value(c.original_a, "A")}）
+                    {c.dimmed_a !== undefined && " 调光参考 " + value(c.dimmed_a, "A")}
+                  </span>}
+                </div>
+
+                <div className="mt-2 w-full border-t border-border/60 pt-1.5">
+                  <span className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                    <span className="whitespace-nowrap">{historical ? "上次" : "实测"} {value(c.current_a, "A")}</span>
+                    <span className="whitespace-nowrap">额定 {value(c.rated_a, "A")}</span>
+                    {!!c.lamp_count && (
+                      <span>
+                        {!isCrossStreetRoadView
+                          ? `${c.lamp_count} 盏`
+                          : roadPoles > 0 && otherPoles > 0
+                            ? roadLamps !== undefined
+                              ? `本路 ${roadLamps} 盏 / 全回路 ${c.lamp_count} 盏`
+                              : `全回路 ${c.lamp_count} 盏`
+                            : roadPoles > 0
+                              ? `本路 ${roadLamps ?? c.lamp_count} 盏`
+                              : `他路 ${c.lamp_count} 盏`}
+                      </span>
+                    )}
+                  </span>
+                  {otherOnly && onSwitchToCabinetScope && (
+                    <span className="mt-1 block text-[11px] font-semibold text-primary">
+                      他路挂杆，点此切全箱查看 -&gt;
+                    </span>
+                  )}
+                  {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
+                    <span key={label} className="mt-1 block break-words text-[11px] font-semibold leading-5 text-destructive">
+                      {label.split(/(?<= \/ )/).map((part) => (
+                        <span key={part} className="inline-block max-w-full whitespace-pre-wrap">{part}</span>
+                      ))}
+                    </span>
+                  ))}
+                  {linked && <span className="mt-1 block font-semibold text-primary">当前灯杆</span>}
+                </div>
+              </button>
+            );
+            if (singleRelayHorizontal) {
+              return <div key={c.phase + ":" + c.circuit_no} className="min-w-0">{cardBtn}</div>;
+            }
+            return (
+              <div key={c.phase + ":" + c.circuit_no} className="relative pl-4 pt-2">
+                <svg className="absolute inset-y-0 left-0 h-full w-4 text-muted-foreground/70" viewBox="0 0 16 60" preserveAspectRatio="none" aria-hidden="true">
+                  <path d={index === visible.length - 1 ? "M7 0V34H16" : "M7 0V60M7 34H16"} fill="none" stroke="currentColor" />
+                </svg>
+                {cardBtn}
+              </div>
+            );
+          };
+
+          if (singleRelayHorizontal) {
+            return (
+              <div key={r.relay_no} className="min-w-0 space-y-1">
+                <div className={cn("text-muted-foreground", (isSelected || connected) && "text-primary")}>
+                  <Contactor relay={r} />
+                </div>
+                <div className="sl-single-relay-layout">
+                  <div className="min-w-0">{relayButton}</div>
+                  <div className="sl-single-relay-circuits">
+                    {visible.map((c, index) => renderCircuitCard(c, index))}
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
           return (
             <div key={r.relay_no} className="min-w-0">
               <div className={cn("text-muted-foreground", (isSelected || connected) && "text-primary")}>
                 <Contactor relay={r} />
               </div>
-              <div className="px-1">
-                <button
-                  type="button" disabled={loading || !hasPoles}
-                  aria-pressed={isSelected && !selection?.circuit}
-                  onClick={() => {
-                    if (relayOtherOnly && onSwitchToCabinetScope) {
-                      onSwitchToCabinetScope(key);
-                      return;
-                    }
-                    onSelect(isSelected && !selection?.circuit ? null : key);
-                  }}
-                  className={cn("w-full rounded-lg border bg-background p-2 text-left enabled:hover:border-primary disabled:cursor-not-allowed disabled:bg-muted/50 disabled:text-muted-foreground",
-                    relayOtherOnly && !r.alarm && "border-dashed bg-muted/25 text-muted-foreground",
-                    (isSelected || connected) && "border-primary bg-primary/5 ring-1 ring-inset ring-primary/30")}
-                >
-                  <span className="flex flex-wrap items-center justify-between gap-1 font-semibold">
-                    <span>支路 {r.relay_no}{r.name && r.name !== r.relay_no ? " " + r.name.replace(/^支路\s*\d+/, "") : ""}</span>
-                    <span className={r.state === "合闸" ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
-                      {r.state === "未知" ? "状态待回传" : "反馈" + r.state}
-                    </span>
-                  </span>
-                  <span className="mt-1 flex flex-wrap gap-x-2 text-[11px]">
-                    <span>负载 {value(r.current_a, " A")}</span>
-                    <span>漏电 {value(r.leak_ma, " mA")}</span>
-                  </span>
-                  {relayOtherOnly && (
-                    <span className="mt-1 block text-[11px] text-muted-foreground">
-                      本路 0 杆（他路 {relayWiredCodes.size} 杆）
-                    </span>
-                  )}
-                  {r.protected_24h && <span className="mt-1 flex items-center gap-1 text-primary">
-                    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                      <rect x="3" y="7" width="10" height="8" rx="2" /><path d="M5 7V4a3 3 0 0 1 6 0v3M8 10v2" />
-                    </svg>24h 外接电保护
-                  </span>}
-                  {!r.enabled && <span className="block">已停用</span>}
-                  {r.alarm_labels?.map((label) => (
-                    <span key={label} className="mt-1 block break-words font-medium text-destructive">{label}</span>
-                  ))}
-                  {mismatch && <span className="block text-orange-700 dark:text-orange-300">有电流，核对开关反馈</span>}
-                  {inconsistent && <span className="block text-orange-700 dark:text-orange-300">回路合计 {sum.toFixed(2)}A，读数不符</span>}
-                </button>
-                {visible.map((c, index) => {
-                  const pressed = isSelected && selection?.circuit === c.circuit_no && selection.phase === c.phase;
-                  const linked = containsPole(c.pole_codes);
-                  const roadPoles = isCrossStreetRoadView && roadScope
-                    ? c.pole_codes.filter((pcode) => roadScope.roadPoleCodes.has(pcode)).length
-                    : c.pole_count;
-                  const otherPoles = isCrossStreetRoadView ? c.pole_count - roadPoles : 0;
-                  const otherOnly = isCrossStreetRoadView && roadPoles === 0 && otherPoles > 0;
-                  const hasPoleLampsMap = Boolean(c.pole_lamps && Object.keys(c.pole_lamps).length > 0);
-                  const roadLamps = isCrossStreetRoadView && roadScope && hasPoleLampsMap
-                    ? c.pole_codes.reduce((acc, pcode) => (
-                        roadScope.roadPoleCodes.has(pcode) ? acc + (c.pole_lamps?.[pcode] ?? 0) : acc
-                      ), 0)
-                    : undefined;
-                  const nextCircuitSelection = { ...key, circuit: c.circuit_no, phase: c.phase };
-                  return (
-                    <div key={c.phase + ":" + c.circuit_no} className="relative pl-4 pt-2">
-                      <svg className="absolute inset-y-0 left-0 h-full w-4 text-muted-foreground" viewBox="0 0 16 60" preserveAspectRatio="none" aria-hidden="true">
-                        <path d={index === visible.length - 1 ? "M7 0V34H16" : "M7 0V60M7 34H16"} fill="none" stroke="currentColor" />
-                      </svg>
-                      <button type="button" disabled={loading || !c.pole_count} aria-pressed={pressed}
-                        aria-current={linked ? "true" : undefined}
-                        className={cn("w-full rounded-md border border-border/70 p-2 text-left enabled:hover:border-primary",
-                          !c.alarm && "disabled:opacity-70",
-                          otherOnly && !c.alarm && "border-dashed bg-muted/25 text-muted-foreground",
-                          (pressed || linked) && "border-primary bg-primary/10")}
-                        onClick={() => {
-                          if (otherOnly && onSwitchToCabinetScope) {
-                            onSwitchToCabinetScope(nextCircuitSelection);
-                            return;
-                          }
-                          onSelect(pressed ? null : nextCircuitSelection);
-                        }}
-                      >
-                        <span className="flex flex-wrap items-center justify-between gap-1 font-medium">
-                          <span>{c.phase && c.phase + " 相 "}回路 {c.circuit_no}</span>
-                          {!isCrossStreetRoadView || c.pole_count === 0 ? (
-                            <span className={linked ? "font-bold text-primary" : "text-muted-foreground"}>{c.pole_count} 杆</span>
-                          ) : roadPoles > 0 && otherPoles > 0 ? (
-                            <span>
-                              <span className={cn("font-semibold", linked ? "text-primary" : "text-foreground")}>
-                                本路 {roadPoles} 杆
-                              </span>
-                              <span className="ml-1 font-normal text-muted-foreground">
-                                （全回路 {c.pole_count} 杆）
-                              </span>
-                            </span>
-                          ) : roadPoles > 0 ? (
-                            <span className={cn("font-semibold", linked ? "text-primary" : "text-foreground")}>
-                              本路 {roadPoles} 杆
-                            </span>
-                          ) : (
-                            <span className="font-normal text-muted-foreground">
-                              本路 0 杆（他路 {otherPoles} 杆）
-                            </span>
-                          )}
-                        </span>
-                        {c.name && c.name !== c.circuit_no && <span className="block break-words">{c.name}</span>}
-                        {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未挂杆</span>}
-                        {!c.pole_count && (c.current_a ?? 0) <= 0.35 && (c.peak_a ?? 0) > 0.35 &&
-                          <span className="block text-orange-700 dark:text-orange-300">未挂杆，48 小时峰值 {value(c.peak_a, "A")}</span>}
-                        {c.mode && <span className="block text-emerald-700 dark:text-emerald-400" title={c.basis}>
-                          {c.mode === "mute_empty" ? "空载已屏蔽" : "已整定"}（原额定 {value(c.original_a, "A")}）
-                          {c.dimmed_a !== undefined && " 调光参考 " + value(c.dimmed_a, "A")}
-                        </span>}
-                        <span className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
-                          <span className="whitespace-nowrap">{historical ? "上次" : "实测"} {value(c.current_a, "A")}</span>
-                          <span className="whitespace-nowrap">额定 {value(c.rated_a, "A")}</span>
-                          {!!c.lamp_count && (
-                            <span>
-                              {!isCrossStreetRoadView
-                                ? `${c.lamp_count} 盏`
-                                : roadPoles > 0 && otherPoles > 0
-                                  ? roadLamps !== undefined
-                                    ? `本路 ${roadLamps} 盏 / 全回路 ${c.lamp_count} 盏`
-                                    : `全回路 ${c.lamp_count} 盏`
-                                  : roadPoles > 0
-                                    ? `本路 ${roadLamps ?? c.lamp_count} 盏`
-                                    : `他路 ${c.lamp_count} 盏`}
-                            </span>
-                          )}
-                        </span>
-                        {otherOnly && onSwitchToCabinetScope && (
-                          <span className="mt-1 block text-[11px] font-medium text-primary">
-                            他路挂杆，点此切全箱查看 -&gt;
-                          </span>
-                        )}
-                        {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
-                          <span key={label} className="mt-1 block break-words text-[11px] font-medium leading-5 text-destructive">
-                            {label.split(/(?<= \/ )/).map((part) => (
-                              <span key={part} className="inline-block max-w-full whitespace-pre-wrap">{part}</span>
-                            ))}
-                          </span>
-                        ))}
-                        {linked && <span className="block font-medium text-primary">当前灯杆</span>}
-                      </button>
-                    </div>
-                  );
-                })}
+              <div className="px-0.5">
+                {relayButton}
+                {visible.map((c, index) => renderCircuitCard(c, index))}
               </div>
             </div>
           );

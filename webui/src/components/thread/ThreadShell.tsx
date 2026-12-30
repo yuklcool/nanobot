@@ -1733,15 +1733,15 @@ function ThreadShellContent({
           </div>
         ) : null}
         {lightingFullscreen ? (
-          <div className="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-4 py-3 text-xs">
-            <Sparkles className="size-4 text-primary" aria-hidden />
-            <strong className="text-sm">小羲 AI 照明助手</strong>
-            <span role="status" className="text-primary">{turnActive && "正在分析…"}</span>
-            <button type="button" className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-accent"
+          <div className="flex shrink-0 items-center gap-2 border-b border-primary/20 bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2.5 text-xs text-white">
+            <Sparkles className="size-4 text-white" aria-hidden />
+            <strong className="text-sm font-bold">小羲 AI 照明助手</strong>
+            <span role="status" className="text-blue-100">{turnActive && "正在分析…"}</span>
+            <button type="button" className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-white/95 hover:bg-white/15"
               onClick={() => changeLightingLayout(false)}>
               <Columns2 className="size-4" aria-hidden />切换左右分栏
             </button>
-            <button type="button" className="rounded-lg p-2 hover:bg-accent" aria-label="收起对话" title="收起对话"
+            <button type="button" className="rounded-lg p-1.5 text-white/95 hover:bg-white/15" aria-label="收起对话" title="收起对话"
               onClick={() => setLightingChatOpen(false)}><X className="size-4" aria-hidden /></button>
           </div>
         ) : headerPortalTarget === undefined ? threadHeader : null}
@@ -1907,7 +1907,7 @@ function ThreadShellContent({
       )}
       {chatCollapsed && (
         <button type="button" data-testid="lighting-chat-launcher" onClick={openLightingChat}
-          className="fixed bottom-5 right-6 z-40 inline-flex h-11 items-center gap-2 rounded-full border border-background/30 bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-lg transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring">
+          className="fixed bottom-5 right-6 z-40 inline-flex h-11 items-center gap-2 rounded-full border border-white/25 bg-gradient-to-r from-blue-600 to-indigo-600 px-4 text-sm font-semibold text-white shadow-xl shadow-blue-600/25 transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring">
           <MessageCircle className="size-5" aria-hidden />问小羲
           {(turnActive || lightingUnread) && <span role="status" className="inline-flex items-center gap-1.5 text-xs">
             <span className="size-2 rounded-full bg-current motion-safe:animate-pulse" />

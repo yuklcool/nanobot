@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { MessageSquare, RotateCcw, ShieldAlert, ShieldCheck } from "@/icons";
+import { MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
@@ -153,7 +153,7 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
                         {state === "分闸反馈待核" && <span className="text-orange-800 dark:text-orange-300">
                           有电流{relay.current_a != null ? " " + relay.current_a + " A" : ""}，核对开关反馈
                         </span>}
-                        {relay.protected_24h && <span className="whitespace-nowrap rounded bg-primary/10 px-1 py-0.5 text-[11px] font-medium text-primary">
+                        {relay.protected_24h && <span className="whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
                           🔒 24h 外接电保护
                         </span>}
                       </div>
@@ -522,11 +522,11 @@ export function ControlSimulatorView({
   return (
     <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl p-3">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">夜间调光仿真</h2>
+          <h2 className="text-sm font-bold text-foreground">夜间调光仿真</h2>
         </div>
-        <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
+        <span className="rounded-full border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary">
           {data?.live_control ? "实控授权已开启，确认后临时调光" : "安全预演，不改变现场亮度"}
         </span>
       </div>
@@ -535,7 +535,7 @@ export function ControlSimulatorView({
       {sel?.cabinet_state === "offline" && <p className="text-xs font-medium">终端离线，未确认供电状态。测算不代表指令可送达。</p>}
       <div className="sl-control-grid">
         {/* Left Column: Target Mode + Target Selector + Dual-Arm Sliders + Relay Lock */}
-        <div className="sl-control-col-6 space-y-3 rounded-xl border border-border/70 bg-muted/30 p-3">
+        <div className="sl-control-col-6 sl-card space-y-3 rounded-xl p-3.5">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1">
@@ -672,9 +672,9 @@ export function ControlSimulatorView({
           </div>
 
           {/* Dual-Arm Independent Controls */}
-          <div className="space-y-2.5 rounded-lg border border-border/70 bg-card p-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-medium">
-              <span className="text-foreground">💡 双臂灯头独立调光</span>
+          <div className="space-y-2.5 rounded-xl border border-border bg-muted/35 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold">
+              <span className="inline-flex items-center gap-1.5 text-foreground"><Zap className="size-3.5 text-primary" aria-hidden />双臂灯头独立调光</span>
               <span className="text-emerald-600 dark:text-emerald-400">仅调已勾选灯臂</span>
             </div>
 
@@ -816,7 +816,7 @@ export function ControlSimulatorView({
         </div>
 
         {/* Right Column: 24h SVG Night Curve + Dual Savings Readout + Two-Step Safety Gate */}
-        <div className="sl-control-col-6 flex flex-col justify-between space-y-3 rounded-xl border border-border/70 bg-muted/30 p-3">
+        <div className="sl-control-col-6 sl-card flex flex-col justify-between space-y-3 rounded-xl p-3.5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
               <span className="font-semibold text-foreground">

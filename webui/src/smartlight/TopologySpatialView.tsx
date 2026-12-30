@@ -666,29 +666,29 @@ export function TopologySpatialView({
     </section>
   );
   const modes = client && (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="inline-flex flex-wrap gap-1 rounded-xl bg-muted p-1 text-xs font-medium">
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-muted/60 p-0.5 text-xs font-semibold">
         {[false, true].map((overview) => (
           <button type="button" key={String(overview)} aria-pressed={city === overview}
             onClick={() => { setFlyTarget(null); setCity(overview); }}
-            className={cn("rounded-lg px-3 py-2", city === overview ? "bg-card text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+            className={cn("rounded-md px-3 py-1.5 transition-colors", city === overview ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card hover:text-foreground")}>
             {overview ? "全城鸟瞰" + (cabinetCount ? " (" + cabinetCount + "箱)" : "") : "当前道路/单箱"}
           </button>
         ))}
       </div>
-      {onMatrix && <Button size="sm" variant="outline" onClick={() => onMatrix()}>配电箱健康矩阵</Button>}
-      {coordActions && <Button size="sm" variant="outline" data-testid="coord-open"
+      {onMatrix && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => onMatrix()}>配电箱健康矩阵</Button>}
+      {coordActions && <Button size="sm" variant="outline" className="h-8 border-primary/30 bg-primary/5 text-xs font-semibold text-primary hover:bg-primary/10" data-testid="coord-open"
         disabled={coordActions.busy} onClick={coordActions.open}>坐标一键补齐</Button>}
       {coordActions && coordOpen && <CoordGovernanceDrawer data={positions} actions={coordActions}
         message={coordMessage} close={() => { setCoordOpen(false); setCoordMessage(""); }} />}
-      {!coordOpen && !picking && coordMessage && <span role="status" className="text-xs">{coordMessage}</span>}
+      {!coordOpen && !picking && coordMessage && <span role="status" className="text-xs text-primary">{coordMessage}</span>}
     </div>
   );
 
   if (city && client) return (
     <div className="space-y-3 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
       {replayNotice}
-      {modes}
+      <div className="sl-card rounded-xl p-2.5">{modes}</div>
       <CityCabinetMap replay={!!replayLabel} client={client} revision={matrixRevision} layer={mapLayer} onLayer={setMapLayer}
         isActive={isActive} onMissing={() => onMatrix?.(true)}
         onDrill={(code) => {
@@ -699,54 +699,109 @@ export function TopologySpatialView({
   );
 
   return (
-    <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+    <div className="space-y-3 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
       {replayNotice}
-      {modes}
-      {/* Compact Top Control Bar: Title + Road Dropdown (Live Faults + Dated Report Rate) + Global Search */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="py-0.5 text-sm leading-6 font-semibold text-foreground">供电拓扑因果图谱与空间点位联动台</h2>
-          <p className="text-xs text-muted-foreground">
-            日报考核按盏统计。末次巡测未亮或待核、带告警亮灯按杆统计，离线时仅显示历史读数。
-          </p>
+      {/* Unified Single-Card Spatial Command Toolbar */}
+      <div className="sl-card space-y-2.5 rounded-xl p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <h2 className="text-sm font-bold text-foreground">供电拓扑因果图谱与空间点位联动台</h2>
+            <p className="text-xs text-muted-foreground">
+              日报考核按盏统计。末次巡测未亮或待核、带告警亮灯按杆统计，离线时仅显示历史读数。
+            </p>
+          </div>
+          {modes}
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-1.5">
-          <select
-            aria-label="选择道路"
-            value={roadInput}
-            onChange={(ev) => handleRoadChange(ev.target.value)}
-            className="h-8 max-w-[290px] rounded-lg border border-border/80 bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <option value="">重点路段总览</option>
-            {(data?.streets ?? []).map((st) => (
-              <option key={st.street_id || st.street_name} value={st.street_name}>
-                {scopeMode === "cabinet" && st.street_name === roadInput
-                  ? st.street_name + "（全路 " + st.pole_count + " 杆，当前仅看单箱）"
-                  : formatRoadDropdownOption(st)}
-              </option>
-            ))}
-          </select>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+          <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label="选择道路"
+              value={roadInput}
+              onChange={(ev) => handleRoadChange(ev.target.value)}
+              className="h-8 max-w-[320px] rounded-lg border border-border bg-muted/40 px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <option value="">重点路段总览</option>
+              {(data?.streets ?? []).map((st) => (
+                <option key={st.street_id || st.street_name} value={st.street_name}>
+                  {scopeMode === "cabinet" && st.street_name === roadInput
+                    ? st.street_name + "（全路 " + st.pole_count + " 杆，当前仅看单箱）"
+                    : formatRoadDropdownOption(st)}
+                </option>
+              ))}
+            </select>
 
-          <div className="flex items-center gap-1">
-            <input
-              type="text"
-              aria-label="搜索道路或设备编码"
-              value={searchInput}
-              onChange={(ev) => setSearchInput(ev.target.value)}
-              placeholder="搜全城道路/终端号/灯杆号..."
-              className="h-8 w-36 rounded-lg border border-border/80 bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-44"
-            />
-            <Button type="submit" size="sm" variant="outline" disabled={loading} className="h-8 px-2.5 text-xs">
-              <Search className="h-3.5 w-3.5" aria-hidden />
-              <span className="ml-1">查询</span>
-            </Button>
-          </div>
-        </form>
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                aria-label="搜索道路或设备编码"
+                value={searchInput}
+                onChange={(ev) => setSearchInput(ev.target.value)}
+                placeholder="搜全城道路/终端号/灯杆号..."
+                className="h-8 w-36 rounded-lg border border-border bg-muted/40 px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-48"
+              />
+              <Button type="submit" size="sm" variant="outline" disabled={loading} className="h-8 px-2.5 text-xs font-medium">
+                <Search className="h-3.5 w-3.5 text-primary" aria-hidden />
+                <span className="ml-1">查询</span>
+              </Button>
+            </div>
+          </form>
+
+          {scopeBannerMeta ? (
+            <div
+              data-testid="topology-scope-switcher"
+              className="flex flex-wrap items-center gap-1.5 text-xs"
+            >
+              <span className="font-semibold text-muted-foreground">空间视野范围:</span>
+              {scopeBannerMeta.roadName ? (
+                <button
+                  type="button"
+                  data-testid="scope-btn-road"
+                  aria-pressed={scopeMode === "road"}
+                  onClick={() => handleSwitchToRoadScope(scopeBannerMeta.roadName)}
+                  className={cn(
+                    "rounded-lg px-2.5 py-1 font-semibold transition-colors",
+                    scopeMode === "road"
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "border border-border bg-muted/50 text-foreground hover:bg-accent",
+                  )}
+                >
+                  按道路查看: {scopeBannerMeta.roadName} ({scopeBannerMeta.roadPoles}杆 | 异常{scopeBannerMeta.roadFaults})
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                data-testid="scope-btn-cabinet"
+                aria-pressed={scopeMode === "cabinet"}
+                onClick={() => { setSelection(null); handleSwitchToCabinetScope(scopeBannerMeta.cabinet); }}
+                className={cn(
+                  "rounded-lg px-2.5 py-1 font-semibold transition-colors",
+                  scopeMode === "cabinet"
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "border border-border bg-muted/50 text-foreground hover:bg-accent",
+                )}
+              >
+                按配电箱全辖查看: {scopeBannerMeta.shortCode} {scopeBannerMeta.cabinet.name} ({scopeBannerMeta.totalPoles}杆
+                {scopeBannerMeta.streetCount > 1 ? ` | 跨${scopeBannerMeta.streetCount}条路` : ""} | 异常
+                {scopeBannerMeta.totalFaults}杆)
+              </button>
+
+              {scopeBannerMeta.breakdown.length > 1 ? (
+                <span className="text-[11px] text-muted-foreground">
+                  跨街明细:{" "}
+                  {scopeBannerMeta.breakdown
+                    .map((b) => `${b.road} ${b.poles}杆${b.fault_poles > 0 ? `(异常${b.fault_poles})` : ""}`)
+                    .join(" / ")}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
 
       {singlePole && activeRoadName && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 p-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/10 p-2.5 text-xs">
           <span>单杆检索，当前仅显示 {allPoles[0]?.pole_code}
             {!hasValidCoord(allPoles[0].lng, allPoles[0].lat) && "（无坐标，请看灯杆详情）"}</span>
           <Button size="sm" variant="outline" onClick={() => handleSwitchToRoadScope(activeRoadName)}>
@@ -754,60 +809,6 @@ export function TopologySpatialView({
           </Button>
         </div>
       )}
-
-      {/* Prominent Dual-Scope Switcher Bar (Road View <-> Full Cross-Street Cabinet Jurisdiction View) */}
-      {scopeBannerMeta ? (
-        <div
-          data-testid="topology-scope-switcher"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/35 bg-primary/5 px-3 py-2 text-xs"
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-foreground">空间视野范围:</span>
-            {scopeBannerMeta.roadName ? (
-              <button
-                type="button"
-                data-testid="scope-btn-road"
-                aria-pressed={scopeMode === "road"}
-                onClick={() => handleSwitchToRoadScope(scopeBannerMeta.roadName)}
-                className={cn(
-                  "rounded-lg px-2.5 py-1 font-medium transition-colors",
-                  scopeMode === "road"
-                    ? "bg-primary text-primary-foreground"
-                    : "border border-border/80 bg-background text-foreground hover:bg-accent",
-                )}
-              >
-                按道路查看: {scopeBannerMeta.roadName} ({scopeBannerMeta.roadPoles}杆 | 异常{scopeBannerMeta.roadFaults})
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              data-testid="scope-btn-cabinet"
-              aria-pressed={scopeMode === "cabinet"}
-              onClick={() => { setSelection(null); handleSwitchToCabinetScope(scopeBannerMeta.cabinet); }}
-              className={cn(
-                "rounded-lg px-2.5 py-1 font-medium transition-colors",
-                scopeMode === "cabinet"
-                  ? "bg-primary text-primary-foreground"
-                  : "border border-border/80 bg-background text-foreground hover:bg-accent",
-              )}
-            >
-              按配电箱全辖查看: {scopeBannerMeta.shortCode} {scopeBannerMeta.cabinet.name} ({scopeBannerMeta.totalPoles}杆
-              {scopeBannerMeta.streetCount > 1 ? ` | 跨${scopeBannerMeta.streetCount}条路` : ""} | 异常
-              {scopeBannerMeta.totalFaults}杆)
-            </button>
-          </div>
-
-          {scopeBannerMeta.breakdown.length > 1 ? (
-            <div className="text-[11px] text-muted-foreground">
-              跨街明细:{" "}
-              {scopeBannerMeta.breakdown
-                .map((b) => `${b.road} ${b.poles}杆${b.fault_poles > 0 ? `(异常${b.fault_poles})` : ""}`)
-                .join(" / ")}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
 
       {filtered && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
@@ -934,7 +935,7 @@ export function TopologySpatialView({
       {/* 9-Layer Supply Causal Topology Chain with Loading Shimmer Guard */}
       <div
         className={cn(
-          "relative space-y-2.5 rounded-xl border border-border/70 bg-muted/30 p-3 transition-opacity",
+          "sl-card relative space-y-3 rounded-xl p-3.5 transition-opacity",
           loading && "opacity-75",
         )}
         data-testid="topology-causal-chain"
@@ -1031,14 +1032,14 @@ export function TopologySpatialView({
               <div
                 key={`${node.layer}-${index}`}
                 className={cn(
-                  "rounded-lg bg-card p-2.5",
+                  "rounded-xl p-2.5",
                   loading
-                    ? "animate-pulse border border-border/50"
+                    ? "animate-pulse border border-border/50 bg-muted/30"
                     : isFault
-                      ? "border-2 border-destructive"
+                      ? "border border-destructive/60 border-l-4 border-l-destructive bg-destructive/5"
                       : isWarn
-                        ? "border border-orange-500/60"
-                        : "border border-border/70",
+                        ? "border border-orange-500/50 border-l-4 border-l-orange-500 bg-orange-500/5"
+                        : "border border-border bg-muted/30",
                 )}
               >
                 <div className={cn("text-[11px] font-medium", isFault ? "font-semibold text-destructive" : "text-muted-foreground")}>

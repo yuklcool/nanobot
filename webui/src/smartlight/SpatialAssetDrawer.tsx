@@ -207,11 +207,11 @@ export function SpatialAssetDrawer({
   return (
     <div
       data-testid="topology-inspector-card"
-      className="sl-drawer-pane-height flex min-h-0 flex-col justify-between overflow-hidden rounded-xl border border-border/70 bg-muted/30"
+      className="sl-drawer-pane-height sl-card flex min-h-0 flex-col justify-between overflow-hidden rounded-xl"
     >
       {/* Top Segmented Directory Header: 配电箱 (N) | 单灯杆 (M) */}
-      <div className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-border/60 bg-background/65 p-2.5">
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5 text-xs">
+      <div className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-border bg-card p-2.5">
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted/60 p-0.5 text-xs">
           <button
             type="button"
             data-testid="drawer-tab-cabinets"

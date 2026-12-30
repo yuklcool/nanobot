@@ -1,5 +1,71 @@
 /* SmartLight Container Queries & Scoped Leaflet GIS Overrides */
 
+/* Scheme 1: Modern Tech-Blue-White Cockpit Design System (Light + Dark) */
+.smartlight-canvas-pane,
+.sl-floating-chat,
+[data-testid="lighting-chat-launcher"] {
+  --background: 218 55% 96.8%;
+  --foreground: 222 47% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 47% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 47% 11%;
+  --primary: 221.2 83.2% 53.3%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 216 45% 94.8%;
+  --secondary-foreground: 222 47% 14%;
+  --muted: 216 42% 95.2%;
+  --muted-foreground: 217 22% 41%;
+  --accent: 215 70% 94.5%;
+  --accent-foreground: 221 75% 36%;
+  --border: 216 32% 88.5%;
+  --input: 216 32% 88.5%;
+  --ring: 221.2 83.2% 53.3%;
+  --sl-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.045), 0 6px 18px rgba(37, 99, 235, 0.04);
+}
+
+.dark .smartlight-canvas-pane,
+.dark .sl-floating-chat,
+.dark [data-testid="lighting-chat-launcher"] {
+  --background: 218 55% 8%;
+  --foreground: 214 32% 95%;
+  --card: 218 48% 12.5%;
+  --card-foreground: 214 32% 95%;
+  --popover: 218 48% 12.5%;
+  --popover-foreground: 214 32% 95%;
+  --primary: 217.2 91.2% 59.8%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 218 44% 16.5%;
+  --secondary-foreground: 214 32% 95%;
+  --muted: 218 44% 16.5%;
+  --muted-foreground: 216 24% 68%;
+  --accent: 218 46% 20%;
+  --accent-foreground: 213 94% 78%;
+  --border: 218 40% 22%;
+  --input: 218 40% 22%;
+  --ring: 217.2 91.2% 59.8%;
+  --sl-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.sl-card {
+  background-color: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  box-shadow: var(--sl-card-shadow);
+}
+
+/* Keep portaled SmartLight drawers and modals on the same Tech-Blue brand accent */
+body:has(.smartlight-canvas-pane) [role="dialog"] {
+  --primary: 221.2 83.2% 53.3%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 221.2 83.2% 53.3%;
+}
+
+.dark body:has(.smartlight-canvas-pane) [role="dialog"] {
+  --primary: 217.2 91.2% 59.8%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 217.2 91.2% 59.8%;
+}
+
 /* Let the fixed canvas and conversation clear the host header without
    raising either above body portals (dialogs, sheets and notifications). */
 .workbench-body:has(.sl-fullscreen) {
@@ -204,13 +270,46 @@
   }
 }
 
+.sl-bento-briefing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.875rem;
+}
+
+.sl-single-relay-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+}
+
+.sl-single-relay-circuits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 0.625rem;
+}
+
+@container canvas (min-width: 860px) {
+  .sl-single-relay-layout {
+    grid-template-columns: minmax(220px, 3fr) minmax(0, 9fr);
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+}
+
+@container canvas (min-width: 1180px) {
+  .sl-bento-briefing {
+    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    align-items: start;
+  }
+}
+
 @container canvas (min-width: 1200px) {
   .sl-map-pane-height,
   .sl-drawer-pane-height {
-    height: clamp(540px, calc(100dvh - 225px), 820px);
+    height: clamp(540px, calc(100dvh - 205px), 830px);
   }
   .sl-map-pane-expanded {
-    height: clamp(620px, calc(100dvh - 205px), 960px) !important;
+    height: clamp(620px, calc(100dvh - 190px), 960px) !important;
   }
   .sl-plan-grid,
   .sl-insights {

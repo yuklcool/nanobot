@@ -1,7 +1,7 @@
 import { repairStates, type CreateRepair, type RepairDraft, type WorkBoard } from "./types";
 import { HealthScoreBanner } from "./HealthScoreBanner";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, MessageSquare, RefreshCw, Search, Zap } from "@/icons";
+import { Download, MessageSquare, RefreshCw, Search, Wrench, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
@@ -132,9 +132,9 @@ export function EnergyAuditView({
     if (!onRepair) return null;
     const order = orders.get(draft.source_ref) ?? orders.get(draft.source_ref.split("/").slice(0, 2).join("/"));
     return (
-      <button type="button" className="relative z-10 mr-1 rounded-md border bg-background px-2 py-1 font-sans text-xs hover:bg-accent"
+      <button type="button" className="relative z-10 mr-1 inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 font-sans text-xs hover:bg-accent"
         onClick={() => order ? onViewOrder?.(order.order_id) : onRepair(draft)}>
-        {order ? order.order_id + " / " + repairStates[order.status] : "🔧 " + label}
+        {order ? order.order_id + " / " + repairStates[order.status] : <><Wrench className="h-3 w-3 text-primary" aria-hidden /><span>{label}</span></>}
       </button>
     );
   }
@@ -246,11 +246,11 @@ export function EnergyAuditView({
   );
 
   return (
-    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-audit">
+    <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-audit">
       {/* Header & Chart Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="sl-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl p-3.5">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">能耗稽核与硬件亚健康体检</h2>
+          <h2 className="text-sm font-bold text-foreground">能耗稽核与硬件亚健康体检</h2>
           <p className="text-xs text-muted-foreground">
             考核日报 {data?.rate_ranking[0]?.report_date || "待发布"} / 电表日结 {data?.energy_anomalies[0]?.target_date || "待回传"}
           </p>
@@ -300,7 +300,7 @@ export function EnergyAuditView({
       {trends && <TrendChartsPanel data={trends} />}
 
       {/* Visual Horizontal Bar / Comparison Chart + Search & Expand All (E-01) */}
-      <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/30 p-3">
+      <div className="sl-card space-y-2.5 rounded-xl p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-foreground">
             {chartMode === "rate"
@@ -552,18 +552,18 @@ export function EnergyAuditView({
         </div>
 
         {data?.plan_checks ? <section className="grid gap-2 text-xs sm:grid-cols-2" aria-label="节能方案检查">
-          <p className="rounded-lg border p-2">临期方案 <strong>{data.plan_checks.expiring} 套</strong>
-            <span className="block text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span></p>
-          <p className="rounded-lg border p-2">空白道路 <strong>{data.plan_checks.gaps} 条</strong>
-            <span className="block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
+          <p className="sl-card rounded-xl border-l-4 border-l-orange-500 p-3">临期方案 <strong>{data.plan_checks.expiring} 套</strong>
+            <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span></p>
+          <p className="sl-card rounded-xl border-l-4 border-l-primary p-3">空白道路 <strong>{data.plan_checks.gaps} 条</strong>
+            <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
         </section> : <p className="text-xs text-muted-foreground">暂未取得节能方案检查结果</p>}
         {governance && <section aria-label="台账配置进度" className="space-y-2">
           <p className="text-xs text-muted-foreground">台账配置进度，独立列示。仅体检实核减少的异常影响评分。</p>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {governance.domains.map(d => <button key={d.domain} type="button" onClick={() => onGovernance?.(d.domain)}
               data-testid={"audit-governance-" + d.domain}
-              className="space-y-1 rounded-lg border p-2 text-left text-xs hover:border-primary">
-              <span className="block font-medium">{d.title}</span>
+              className="sl-card space-y-1 rounded-xl p-3 text-left text-xs transition-colors hover:border-primary">
+              <span className="block font-semibold text-foreground">{d.title}</span>
               <span className="block text-muted-foreground">{d.note}</span>
               <span className="block">原生 {d.original} 项，工作台已配置 {d.applied} 项</span>
               <span className="font-semibold text-primary">一键配置治理 →</span>
@@ -579,6 +579,11 @@ export function EnergyAuditView({
         <div className="sl-health-grid">
           {cards.map((card) => {
             const selected = activeHealthNode === card.node;
+            const leftBar = card.severity === "critical" || card.severity === "high"
+              ? "border-l-4 border-l-destructive"
+              : card.severity === "medium"
+                ? "border-l-4 border-l-orange-500"
+                : "border-l-4 border-l-primary";
             return (
               <article key={card.node} className="flex min-w-0 flex-col">
               <button
@@ -587,10 +592,9 @@ export function EnergyAuditView({
                 aria-pressed={selected}
                 onClick={() => handleHealthCardClick(card)}
                 className={cn(
-                  "flex flex-1 items-start justify-between gap-2 rounded-xl border p-3 text-left text-xs transition-colors",
-                  selected
-                    ? "border-primary bg-secondary/60"
-                    : "border-border/70 bg-muted/30 hover:bg-accent/50",
+                  "sl-card flex flex-1 items-start justify-between gap-2 rounded-xl p-3 text-left text-xs transition-all hover:border-primary/60",
+                  leftBar,
+                  selected && "border-primary bg-primary/5 ring-1 ring-primary/30",
                 )}
               >
                 <div className="min-w-0 space-y-1">

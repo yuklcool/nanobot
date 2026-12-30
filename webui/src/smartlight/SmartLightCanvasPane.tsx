@@ -3,7 +3,22 @@ import "./leaflet-overrides.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ThemeToggleIcon } from "@/components/icons/ThemeToggleIcon";
-import { Columns2, Maximize2, MessageCircle, PanelRightClose, RefreshCw, Search, Sparkles, X } from "@/icons";
+import {
+  Activity,
+  Columns2,
+  Maximize2,
+  MessageCircle,
+  OverviewIcon,
+  PanelRightClose,
+  RefreshCw,
+  Search,
+  Settings2,
+  ShieldAlert,
+  Sparkles,
+  X,
+  Zap,
+  type IconComponent,
+} from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useRegisterSidebarPanel } from "@/components/ui/sidebar-panel";
 import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
@@ -96,12 +111,12 @@ export function writeStoredCanvasOpen(open: boolean): void {
   }
 }
 
-const TAB_ITEMS: ReadonlyArray<{ id: SmartLightCanvasTab; label: string; shortLabel: string }> = [
-  { id: "briefing", label: "🧠 AI 值班总览", shortLabel: "总览" },
-  { id: "topology", label: "⚡ 拓扑根因与空间台", shortLabel: "拓扑" },
-  { id: "control", label: "🎛️ 智能控灯与策略沙盘", shortLabel: "控灯" },
-  { id: "alarms", label: "🛡️ 告警降噪处置台", shortLabel: "告警" },
-  { id: "audit", label: "📊 能耗稽核与亚健康体检", shortLabel: "体检" },
+const TAB_ITEMS: ReadonlyArray<{ id: SmartLightCanvasTab; label: string; shortLabel: string; Icon: IconComponent }> = [
+  { id: "briefing", label: "AI 值班总览", shortLabel: "总览", Icon: OverviewIcon },
+  { id: "topology", label: "拓扑根因与空间台", shortLabel: "拓扑", Icon: Zap },
+  { id: "control", label: "智能控灯与策略沙盘", shortLabel: "控灯", Icon: Settings2 },
+  { id: "alarms", label: "告警降噪处置台", shortLabel: "告警", Icon: ShieldAlert },
+  { id: "audit", label: "能耗稽核与亚健康体检", shortLabel: "体检", Icon: Activity },
 ];
 
 export function SmartLightCanvasToggleButton({
@@ -879,21 +894,21 @@ export function SmartLightCanvasPane({
   };
 
   const workspaceBody = (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden [container:lighting/inline-size]" data-testid="smartlight-canvas-surface">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background [container:lighting/inline-size]" data-testid="smartlight-canvas-surface">
       {/* Top Workspace Header Strip */}
-      <div className="sl-header flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
-            羲
+      <div className="sl-header flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2 shadow-sm">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
+            <Sparkles className="size-4" aria-hidden />
           </div>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-xs font-semibold text-foreground sm:text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-xs font-bold tracking-tight text-foreground sm:text-sm">
                 小羲·AI智慧照明工作台
               </span>
               <span
                 data-testid="smartlight-scale-badge"
-                className="rounded-full border border-border/70 bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+                className="rounded-full border border-border bg-muted/60 px-2.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground"
               >
                 {scaleText}
               </span>
@@ -901,26 +916,22 @@ export function SmartLightCanvasPane({
           </div>
         </div>
 
-        <button type="button" data-testid="governance-open" onClick={() => openGovernance()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2 text-xs font-medium text-primary hover:bg-accent">
-          一键配置治理
-          {governance && <span className="rounded-full bg-primary px-1.5 text-primary-foreground">
-            {governance.totals.automatic || "已生效 " + governance.totals.applied}</span>}
-        </button>
         <button type="button" onClick={() => setDirectory("search")} aria-keyshortcuts="Control+k Meta+k"
-          className="inline-flex h-8 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-xs hover:border-primary">
-          <Search className="size-3.5" aria-hidden />搜路/箱/杆/告警
-          <kbd className="rounded border bg-muted px-1 text-[10px]">Ctrl+K</kbd>
+          className="inline-flex h-8 min-w-[180px] items-center gap-2 rounded-full border border-border bg-muted/55 px-3 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground sm:min-w-[230px]">
+          <Search className="size-3.5 text-primary" aria-hidden />
+          <span className="flex-1 truncate text-left">搜路/箱/杆/告警</span>
+          <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">Ctrl+K</kbd>
         </button>
+
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           {clock ? (
             <span
               data-testid="smartlight-clock-badge"
               className={cn(
-                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium",
+                "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 font-medium",
                 clock.is_daytime_cut
-                  ? "border-border/70 bg-background text-orange-700 dark:text-orange-300"
-                  : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                  ? "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-300"
+                  : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
               )}
             >
               <span
@@ -937,14 +948,21 @@ export function SmartLightCanvasPane({
             </span>
           ) : null}
 
-          <div role="group" aria-label="拓扑与配电箱巡测时段" className="inline-flex rounded-lg border bg-muted p-0.5">
-            <span className="self-center px-1 text-muted-foreground">拓扑</span>
+          <button type="button" data-testid="governance-open" onClick={() => openGovernance()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/15">
+            一键配置治理
+            {governance && <span className="rounded-full bg-primary px-1.5 py-0.2 font-mono text-[11px] text-primary-foreground">
+              {governance.totals.automatic || "已生效 " + governance.totals.applied}</span>}
+          </button>
+
+          <div role="group" aria-label="拓扑与配电箱巡测时段" className="inline-flex h-8 items-center rounded-lg border border-border bg-muted/60 p-0.5">
+            <span className="px-1.5 text-muted-foreground">拓扑</span>
             {[false, true].map(night => (
               <button type="button" key={String(night)} data-testid={night ? "window-replay" : "window-realtime"}
                 title={night ? "查看夜间满亮窗口的拓扑和配电箱电参" : "查看实时拓扑和配电箱电参"}
                 aria-pressed={replay === night} onClick={() => changeWindow(night)}
-                className={cn("whitespace-nowrap rounded-md px-2 py-1 font-medium",
-                  replay === night ? "bg-primary text-primary-foreground" : "hover:bg-background")}>
+                className={cn("h-7 whitespace-nowrap rounded-md px-2 font-semibold transition-colors",
+                  replay === night ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card hover:text-foreground")}>
                 {night ? "满亮复盘" : "实时运行"}
               </button>
             ))}
@@ -952,10 +970,10 @@ export function SmartLightCanvasPane({
           <span
             data-testid="smartlight-mode-badge"
             className={cn(
-              "rounded-md px-2 py-0.5 font-medium",
+              "inline-flex h-8 items-center rounded-full border px-2.5 font-medium",
               liveControl
-                ? "bg-destructive/15 text-destructive"
-                : "bg-primary/10 text-primary",
+                ? "border-destructive/30 bg-destructive/15 text-destructive"
+                : "border-primary/25 bg-primary/10 text-primary",
             )}
           >
             {sourceMode === "demo"
@@ -967,13 +985,13 @@ export function SmartLightCanvasPane({
 
           {fullscreen && (
             <button type="button" data-testid="lighting-chat-toggle" aria-expanded={chatOpen}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90"
               onClick={onToggleChat}>
               <MessageCircle className="size-4" aria-hidden />{chatOpen ? "收起小羲" : "问小羲"}
             </button>
           )}
           {fullscreen && onToggleTheme && (
-            <button type="button" data-testid="lighting-theme" className="rounded-lg p-2 hover:bg-accent"
+            <button type="button" data-testid="lighting-theme" className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               aria-label={theme === "dark" ? "切换浅色主题" : "切换深色主题"}
               title={theme === "dark" ? "切换浅色主题" : "切换深色主题"} onClick={onToggleTheme}>
               <ThemeToggleIcon theme={theme} className="size-4" />
@@ -981,7 +999,7 @@ export function SmartLightCanvasPane({
           )}
           {mode !== "sheet" && (
             <button type="button" data-testid="lighting-layout"
-              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border bg-card px-2.5 text-xs font-medium hover:bg-accent"
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
               onClick={() => onChangeLayout(!fullscreen)}>
               {fullscreen ? <Columns2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
               {fullscreen ? "切回左右分栏" : "全屏铺满"}
@@ -992,7 +1010,7 @@ export function SmartLightCanvasPane({
             aria-label="刷新照明工作台数据"
             title="刷新照明工作台数据"
             onClick={handleRefresh}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <RefreshCw className={cn("h-3.5 w-3.5", anyLoading && "animate-spin")} aria-hidden />
           </button>
@@ -1002,7 +1020,7 @@ export function SmartLightCanvasPane({
             aria-label="收起照明工作台"
             title="收起照明工作台"
             onClick={onClose}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {mode === "sheet" ? (
               <X className="h-4 w-4" aria-hidden />
@@ -1014,10 +1032,11 @@ export function SmartLightCanvasPane({
       </div>
 
       {/* 5-Tab Navigation Bar */}
-      <div className="sl-navigation flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/60 bg-background/60 px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="sl-navigation flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border bg-card/90 px-3.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div role="tablist" aria-label="智慧照明工作台视图" className="flex items-center gap-1.5">
           {TAB_ITEMS.map((tab) => {
             const selected = activeTab === tab.id;
+            const TabIcon = tab.Icon;
             return (
               <button
                 key={tab.id}
@@ -1028,12 +1047,13 @@ export function SmartLightCanvasPane({
                 data-testid={`smartlight-tab-${tab.id}`}
                 onClick={() => onSelectTab(tab.id)}
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   selected
-                    ? "bg-primary text-primary-foreground"
-                    : "border border-border/70 bg-card text-foreground hover:bg-accent",
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >
+                <TabIcon className={cn("h-3.5 w-3.5 shrink-0", selected ? "text-primary-foreground" : "text-primary")} aria-hidden />
                 <span className="sl-tab-label">{tab.label}</span>
                 <span aria-hidden className="sl-tab-short hidden">{tab.shortLabel}</span>
                 {tab.id === "alarms" && activeAlarmCount > 0 ? (

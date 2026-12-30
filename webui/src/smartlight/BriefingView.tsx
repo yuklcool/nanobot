@@ -106,58 +106,76 @@ export function BriefingView({
       "control", { category: "plans_overview" }],
   ];
   const activeCabinets = scale.rtus_total - scale.rtus_disabled;
-  const rtuOnlineRate = activeCabinets > 0 ? (scale.rtus_online / activeCabinets * 100).toFixed(1) + "%" : "暂无";
+  const rtuOnlineNum = activeCabinets > 0 ? (scale.rtus_online / activeCabinets) * 100 : 0;
+  const rtuOnlineRate = activeCabinets > 0 ? rtuOnlineNum.toFixed(1) + "%" : "暂无";
   const actionableEvents = kpis.actionable_events ?? kpis.root_cause_clusters + kpis.isolated_faults;
+  const alarmRatio = kpis.raw_alarms > 0 ? Math.min(100, Math.round((actionableEvents / kpis.raw_alarms) * 100)) : 0;
 
   return (
-    <div className="space-y-4 p-3.5 sm:p-4" data-testid="smartlight-view-briefing">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">贺州全城照明值班简报</h2>
-          <p className="text-xs text-muted-foreground">
-            实时告警、夜间亮灯监测与硬件体检
-          </p>
+    <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-briefing">
+      {/* Cockpit Hero Banner */}
+      <div className="sl-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5 sm:px-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+            <Sparkles className="h-5 w-5" aria-hidden />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-foreground sm:text-base">贺州全城照明值班简报</h2>
+              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                日落 {clock.sunset} / 日出 {clock.sunrise}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              实时告警、夜间亮灯监测与硬件体检
+            </p>
+          </div>
         </div>
-        <span className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1 font-mono text-xs text-muted-foreground">
-          日落 {clock.sunset} / 日出 {clock.sunrise}
-        </span>
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button" size="sm" variant="outline" className="h-8 gap-1.5 border-primary/30 bg-primary/5 px-3 text-xs font-semibold text-primary hover:bg-primary/10"
+            onClick={() => onSendPrompt(
+              `请生成 ${clock.date} 早班交接汇报。亮灯率（${kpis.report_date || "日期待核"}）${kpis.open_rate_pct == null ? "暂无" : kpis.open_rate_pct + "%"}，`
+              + `上线率（${kpis.online_report_date || kpis.report_date || "日期待核"}）${kpis.online_rate_pct == null ? "暂无" : kpis.online_rate_pct + "%"}，`
+              + `待办 ${actionableEvents} 项（配电箱 ${kpis.root_cause_clusters}，独立单灯 ${kpis.isolated_faults}）。`
+              + "请核对工单、交接备忘和电表日结日期，分别列出用电异动与缺抄。预演不算实控，缺测标明待核。",
+            )}
+          >
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+            让小羲生成早班交接汇报
+          </Button>
+          <Button
+            type="button" size="sm" className="h-8 gap-1.5 px-3 text-xs font-semibold shadow-sm"
+            disabled={exporting} onClick={() => { void exportHandover(); }}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden />
+            {exporting ? "正在生成交接单..." : "导出早班交接单"}
+          </Button>
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
-        <Button
-          type="button" size="sm" className="h-8 gap-1 px-2.5 text-xs"
-          disabled={exporting} onClick={() => { void exportHandover(); }}
-        >
-          <Download className="h-3.5 w-3.5" aria-hidden />
-          {exporting ? "正在生成交接单..." : "导出早班交接单"}
-        </Button>
-        <Button
-          type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
-          onClick={() => onSendPrompt(
-            `请生成 ${clock.date} 早班交接汇报。亮灯率（${kpis.report_date || "日期待核"}）${kpis.open_rate_pct == null ? "暂无" : kpis.open_rate_pct + "%"}，`
-            + `上线率（${kpis.online_report_date || kpis.report_date || "日期待核"}）${kpis.online_rate_pct == null ? "暂无" : kpis.online_rate_pct + "%"}，`
-            + `待办 ${actionableEvents} 项（配电箱 ${kpis.root_cause_clusters}，独立单灯 ${kpis.isolated_faults}）。`
-            + "请核对工单、交接备忘和电表日结日期，分别列出用电异动与缺抄。预演不算实控，缺测标明待核。",
-          )}
-        >
-          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
-          让小羲生成早班交接汇报
-        </Button>
-      </div>
-
+      {/* 8 Elevated KPI Cards with Semantic Top Accent Bars & Micro Progress */}
       <div className="sl-kpi-grid">
         <button
           type="button"
           data-testid="briefing-kpi-rtu"
           onClick={onMatrix ?? (() => onNavigateTab("topology"))}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">在用配电箱在线 / 健康矩阵</div>
-          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
+          <span className="absolute inset-x-0 top-0 h-1 bg-emerald-500" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>在用配电箱在线 / 健康矩阵</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+          </div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
             {scale.rtus_online.toLocaleString()}{" "}
             <span className="text-xs font-normal text-muted-foreground">/ {activeCabinets.toLocaleString()} 台</span>
           </div>
-          <div className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, rtuOnlineNum)}%` }} />
+          </div>
+          <div className="mt-1.5 text-xs text-emerald-700 dark:text-emerald-300">
             在线率 {rtuOnlineRate}，离线 {scale.rtus_offline} 台<br />共 {scale.rtus_total} 台，停用 {scale.rtus_disabled} 台
           </div>
         </button>
@@ -166,13 +184,20 @@ export function BriefingView({
           type="button"
           data-testid="briefing-kpi-rate"
           onClick={() => onNavigateTab("audit", { chart_mode: "rate" })}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">单灯亮灯率 {kpis.report_date?.slice(5)}</div>
-          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
+          <span className="absolute inset-x-0 top-0 h-1 bg-primary" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>单灯亮灯率 {kpis.report_date?.slice(5)}</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-primary" aria-hidden />
+          </div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
             {kpis.open_rate_pct === null ? "暂无数据" : kpis.open_rate_pct.toFixed(2) + "%"}
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(100, kpis.open_rate_pct ?? 0)}%` }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">
             上线率 {kpis.online_report_date && kpis.online_report_date !== kpis.report_date && kpis.online_report_date + " "}{kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(2) + "%"}<br />共 {scale.lamps.toLocaleString()} 盏灯
           </div>
         </button>
@@ -181,17 +206,21 @@ export function BriefingView({
           type="button"
           data-testid="briefing-kpi-alarms"
           onClick={() => onNavigateTab("alarms")}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">全城告警</div>
-          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums">
-            <span className="block text-destructive">待处置 {actionableEvents} 项</span>
-            <span className="text-xs font-normal text-muted-foreground">
-              去重后 {kpis.raw_alarms.toLocaleString()} 条
-            </span>
+          <span className="absolute inset-x-0 top-0 h-1 bg-destructive" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>全城告警</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-destructive" aria-hidden />
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
-            配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums">
+            <span className="block text-destructive">待处置 {actionableEvents} 项</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-destructive" style={{ width: `${Math.max(12, alarmRatio)}%` }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">
+            去重后 {kpis.raw_alarms.toLocaleString()} 条<br />配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项
           </div>
         </button>
 
@@ -199,13 +228,20 @@ export function BriefingView({
           type="button"
           data-testid="briefing-kpi-plans"
           onClick={() => onNavigateTab("control", { category: "plans_overview" })}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">节能方案 / 查看时间轴</div>
-          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
+          <span className="absolute inset-x-0 top-0 h-1 bg-orange-500" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>节能方案 / 查看时间轴</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-orange-500" aria-hidden />
+          </div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
             {scale.active_plans == null ? "暂无数据" : scale.active_plans + " 套"}
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-orange-500" style={{ width: expiring ? "78%" : "100%" }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">
             {expiring === undefined ? "临期情况待核实" : expiring > 0 ? (
               <strong className="text-orange-800 dark:text-orange-300">7 天内到期 {expiring} 套</strong>
             ) : "7 天内无到期方案"}
@@ -219,15 +255,22 @@ export function BriefingView({
           type="button"
           data-testid="briefing-kpi-saving"
           onClick={() => onNavigateTab("control")}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">全城辅道节电潜力</div>
-          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-primary">
+          <span className="absolute inset-x-0 top-0 h-1 bg-emerald-500" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>全城辅道节电潜力</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+          </div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-primary">
             {kpis.saving_potential_kwh_month === null ? "暂无数据" : (
               <>~{kpis.saving_potential_kwh_month.toLocaleString()} <span className="text-xs font-normal">kWh/月</span></>
             )}
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-emerald-500" style={{ width: "68%" }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">
             含空白道路，辅道 22:30 至日出调至 50%，对比满亮 30 晚
           </div>
         </button>
@@ -236,36 +279,62 @@ export function BriefingView({
           type="button"
           data-testid="briefing-kpi-scale"
           onClick={() => onNavigateTab("topology", { category: "city_map" })}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left transition-colors hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">全城鸟瞰地图</div>
-          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-foreground">
+          <span className="absolute inset-x-0 top-0 h-1 bg-primary" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>全城鸟瞰地图</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-primary" aria-hidden />
+          </div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
             {scale.cabinets ?? "暂无"} 座配电箱
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-primary" style={{ width: "95%" }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">
             {scale.roads ?? "暂无"} 路 / {scale.poles.toLocaleString()} 杆<br />额定 {scale.rated_kw?.toLocaleString() ?? "暂无"} kW
           </div>
         </button>
+
         <button
           type="button" data-testid="briefing-kpi-orders"
           onClick={onOrders ?? (() => onNavigateTab("alarms", { category: "work_orders" }))}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">待办抢修 / 工单看板</div>
-          <div className="mt-0.5 text-lg font-bold tabular-nums">{notes?.board ? notes.board.pending + " 单" : "待核实"}</div>
-          <div className="mt-1 text-xs text-muted-foreground">待派单与抢修中</div>
+          <span className="absolute inset-x-0 top-0 h-1 bg-orange-500" aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>待办抢修 / 工单看板</span>
+            <span className="h-2 w-2 shrink-0 rounded-full bg-orange-500" aria-hidden />
+          </div>
+          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">{notes?.board ? notes.board.pending + " 单" : "待核实"}</div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-orange-500" style={{ width: notes?.board?.pending ? "45%" : "15%" }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">待派单与抢修中</div>
         </button>
+
         <button
           type="button" data-testid="briefing-kpi-health"
           onClick={() => onNavigateTab("audit", { category: "health_summary" })}
-          className="rounded-xl border border-border/70 bg-muted/30 p-3 text-left hover:bg-accent/50"
+          className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <div className="text-xs text-muted-foreground">全城综合健康分</div>
-          <div className={cn("mt-0.5 text-lg font-bold tabular-nums", health?.grade === "高风险" && "text-destructive")}>
-            {health?.score === undefined ? "待评" : `${health.score} 分`}
-            <span className="ml-1 text-xs">{health?.grade}</span>
+          <span className={cn("absolute inset-x-0 top-0 h-1", health?.grade === "高风险" ? "bg-destructive" : "bg-emerald-500")} aria-hidden />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
+            <span>全城综合健康分</span>
+            <span className={cn("h-2 w-2 shrink-0 rounded-full", health?.grade === "高风险" ? "bg-destructive" : "bg-emerald-500")} aria-hidden />
           </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          <div className={cn("mt-1 font-mono text-xl font-bold tabular-nums", health?.grade === "高风险" && "text-destructive")}>
+            {health?.score === undefined ? "待评" : `${health.score} 分`}
+            <span className="ml-1 font-sans text-xs">{health?.grade}</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className={cn("h-full rounded-full", health?.grade === "高风险" ? "bg-destructive" : "bg-emerald-500")}
+              style={{ width: `${Math.min(100, Math.max(8, health?.score ?? 50))}%` }}
+            />
+          </div>
+          <div className="mt-1.5 text-xs text-muted-foreground">
             {health && (health.checked < health.total ? `暂评 ${health.checked}/${health.total} 项 / ` : `${health.total} 项 / `)}
             查看四维体检
           </div>
@@ -273,7 +342,7 @@ export function BriefingView({
       </div>
 
       {governance && <button type="button" onClick={onGovernance} data-testid="governance-summary"
-        className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-left text-xs hover:bg-accent">
+        className="sl-card flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border-primary/30 bg-primary/5 p-3 text-left text-xs transition-colors hover:bg-primary/10">
         <strong className="text-primary">一键配置治理 →</strong>
         <span>待核销噪声 {governance.pending_noise ?? "待核"} 条</span>
         {governance.domains.filter(d => d.domain !== "alarms").map(d => <span key={d.domain}>
@@ -282,89 +351,101 @@ export function BriefingView({
         </span>)}
       </button>}
 
-      <section aria-label="小羲 AI 一键问诊" className="space-y-2">
-        <h3 className="flex items-center gap-1.5 text-xs font-semibold">
-          <Sparkles aria-hidden className="size-3.5 text-primary" />小羲 AI 一键问诊
-        </h3>
-        <div className="flex flex-wrap gap-1.5">
-          {questions.map(([question, tab, focus]) => (
-            <button key={question} type="button"
-              className="rounded-2xl border border-primary/30 bg-primary/5 px-3 py-2 text-left text-xs hover:bg-primary/10"
-              onClick={() => { onNavigateTab(tab, focus); onSendPrompt(question); }}>
-              {question}
-            </button>
-          ))}
-        </div>
-      </section>
+      {/* Scheme 1 Bento 2-Column Split: Left AI Insights & Quick Prompts + Right Shift Handover Memo */}
+      <div className="sl-bento-briefing">
+        <div className="sl-card space-y-4 rounded-xl p-3.5 sm:p-4">
+          <section aria-label="小羲 AI 一键问诊" className="space-y-2">
+            <h3 className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+              <Sparkles aria-hidden className="size-3.5 text-primary" />小羲 AI 一键问诊
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              {questions.map(([question, tab, focus]) => (
+                <button key={question} type="button"
+                  className="rounded-full border border-primary/25 bg-primary/5 px-3 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-primary/10"
+                  onClick={() => { onNavigateTab(tab, focus); onSendPrompt(question); }}>
+                  {question}
+                </button>
+              ))}
+            </div>
+          </section>
 
-      {notes && <ShiftNotesCard {...notes} />}
+          <div className="space-y-2.5 border-t border-border/70 pt-3">
+            <div className="flex items-center justify-between text-xs font-bold">
+              <span className="flex items-center gap-1.5 text-foreground">
+                <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden />
+                <span>小羲 AI 巡航研判</span>
+              </span>
+              <span className="font-normal text-muted-foreground">按紧急度排序</span>
+            </div>
 
-      {/* Proactive AI Insights */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between text-xs font-semibold">
-          <span className="flex items-center gap-1.5 text-foreground">
-            <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden />
-            <span>小羲 AI 巡航研判</span>
-          </span>
-          <span className="font-normal text-muted-foreground">按紧急度排序</span>
-        </div>
-
-        {insights.length === 0 ? (
-          <div className="rounded-xl border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
-            本次暂无重点提示。
-          </div>
-        ) : (
-          <div className="sl-insights grid gap-2.5">
-            {insights.map((insight) => {
-              const resolvedFocus = resolveInsightFocus(insight);
-              return (
-                <div
-                  key={insight.id}
-                  data-testid={`briefing-insight-${insight.level}`}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:flex-row sm:items-center"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={cn("rounded px-2 py-0.5 text-xs font-semibold", INSIGHT_BADGE_CLASS[insight.level])}>
-                        {insight.badge}
-                      </span>
-                      <span className="text-xs font-semibold text-foreground">{insight.title}</span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{insight.detail}</p>
-                  </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-col sm:items-stretch">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={insight.level === "critical" ? "default" : "outline"}
-                      onClick={() => onNavigateTab(insight.target_tab, resolvedFocus)}
-                      className="h-7 gap-1 px-2.5 text-xs"
+            {insights.length === 0 ? (
+              <div className="rounded-xl border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
+                本次暂无重点提示。
+              </div>
+            ) : (
+              <div className="sl-insights grid gap-2.5">
+                {insights.map((insight) => {
+                  const resolvedFocus = resolveInsightFocus(insight);
+                  const topAccent = insight.level === "critical"
+                    ? "border-t-2 border-t-destructive"
+                    : insight.level === "saving"
+                      ? "border-t-2 border-t-emerald-500"
+                      : "border-t-2 border-t-orange-500";
+                  return (
+                    <div
+                      key={insight.id}
+                      data-testid={`briefing-insight-${insight.level}`}
+                      className={cn(
+                        "flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/30 p-3.5 transition-colors hover:bg-muted/55",
+                        topAccent,
+                      )}
                     >
-                      <span>{INSIGHT_ACTION_LABEL[insight.target_tab]}</span>
-                      <ArrowRight className="h-3 w-3" aria-hidden />
-                    </Button>
-                    {insight.ask_prompt ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          onNavigateTab(insight.target_tab, resolvedFocus);
-                          onSendPrompt(insight.ask_prompt);
-                        }}
-                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        <MessageSquare className="h-3 w-3" aria-hidden />
-                        <span>让小羲研判</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={cn("rounded-md px-2 py-0.5 text-xs font-semibold", INSIGHT_BADGE_CLASS[insight.level])}>
+                            {insight.badge}
+                          </span>
+                          <span className="text-xs font-bold text-foreground">{insight.title}</span>
+                        </div>
+                        <p className="text-xs leading-relaxed text-muted-foreground">{insight.detail}</p>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={insight.level === "critical" ? "default" : "outline"}
+                          onClick={() => onNavigateTab(insight.target_tab, resolvedFocus)}
+                          className="h-7 gap-1 px-2.5 text-xs font-semibold"
+                        >
+                          <span>{INSIGHT_ACTION_LABEL[insight.target_tab]}</span>
+                          <ArrowRight className="h-3 w-3" aria-hidden />
+                        </Button>
+                        {insight.ask_prompt ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              onNavigateTab(insight.target_tab, resolvedFocus);
+                              onSendPrompt(insight.ask_prompt);
+                            }}
+                            className="h-7 gap-1 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary"
+                          >
+                            <MessageSquare className="h-3 w-3" aria-hidden />
+                            <span>让小羲研判</span>
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
+        </div>
+
+        {notes && <ShiftNotesCard {...notes} />}
       </div>
     </div>
   );
