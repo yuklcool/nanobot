@@ -4064,3 +4064,95 @@ def test_power_requires_stable_electrical_samples_and_unambiguous_standard() -> 
     assert recommend(dict(row, samples=row["samples"][:2])) is None
     query = power_sql(datetime(2026, 12, 29, 18), datetime(2026, 12, 30, 2))
     assert "TIMESTAMP '2026-12-29 18:00:00'" in query and "htch050" in query
+
+
+def test_cross_street_road_scope_aligns_causal_chain_equipment_and_pole_lamps() -> None:
+    svc = HezhouSmartLightService(_hezhou_config())
+    baoquan_poles = [f"宝泉巷00{i}" for i in range(1, 6)]
+    wanbao_c1 = [f"万宝街{i:03d}" for i in range(1, 24)]
+    wanbao_c3 = ["万宝街三G006", "万宝街三G007"]
+    rows = [
+        {
+            "relay_no": 1,
+            "circuit_no": 1,
+            "phase": "A",
+            "road_switch_id": "sw-0079-1",
+            "lamp_count": 28,
+            "rated_a": 13.59,
+            "current_a": 0.0,
+            "has_lamps": True,
+            "pole_codes": baoquan_poles + wanbao_c1,
+            "lamp_poles": [f"{p}:L-{p}" for p in baoquan_poles + wanbao_c1],
+        },
+        {
+            "relay_no": 1,
+            "circuit_no": 2,
+            "phase": "A",
+            "road_switch_id": "sw-0079-1",
+            "lamp_count": 0,
+            "rated_a": 1.6,
+            "current_a": 0.0,
+            "peak_a": 1.83,
+            "has_lamps": False,
+            "pole_codes": [],
+            "lamp_poles": [],
+        },
+        {
+            "relay_no": 1,
+            "circuit_no": 3,
+            "phase": "A",
+            "road_switch_id": "sw-0079-1",
+            "lamp_count": 2,
+            "rated_a": 0.0,
+            "current_a": 0.0,
+            "has_lamps": True,
+            "pole_codes": wanbao_c3,
+            "lamp_poles": [f"{p}:L-{p}" for p in wanbao_c3],
+        },
+    ]
+    wiring = cabinet_wiring({"u_a": 226.5, "u_b": 0.0, "u_c": 0.0}, rows)
+    assert wiring["relays"][0]["circuits"][0]["pole_lamps"]["宝泉巷001"] == 1
+    cab = {
+        "cabinet_code": "0079",
+        "rtu_code": "07740079",
+        "name": "万宝街",
+        "status": "online",
+        "is_cross_street": True,
+        "street_breakdown": [
+            {"road": "万宝街", "poles": 25},
+            {"road": "宝泉巷", "poles": 5},
+        ],
+        "wiring": wiring,
+    }
+    road_poles = [
+        {"pole_code": p, "status": "lit", "is_lit": True, "arms": [{"effect": "主道灯"}]}
+        for p in baoquan_poles
+    ]
+    road_chain = svc._build_9_layer_causal_chain(
+        road_name="宝泉巷",
+        cabinets=[cab],
+        poles=road_poles,
+        is_daytime_cut=True,
+        scope_mode="road",
+        causal_rows=[],
+    )
+    assert road_chain["nodes"][3]["subtitle"] == "本路 1 路挂灯"
+    assert road_chain["nodes"][4]["subtitle"] == "本路 1 组挂灯 / 接三相出线回路"
+    assert road_chain["nodes"][5]["subtitle"] == "本路 1 条挂灯（全箱 2 条）"
+    assert road_chain["nodes"][6]["title"] == "下游灯杆 5 杆"
+
+    all_poles = road_poles + [
+        {"pole_code": p, "status": "lit", "is_lit": True, "arms": [{"effect": "主道灯"}]}
+        for p in wanbao_c1 + wanbao_c3
+    ]
+    cab_chain = svc._build_9_layer_causal_chain(
+        road_name="宝泉巷",
+        cabinets=[cab],
+        poles=all_poles,
+        is_daytime_cut=True,
+        scoped_to_cabinet=True,
+        scope_mode="cabinet",
+        causal_rows=[],
+    )
+    assert cab_chain["nodes"][5]["subtitle"] == "2 条挂灯"
+    assert cab_chain["nodes"][6]["title"] == "下游灯杆 30 杆"

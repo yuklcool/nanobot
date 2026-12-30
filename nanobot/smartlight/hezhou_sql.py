@@ -1092,7 +1092,9 @@ WITH peaks AS (
            rc.leak_current::float8 AS leak_ma,
            BOOL_OR(lp.lamp_post_id IS NOT NULL) AS has_lamps,
            ARRAY_AGG(DISTINCT lp.lamp_post_code ORDER BY lp.lamp_post_code)
-               FILTER (WHERE lp.lamp_post_code IS NOT NULL) AS pole_codes
+               FILTER (WHERE lp.lamp_post_code IS NOT NULL) AS pole_codes,
+           ARRAY_AGG(DISTINCT lp.lamp_post_code || ':' || al.alone_lamp_id::text)
+               FILTER (WHERE lp.lamp_post_code IS NOT NULL AND al.alone_lamp_id IS NOT NULL) AS lamp_poles
     FROM sl.r_rturelay rl
     JOIN sl.r_rtu r ON r.rtu_id = rl.rtu_id
     LEFT JOIN sl.r_road_switch rs ON rs.rturelay_id = rl.rturelay_id AND rs.control_cabinet_id = r.control_cabinet_id

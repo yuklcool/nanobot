@@ -231,12 +231,17 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         if phase in {"A", "B", "C"}:
             phases.add(phase)
         codes = sorted(set(row.get("pole_codes") or []))
+        pole_lamps: dict[str, int] = {}
+        for pair in row.get("lamp_poles") or ():
+            pcode, sep, _ = str(pair).partition(":")
+            if sep and pcode:
+                pole_lamps[pcode] = pole_lamps.get(pcode, 0) + 1
         labels = faults.get((key, phase, number), [])
         # A relay's leakage reading is repeated on its phases. Never sum those samples.
         leak = reading(row.get("leak_ma"))
         if leak is not None:
             relay["leak_ma"] = max(leak, relay["leak_ma"] or 0)
-        relay["circuits"].append({
+        circuit_item: dict[str, Any] = {
             "rturoad_id": str(row.get("rturoad_id") or ""), "lamp_count": row.get("lamp_count"),
             "circuit_no": number, "name": row.get("circuit_name") or number, "relay_no": key,
             "phase": phase, "current_a": currents.get(number, reading(row.get("current_a"))),
@@ -244,7 +249,10 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
             "rated_a": ratings.get(number) if timed else reading(row.get("rated_a")),
             "alarm": bool(labels), "alarm_labels": labels, "pole_codes": codes, "pole_count": len(codes),
             "has_lamps": bool(row.get("has_lamps", codes)), "road_switch_id": switch_id,
-        })
+        }
+        if pole_lamps:
+            circuit_item["pole_lamps"] = pole_lamps
+        relay["circuits"].append(circuit_item)
     return {
         **phase_readings(cab, phases), "relays": list(relays.values()),
         "time_based_rating": timed, "rating_periods": _rating_periods(cab.get("rating_periods") or [], ratings),

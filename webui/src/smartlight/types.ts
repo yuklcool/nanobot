@@ -113,6 +113,7 @@ export interface WiringCircuit {
   original_a?: number;
   dimmed_a?: number;
   lamp_count?: number;
+  pole_lamps?: Record<string, number>;
   basis?: string;
   circuit_no: string;
   name: string;
@@ -856,11 +857,17 @@ function normalizeWiring(raw: unknown): CabinetWiring | undefined {
         circuits: asArray(r.circuits).map((entry) => {
           const c = asRecord(entry);
           const codes = [...new Set(asArray(c.pole_codes).map((v) => asStr(v)).filter(Boolean))];
+          const poleLamps: Record<string, number> = {};
+          for (const [poleCode, lamps] of Object.entries(asRecord(c.pole_lamps))) {
+            const count = asOptNum(lamps);
+            if (poleCode && count !== undefined && count > 0) poleLamps[poleCode] = count;
+          }
           return {
             circuit_no: asStr(c.circuit_no), relay_no: asStr(r.relay_no), name: asStr(c.name), phase: asStr(c.phase),
             current_a: asOptNum(c.current_a), rated_a: asOptNum(c.rated_a), alarm: asBool(c.alarm),
             mode: c.mode === "mute_empty" || c.mode === "tune_rating" ? c.mode : undefined,
             peak_a: asOptNum(c.peak_a), original_a: asOptNum(c.original_a), dimmed_a: asOptNum(c.dimmed_a), lamp_count: asOptNum(c.lamp_count),
+            ...(Object.keys(poleLamps).length > 0 ? { pole_lamps: poleLamps } : {}),
             basis: asStr(c.basis),
             alarm_labels: alarmLabels(c.alarm_labels),
             pole_codes: codes, pole_count: codes.length,

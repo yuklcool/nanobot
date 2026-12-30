@@ -401,12 +401,13 @@ export function TopologySpatialView({
   );
 
   const handleSwitchToCabinetScope = useCallback(
-    (cab: CanvasCabinetNode) => {
+    (cab: CanvasCabinetNode, nextSelection?: WiringSelection | null) => {
       const remRoad = activeRoadName || data?.selected.road || "";
       if (remRoad) setOriginRoad(remRoad);
       setScopeMode("cabinet");
       setSelectedKey(`cab:${cab.cabinet_id || cab.rtu_code}`);
       resetFilters();
+      setSelection(nextSelection ?? null);
       onQuery({
         ...(remRoad ? { road: remRoad } : {}),
         cabinet_code: cab.rtu_code || cab.cabinet_code,
@@ -614,6 +615,17 @@ export function TopologySpatialView({
     });
   }, [drawerFilter, roadFilter, statusFilter, wiredPoles]);
 
+  const wiringRoadScope = useMemo(() => {
+    if (scopeMode !== "road" || singlePole || !activeRoadName || !activeCabinet) return undefined;
+    const roadPoleCodes = new Set(allPoles.map((p) => p.pole_code));
+    const cabPoles = allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet));
+    return {
+      roadName: activeRoadName,
+      roadPoleCodes,
+      cabinetRoadPoleCount: cabPoles.length,
+    };
+  }, [activeCabinet, activeRoadName, allPoles, scopeMode, singlePole]);
+
   const wiredBox = filtered ? activeCabinet : null;
   const mappedBoxes = useMemo(() => {
     if (wiredBox) return [wiredBox];
@@ -631,7 +643,7 @@ export function TopologySpatialView({
     const local = new Set(allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet)).map((p) => p.pole_code));
     const feeders = activeCabinet.wiring?.relays.find((r) => r.relay_no === next.relay)?.circuits ?? [];
     if (feeders.some((c) => (!next.circuit || (next.circuit === c.circuit_no && next.phase === c.phase)) && c.pole_codes.some((code) => !local.has(code)))) {
-      handleSwitchToCabinetScope(activeCabinet);
+      handleSwitchToCabinetScope(activeCabinet, next);
     }
     mapPanel.current?.scrollIntoView?.({ block: "nearest" });
   }
@@ -647,7 +659,7 @@ export function TopologySpatialView({
 
   const replayLabel = data?.window_mode === "last_night" ? data.replay_window_label : undefined;
   const replayNotice = replayLabel && (
-    <section role="status" data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
+    <section aria-label="满亮复盘提示" data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
       <strong>满亮复盘 {replayLabel}</strong>
       <span>电参、开关和亮灭来自历史巡测，不代表当前合分闸状态。箱体通信和告警仍为当前信息，控灯与配置按实时数据核对。</span>
       <button type="button" onClick={onRealtime} className="font-semibold text-primary underline">切回实时运行</button>
@@ -903,6 +915,12 @@ export function TopologySpatialView({
           replayLabel={replayLabel}
           configure={client ? () => setCircuitBox(activeCabinet.rtu_code) : undefined}
           cabinet={activeCabinet}
+          roadScope={wiringRoadScope}
+          onSwitchToCabinetScope={
+            scopeMode === "road" && !singlePole
+              ? (nextSel) => handleSwitchToCabinetScope(activeCabinet, nextSel)
+              : undefined
+          }
           selection={filtered ? selection : null}
           selectedPole={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : undefined}
           onSelect={selectWiring}

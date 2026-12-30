@@ -3151,6 +3151,22 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         circuits = [q for r in relays for q in r["circuits"]]
         loaded_relays = sum(any(q["has_lamps"] for q in r["circuits"]) for r in relays)
         loaded_circuits = sum(q["has_lamps"] for q in circuits)
+        scope_pole_codes = {str(p.get("pole_code") or "") for p in poles if p.get("pole_code")}
+        circuit_pole_codes = {str(code) for q in circuits for code in (q.get("pole_codes") or ()) if code}
+        cross_street_scoped = (
+            scope_mode == "road"
+            and not selected_pole
+            and bool(scope_pole_codes)
+            and bool(circuit_pole_codes - scope_pole_codes)
+        )
+        road_loaded_relays = sum(
+            any(bool(scope_pole_codes.intersection(q.get("pole_codes") or ())) for q in r["circuits"])
+            for r in relays
+        )
+        road_loaded_circuits = sum(
+            bool(scope_pole_codes.intersection(q.get("pole_codes") or ()))
+            for q in circuits
+        )
         relay_alarms = sum(r["alarm"] for r in relays)
         circuit_alarms = sum(q["alarm"] for q in circuits)
         unbound_lamps = 0
@@ -3158,6 +3174,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         # Count even switches without a circuit. Three phases can share one switch.
         switches_seen = {sid for relay in relays for sid in relay.get("road_switch_ids", [])}
         loaded_ids = {q["road_switch_id"] for q in circuits if q.get("road_switch_id") and q["has_lamps"]}
+        road_loaded_ids = {
+            q["road_switch_id"]
+            for q in circuits
+            if q.get("road_switch_id") and scope_pole_codes.intersection(q.get("pole_codes") or ())
+        }
         wired_boxes = {c.get("rtu_code") for c in cabinets if c.get("wiring", {}).get("relays")}
         rtu_alarm_names: set[str] = set()
         verdicts: set[str] = set()
@@ -3174,6 +3195,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 switches_seen.add(swid)
                 if _to_int(r.get("downstream_lamps")) > 0:
                     loaded_ids.add(swid)
+                    road_loaded_ids.add(swid)
             if rcode and rcode not in eligible_rtu_codes:
                 continue
             if r.get("rturelay_id") and _to_int(r.get("relay_enabled"), 1) == 0 and _to_int(r.get("downstream_lamps")):
@@ -3191,12 +3213,27 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             offline_cabs or alarm_cabs or rtu_alarm_names or disabled_relays or suspected_outage
             or ({"RTU_OFFLINE", "RTU_DISABLED", "RELAY_DISABLED_UNLIT"} & verdicts)
         )
-        relay_summary = [f"{loaded_relays} 路挂灯"]
+        box_scope_label = "全箱" if single_cab_mode else f"{len(cabinets)}箱全辖"
+        if cross_street_scoped:
+            relay_loaded_txt = (
+                f"本路 {road_loaded_relays} 路挂灯（{box_scope_label} {loaded_relays} 路）"
+                if road_loaded_relays != loaded_relays
+                else f"本路 {road_loaded_relays} 路挂灯"
+            )
+            circuit_loaded_txt = (
+                f"本路 {road_loaded_circuits} 条挂灯（{box_scope_label} {loaded_circuits} 条）"
+                if road_loaded_circuits != loaded_circuits
+                else f"本路 {road_loaded_circuits} 条挂灯（含跨街共线）"
+            )
+        else:
+            relay_loaded_txt = f"{loaded_relays} 路挂灯"
+            circuit_loaded_txt = f"{loaded_circuits} 条挂灯"
+        relay_summary = [relay_loaded_txt]
         if relay_alarms:
             relay_summary.append(f"{relay_alarms} 路告警")
         if disabled_relays:
             relay_summary.append(f"{len(disabled_relays)} 路停用")
-        circuit_summary = [f"{loaded_circuits} 条挂灯"]
+        circuit_summary = [circuit_loaded_txt]
         if unbound_lamps:
             circuit_summary.append(f"{unbound_lamps} 盏未绑回路")
 
@@ -3333,6 +3370,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         box_list = " / ".join(codes) if box_count <= 5 else " / ".join(codes[:4]) + " 等"
         equipment_scope = "共" if single_cab_mode else f"{box_count} 箱共"
         total_switches, loaded_switches = len(switches_seen), len(loaded_ids)
+        road_loaded_switches = len(road_loaded_ids)
+        if cross_street_scoped:
+            switch_loaded_txt = (
+                f"本路 {road_loaded_switches} 组挂灯（{box_scope_label} {loaded_switches} 组）"
+                if road_loaded_switches != loaded_switches
+                else f"本路 {road_loaded_switches} 组挂灯"
+            )
+        else:
+            switch_loaded_txt = f"{loaded_switches} 组挂灯"
         # Connectivity describes every box, even if it cannot explain this road's faults.
         offline = sum(c["status"] == "offline" for c in cabinets)
         disabled = sum(c["status"] == "disabled" for c in cabinets)
@@ -3420,7 +3466,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             {
                 "layer": "5. 出线开关",
                 "title": f"{equipment_scope} {total_switches} 组出线开关" if total_switches else "暂无出线开关记录",
-                "subtitle": f"{loaded_switches} 组挂灯 / 接三相出线回路" if total_switches else "请核对出线开关台账",
+                "subtitle": f"{switch_loaded_txt} / 接三相出线回路" if total_switches else "请核对出线开关台账",
                 "status": "ok" if total_switches else "warn",
             },
             {

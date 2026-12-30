@@ -3593,4 +3593,161 @@ describe("Lighting asset shortcuts", () => {
       expect(socket.sent.some((f) => f.action === "smartlight.canvas.control_act")).toBe(false);
     } finally { close(); }
   });
+
+  it("shows current-road vs full-circuit pole counts on cross-street wiring diagrams and switches scope on other-road circuits", () => {
+    const baoquanCodes = ["宝泉巷001", "宝泉巷002", "宝泉巷003", "宝泉巷004", "宝泉巷005"];
+    const wanbaoC1 = Array.from({ length: 23 }, (_, i) => `万宝街${String(i + 1).padStart(3, "0")}`);
+    const wanbaoC3 = ["万宝街三G006", "万宝街三G007"];
+    const queries: Record<string, unknown>[] = [];
+    const crossData: CanvasTopologyResponse = {
+      scope_mode: "road",
+      streets: [{ street_id: "st-bq", street_name: "宝泉巷", pole_count: 5, lamp_count: 5, open_rate_pct: 100 }],
+      selected: { road: "宝泉巷", cabinet_code: "", search: "", scope_mode: "road" },
+      cabinets: [
+        {
+          cabinet_id: "cab-0079",
+          cabinet_code: "0079",
+          rtu_id: "rtu-0079",
+          rtu_code: "07740079",
+          name: "万宝街",
+          road: "万宝街",
+          registered_road: "万宝街",
+          is_cross_street: true,
+          lng: 111.54815,
+          lat: 24.41746,
+          status: "online",
+          u_a: 226.5,
+          u_b: 0,
+          u_c: 0,
+          alarm_count: 0,
+          cop_date: "2026-12-30 09:45:01",
+          total_poles: 30,
+          total_fault_poles: 2,
+          road_poles: 5,
+          road_fault_poles: 0,
+          street_breakdown: [
+            { road: "万宝街", poles: 25, fault_poles: 2, unlit: 0, lit_alarm: 2, lit: 23, unmonitored: 0 },
+            { road: "宝泉巷", poles: 5, fault_poles: 0, unlit: 0, lit_alarm: 0, lit: 5, unmonitored: 0 },
+          ],
+          wiring: {
+            status: "单相供电",
+            phases: [
+              { name: "A", voltage_v: 226.5, current_a: 0, power_factor: 0 },
+              { name: "B", voltage_v: 0, current_a: 0, power_factor: 0 },
+              { name: "C", voltage_v: 0, current_a: 0, power_factor: 0 },
+            ],
+            relays: [
+              {
+                relay_no: "1",
+                name: "1",
+                state: "分闸",
+                enabled: true,
+                protected_24h: false,
+                alarm: false,
+                current_a: 0,
+                leak_ma: 0,
+                circuits: [
+                  {
+                    circuit_no: "1",
+                    name: "1",
+                    phase: "A",
+                    relay_no: "1",
+                    current_a: 0,
+                    rated_a: 13.59,
+                    lamp_count: 28,
+                    pole_lamps: Object.fromEntries([...baoquanCodes, ...wanbaoC1].map((p) => [p, 1])),
+                    alarm: false,
+                    pole_count: 28,
+                    pole_codes: [...baoquanCodes, ...wanbaoC1],
+                  },
+                  {
+                    circuit_no: "2",
+                    name: "2",
+                    phase: "A",
+                    relay_no: "1",
+                    current_a: 0,
+                    peak_a: 1.83,
+                    rated_a: 1.6,
+                    lamp_count: 0,
+                    alarm: false,
+                    pole_count: 0,
+                    pole_codes: [],
+                  },
+                  {
+                    circuit_no: "3",
+                    name: "3",
+                    phase: "A",
+                    relay_no: "1",
+                    current_a: 0,
+                    rated_a: 0,
+                    lamp_count: 2,
+                    pole_lamps: { 万宝街三G006: 1, 万宝街三G007: 1 },
+                    alarm: false,
+                    pole_count: 2,
+                    pole_codes: wanbaoC3,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+      poles: baoquanCodes.map((code, idx) => ({
+        pole_id: `bq-${idx}`,
+        pole_code: code,
+        road: "宝泉巷",
+        cabinet_code: "07740079",
+        lng: 111.548 + idx * 0.0002,
+        lat: 24.4174,
+        status: "lit",
+        is_lit: true,
+        historical_reading: true,
+        voltage: 225,
+        current_a: 0.27,
+        power_w: 61,
+        arms: [{ effect: "主道灯", rated_w: 60, active_w: 61, switch_on: true, dimming: 100 }],
+      })),
+      causal_chain: {
+        verdict_level: "healthy",
+        verdict_title: "0079 万宝街，下游 5 杆有正常亮灯记录",
+        verdict_detail: "白天显示末次巡测记录。",
+        nodes: [
+          { layer: "6. 供电回路", title: "共 3 条回路", subtitle: "本路 1 条挂灯（全箱 2 条）", status: "ok" },
+          { layer: "7. 照明灯杆", title: "下游灯杆 5 杆", subtitle: "正常亮灯记录 5 杆 / 异常 0 杆", status: "ok" },
+        ],
+      },
+    };
+
+    const view = render(
+      <TopologySpatialView
+        data={crossData}
+        loading={false}
+        focus={null}
+        focusSeq={0}
+        onQuery={(params) => queries.push(params as Record<string, unknown>)}
+        onNavigateTab={() => {}}
+        onSendPrompt={() => {}}
+      />,
+    );
+    try {
+      const wiringSection = within(screen.getByRole("region", { name: "配电箱模拟接线图" }));
+      expect(wiringSection.getByTestId("wiring-cross-street-note")).toHaveTextContent("本箱回路在本路挂接 5 杆");
+      expect(wiringSection.getByTestId("wiring-cross-street-note")).toHaveTextContent("全箱物理回路共 30 杆，另含万宝街 25 杆");
+      expect(wiringSection.getByText("本路 5 杆")).toBeInTheDocument();
+      expect(wiringSection.getByText("（全回路 28 杆）")).toBeInTheDocument();
+      expect(wiringSection.getByText("本路 5 盏 / 全回路 28 盏")).toBeInTheDocument();
+      expect(wiringSection.getByText("本路 0 杆（他路 2 杆）")).toBeInTheDocument();
+      expect(wiringSection.getByText("他路 2 盏")).toBeInTheDocument();
+
+      // Clicking other-road circuit 3 switches directly to full-cabinet scope instead of filtering road list to 0 poles
+      fireEvent.click(wiringSection.getByRole("button", { name: /A 相 回路 3/ }));
+      expect(queries.at(-1)).toEqual({
+        road: "宝泉巷",
+        cabinet_code: "07740079",
+        scope_mode: "cabinet",
+      });
+    } finally {
+      view.unmount();
+    }
+  });
 });

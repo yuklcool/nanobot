@@ -75,7 +75,23 @@ function RatingPeriods({ wiring }: { wiring: CabinetWiring }) {
 
 export type WiringSelection = { cabinet: string; relay: string; circuit?: string; phase?: string };
 
-export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selection, onSelect, loading, configure }: {
+export interface WiringRoadScope {
+  roadName: string;
+  roadPoleCodes: ReadonlySet<string>;
+  cabinetRoadPoleCount: number;
+}
+
+export function CabinetWiringDiagram({
+  replayLabel,
+  cabinet,
+  selectedPole,
+  selection,
+  onSelect,
+  loading,
+  configure,
+  roadScope,
+  onSwitchToCabinetScope,
+}: {
   replayLabel?: string;
   configure?: () => void;
   cabinet: CanvasCabinetNode;
@@ -83,6 +99,8 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
   selection: WiringSelection | null;
   onSelect: (selection: WiringSelection | null) => void;
   loading: boolean;
+  roadScope?: WiringRoadScope;
+  onSwitchToCabinetScope?: (selection?: WiringSelection | null) => void;
 }) {
   const [expanded, setExpanded] = useState("");
   const wiring = cabinet.wiring;
@@ -90,6 +108,31 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
   const code = cabinet.cabinet_code || cabinet.rtu_code;
   const name = cabinet.name.startsWith(code) ? cabinet.name : code + " " + cabinet.name;
   const count = wiring.relays.reduce((n, r) => n + r.circuits.length, 0);
+  const allWiredCodes = new Set<string>();
+  const inRoadWiredCodes = new Set<string>();
+  for (const r of wiring.relays) {
+    for (const c of r.circuits) {
+      for (const pcode of c.pole_codes) {
+        allWiredCodes.add(pcode);
+        if (roadScope?.roadPoleCodes.has(pcode)) {
+          inRoadWiredCodes.add(pcode);
+        }
+      }
+    }
+  }
+  const otherWiredCount = roadScope ? allWiredCodes.size - inRoadWiredCodes.size : 0;
+  const isCrossStreetRoadView = Boolean(roadScope && otherWiredCount > 0);
+  const unboundRoadPoles = roadScope
+    ? Math.max(0, roadScope.cabinetRoadPoleCount - inRoadWiredCodes.size)
+    : 0;
+  const otherStreets = isCrossStreetRoadView && roadScope
+    ? (cabinet.street_breakdown ?? []).filter((b) => b.road && b.road !== roadScope.roadName && b.poles > 0)
+    : [];
+  const otherSummary = otherStreets.length > 0
+    ? otherStreets.map((b) => `${b.road} ${b.poles} 杆`).join("、")
+    : `他路 ${otherWiredCount} 杆`;
+  const fullBoxPoles = Math.max(cabinet.total_poles ?? 0, allWiredCodes.size);
+
   const folded = new Set(wiring.relays.flatMap(r => r.circuits.filter(c =>
     !c.pole_count && !c.lamp_count && !c.alarm && !c.alarm_labels?.length
     && c.current_a != null && c.current_a >= 0 && c.current_a <= 0.35 && (c.peak_a ?? 0) <= 0.35
@@ -119,6 +162,35 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
           {balanceText(wiring.status, wiring.imbalance_pct)}
         </span>}
       </header>
+      {isCrossStreetRoadView && roadScope && (
+        <p
+          data-testid="wiring-cross-street-note"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs text-foreground"
+        >
+          <span>
+            当前按「{roadScope.roadName}」查看：本箱回路在本路挂接{" "}
+            <strong className="font-semibold text-primary">{inRoadWiredCodes.size} 杆</strong>
+            （全箱物理回路共 {allWiredCodes.size} 杆，另含{otherSummary}）；回路实测与额定电流按物理全回路计量。
+            {unboundRoadPoles > 0 ? `本路另有 ${unboundRoadPoles} 杆未绑回路。` : ""}
+          </span>
+          {onSwitchToCabinetScope && (
+            <button
+              type="button"
+              data-testid="wiring-switch-full-cabinet"
+              onClick={() => onSwitchToCabinetScope(null)}
+              className="shrink-0 font-semibold text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              切换全箱 {fullBoxPoles} 杆视角 -&gt;
+            </button>
+          )}
+        </p>
+      )}
+      {!isCrossStreetRoadView && roadScope && unboundRoadPoles > 0 && (
+        <p className="rounded-lg border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+          台账提示：本箱在「{roadScope.roadName}」共 {roadScope.cabinetRoadPoleCount} 杆，其中已绑定供电回路{" "}
+          {inRoadWiredCodes.size} 杆，另有 {unboundRoadPoles} 杆未绑定具体回路。
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {configure && <Button size="sm" data-testid="circuit-open" onClick={configure} disabled={loading}>回路与未绑灯具一键配置</Button>}
         {folded.size > 0 && <Button size="sm" variant="outline" aria-expanded={showAll}
@@ -150,6 +222,11 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
           const isSelected = selection?.relay === r.relay_no;
           const containsPole = (codes: string[]) => !!selectedPole && codes.includes(selectedPole);
           const hasPoles = r.circuits.some((c) => c.pole_count > 0);
+          const relayWiredCodes = new Set(r.circuits.flatMap((c) => c.pole_codes));
+          const relayRoadPoles = roadScope
+            ? [...relayWiredCodes].filter((pcode) => roadScope.roadPoleCodes.has(pcode)).length
+            : relayWiredCodes.size;
+          const relayOtherOnly = isCrossStreetRoadView && relayRoadPoles === 0 && relayWiredCodes.size > 0;
           const connected = r.circuits.some((c) => containsPole(c.pole_codes));
           const mismatch = r.state === "分闸" && (r.current_a ?? 0) > 0;
           const measured = r.circuits.every((c) => c.current_a !== undefined) && r.circuits.length > 0;
@@ -166,8 +243,15 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
                 <button
                   type="button" disabled={loading || !hasPoles}
                   aria-pressed={isSelected && !selection?.circuit}
-                  onClick={() => onSelect(isSelected && !selection?.circuit ? null : key)}
+                  onClick={() => {
+                    if (relayOtherOnly && onSwitchToCabinetScope) {
+                      onSwitchToCabinetScope(key);
+                      return;
+                    }
+                    onSelect(isSelected && !selection?.circuit ? null : key);
+                  }}
                   className={cn("w-full rounded-lg border bg-background p-2 text-left enabled:hover:border-primary disabled:cursor-not-allowed disabled:bg-muted/50 disabled:text-muted-foreground",
+                    relayOtherOnly && !r.alarm && "border-dashed bg-muted/25 text-muted-foreground",
                     (isSelected || connected) && "border-primary bg-primary/5 ring-1 ring-inset ring-primary/30")}
                 >
                   <span className="flex flex-wrap items-center justify-between gap-1 font-semibold">
@@ -180,6 +264,11 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
                     <span>负载 {value(r.current_a, " A")}</span>
                     <span>漏电 {value(r.leak_ma, " mA")}</span>
                   </span>
+                  {relayOtherOnly && (
+                    <span className="mt-1 block text-[11px] text-muted-foreground">
+                      本路 0 杆（他路 {relayWiredCodes.size} 杆）
+                    </span>
+                  )}
                   {r.protected_24h && <span className="mt-1 flex items-center gap-1 text-primary">
                     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                       <rect x="3" y="7" width="10" height="8" rx="2" /><path d="M5 7V4a3 3 0 0 1 6 0v3M8 10v2" />
@@ -195,6 +284,18 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
                 {visible.map((c, index) => {
                   const pressed = isSelected && selection?.circuit === c.circuit_no && selection.phase === c.phase;
                   const linked = containsPole(c.pole_codes);
+                  const roadPoles = isCrossStreetRoadView && roadScope
+                    ? c.pole_codes.filter((pcode) => roadScope.roadPoleCodes.has(pcode)).length
+                    : c.pole_count;
+                  const otherPoles = isCrossStreetRoadView ? c.pole_count - roadPoles : 0;
+                  const otherOnly = isCrossStreetRoadView && roadPoles === 0 && otherPoles > 0;
+                  const hasPoleLampsMap = Boolean(c.pole_lamps && Object.keys(c.pole_lamps).length > 0);
+                  const roadLamps = isCrossStreetRoadView && roadScope && hasPoleLampsMap
+                    ? c.pole_codes.reduce((acc, pcode) => (
+                        roadScope.roadPoleCodes.has(pcode) ? acc + (c.pole_lamps?.[pcode] ?? 0) : acc
+                      ), 0)
+                    : undefined;
+                  const nextCircuitSelection = { ...key, circuit: c.circuit_no, phase: c.phase };
                   return (
                     <div key={c.phase + ":" + c.circuit_no} className="relative pl-4 pt-2">
                       <svg className="absolute inset-y-0 left-0 h-full w-4 text-muted-foreground" viewBox="0 0 16 60" preserveAspectRatio="none" aria-hidden="true">
@@ -204,12 +305,38 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
                         aria-current={linked ? "true" : undefined}
                         className={cn("w-full rounded-md border border-border/70 p-2 text-left enabled:hover:border-primary",
                           !c.alarm && "disabled:opacity-70",
+                          otherOnly && !c.alarm && "border-dashed bg-muted/25 text-muted-foreground",
                           (pressed || linked) && "border-primary bg-primary/10")}
-                        onClick={() => onSelect(pressed ? null : { ...key, circuit: c.circuit_no, phase: c.phase })}
+                        onClick={() => {
+                          if (otherOnly && onSwitchToCabinetScope) {
+                            onSwitchToCabinetScope(nextCircuitSelection);
+                            return;
+                          }
+                          onSelect(pressed ? null : nextCircuitSelection);
+                        }}
                       >
                         <span className="flex flex-wrap items-center justify-between gap-1 font-medium">
                           <span>{c.phase && c.phase + " 相 "}回路 {c.circuit_no}</span>
-                          <span className={linked ? "font-bold text-primary" : "text-muted-foreground"}>{c.pole_count} 杆</span>
+                          {!isCrossStreetRoadView || c.pole_count === 0 ? (
+                            <span className={linked ? "font-bold text-primary" : "text-muted-foreground"}>{c.pole_count} 杆</span>
+                          ) : roadPoles > 0 && otherPoles > 0 ? (
+                            <span>
+                              <span className={cn("font-semibold", linked ? "text-primary" : "text-foreground")}>
+                                本路 {roadPoles} 杆
+                              </span>
+                              <span className="ml-1 font-normal text-muted-foreground">
+                                （全回路 {c.pole_count} 杆）
+                              </span>
+                            </span>
+                          ) : roadPoles > 0 ? (
+                            <span className={cn("font-semibold", linked ? "text-primary" : "text-foreground")}>
+                              本路 {roadPoles} 杆
+                            </span>
+                          ) : (
+                            <span className="font-normal text-muted-foreground">
+                              本路 0 杆（他路 {otherPoles} 杆）
+                            </span>
+                          )}
                         </span>
                         {c.name && c.name !== c.circuit_no && <span className="block break-words">{c.name}</span>}
                         {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未挂杆</span>}
@@ -222,8 +349,25 @@ export function CabinetWiringDiagram({ replayLabel, cabinet, selectedPole, selec
                         <span className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
                           <span className="whitespace-nowrap">{historical ? "上次" : "实测"} {value(c.current_a, "A")}</span>
                           <span className="whitespace-nowrap">额定 {value(c.rated_a, "A")}</span>
-                          {!!c.lamp_count && <span>{c.lamp_count} 盏</span>}
+                          {!!c.lamp_count && (
+                            <span>
+                              {!isCrossStreetRoadView
+                                ? `${c.lamp_count} 盏`
+                                : roadPoles > 0 && otherPoles > 0
+                                  ? roadLamps !== undefined
+                                    ? `本路 ${roadLamps} 盏 / 全回路 ${c.lamp_count} 盏`
+                                    : `全回路 ${c.lamp_count} 盏`
+                                  : roadPoles > 0
+                                    ? `本路 ${roadLamps ?? c.lamp_count} 盏`
+                                    : `他路 ${c.lamp_count} 盏`}
+                            </span>
+                          )}
                         </span>
+                        {otherOnly && onSwitchToCabinetScope && (
+                          <span className="mt-1 block text-[11px] font-medium text-primary">
+                            他路挂杆，点此切全箱查看 -&gt;
+                          </span>
+                        )}
                         {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
                           <span key={label} className="mt-1 block break-words text-[11px] font-medium leading-5 text-destructive">
                             {label.split(/(?<= \/ )/).map((part) => (
