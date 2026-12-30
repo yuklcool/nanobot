@@ -17,6 +17,99 @@ Row = dict[str, Any]
 _BEIJING = timezone(timedelta(hours=8))
 
 
+NOISE_GROUPS: dict[str, tuple[str, ...]] = {
+    "dimming": ("under05", "rating"),
+    "ledger": ("empty_circuit", "overcurrent_mismatch"),
+    "switch_window": ("contactor_timing", "timing"),
+    "lit_stale": ("lit_stale",),
+}
+_KEEP_GROUP = {
+    "欠流报警": "dimming", "回路欠电流": "dimming", "相欠电流": "dimming",
+    "过流报警": "ledger", "回路过电流": "ledger", "回路断路": "ledger",
+    "进缆无电故障": "switch_window",
+    "灯源异常灭灯": "lit_stale", "灯源故障": "lit_stale", "超欠压故障": "lit_stale",
+    "不在线": "lit_stale", "不在线（连续）": "lit_stale",
+}
+_KEEP_REASON = {
+    "dimming": "实测不足以确认是调光引起的欠流，请核查灯具和回路供电。",
+    "ledger": "未能确认是备用空回路或稳定带载，请核查线路、负载与台账。",
+    "switch_window": "未通过开关灯时间和断电前亮灯核验，请检查供电。",
+    "lit_stale": "没有足够证据确认已正常恢复，请核对电压、灯臂及通信状态。",
+}
+
+
+def noise_groups(records: list[Row], clusters: list[Row], calibrated: set[str]) -> list[Row]:
+    """Classify only actionable roots, never their linked lamps or words in the evidence."""
+    retained: dict[str, list[Row]] = {group: [] for group in NOISE_GROUPS}
+    for c in clusters:
+        if c["kind"] not in ("lamp", "cabinet") or c.get("disposed") or c.get("recovered"):
+            continue
+        group = _KEEP_GROUP.get(c.get("alarm_name") or c["title"].rsplit(" / ", 1)[-1])
+        if group:
+            retained[group].append({
+                **{k: c.get(k) or "" for k in ("event_id", "title", "device_code", "rtu_code", "road", "evidence")},
+                "pole_code": c["device_code"] if c["kind"] == "lamp" and c.get("has_pole") else "",
+                "reason": _KEEP_REASON[group],
+            })
+    groups: list[Row] = []
+    for group, keys in NOISE_GROUPS.items():
+        hits = [r for r in records if r["rule_key"] in keys]
+        done = sum(r["rule_key"] in calibrated or bool(r.get("circuit_resolved")) for r in hits)
+        periodic = sum(bool(r["periodic"]) for r in hits)
+        groups.append({
+            "group_key": group, "rule_keys": list(keys), "can_count": len(hits),
+            "pending_count": len(hits) - done, "applied_count": done, "applied": calibrated.issuperset(keys),
+            "active_count": len(hits) - periodic, "periodic_count": periodic,
+            "keep_count": len(retained[group]), "keep_items": retained[group],
+        })
+    return groups
+
+
+def _fix(row: Row, key: str, params: dict[str, float]) -> tuple[str, str]:
+    """Keep observed settings separate from recommendations that need field confirmation."""
+    if key == "under05":
+        watts = reading(row.get("rated_w"))
+        before = f"额定 {watts:g}W" if watts and watts > 0 else "额定功率待核"
+        action = "按实际调光档位复核单灯欠流下限，保留灭灯报警"
+        if params:
+            threshold = undercurrent_threshold(row.get("lamp_type_name"), watts, params)
+            before += f"，欠流下限 {threshold:g}A"
+            dim = reading(row.get("dimming_value"))
+            if dim and 0 < dim < 100:
+                action = f"调光 {dim:g}% 时参考下限 {threshold * dim / 100:.3g}A，按稳定亮灯电流复核后设置"
+        return before, action
+    if key == "contactor_timing":
+        return "关灯前仍在亮灯，接近关灯时报告失电", "校准箱内接触器与单灯时钟，关灯前后 25 分钟内结合亮灯证据复核"
+    if key == "lit_stale":
+        return "旧单未关闭", "仅在工作台核销已恢复的旧单"
+    if key == "overcurrent_mismatch" and row.get("reference_w"):
+        return f"台账 {row['rated_w']}W", f"核对共控灯头数，参考总功率 {row['reference_w']:g}W"
+    name, detail = cabinet_description(row)
+    before = detail or name
+    if key == "rating":
+        if row.get("timed_rating") is False:
+            before += "未配置分时电流基准"
+        return before, "按各调光时段的稳定电流补齐或修正基准，核对回路对应关系"
+    if key == "timing":
+        return before, "核对开关时间，清晨 06:53 至 07:10 或日落前后 10 分钟复核瞬时欠流"
+    if key == "empty_circuit":
+        return before, "核对回路接线和挂灯归属，仅对连续两夜确认空载的备用回路清零额定并关闭电流报警"
+    return before, "按近 48 小时稳定带载电流复核额定值，核对线路容量后再调整"
+
+
+def noise_fix_rows(records: list[Row], node: str | None) -> list[list[str]]:
+    labels = {"dimming": "调光欠流", "ledger": "回路和灯具台账", "switch_window": "开关灯缓冲"}
+    if node is not None and node not in labels:
+        raise SmartLightError("请选择需要修改原系统配置的项目。")
+    return [
+        [label, r["road"], r["rtu_code"], r["device_code"] if r["has_pole"] else "",
+         r["title"].rsplit(" / ", 1)[0], r["alarm_name"], "周期复发" if r["periodic"] else "当前未解除",
+         r["original_setting"], r["recommendation"], r["evidence"]]
+        for group, label in labels.items() if node is None or group == node
+        for r in records if r["rule_key"] in NOISE_GROUPS[group]
+    ]
+
+
 def _stamp(value: Any) -> datetime | None:
     try:
         stamp = datetime.fromisoformat(str(value))
@@ -359,7 +452,9 @@ def separate_plan_alarms(
         device = (row.get("control_cabinet_name") or "配电箱") if cabinet else (
             f"{pole or '杆号待核'} {row.get('lamp_effect_name') or ''}".strip()
         )
+        before, change = _fix(row, key, params)
         matches.append({
+            "alarm_name": name, "original_setting": before, "recommendation": change,
             "event_id": f"PLAN-{aid}", "kind": "plan_false", "rule_key": key, "periodic": periodic,
             "title": f"{device}（{code}） / {name}", "device_code": pole or code, "rtu_code": code,
             "has_pole": bool(pole), "sample_poles": [pole] if pole else [], "road": road, "focus_road": road,

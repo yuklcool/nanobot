@@ -17,10 +17,13 @@ from pydantic import JsonValue
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.alarm_evidence import correlate
 from nanobot.smartlight.alarm_triage import (
+    NOISE_GROUPS,
     OFFLINE_RULE,
     RULES,
     cut_window,
     maintenance_eligible,
+    noise_fix_rows,
+    noise_groups,
     separate_plan_alarms,
 )
 from nanobot.smartlight.circuit_governance import configured_alarms
@@ -2028,6 +2031,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "kind": "cabinet",
                     "nature": "urgent",
                     "severity": sev,
+                    "alarm_name": r.get("hitch_name") or rtu_types,
                     "title": (f"{cname}（{rcode}）" if rcode and rcode != cname else cname) + f" / {rtu_types}",
                     "road": valid_road,
                     "focus_road": valid_road,
@@ -2101,6 +2105,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                               "urgent" if "漏电" in hname or it.get("hitch_dic_id") in {"htch047", "htch049", "htch050"}
                               else "hardware",
                     "severity": sev_item,
+                    "alarm_name": hname,
                     "title": f"{device} / {hname}",
                     "road": road_display,
                     "focus_road": valid_road,
@@ -4136,7 +4141,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if cached and cached[2]["snapshot_id"] == snap["snapshot_id"]:
             self._dispatch_sheets[snap["snapshot_id"]] = (cached[0], cached[1], {
                 "funnel": snap["funnel"], "all_clusters": all_clusters, "repair_details": snap["repair_details"],
-                "offline_ledger": snap["offline_ledger"],
+                "offline_ledger": snap["offline_ledger"], "plan_records": records,
             })
             while len(self._dispatch_sheets) > 4:
                 self._dispatch_sheets.pop(next(iter(self._dispatch_sheets)))
@@ -4144,17 +4149,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "snapshot_id": snap["snapshot_id"],
             "funnel": {**snap["funnel"], "plan_calibrated": resolved, "category_counts": counts},
             "plan_rules": rules,
+            "noise_groups": noise_groups(records, all_clusters, calibrated),
             "category_counts": counts,
             "clusters": visible_clusters,
             "offline_ledger": snap["offline_ledger"],
         }
 
-    async def calibrate_canvas_alarms(self, *, action: str, rule_key: str) -> dict[str, Any]:
-        if action not in {"calibrate", "restore"} or rule_key not in (*RULES, OFFLINE_RULE, "all"):
+    async def calibrate_canvas_alarms(self, *, action: str, rule_key: str, noise_only: bool = False) -> dict[str, Any]:
+        if action not in {"calibrate", "restore"} or rule_key not in (*RULES, *NOISE_GROUPS, OFFLINE_RULE, "all"):
             raise SmartLightError("请选择有效的校准操作和成因。")
         # Only the local review state changes. Never dispose upstream alerts or adjust live thresholds.
-        keys = (*RULES, OFFLINE_RULE) if action == "restore" else RULES
-        selected = keys if rule_key == "all" else (rule_key,)
+        keys = (*RULES, OFFLINE_RULE) if action == "restore" and not noise_only else RULES
+        selected = keys if rule_key == "all" else NOISE_GROUPS.get(rule_key, (rule_key,))
         self._ledger.set_alarm_calibrations(selected, restore=action == "restore")
         if OFFLINE_RULE in selected:
             self._circuits_changed()
@@ -4546,7 +4552,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     async def export_canvas_xlsx(
         self,
         *,
-        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"] = "repair_sheet",
+        kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance", "noise_fix_sheet"] = "repair_sheet",
         node: str | None = None,
         snapshot_id: str | None = None,
     ) -> dict[str, Any]:
@@ -4554,9 +4560,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             return await self.export_governance()
         today_str = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
 
-        if kind in {"repair_sheet", "shift_handover"}:
+        if kind in {"repair_sheet", "shift_handover", "noise_fix_sheet"}:
             handover = await self._briefing_snapshot(handover=True) if kind == "shift_handover" else None
-            if snapshot_id and kind == "repair_sheet":
+            if snapshot_id and kind in {"repair_sheet", "noise_fix_sheet"}:
                 pinned = self._dispatch_sheets.get(snapshot_id)
                 disposed = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
                 if not pinned or time.monotonic() - pinned[0] > 300 or pinned[1] != set(disposed):
@@ -4564,6 +4570,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 snapshot = pinned[2]
             else:
                 snapshot = handover[1] if handover else await self._load_full_alarms_snapshot()
+            if kind == "noise_fix_sheet":
+                return encode_xlsx_export_payload(
+                    filename=f"贺州照明原系统参数修改清单_{today_str}.xlsx", sheet_title="原系统参数修改清单",
+                    columns=["修改项目", "道路", "配电箱终端号", "灯杆号", "设备及灯臂", "告警类型", "告警状态",
+                             "原设置或台账", "推荐修改内容", "实测依据"],
+                    rows=noise_fix_rows(snapshot["plan_records"], node),
+                )
             clusters = cast(list[dict[str, Any]], snapshot["all_clusters"])
             details = snapshot["repair_details"]
             export_items = [

@@ -82,6 +82,21 @@ class MockCanvasSocket {
   }
 }
 
+function fixtureNoiseGroups(applied = false, key = "dimming", count = 2) {
+  const keys = { dimming: ["under05", "rating"], ledger: ["empty_circuit", "overcurrent_mismatch"],
+    switch_window: ["contactor_timing", "timing"], lit_stale: ["lit_stale"] };
+  return Object.entries(keys).map(([group_key, rule_keys]) => {
+    const total = group_key === key ? count : 0;
+    const periodic = total > 1 && key === "dimming" ? 1 : 0;
+    const keep_items = group_key === "dimming" ? [{ event_id: "LAMP-K", title: "建设路088 / 欠流报警",
+      road: "建设路", pole_code: "建设路088", device_code: "建设路088", rtu_code: "07740028",
+      evidence: "带电但实测功率为零", reason: "未通过亮灯核验，保留维修" }] : [];
+    return { group_key, rule_keys, can_count: total, applied, applied_count: applied ? total : 0,
+      pending_count: applied ? 0 : total, active_count: total - periodic, periodic_count: periodic,
+      keep_count: keep_items.length, keep_items };
+  });
+}
+
 function createFixtureRpcResponder() {
   let calibrated = false;
   let recoveredDisposed = false;
@@ -105,14 +120,15 @@ function createFixtureRpcResponder() {
         chronic_comm_offline: 398,
         self_recovered: 120,
         clustered_lamp_alarms: singleClusterDisposed ? 400 : 452,
-        plan_total: 2, plan_calibrated: calibrated ? 1 : 0, unrated_boxes: 127, unrated_disabled: 2,
+        plan_total: 2, plan_calibrated: calibrated ? 2 : 0, unrated_boxes: 127, unrated_disabled: 2,
         active_clusters: activeClusters,
         isolated_faults: isolatedFaults,
         actionable_events: activeClusters + isolatedFaults,
       },
+      noise_groups: fixtureNoiseGroups(calibrated).map(g => ({ ...g, applied: g.group_key === "dimming" && calibrated })),
       plan_rules: [
         { rule_key: "under05", active: 1, periodic: 0, calibrated },
-        { rule_key: "rating", active: 0, periodic: 1, calibrated: false },
+        { rule_key: "rating", active: 0, periodic: 1, calibrated },
         { rule_key: "timing", active: 0, periodic: 0, calibrated: false },
       ],
       clusters: [
@@ -3013,6 +3029,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(await screen.findByTestId("smartlight-tab-alarms"));
       expect(within(await screen.findByTestId("alarm-cluster-LAMP-AL001")).getByText("核验巡测")).toBeEnabled();
       fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
+      fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
       expect(within(screen.getByTestId("alarm-cluster-PLAN-B")).queryByText("核验巡测")).toBeNull();
       fireEvent.click(within(screen.getByTestId("alarm-cluster-PLAN-A")).getByText("核验巡测"));
       expect(await screen.findByTestId("patrol-cursor")).toHaveTextContent("00:10:14");
@@ -3067,6 +3084,7 @@ describe("Lighting asset shortcuts", () => {
       const data = normalizeAlarms({
         funnel: { raw_total: 150, non_dispatch: 90, clustered_lamp_alarms: 3, plan_total: 20,
           active_clusters: 7, isolated_faults: 30, actionable_events: 37, plan_calibrated: enabled ? 20 : 0 },
+        noise_groups: fixtureNoiseGroups(enabled, "ledger", 20),
         plan_rules: ["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing"]
           .map((rule_key) => ({ rule_key, active: rule_key === "overcurrent_mismatch" ? 20 : 0, calibrated: enabled })),
         clusters: [{ kind: "plan_false", event_id: "PLAN-O", rule_key: "overcurrent_mismatch", has_pole: true,
@@ -3078,23 +3096,26 @@ describe("Lighting asset shortcuts", () => {
     };
     const view = render(renderPanel(false));
     expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
-    expect(screen.getAllByTestId(/^alarm-rule-/)).toHaveLength(7);
-    expect(screen.getByText("一键启用关灯时序缓冲")).toBeEnabled();
-    expect(screen.getByText("一键启用亮灯自愈核销配置")).toBeEnabled();
-    fireEvent.click(within(screen.getByTestId("alarm-rule-overcurrent_mismatch")).getByText("查看本类明细"));
+    expect(screen.getAllByTestId(/^noise-group-/)).toHaveLength(4);
+    expect(screen.getAllByText("确认按此处理")).toHaveLength(4);
+    expect(screen.queryByText("全部恢复原状")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("noise-group-lit_stale")).getByText("查看能消哪些"));
+    expect(screen.queryByText("下载原系统修改清单")).toBeNull();
+    fireEvent.click(screen.getByText("收起明细"));
+    fireEvent.click(within(screen.getByTestId("noise-group-ledger")).getByText("查看能消哪些"));
     expect(screen.getByText(/推荐参考功率 360W/)).toBeVisible();
     fireEvent.click(screen.getByText("核验巡测"));
     expect(verify).toHaveBeenCalledWith({ pole_code: "城西路三G001", event: "PLAN-O" });
-    fireEvent.click(screen.getByText("一键应用全部推荐降噪配置"));
+    fireEvent.click(screen.getByText("一键按推荐全部处理"));
     await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "calibrate" }));
     view.rerender(renderPanel(true));
     expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
     expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(0)");
-    expect(screen.queryByTestId("alarm-cluster-PLAN-O")).toBeNull();
-    fireEvent.click(screen.getByLabelText(/含已校准明细/));
+    expect(screen.getByText("当前未解除 / 已处理")).toBeVisible();
+    expect(screen.getAllByText("撤销此项")).toHaveLength(4);
     expect(screen.getByTestId("alarm-cluster-PLAN-O")).toBeVisible();
-    fireEvent.click(screen.getByText("全部恢复默认"));
-    await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "restore" }));
+    fireEvent.click(screen.getByText("全部恢复原状"));
+    await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "restore", noise_only: true }));
     view.unmount();
   });
 
@@ -3107,31 +3128,46 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.getByTestId("alarms-funnel-cards").children).toHaveLength(5);
       fireEvent.click(screen.getByText("④ 配置与阈值降噪"));
       expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)");
-      expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("127 座配电箱");
-      expect(screen.getByTestId("alarm-rule-rating")).toHaveTextContent("近 36 小时周期记录 1 条");
+      const dimming = within(screen.getByTestId("noise-group-dimming"));
+      expect(dimming.getByText(/127 座配电箱/)).toHaveTextContent("含停用 2 座");
+      expect(dimming.getByText(/给在用的 125 座配电箱/)).toBeVisible();
+      expect(dimming.getByText("消不掉 1 条（留真故障）")).toBeVisible();
       expect(screen.queryByText("本页全选")).toBeNull();
       const search = screen.getByLabelText("搜索告警");
       fireEvent.change(search, { target: { value: "测试路" } });
       expect(screen.queryByTestId("alarm-cluster-PLAN-B")).toBeNull();
       expect(screen.getByTestId("alarm-body-PLAN-A")).toHaveTextContent("实测 33W");
       fireEvent.change(search, { target: { value: "" } });
-      fireEvent.click(within(screen.getByTestId("alarm-rule-rating")).getByText("查看本类明细"));
+      fireEvent.click(dimming.getByText("查看能消哪些"));
+      expect(screen.getByText(/周期复发 1 条/)).toBeVisible();
+      fireEvent.click(screen.getByText("消不掉，留在真故障的明细（共 1 条）"));
       expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
-      fireEvent.click(screen.getByText("查看全部成因"));
-      fireEvent.click(within(screen.getByTestId("alarm-rule-under05")).getByText(/一键校准并消解/));
-      await screen.findByText("撤销校准");
-      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(1)");
+      expect(screen.getByTestId("alarm-body-LAMP-K")).toHaveTextContent("带电但实测功率为零");
+      expect(screen.getByText("未通过亮灯核验，保留维修")).toBeVisible();
+      fireEvent.click(screen.getByText("改完能消除的明细（共 2 条）"));
+      expect(screen.queryByTestId("alarm-cluster-LAMP-K")).toBeNull();
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:noise");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+      const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      fireEvent.click(screen.getByText("下载原系统修改清单"));
+      await waitFor(() => expect(download).toHaveBeenCalledOnce());
+      expect(socket.sent.find(r => r.action === "smartlight.canvas.export_xlsx")?.payload)
+        .toEqual({ kind: "noise_fix_sheet", node: "dimming", snapshot_id: "f".repeat(32) });
+      fireEvent.click(screen.getByText("确认处理（消除 2 条，保留 1 条真故障）"));
+      await dimming.findByText("撤销此项");
+      expect(await screen.findByText(/已按推荐处理/)).toHaveTextContent("本次消除 2 条误报，保留 1 条真故障");
+      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(0)");
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
-      expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
-      fireEvent.click(screen.getByLabelText(/含已校准明细/));
       expect(screen.getByTestId("alarm-locate-PLAN-A")).toBeEnabled();
-      fireEvent.click(screen.getByText("撤销校准"));
+      expect(screen.getByText("周期复发 / 已处理")).toBeVisible();
+      fireEvent.click(dimming.getByText("撤销此项"));
       await waitFor(() => expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)"));
       expect(socket.sent.filter((r) => r.action === "smartlight.canvas.alarms_calibrate").map((r) => r.payload))
-        .toEqual([{ action: "calibrate", rule_key: "under05" }, { action: "restore", rule_key: "under05" }]);
+        .toEqual([{ action: "calibrate", rule_key: "dimming" }, { action: "restore", rule_key: "dimming" }]);
       fireEvent.click(screen.getByText("⑤ 真故障待处置"));
       expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
       fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
+      fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
       fireEvent.click(screen.getByTestId("alarm-locate-PLAN-B"));
       await waitFor(() => expect(socket.sent.find((r) => r.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
@@ -3796,6 +3832,7 @@ describe("Lighting asset shortcuts", () => {
     const data = normalizeAlarms({
       funnel: { raw_total: 10, non_dispatch: 0, clustered_lamp_alarms: 0, plan_total: 1,
         active_clusters: 0, isolated_faults: 9, actionable_events: 9, plan_calibrated: 0 },
+      noise_groups: fixtureNoiseGroups(false, "dimming", 1),
       plan_rules: [{
         rule_key: "under05",
         active: 1,
@@ -3829,8 +3866,8 @@ describe("Lighting asset shortcuts", () => {
         />
       </ToastProvider>,
     );
-    expect(screen.getByTestId("alarm-rule-under05")).toHaveTextContent("LED ≤100W 为 0.15A、>100W 为 0.2A");
-    expect(screen.getByTestId("alarm-rule-under05").textContent).not.toContain("0.5A");
+    expect(screen.getByTestId("noise-group-dimming")).toHaveTextContent("LED ≤100W 为 0.15A、>100W 为 0.2A");
+    expect(screen.getByTestId("noise-group-dimming").textContent).not.toContain("0.5A");
     funnelView.unmount();
 
     const patrolView = render(
@@ -3899,6 +3936,7 @@ describe("Lighting asset shortcuts", () => {
     const { socket, close } = workspace();
     try {
       const baseRespond = socket.autoRespond!;
+      baseRespond("smartlight.canvas.alarms_calibrate", { action: "calibrate", rule_key: "dimming" });
       socket.autoRespond = (action, payload) => {
         if (action === "smartlight.canvas.global_search" && payload.query === "新兴北路055") {
           return {
@@ -3965,7 +4003,8 @@ describe("Lighting asset shortcuts", () => {
       expect(palette.getByRole("button", { name: "巡测核验" })).toBeVisible();
 
       fireEvent.click(palette.getByText("测试路003 欠流报警"));
-      await screen.findByTestId("alarm-cluster-PLAN-A");
+      expect(await screen.findByTestId("alarm-cluster-PLAN-A")).toHaveTextContent("已校准");
+      expect(screen.queryByTestId("alarm-cluster-PLAN-B")).toBeNull();
       expect(screen.getByTestId("alarm-filter-plan_false")).toHaveAttribute("aria-pressed", "true");
     } finally {
       close();

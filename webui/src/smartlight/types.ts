@@ -433,7 +433,25 @@ export type CanvasControlActResponse =
 
 export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed" | "plan_false" | "urgent" | "communication" | "hardware";
 export type AlarmRuleKey = "under05" | "rating" | "timing" | "lit_stale" | "overcurrent_mismatch" | "empty_circuit" | "contactor_timing";
-export type AlarmCalibration = { action: "calibrate" | "restore"; rule_key: AlarmRuleKey | "all" | "chronic_offline_ledger" };
+export type NoiseGroupKey = "dimming" | "ledger" | "switch_window" | "lit_stale";
+export type AlarmCalibration = {
+  action: "calibrate" | "restore";
+  rule_key: AlarmRuleKey | NoiseGroupKey | "all" | "chronic_offline_ledger";
+  noise_only?: boolean;
+};
+export interface NoiseGroup {
+  group_key: NoiseGroupKey;
+  rule_keys: AlarmRuleKey[];
+  can_count: number;
+  pending_count: number;
+  applied_count: number;
+  active_count: number;
+  periodic_count: number;
+  applied: boolean;
+  keep_count: number;
+  keep_items: Array<Pick<CanvasAlarmCluster, "event_id" | "title" | "device_code" | "rtu_code" | "road" | "evidence">
+    & { pole_code: string; reason: string }>;
+}
 export interface AlarmRule {
   rule_key: AlarmRuleKey;
   active: number;
@@ -482,6 +500,7 @@ export interface CanvasAlarmCluster {
   kind: "cabinet" | "lamp" | "recovered" | "plan_false";
   nature?: "urgent" | "communication" | "hardware";
   rule_key?: AlarmRuleKey;
+  recommendation?: string;
   periodic?: boolean;
   circuit_resolved?: boolean;
   severity: "critical" | "high" | "medium" | "recovered";
@@ -502,6 +521,7 @@ export interface CanvasAlarmCluster {
 export interface CanvasAlarmsResponse {
   snapshot_id?: string;
   plan_rules?: AlarmRule[];
+  noise_groups?: NoiseGroup[];
   offline_ledger?: Array<{ movable?: boolean; moved?: boolean; id: string; pole: string; road: string; cabinet: string; effect: string; name: string; since: string; hours?: number }>;
   funnel: CanvasAlarmFunnel;
   clusters: CanvasAlarmCluster[];
@@ -664,7 +684,7 @@ export interface CanvasAuditResponse {
   health_detail: CanvasHealthDetail | null;
 }
 
-export type CanvasExportKind = "repair_sheet" | "subhealth_sheet" | "energy_audit" | "shift_handover" | "config_governance";
+export type CanvasExportKind = "repair_sheet" | "subhealth_sheet" | "energy_audit" | "shift_handover" | "config_governance" | "noise_fix_sheet";
 
 export interface CanvasExportXlsxResponse {
   filename: string;
@@ -1388,6 +1408,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       rule_key: alarmRuleKey(rec.rule_key),
+      recommendation: asStr(rec.recommendation),
       nature: kind === "cabinet" || rec.nature === "urgent" ? "urgent" : rec.nature === "communication" ? "communication" : "hardware",
       periodic: asBool(rec.periodic),
       circuit_resolved: asBool(rec.circuit_resolved),
@@ -1420,6 +1441,22 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
 
   return {
     snapshot_id: asStr(data.snapshot_id) || undefined,
+    noise_groups: asArray(data.noise_groups).flatMap((item): NoiseGroup[] => {
+      const row = asRecord(item);
+      const key = row.group_key;
+      if (key !== "dimming" && key !== "ledger" && key !== "switch_window" && key !== "lit_stale") return [];
+      return [{
+        group_key: key, rule_keys: asArray(row.rule_keys).map(alarmRuleKey).filter((k): k is AlarmRuleKey => !!k),
+        can_count: asNum(row.can_count), applied_count: asNum(row.applied_count), pending_count: asNum(row.pending_count),
+        active_count: asNum(row.active_count), periodic_count: asNum(row.periodic_count), applied: asBool(row.applied),
+        keep_count: asNum(row.keep_count), keep_items: asArray(row.keep_items).map(value => {
+          const r = asRecord(value);
+          return { event_id: asStr(r.event_id), title: asStr(r.title), device_code: asStr(r.device_code),
+            rtu_code: asStr(r.rtu_code), road: asStr(r.road), pole_code: asStr(r.pole_code),
+            evidence: asStr(r.evidence), reason: asStr(r.reason) };
+        }),
+      }];
+    }),
     plan_rules: asArray(data.plan_rules).flatMap((item): AlarmRule[] => {
       const row = asRecord(item);
       const key = alarmRuleKey(row.rule_key);

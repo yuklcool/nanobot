@@ -797,7 +797,7 @@ export function SmartLightCanvasPane({
     setTabLoading("alarms", false);
     setAlarms(normalizeAlarms(raw));
     void fetchBriefing();
-    if ((payload.rule_key === "all" || payload.rule_key === "overcurrent_mismatch") && lastTopologyQuery.current) {
+    if ((payload.rule_key === "all" || payload.rule_key === "ledger" || payload.rule_key === "overcurrent_mismatch") && lastTopologyQuery.current) {
       void fetchTopology(lastTopologyQuery.current);
     }
   }, [client, fetchBriefing, fetchTopology, setTabLoading]);
@@ -826,7 +826,7 @@ export function SmartLightCanvasPane({
       node?: string,
     ): Promise<CanvasExportXlsxResponse> => {
       const payload: Record<string, unknown> = { kind };
-      if (kind === "repair_sheet" && alarms?.snapshot_id) payload.snapshot_id = alarms.snapshot_id;
+      if ((kind === "repair_sheet" || kind === "noise_fix_sheet") && alarms?.snapshot_id) payload.snapshot_id = alarms.snapshot_id;
       if (node) payload.node = node;
       const raw = await client.requestMutation("smartlight.canvas.export_xlsx", payload);
       return normalizeExportXlsx(raw);
@@ -1236,6 +1236,7 @@ export function SmartLightCanvasPane({
             onPatrol={setPatrol}
             onCalibrate={handleAlarmsCalibrate}
             onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
+            onExportNoiseXlsx={group => handleExportXlsx("noise_fix_sheet", group)}
             onNavigateTab={onSelectTab}
             onSendPrompt={onSendPrompt}
           />

@@ -7,7 +7,7 @@ import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import type {
   AlarmCalibration,
-  AlarmRuleKey,
+  NoiseGroupKey,
   CanvasAlarmCluster,
   CanvasAlarmFilter,
   CanvasAlarmsDisposeResponse,
@@ -16,6 +16,7 @@ import type {
   SmartLightCanvasFocusTarget,
   SmartLightCanvasTab,
 } from "./types";
+import { NoiseGovernancePanel } from "./NoiseGovernancePanel";
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const PAGE_SIZE = 30;
@@ -28,27 +29,6 @@ const ruleTitles = {
   overcurrent_mismatch: "稳态过流，额定值偏小",
   empty_circuit: "空回路或回路对应异常",
 };
-
-const ruleActions: Partial<Record<AlarmRuleKey, string>> = {
-  contactor_timing: "一键启用关灯时序缓冲",
-  lit_stale: "一键启用亮灯自愈核销配置",
-  overcurrent_mismatch: "一键校准额定功率与过流阈值",
-  empty_circuit: "一键启用空载与回路核验",
-};
-
-function ruleExplanation(key: AlarmRuleKey, boxes?: number, disabled?: number, thresholdNote?: string) {
-  if (key === "contactor_timing") return "进缆无电在关灯计划或日出前后 25 分钟刷新，同臂此前 25 分钟内有正常亮灯实测。";
-  if (key === "lit_stale") return "告警后同一灯臂在最近一夜有亮灯实测，同杆未发现带电零功率灯臂。";
-  if (key === "overcurrent_mismatch") return "近 3 次电压正常、负载稳定。按调光折算共控功率，回路按电流中位数上浮 20% 供复核。";
-  if (key === "empty_circuit") return "未挂灯且连续两夜空载，或告警后至少八成灯仍亮。核对备用回路和接线。";
-  if (key === "under05") {
-    const liveNote = thresholdNote ? thresholdNote + " " : "";
-    return "末次巡测有电且亮灯功率超过 5W，按灯具类型与额定功率动态匹配欠流阈值。" + liveNote + "请核对调光档位或欠流参数。";
-  }
-  if (key === "timing") return "06:53 至 07:10 或日落前后 10 分钟内出现欠流。请核对单灯与接触器的开关时间差。";
-  const coverage = boxes === undefined ? "" : `全城 ${boxes} 座配电箱未配分时段额定电流${disabled ? "（含停用 " + disabled + " 座）" : ""}。`;
-  return coverage + "20:00 至次日 06:52 出现回路欠流，请核对调光后的电流基准。";
-}
 
 function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: string; cls: string } {
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
@@ -117,6 +97,7 @@ export function AlarmsFunnelView({
   onDispose,
   onCalibrate,
   onExportRepairXlsx,
+  onExportNoiseXlsx,
   onNavigateTab,
   onSendPrompt,
 }: {
@@ -134,6 +115,7 @@ export function AlarmsFunnelView({
   onFilterChange: (next: CanvasAlarmFilter) => void;
   onDispose: (payload: { event_ids?: string[]; recovered_only?: boolean }) => Promise<CanvasAlarmsDisposeResponse>;
   onCalibrate?: (payload: AlarmCalibration) => Promise<void>;
+  onExportNoiseXlsx?: (key: NoiseGroupKey) => Promise<CanvasExportXlsxResponse>;
   onExportRepairXlsx: () => Promise<CanvasExportXlsxResponse>;
   onNavigateTab: (tab: SmartLightCanvasTab, focus?: SmartLightCanvasFocusTarget) => void;
   onSendPrompt: (prompt: string) => void;
@@ -152,8 +134,7 @@ export function AlarmsFunnelView({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [ledgerOpen, setLedgerOpen] = useState(false);
-  const [showCalibrated, setShowCalibrated] = useState(false);
-  const [detailRule, setDetailRule] = useState<AlarmRuleKey>();
+  const grouped = filter === "plan_false" && !focusedEvent && !!data?.noise_groups?.length;
   const [movedOnly, setMovedOnly] = useState(false);
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
@@ -209,10 +190,6 @@ export function AlarmsFunnelView({
       const recovered = c.recovered || c.kind === "recovered";
       if (filter === "plan_false") {
         if (c.kind !== "plan_false") return false;
-        if (!focusedEvent) {
-          if (!showCalibrated && (c.circuit_resolved || (c.rule_key && calibrated.has(c.rule_key)))) return false;
-          if (detailRule && c.rule_key !== detailRule) return false;
-        }
       } else if (c.kind === "plan_false") {
         return false;
       } else if (filter === "disposed") {
@@ -227,7 +204,7 @@ export function AlarmsFunnelView({
       return !query || query.split(/\s+/).every((word) => [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
         ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(word)));
     });
-  }, [allClusters, filter, focusedEvent, keyword, showCalibrated, calibrated, detailRule]);
+  }, [allClusters, filter, focusedEvent, keyword]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
@@ -253,8 +230,6 @@ export function AlarmsFunnelView({
   }, [filter, filteredClusters]);
 
   function handleSelectFilterPill(nextFilter: CanvasAlarmFilter) {
-    setShowCalibrated(false);
-    setDetailRule(undefined);
     setSelected(new Set());
     setVisibleLimit(PAGE_SIZE);
     if (focusedEvent) { setFocusedEvent(undefined); setKeyword(""); }
@@ -298,20 +273,22 @@ export function AlarmsFunnelView({
   }
 
   async function calibrate(rule_key: AlarmCalibration["rule_key"], restore: boolean) {
-    if (busyKey || !onCalibrate) return;
+    if (busyKey || !onCalibrate) return false;
     setBusyKey(rule_key);
     const attempt = beginAttempt();
     try {
-      await onCalibrate({ rule_key, action: restore ? "restore" : "calibrate" });
+      await onCalibrate({ rule_key, action: restore ? "restore" : "calibrate",
+        ...(rule_key === "all" && restore && { noise_only: true }),
+      });
       if (restore) setMovedOnly(false);
       if (rule_key === "chronic_offline_ledger") setSelected(new Set());
-      if (!attempt.current()) return;
+      if (!attempt.current()) return false;
       setVisibleLimit(PAGE_SIZE);
-      setShowCalibrated(false);
-      setDetailRule(undefined);
       attempt.show?.({ tone: "success", message: restore ? "已撤销本地校准" : "已在工作台消解，现场设备设置未改变" });
+      return true;
     } catch {
       if (attempt.current()) attempt.show?.({ tone: "error", message: "校准状态未确认，请刷新后核对" });
+      return false;
     } finally {
       setBusyKey(null);
     }
@@ -539,9 +516,9 @@ export function AlarmsFunnelView({
             );
           })}
         </div>
-        <span className="text-xs text-muted-foreground">
+        {!grouped && <span className="text-xs text-muted-foreground">
           显示 {paginatedClusters.length} / 共 {filteredClusters.length} 项
-        </span>
+        </span>}
       </div>
 
       {focusedEvent && (
@@ -594,68 +571,11 @@ export function AlarmsFunnelView({
         )}
       </div>
 
-      {filter === "plan_false" && (
-        <section aria-label="成因校准" className="space-y-2 text-xs leading-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold">全城降噪配置</h3>
-            {!!data?.plan_rules?.length && <div className="flex max-w-full flex-wrap gap-1.5">
-              <Button type="button" size="sm" className="h-8 text-xs"
-                disabled={!onCalibrate || loading || busyKey !== null || calibrated.size === data.plan_rules.length}
-                onClick={() => void calibrate("all", false)}>一键应用全部推荐降噪配置</Button>
-              <Button type="button" size="sm" variant="outline" className="h-8 text-xs"
-                disabled={!onCalibrate || loading || busyKey !== null || (!calibrated.size && !funnel?.maintenance_enabled)}
-                onClick={() => void calibrate("all", true)}>全部恢复默认</Button>
-            </div>}
-            {resolved > 0 && (
-              <label className="inline-flex items-center gap-1.5">
-                <input type="checkbox" checked={showCalibrated} onChange={(e) => {
-                  setShowCalibrated(e.target.checked);
-                  setVisibleLimit(PAGE_SIZE);
-                }} />
-                含已校准明细（{resolved} 条）
-              </label>
-            )}
-          </div>
-          <p className="text-muted-foreground">
-            仅在本地应用，搜索不限制配置范围。校准不改现场保护值，过流仍须核对线路容量。
-          </p>
-          <div className="sl-rule-grid grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
-            {data?.plan_rules?.map((rule) => {
-              const count = rule.active + rule.periodic;
-              const key = rule.rule_key;
-              return (
-                <article key={key} data-testid={`alarm-rule-${key}`} className={cn(
-                  "flex min-w-0 flex-col gap-2 rounded-xl border p-3",
-                  rule.calibrated ? "border-emerald-500/40 bg-emerald-500/5" : "border-orange-500/40 bg-orange-500/5",
-                )}>
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <h4 className="font-semibold">{ruleTitles[key]}</h4>
-                    <strong className={rule.calibrated ? "text-emerald-700 dark:text-emerald-300" : "text-orange-800 dark:text-orange-300"}>
-                      {rule.calibrated ? "✓ 已校准 " : "命中 "}{count} 条
-                    </strong>
-                  </div>
-                  <p className="tabular-nums">当前活跃 {rule.active} 条 / 近 36 小时周期记录 {rule.periodic} 条</p>
-                  {!!rule.circuit_resolved && <p>参数配置已消解 {rule.circuit_resolved} 条</p>}
-                  <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled, rule.threshold_note)}</p>
-                  <Button type="button" size="sm" variant={rule.calibrated ? "outline" : "default"}
-                    className="h-auto min-h-8 whitespace-normal px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null}
-                    onClick={() => void calibrate(key, rule.calibrated)}>
-                    {busyKey === key ? "正在更新..." : rule.calibrated ? "撤销校准" : ruleActions[key] ?? "一键校准并消解"}
-                  </Button>
-                  <button type="button" className="h-7 rounded text-primary hover:underline aria-pressed:bg-primary/10"
-                    aria-pressed={detailRule === key} disabled={!count} onClick={() => {
-                      setDetailRule(detailRule === key ? undefined : key);
-                      setShowCalibrated(detailRule !== key && (rule.calibrated || !!rule.circuit_resolved));
-                      setVisibleLimit(PAGE_SIZE);
-                    }}>{detailRule === key ? "查看全部成因" : "查看本类明细"}</button>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Collapsible Cluster Cards + 30-Item Pagination */}
+      {grouped && data ? (
+        <NoiseGovernancePanel data={data} keyword={keyword} busy={loading || busyKey !== null}
+          canApply={!!onCalibrate} apply={calibrate} download={onExportNoiseXlsx}
+          locate={target => onNavigateTab("topology", target)} onPatrol={onPatrol} />
+      ) : (
       <div className="space-y-2">
         {loading && allClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
@@ -663,8 +583,7 @@ export function AlarmsFunnelView({
           </div>
         ) : paginatedClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
-            {filter === "plan_false" && resolved > 0 && !planPending && !showCalibrated
-              ? "已全部校准，可勾选“含已校准明细”复核。" : "当前筛选条件下无告警记录。"}
+            当前筛选条件下无告警记录。
           </div>
         ) : (
           <>
@@ -849,7 +768,7 @@ export function AlarmsFunnelView({
             ) : null}
           </>
         )}
-      </div>
+      </div>)}
     </div>
   );
 }

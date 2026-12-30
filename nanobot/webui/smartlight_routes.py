@@ -134,8 +134,9 @@ class CanvasAlarmsCalibrateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     action: Literal["calibrate", "restore"]
+    noise_only: bool = False
     rule_key: Literal["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit",
-                      "contactor_timing", "chronic_offline_ledger", "all"]
+                      "contactor_timing", "chronic_offline_ledger", "dimming", "ledger", "switch_window", "all"]
 
 
 class CanvasAlarmsDisposeRequest(BaseModel):
@@ -202,7 +203,7 @@ class CanvasExportXlsxRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     snapshot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
-    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance"]
+    kind: Literal["repair_sheet", "subhealth_sheet", "energy_audit", "shift_handover", "config_governance", "noise_fix_sheet"]
     node: Annotated[str, Field(max_length=120)] | None = None
 
 
@@ -392,7 +393,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         method = getattr(service, "calibrate_canvas_alarms", None)
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通告警校准。")
-        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), calibration.model_dump())
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), calibration.model_dump(exclude_unset=True))
 
     if action == "smartlight.canvas.alarms_dispose":
         req = CanvasAlarmsDisposeRequest.model_validate(payload)
@@ -430,7 +431,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         method = getattr(service, "canvas_strategy", None)
         if not callable(method):
             raise SmartLightUnavailableError("当前数据源未提供策略编排。")
-        return await method(StrategyRequest.model_validate(payload))
+        return await cast("Callable[[StrategyRequest], Awaitable[Any]]", method)(StrategyRequest.model_validate(payload))
     if action == "smartlight.canvas.plans_act":
         return await service.act_canvas_plans(PlanAction.model_validate(payload))
     if action == "smartlight.canvas.pole_patrol":
@@ -453,7 +454,7 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
         if not callable(method):
             raise SmartLightUnavailableError("当前未开通台账导出功能。")
         kwargs = {"kind": req.kind}
-        if req.snapshot_id and req.kind == "repair_sheet":
+        if req.snapshot_id and req.kind in {"repair_sheet", "noise_fix_sheet"}:
             kwargs["snapshot_id"] = req.snapshot_id
         if (node := _strip_or_none(req.node)) is not None:
             kwargs["node"] = node

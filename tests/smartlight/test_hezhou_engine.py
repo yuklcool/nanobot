@@ -310,18 +310,48 @@ def test_patrol_missing_readings_and_historical_switches() -> None:
     assert history["past_alarms"][0]["nearest_point_ts"] == first["occur_time"]
 
 
+def test_noise_groups_keep_only_matching_actionable_roots() -> None:
+    from nanobot.smartlight.alarm_triage import noise_groups
+
+    expected = [
+        ["欠流报警", "回路欠电流", "相欠电流"],
+        ["过流报警", "回路过电流", "回路断路"],
+        ["进缆无电故障"],
+        ["灯源异常灭灯", "灯源故障", "超欠压故障", "不在线", "不在线（连续）"],
+    ]
+    clusters = [
+        dict(kind="cabinet" if name.startswith(("回路", "相")) else "lamp", event_id=name,
+             alarm_name=name, title=f"设备 / {name}", evidence="核实回路欠电流和灯源故障", raw_count=3)
+        for names in expected for name in names
+    ]
+    clusters.extend([
+        dict(clusters[0], event_id="hidden", disposed=True),
+        dict(clusters[1], event_id="recovered", kind="recovered"),
+        dict(clusters[2], event_id="safety", alarm_name="支路漏电"),
+    ])
+    records = [
+        dict(rule_key="rating", periodic=False, circuit_resolved=True),
+        dict(rule_key="under05", periodic=True),
+    ]
+    groups = noise_groups(records, clusters, {"rating"})
+    assert [[item["event_id"] for item in group["keep_items"]] for group in groups] == expected
+    assert groups[0]["applied_count"] == groups[0]["pending_count"] == 1
+
+
 async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Path) -> None:
     from pydantic import ValidationError
 
     from nanobot.webui.smartlight_routes import _dispatch_validated
 
     lamp = dict(alarm_id="lamp", hitch_name="欠流报警", rtu_code="07740084", lamp_post_code="桃源路001",
-                rated_w=90, voltage=225, active_power=78, lamp_isp=0.39, is_switch_on=100,
+                rated_w=90, voltage=225, active_power=78, lamp_isp=0.39, is_switch_on=100, dimming_value=60,
                 occur_time="2026-12-28 23:00:00", sample_at="2026-12-29 06:00:00")
     box = dict(alarm_id="box", hitch_name="回路欠电流", rtu_code="07740084", timed_rating=False,
                hitch_intro="回路欠电流(4-B-11|23.75/30.30)", occur_date="2026-12-28 23:00:02")
     data = {
         "snapshot_at": "2026-12-29 08:00:00", "unrated_boxes": 127, "unrated_disabled": 2,
+        "undercurrent_params": {"htch003-ledHid-1-lampPower": 110, "htch003-ledHid-1-current": 0.17,
+                                "htch003-ledHid-2-current": 0.24, "htch003-other-current": 0.23},
         "observations": [], "underload": [],
         "lamps": [lamp, dict(lamp, alarm_id="dark", active_power=0, lamp_post_code="真灭灯"),
                   dict(lamp, alarm_id="leak", hitch_name="灯杆漏电")],
@@ -343,6 +373,31 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
     assert f["actionable_events"] == 2 and f["plan_total"] == 4
     assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)] + [(0, 0)] * 4
     planned = await _dispatch_validated(svc, "smartlight.canvas.alarms", {"filter": "plan_false"})
+    groups = result["noise_groups"]
+    assert planned["noise_groups"] == groups
+    assert [g["group_key"] for g in groups] == ["dimming", "ledger", "switch_window", "lit_stale"]
+    assert [(g["can_count"], g["active_count"], g["periodic_count"], g["keep_count"]) for g in groups] == [
+        (3, 2, 1, 1), (0, 0, 0, 0), (1, 0, 1, 0), (0, 0, 0, 0),
+    ]
+    assert groups[0]["keep_items"][0]["event_id"] == "LAMP-dark"
+    assert groups[0]["keep_items"][0]["pole_code"] == "真灭灯"
+    assert sum(g["pending_count"] for g in groups) == f["plan_total"]
+    assert f["raw_total"] - f["non_dispatch"] - f["clustered_lamp_alarms"] - f["plan_total"] == f["actionable_events"]
+    for node, count in [(None, 4), ("dimming", 3), ("switch_window", 1), ("ledger", 0)]:
+        file = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {
+            "kind": "noise_fix_sheet", "snapshot_id": planned["snapshot_id"], "node": node,
+        })
+        assert file["filename"].startswith("贺州照明原系统参数修改清单_")
+        rows = list(openpyxl.load_workbook(io.BytesIO(base64.b64decode(file["base64"]))).worksheets[0].values)
+        assert len(rows) == file["row_count"] + 1 == count + 1
+        assert "真灭灯" not in str(rows) and "灯杆漏电" not in str(rows)
+        if node == "dimming":
+            assert "桃源路001" in str(rows) and "23.75A" in str(rows) and "07740084" in str(rows)
+            assert all(r[-1] and r[-2] and r[-3] for r in rows[1:])
+            assert "欠流下限 0.17A" in str(rows) and "调光 60% 时参考下限 0.102A" in str(rows)
+            assert all(s not in str(rows) for s in ("under05", "htch", "sl.", "alarm_state"))
+    with pytest.raises(SmartLightError):
+        await svc.export_canvas_xlsx(kind="noise_fix_sheet", node="lit_stale")
     assert len(planned["clusters"]) == 4 and all(c["kind"] == "plan_false" for c in planned["clusters"])
     rpc = "smartlight.canvas.alarms_calibrate"
     for payload in [{"action": "write", "rule_key": "all"}, {"action": "calibrate", "rule_key": "x"}]:
@@ -354,7 +409,19 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
         assert updated["category_counts"]["plan_false"] == 2
     svc.ledger.close()
     svc = service()
-    assert (await svc.get_canvas_alarms())["funnel"]["plan_calibrated"] == 2
+    partial = await svc.get_canvas_alarms()
+    assert partial["funnel"]["plan_calibrated"] == 2
+    dim = partial["noise_groups"][0]
+    assert not dim["applied"] and dim["applied_count"] == 2 and dim["pending_count"] == 1
+    for group in groups:
+        for action in ("calibrate", "restore"):
+            changed = await _dispatch_validated(svc, rpc, {"action": action, "rule_key": group["group_key"]})
+            assert svc.ledger.alarm_calibrations() == (set(group["rule_keys"]) if action == "calibrate" else set())
+            g = next(x for x in changed["noise_groups"] if x["group_key"] == group["group_key"])
+            assert g["applied"] == (action == "calibrate")
+            assert g["pending_count"] + g["applied_count"] == g["can_count"]
+            assert changed["funnel"]["actionable_events"] == 2
+            assert changed["noise_groups"][0]["keep_items"] == dim["keep_items"]
     for action, count in [("calibrate", 4), ("restore", 0)]:
         fresh = await _dispatch_validated(svc, rpc, {"action": action, "rule_key": "all"})
         assert fresh["funnel"]["plan_calibrated"] == count and fresh["funnel"]["actionable_events"] == 2
@@ -426,6 +493,17 @@ async def test_alarm_governance_exact_arm_night_safety_and_repair_sheet(tmp_path
     assert f["raw_total"] - f["non_dispatch"] - f["clustered_lamp_alarms"] - f["plan_total"] == len(keep) + 1
     assert f["actionable_events"] == f["active_clusters"] + f["isolated_faults"] == len(keep) + 1
     assert f["plan_total"] == len(matched) + 1
+    groups = response["noise_groups"]
+    retained = [item["event_id"] for group in groups for item in group["keep_items"]]
+    assert len(retained) == len(set(retained)) == sum(g["keep_count"] for g in groups)
+    assert [r["event_id"] for r in groups[1]["keep_items"]] == ["LAMP-low"]
+    assert "28.8V" in groups[1]["keep_items"][0]["evidence"]
+    assert groups[3]["can_count"] == len(matched)
+    assert not any("漏电" in r["title"] for g in groups for r in g["keep_items"])
+    export = await svc.export_canvas_xlsx(kind="noise_fix_sheet", snapshot_id=response["snapshot_id"])
+    assert export["row_count"] == 1
+    contents = str(list(openpyxl.load_workbook(io.BytesIO(base64.b64decode(export["base64"]))).worksheets[0].values))
+    assert "360W" in contents and "120W" in contents and "鞍山西路032" not in contents
     assert {c["event_id"] for c in response["clusters"] if c["kind"] == "lamp"} == {
         *(f"LAMP-{i}" for i in range(len(keep))), "LAMP-low",
     }
@@ -4032,6 +4110,9 @@ async def test_maintenance_opt_in_reversible_and_dawn_evidence(tmp_path: Path) -
     assert "06:40:00" in dawn["evidence"] and "233.4V / 32.21W" in dawn["evidence"]
     moved = await svc.calibrate_canvas_alarms(action="calibrate", rule_key=OFFLINE_RULE)
     assert moved["funnel"]["maintenance_count"] == 1 and moved["funnel"]["actionable_events"] == 3
+    restored = await svc.calibrate_canvas_alarms(action="restore", rule_key="all", noise_only=True)
+    assert restored["funnel"]["maintenance_enabled"] and restored["funnel"]["actionable_events"] == 3
+    moved = await svc.calibrate_canvas_alarms(action="calibrate", rule_key="all")
     sheet = await svc.export_canvas_xlsx(kind="repair_sheet", snapshot_id=moved["snapshot_id"])
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(sheet["base64"])))
     assert "灯杆漏电" in str(list(wb.worksheets[0].values))
