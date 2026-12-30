@@ -40,9 +40,35 @@ const copy = {
     after: "只在工作台核销已确认恢复的旧单，不改报警阈值。",
     next: "以后再发生故障仍会报警。没有恢复亮灯证据的故障继续留给维修人员。",
   },
+  early_shutoff: {
+    tag: "校时与计划同步", title: "5. 配电箱提前拉闸导致的连片进缆无电",
+    why: "清晨同箱多盏灯在同一分钟报失电，可能是箱内时钟或关灯计划不一致。",
+    before: "配电箱和单灯的关灯时间可能有偏差。",
+    after: "核准箱内时钟，统一关灯时间。夜间连片失电仍要排查。",
+    next: "只在工作台处理，原系统仍可能再报。请按清单核对各箱时钟和关灯计划。",
+  },
+  sunrise_daylit: {
+    tag: "开延时与灰色地带", title: "6. 清晨关灯后几分钟的异常亮灯误报",
+    why: "关灯状态传回得慢，系统可能把这几分钟算作白天亮灯。",
+    after: "按实际回传时差开启亮灯报警延时，或放宽关灯前后的灰色地带。",
+    next: "原系统未调整仍可能再报。超出关灯窗口的白天常亮故障继续保留。",
+  },
+  orphan_ledger: {
+    tag: "清理设备台账", title: "7. 无灯杆归属或已拆除单控的孤儿告警",
+    why: "单控找不到对应灯杆，可能是拆除后未注销，也可能仍在用但漏绑。",
+    before: "台账未查到对应灯杆。",
+    after: "核实后注销已拆除的单控，仍在用的补绑灯杆。漏电、过流等安全告警不消除。",
+    next: "未在原系统注销或补绑前仍可能再报。工作台不会删除设备。",
+  },
 };
 
 function beforeText(data: CanvasAlarmsResponse, key: NoiseGroupKey) {
+  if (key === "sunrise_daylit") {
+    const { grey_zone_min: grey, daylit_delay_min: delay, daylit_delay_enabled: enabled } = data.funnel;
+    const minutes = (n?: number) => n == null ? "待核实" : ` ${n} 分钟`;
+    const state = enabled == null ? "启用状态待核实" : enabled ? "已启用" : "未启用";
+    return `灰色地带${minutes(grey)}，异常亮灯延时${minutes(delay)}（${state}）。`;
+  }
   if (key !== "dimming") return copy[key].before;
   const note = data.plan_rules?.find(r => r.rule_key === "under05")?.threshold_note;
   const { unrated_boxes: boxes, unrated_disabled: disabled } = data.funnel;
@@ -70,7 +96,7 @@ function Details({ items, onPatrol, locate }: {
   if (!items.length) return <p className="py-3 text-muted-foreground">没有符合条件的明细。</p>;
   return <div className="space-y-2">
     {items.slice(0, limit).map(row => {
-      const box = row.rtu_code || (!row.pole_code ? row.device_code : "");
+      const box = row.rtu_code;
       return <article key={row.event_id} data-testid={"alarm-cluster-" + row.event_id}
         className={cn("flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3",
           row.keep ? "border-red-500/30 bg-red-500/5" : "border-emerald-500/30 bg-emerald-500/5")}>
@@ -90,7 +116,7 @@ function Details({ items, onPatrol, locate }: {
             disabled={!box && !row.pole_code} onClick={() => locate({
               ...(row.road ? { road: row.road } : {}),
               ...(row.pole_code ? { pole_code: row.pole_code } : { cabinet_code: box, scope_mode: "cabinet" }),
-            })}>定位</Button>
+            })}>{box || row.pole_code ? "定位" : "无关联设备"}</Button>
         </div>
       </article>;
     })}
@@ -130,7 +156,7 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
   async function process(group?: NoiseGroup, restore = !!group?.applied) {
     const key = group?.group_key ?? "all";
     if (!await apply(key, restore)) return;
-    const label = group ? copy[group.group_key].title.slice(3) : "全部四项";
+    const label = group ? copy[group.group_key].title.slice(3) : `全部 ${groups.length} 项`;
     const pending = group?.pending_count ?? count("pending_count");
     const retained = group?.keep_count ?? count("keep_count");
     showReceipt(restore
@@ -195,7 +221,7 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
             open && "border-primary ring-1 ring-primary", g.applied && "border-emerald-500/50 bg-emerald-500/5")}>
           <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
             <span className={cn("rounded px-2 py-0.5", key === "lit_stale" ? [green,"bg-emerald-500/15"]
-              : key === "switch_window" ? "bg-primary/10 text-primary" : [orange,"bg-orange-500/15"])}>{item.tag}</span>
+              : key === "switch_window" || key === "early_shutoff" || key === "sunrise_daylit" ? "bg-primary/10 text-primary" : [orange,"bg-orange-500/15"])}>{item.tag}</span>
             <span className={g.applied ? green : orange}>{g.applied ? `已生效（消掉 ${g.applied_count} 条）`
               : `可消除 ${g.pending_count} 条${g.applied_count ? " / 已处理 " + g.applied_count + " 条" : ""}`}</span>
           </div>
@@ -222,7 +248,7 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
     {receipt && <p ref={receiptRef} className={cn(green, "rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3")} aria-live="polite">{receipt}</p>}
     {(active || query) && <section ref={detailRef} className="space-y-3 rounded-xl border-2 border-primary bg-card p-3">
       <div className={cn(wrap, "justify-between")}>
-        <h3 className="text-sm font-bold">{active ? copy[active.group_key].title : "全部四项搜索结果"}</h3>
+        <h3 className="text-sm font-bold">{active ? copy[active.group_key].title : `全部 ${groups.length} 项搜索结果`}</h3>
         {active && <Button size="sm" variant="outline" onClick={() => setSelected(undefined)}>收起明细</Button>}
       </div>
       {active && <>

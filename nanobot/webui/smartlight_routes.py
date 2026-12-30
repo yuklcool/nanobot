@@ -136,7 +136,8 @@ class CanvasAlarmsCalibrateRequest(BaseModel):
     action: Literal["calibrate", "restore"]
     noise_only: bool = False
     rule_key: Literal["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit",
-                      "contactor_timing", "chronic_offline_ledger", "dimming", "ledger", "switch_window", "all"]
+                      "contactor_timing", "early_shutoff", "sunrise_daylit", "orphan_ledger",
+                      "chronic_offline_ledger", "dimming", "ledger", "switch_window", "all"]
 
 
 class CanvasAlarmsDisposeRequest(BaseModel):

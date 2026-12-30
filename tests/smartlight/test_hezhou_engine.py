@@ -310,6 +310,123 @@ def test_patrol_missing_readings_and_historical_switches() -> None:
     assert history["past_alarms"][0]["nearest_point_ts"] == first["occur_time"]
 
 
+async def test_alarm_dawn_batches_daylit_and_orphan_actions(tmp_path: Path) -> None:
+    from nanobot.webui.smartlight_routes import _dispatch_validated
+
+    cut = dict(hitch_name="进缆无电故障", hitch_dic_id="htch074", has_pole=True, alarm_sunrise="07:17",
+               planned_off="07:09", rtu_code="07740076", occur_time="2026-12-28 05:34:00")
+    lamps = [
+        dict(cut, alarm_id=f"{prefix}{i}", lamp_post_code=f"测试路{prefix}{i}", last_seen_time=f"{minute}:{i:02}")
+        for prefix, minute, count in [("early", "2026-12-30 05:34", 5), ("late", "2026-12-29 20:30", 5),
+                                      ("isolated", "2026-12-30 05:35", 4)] for i in range(count)
+    ]
+    daylit = dict(cut, hitch_name="灯源异常亮灯", hitch_dic_id="htch006", occur_time="2026-12-30 07:20:25",
+                  last_seen_time="2026-12-30 07:20:53", lamp_post_code="东路011", rtu_code="07740077")
+    orphan = dict(has_pole=False, rtu_code="", occur_time="2026-12-30 08:00:00")
+    lamps.extend([
+        dict(daylit, alarm_id="dawn"),
+        dict(daylit, alarm_id="day", occur_time="2026-12-30 11:00:00", last_seen_time="2026-12-30 11:00:00"),
+        dict(orphan, alarm_id="removed", hitch_name="不在线", hitch_dic_id="htch028", orphan_controller="L123"),
+        dict(orphan, alarm_id="leak", hitch_name="灯杆漏电", hitch_dic_id="htch050"),
+        dict(orphan, alarm_id="amps", hitch_name="过流报警", hitch_dic_id="htch002", lamp_post_code="旧杆01"),
+    ])
+    data = dict(snapshot_at="2026-12-30 12:00:00", cabinets=[], observations=[], underload=[], recovered=[],
+                recovered_cabinets=[], lamps=lamps, grey_zone_min="0",
+                daylit_delay_cfg=json.dumps({"delay_time": 8, "delay_time_enable": "0"}))
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        query = json.loads(req.content)["sql"]
+        assert query.count("m.hitch_dic_id IN ('htch074', 'htch006')") == 2
+        assert "abnormalLightingIgnoreTimeThreshold" in query and "sl.l_alarm_enable" in query
+        return httpx.Response(200, json={"ok": True, "rows": [data]})
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql))
+    result = await svc.get_canvas_alarms()
+    f = result["funnel"]
+    assert f["grey_zone_min"] == 0 and f["daylit_delay_min"] == 8 and f["daylit_delay_enabled"] is False
+    assert f["raw_total"] - f["non_dispatch"] - f["clustered_lamp_alarms"] - f["plan_total"] == f["actionable_events"] == 12
+    groups = result["noise_groups"]
+    assert [(g["can_count"], g["keep_count"]) for g in groups] == [
+        (0, 0), (0, 0), (0, 4), (0, 0), (5, 5), (1, 1), (1, 2),
+    ]
+    retained = [r["event_id"] for g in groups for r in g["keep_items"]]
+    assert len(retained) == len(set(retained)) == 12
+    assert all("20:30" in r["evidence"] for r in groups[4]["keep_items"])
+    assert groups[5]["keep_items"][0]["event_id"] == "LAMP-day"
+    assert {r["event_id"] for r in groups[6]["keep_items"]} == {"LAMP-leak", "LAMP-amps"}
+    planned = {r["event_id"]: r for r in result["clusters"] if r["kind"] == "plan_false"}
+    assert planned["PLAN-removed"]["title"] == "无台账单控 / 不在线"
+    assert not planned["PLAN-removed"]["has_pole"]
+    assert "距日出 07:17" in planned["PLAN-dawn"]["evidence"]
+    for node, count, text in [(None, 7, "L123"), ("early_shutoff", 5, "5 盏灯在 12-30 05:34"),
+                              ("sunrise_daylit", 1, "异常亮灯延时 8 分钟（未启用）"), ("orphan_ledger", 1, "补绑")]:
+        file = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {
+            "kind": "noise_fix_sheet", "node": node, "snapshot_id": result["snapshot_id"],
+        })
+        sheet = openpyxl.load_workbook(io.BytesIO(base64.b64decode(file["base64"]))).worksheets[0]
+        rows = list(sheet.values)
+        assert len(rows) == count + 1 and text in str(rows)
+        assert all(s not in str(rows) for s in ("20:30", "11:00", "漏电", "过流", "htch", "sl."))
+    for action, total in [("calibrate", 7), ("restore", 0)]:
+        changed = await svc.calibrate_canvas_alarms(action=action, rule_key="all", noise_only=True)
+        assert changed["funnel"]["plan_calibrated"] == total
+        assert changed["funnel"]["actionable_events"] == 12
+        assert all(g["applied"] == bool(total) for g in changed["noise_groups"])
+        assert (await svc.export_canvas_xlsx(kind="repair_sheet"))["row_count"] == 12
+    svc.ledger.close()
+
+
+def test_dawn_gates_require_valid_clocks_and_both_timestamps() -> None:
+    from nanobot.smartlight.alarm_triage import separate_plan_alarms
+
+    common = dict(hitch_name="灯源异常亮灯", hitch_dic_id="htch006", has_pole=True, rtu_code="01",
+                  planned_off="07:17", alarm_sunrise="07:00", occur_time="2026-12-30 07:07:00",
+                  last_seen_time="2026-12-30 07:42:00")
+    cases = {
+        "inclusive": {}, "one-clock": {"alarm_sunrise": None},
+        "too-early": {"occur_time": "2026-12-30 07:06:59"},
+        "too-late": {"last_seen_time": "2026-12-30 07:42:01"},
+        "next-day": {"occur_time": "2026-12-29 07:07:00"},
+        "old": {"occur_time": "2026-12-28 07:07:00", "last_seen_time": "2026-12-28 07:42:00"},
+        "day": {"planned_off": "08:00", "occur_time": "2026-12-30 07:59", "last_seen_time": "2026-12-30 08:00"},
+        "no-clock": {"planned_off": "04:59", "alarm_sunrise": "invalid"},
+        "no-refresh": {"last_seen_time": None}, "no-pole": {"has_pole": False},
+        "no-box": {"rtu_code": ""}, "unsafe": {"safety_block": True}, "other": {"hitch_dic_id": "htch052"},
+    }
+    rows = [dict(common, alarm_id=key, **patch) for key, patch in cases.items()]
+    for periodic in (False, True):
+        hits: list[dict[str, Any]] = []
+        kept = separate_plan_alarms(rows, cabinet=False, periodic=periodic, snapshot_at="2026-12-30 11:00",
+                                    loads={}, archived=set(), outages={}, matches=hits)
+        assert len(kept) + len(hits) == len(rows)
+        assert {r["event_id"] for r in hits} == (set() if periodic else {"PLAN-inclusive", "PLAN-one-clock"})
+
+
+def test_early_shutoff_excludes_safety_conflicts_and_respects_patrol_priority() -> None:
+    from nanobot.smartlight.alarm_triage import separate_plan_alarms
+
+    rows = [dict(alarm_id=str(i), lamp_post_code=f"南路{i}", has_pole=True, rtu_code="01",
+                 hitch_dic_id="htch074", hitch_name="进缆无电故障", planned_off="07:15",
+                 occur_time="2026-12-30 07:00:00", last_seen_time="2026-12-30 07:00:20") for i in range(5)]
+    rows[0].update(alone_lamp_id="a", dark_arm=False, cut_samples=[
+        dict(cop_date="2026-12-30 06:58:20", voltage=229, active_power=35, is_switch_on=1)])
+    rows[1]["safety_block"] = True
+
+    def classify(archived: set[str], outages: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
+        hits: list[dict[str, Any]] = []
+        separate_plan_alarms([row.copy() for row in rows], cabinet=False, periodic=False, snapshot_at="2026-12-30 11:00",
+                             loads={}, archived=archived, outages=outages, matches=hits)
+        return {row["event_id"]: row["rule_key"] for row in hits}
+
+    assert classify(set(), {}) == {"PLAN-0": "contactor_timing", **{f"PLAN-{i}": "early_shutoff" for i in range(2, 5)}}
+    assert classify({"LAMP-4"}, {}) == {"PLAN-0": "contactor_timing"}
+    assert not classify(set(), {"01": [dict(alarm_id="box", hitch_name="缺相")]})
+    for stamp in ("2026-12-30 07:30:00", "2026-12-30 02:00:00", "2026-12-27 05:00:00"):
+        for row in rows:
+            row.update(last_seen_time=stamp, occur_time=stamp)
+        assert not classify(set(), {})
+
+
 def test_noise_groups_keep_only_matching_actionable_roots() -> None:
     from nanobot.smartlight.alarm_triage import noise_groups
 
@@ -318,6 +435,7 @@ def test_noise_groups_keep_only_matching_actionable_roots() -> None:
         ["过流报警", "回路过电流", "回路断路"],
         ["进缆无电故障"],
         ["灯源异常灭灯", "灯源故障", "超欠压故障", "不在线", "不在线（连续）"],
+        [], ["灯源异常亮灯"], [],
     ]
     clusters = [
         dict(kind="cabinet" if name.startswith(("回路", "相")) else "lamp", event_id=name,
@@ -371,14 +489,16 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
     f = result["funnel"]
     assert f["raw_total"] == f["plan_total"] + f["self_recovered"] + f["actionable_events"] == 7
     assert f["actionable_events"] == 2 and f["plan_total"] == 4
-    assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)] + [(0, 0)] * 4
+    assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)] + [(0, 0)] * 7
     planned = await _dispatch_validated(svc, "smartlight.canvas.alarms", {"filter": "plan_false"})
     groups = result["noise_groups"]
     assert planned["noise_groups"] == groups
-    assert [g["group_key"] for g in groups] == ["dimming", "ledger", "switch_window", "lit_stale"]
-    assert [(g["can_count"], g["active_count"], g["periodic_count"], g["keep_count"]) for g in groups] == [
-        (3, 2, 1, 1), (0, 0, 0, 0), (1, 0, 1, 0), (0, 0, 0, 0),
+    assert [g["group_key"] for g in groups] == [
+        "dimming", "ledger", "switch_window", "lit_stale", "early_shutoff", "sunrise_daylit", "orphan_ledger",
     ]
+    assert [(g["can_count"], g["active_count"], g["periodic_count"], g["keep_count"]) for g in groups] == [
+        (3, 2, 1, 1), (0, 0, 0, 0), (1, 0, 1, 0),
+    ] + [(0, 0, 0, 0)] * 4
     assert groups[0]["keep_items"][0]["event_id"] == "LAMP-dark"
     assert groups[0]["keep_items"][0]["pole_code"] == "真灭灯"
     assert sum(g["pending_count"] for g in groups) == f["plan_total"]
@@ -513,7 +633,7 @@ async def test_alarm_governance_exact_arm_night_safety_and_repair_sheet(tmp_path
         arm = (await svc.get_canvas_topology(pole_code="城西路三G001"))["poles"][0]["arms"][0]
         assert arm["rated_w"] == 120 and arm["reference_w"] == ref
     result = await svc.calibrate_canvas_alarms(action="calibrate", rule_key="all")
-    assert len(result["plan_rules"]) == 7 and result["funnel"]["plan_calibrated"] == len(matched) + 1
+    assert len(result["plan_rules"]) == 10 and result["funnel"]["plan_calibrated"] == len(matched) + 1
     sheet = await svc.export_canvas_xlsx(kind="repair_sheet")
     assert sheet["row_count"] == f["actionable_events"]
     book = openpyxl.load_workbook(io.BytesIO(base64.b64decode(sheet["base64"])))
@@ -576,11 +696,12 @@ def test_upgrade_local_alarm_calibrations_preserves_active_switches(tmp_path: Pa
 
     with sqlite3.connect(tmp_path / LEDGER_FILENAME) as db:
         db.execute("CREATE TABLE local_alarm_calibrations (rule_key TEXT PRIMARY KEY CHECK(rule_key IN "
-                   "('under05','rating','timing')),calibrated_at TEXT NOT NULL)")
+                   "('under05','rating','timing','chronic_offline_ledger')),calibrated_at TEXT NOT NULL)")
         db.execute("INSERT INTO local_alarm_calibrations VALUES ('rating','2026-12-28 10:00:00')")
     ledger = SmartLightOpsLedger(tmp_path)
-    ledger.set_alarm_calibrations(["lit_stale", "empty_circuit", "overcurrent_mismatch"], restore=False)
-    assert ledger.alarm_calibrations() == {"rating", "lit_stale", "empty_circuit", "overcurrent_mismatch"}
+    added = {"lit_stale", "empty_circuit", "overcurrent_mismatch", "early_shutoff", "sunrise_daylit", "orphan_ledger"}
+    ledger.set_alarm_calibrations(added, restore=False)
+    assert ledger.alarm_calibrations() == {"rating", *added}
     ledger.close()
     with sqlite3.connect(tmp_path / LEDGER_FILENAME) as db:
         assert db.execute("SELECT calibrated_at FROM local_alarm_calibrations WHERE rule_key='rating'").fetchone()[0] == "2026-12-28 10:00:00"

@@ -2328,10 +2328,13 @@ lamp_items AS (
                 ELSE 'active' END AS bucket,
            FLOOR(EXTRACT(EPOCH FROM (NOW() - m.occur_date))/3600)::int AS elapsed_hours,
            lp.lamp_post_id IS NOT NULL AS has_pole, head.alone_lamp_id,
-           CASE WHEN m.hitch_dic_id='htch074' THEN
+           CASE WHEN lp.lamp_post_id IS NULL THEN COALESCE(NULLIF(rep.lamp_code, ''),
+               (SELECT al.alone_lamp_code FROM sl.l_alonelamp al WHERE al.alone_lamp_id=live.alone_lamp_id))
+           END AS orphan_controller,
+           CASE WHEN m.hitch_dic_id IN ('htch074', 'htch006') THEN
               (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date=m.last_date::date LIMIT 1)
            END AS alarm_sunrise,
-           CASE WHEN m.hitch_dic_id='htch074' THEN
+           CASE WHEN m.hitch_dic_id IN ('htch074', 'htch006') THEN
               (SELECT MIN(t.off_time1) FROM sl.r_rturoad rd JOIN sl.r_road_switch sw USING(road_switch_id)
                JOIN sl.r_rturelay rl ON rl.rturelay_id=sw.rturelay_id AND rl.rtu_id=r.rtu_id
                JOIN sl.r_onoff_real_time t ON t.rtu_id=rl.rtu_id AND t.rtu_relay_id=rl.rturelay_id
@@ -2394,6 +2397,10 @@ SELECT
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured) AS unrated_boxes,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured AND disabled) AS unrated_disabled,
     (SELECT JSON_OBJECT_AGG(param_code, param_value) FROM sl.b_alonelamp_alarm_param WHERE hitch_code = 'htch003') AS undercurrent_params,
+    (SELECT system_config_value FROM sl.b_system_config
+     WHERE system_config_code = 'abnormalLightingIgnoreTimeThreshold' LIMIT 1) AS grey_zone_min,
+    (SELECT JSON_BUILD_OBJECT('delay_time', delay_time, 'delay_time_enable', delay_time_enable)
+     FROM sl.l_alarm_enable WHERE hitch_dic_id = 'htch006' LIMIT 1) AS daylit_delay_cfg,
     (SELECT JSON_AGG(u) FROM underload u) AS underload,
     (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
      WHERE a.conduct_statue = 0) AS cabinets,

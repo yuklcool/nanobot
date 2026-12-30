@@ -42,7 +42,7 @@ _CALIBRATIONS = """
 CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
     rule_key TEXT PRIMARY KEY CHECK(rule_key IN (
         'under05', 'rating', 'timing', 'lit_stale', 'overcurrent_mismatch', 'empty_circuit',
-        'contactor_timing', 'chronic_offline_ledger'
+        'contactor_timing', 'chronic_offline_ledger', 'early_shutoff', 'sunrise_daylit', 'orphan_ledger'
     )),
     calibrated_at TEXT NOT NULL
 );
@@ -201,7 +201,7 @@ class SmartLightOpsLedger:
             with self._conn as db:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='local_alarm_calibrations'").fetchone()
-                migrate = old and "chronic_offline_ledger" not in old[0]
+                migrate = old and "orphan_ledger" not in old[0]
                 if migrate:
                     db.execute("ALTER TABLE local_alarm_calibrations RENAME TO previous_calibrations")
                 db.execute(_CALIBRATIONS)

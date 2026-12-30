@@ -187,6 +187,29 @@ def _parse_json_list(raw_val: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _daylit_settings(result: dict[str, Any]) -> tuple[dict[str, int | bool | None], str]:
+    """The SQL bridge can return JSON objects as text. Preserve missing settings and real zeroes."""
+    raw = result.get("daylit_delay_cfg")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    cfg = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+
+    def minutes(value: Any) -> int | None:
+        text = str(value).strip()
+        return int(text) if text.isdecimal() else None
+
+    grey = minutes(result.get("grey_zone_min"))
+    delay = minutes(cfg.get("delay_time"))
+    enabled = {"true": True, "false": False, "1": True, "0": False}.get(str(cfg.get("delay_time_enable")).strip().lower())
+    state = "启用状态待核" if enabled is None else "已启用" if enabled else "未启用"
+    note = ("灰色地带" + (f" {grey} 分钟" if grey is not None else "待核")
+            + "，异常亮灯延时" + (f" {delay} 分钟" if delay is not None else "待核") + f"（{state}）")
+    return {"grey_zone_min": grey, "daylit_delay_min": delay, "daylit_delay_enabled": enabled}, note
+
+
 def _parse_arms(raw_arms: Any) -> list[dict[str, Any]]:
     return _parse_json_list(raw_arms)
 
@@ -1809,10 +1832,17 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     ) -> None:
         start = _parse_timestamp(result.get("night_start"))
         end = _parse_timestamp(result.get("night_end"))
+        unsafe = {r.get("rtu_code") for r in cabinets + lamps if r.get("hitch_dic_id") in {"htch047", "htch049", "htch050"}
+                  or any(s in str(r.get("hitch_name")) for s in ("漏电", "短路", "跳闸", "缺相", "电源停电", "触电", "接地"))}
+        hazardous = {r["lamp_post_code"] for r in lamps if r.get("lamp_post_code") and r.get("hitch_dic_id") in
+                     {"htch047", "htch049", "htch050", "htch042", "htch075", "htch007", "htch019"}}
+        # Safety checks apply even outside the patrol lookup window, or if its data is unavailable.
+        for lamp in lamps:
+            if lamp.get("hitch_dic_id") in {"htch074", "htch006"} and lamp.get("has_pole") is True:
+                if lamp.get("rtu_code") in unsafe or lamp.get("lamp_post_code") in hazardous:
+                    lamp["safety_block"] = True
         if not start or not end or start >= end:
             return
-        unsafe = {r.get("rtu_code") for r in cabinets + lamps if r.get("hitch_dic_id") in {"htch047", "htch049", "htch050"}
-                  or any(s in str(r.get("hitch_name")) for s in ("漏电", "短路", "跳闸", "缺相", "电源停电"))}
         now = _parse_timestamp(result.get("snapshot_at"))
         if now:
             pending = [(r, last) for r in lamps if (last := cut_window(r, now))]
@@ -1826,11 +1856,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 cuts: dict[str, list[dict[str, Any]]] = {}
                 for sample in _parse_json_list(samples.get("samples")):
                     cuts.setdefault(sample["alone_lamp_id"], []).append(sample)
-                hazardous = {r.get("lamp_post_code") for r in lamps if r.get("hitch_dic_id") in
-                             {"htch047", "htch049", "htch050", "htch042", "htch075", "htch007", "htch019"}}
                 for row, last in pending:
                     points = cuts.get(row["alone_lamp_id"], [])
-                    row["safety_block"] = row.get("lamp_post_code") in hazardous or row.get("rtu_code") in unsafe
+                    if row.get("lamp_post_code") in hazardous or row.get("rtu_code") in unsafe:
+                        row["safety_block"] = True
                     row["cut_samples"] = points
                     row["later_dark"] = any(
                         _to_float(p.get("voltage")) >= 100 and p.get("active_power") == 0
@@ -1901,12 +1930,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         load["declared_heads"] = max(1, load.get("declared_heads") or 0)
         matches: list[dict[str, Any]] = []
         uc_params = parse_undercurrent_params(result.get("undercurrent_params"))
+        daylit_settings, daylit_note = _daylit_settings(result)
 
         def separate(rows: list[dict[str, Any]], *, cabinet: bool, periodic: bool) -> list[dict[str, Any]]:
             return separate_plan_alarms(
                 rows, cabinet=cabinet, periodic=periodic, snapshot_at=result.get("snapshot_at"),
                 archived=archived, outages=outages, loads=loads, matches=matches,
-                undercurrent_params=uc_params,
+                undercurrent_params=uc_params, daylit_note=daylit_note,
             )
 
         past_lamps = recovered
@@ -2106,6 +2136,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                               else "hardware",
                     "severity": sev_item,
                     "alarm_name": hname,
+                    **({"noise_keep": it["noise_keep"]} if it.get("noise_keep") else {}),
                     "title": f"{device} / {hname}",
                     "road": road_display,
                     "focus_road": valid_road,
@@ -2115,7 +2146,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "evidence": (
                         str(it.get("evidence") or f"首次告警 {when}。")
                         + ("涉漏电隐患仍建议现场复核安全。" if "漏电" in hname else "") if is_rec
-                        else f"首次告警 {when}。{measurement}{fallback}配电箱 {rtu_code_val or '待核实'}。"
+                        else f"首次告警 {when}。{it.get('batch_evidence', '')}{measurement}{fallback}配电箱 {rtu_code_val or '待核实'}。"
                     ),
                     "sample_poles": [pcode] if has_pole else [],
                     "recovered": is_rec,
@@ -2154,6 +2185,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "raw_total": raw_total,
             "plan_total": len(matches),
             "non_dispatch": excluded,
+            **daylit_settings,
             "unrated_boxes": result.get("unrated_boxes"),
             "unrated_disabled": result.get("unrated_disabled"),
             "daytime_or_transient_filtered": disabled + recent,
@@ -4456,7 +4488,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         calibrated = self._ledger.alarm_calibrations()
         if snap.get("plan_records"):
             resolved = {(r["rtu_code"], r["event_id"].removeprefix("PLAN-")) for r in snap["plan_records"]
-                        if not r["periodic"] and not r["has_pole"] and (r["rule_key"] in calibrated or r["circuit_resolved"])}
+                        if not r["periodic"] and not r["has_pole"] and r["rule_key"] != "orphan_ledger"
+                        and (r["rule_key"] in calibrated or r["circuit_resolved"])}
             for c in cabinets:
                 events = _parse_json_list(c.get("current_events"))
                 if events and len(events) == _to_int(c.get("active_rtu_alarms")):

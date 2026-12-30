@@ -28,6 +28,9 @@ const ruleTitles = {
   lit_stale: "巡测已亮灯，旧告警未消",
   overcurrent_mismatch: "稳态过流，额定值偏小",
   empty_circuit: "空回路或回路对应异常",
+  early_shutoff: "配电箱提前拉闸校时",
+  sunrise_daylit: "清晨异常亮灯延时",
+  orphan_ledger: "无归属单控台账清理",
 };
 
 function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: string; cls: string } {

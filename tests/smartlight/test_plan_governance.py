@@ -142,7 +142,7 @@ class Center(Service):
 async def test_center_round_trip_per_domain_and_seven_sheets(tmp_path: Path) -> None:
     svc = Center(tmp_path)
     initial = await _dispatch_validated(svc, "smartlight.canvas.governance_overview", {})
-    assert [d["automatic"] for d in initial["domains"]] == [7, 1, 2, 1, 3, 2]
+    assert [d["automatic"] for d in initial["domains"]] == [len(RULES), 1, 2, 1, 3, 2]
     assert all(d["original"] == d["manual"] + d["automatic"] + d["applied"] for d in initial["domains"])
     await svc.run(action="apply_all_recommended", domain="coords")
     assert (await svc.get_canvas_governance_overview())["totals"]["applied"] == 1
@@ -151,7 +151,7 @@ async def test_center_round_trip_per_domain_and_seven_sheets(tmp_path: Path) -> 
     assert not (await svc.run(action="apply_all_recommended"))["changed"]
     svc = Center(tmp_path)
     done = await svc.get_canvas_governance_overview()
-    assert done["totals"]["applied"] == 16 and done["totals"]["automatic"] == 0 and done["recent"]
+    assert done["totals"]["applied"] == len(RULES) + 9 and done["totals"]["automatic"] == 0 and done["recent"]
     assert svc._ledger.pole_coordinates()["东路003"]["source"] == "map_picked"
     configs, bindings = svc._ledger.circuit_records()
     assert set(configs) == {"1", "2"} and set(bindings) == {"b"}

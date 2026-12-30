@@ -11,7 +11,10 @@ from nanobot.smartlight.alarm_evidence import cabinet_description
 from nanobot.smartlight.electrical import parse_undercurrent_params, reading, undercurrent_threshold
 from nanobot.smartlight.errors import SmartLightError
 
-RULES = ("under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing")
+RULES = (
+    "under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing",
+    "early_shutoff", "sunrise_daylit", "orphan_ledger",
+)
 OFFLINE_RULE = "chronic_offline_ledger"
 Row = dict[str, Any]
 _BEIJING = timezone(timedelta(hours=8))
@@ -22,11 +25,14 @@ NOISE_GROUPS: dict[str, tuple[str, ...]] = {
     "ledger": ("empty_circuit", "overcurrent_mismatch"),
     "switch_window": ("contactor_timing", "timing"),
     "lit_stale": ("lit_stale",),
+    "early_shutoff": ("early_shutoff",),
+    "sunrise_daylit": ("sunrise_daylit",),
+    "orphan_ledger": ("orphan_ledger",),
 }
 _KEEP_GROUP = {
     "欠流报警": "dimming", "回路欠电流": "dimming", "相欠电流": "dimming",
     "过流报警": "ledger", "回路过电流": "ledger", "回路断路": "ledger",
-    "进缆无电故障": "switch_window",
+    "进缆无电故障": "switch_window", "灯源异常亮灯": "sunrise_daylit",
     "灯源异常灭灯": "lit_stale", "灯源故障": "lit_stale", "超欠压故障": "lit_stale",
     "不在线": "lit_stale", "不在线（连续）": "lit_stale",
 }
@@ -35,6 +41,9 @@ _KEEP_REASON = {
     "ledger": "未能确认是备用空回路或稳定带载，请核查线路、负载与台账。",
     "switch_window": "未通过开关灯时间和断电前亮灯核验，请检查供电。",
     "lit_stale": "没有足够证据确认已正常恢复，请核对电压、灯臂及通信状态。",
+    "early_shutoff": "连片失电未通过清晨关灯核验，请尽快检查配电箱和线路供电。",
+    "sunrise_daylit": "不能确认是清晨回传延迟，请核实白天是否仍亮灯。",
+    "orphan_ledger": "虽未找到灯杆，但涉及用电安全，请先排查现场风险，再核实台账。",
 }
 
 
@@ -44,7 +53,7 @@ def noise_groups(records: list[Row], clusters: list[Row], calibrated: set[str]) 
     for c in clusters:
         if c["kind"] not in ("lamp", "cabinet") or c.get("disposed") or c.get("recovered"):
             continue
-        group = _KEEP_GROUP.get(c.get("alarm_name") or c["title"].rsplit(" / ", 1)[-1])
+        group = c.get("noise_keep") or _KEEP_GROUP.get(c.get("alarm_name") or c["title"].rsplit(" / ", 1)[-1])
         if group:
             retained[group].append({
                 **{k: c.get(k) or "" for k in ("event_id", "title", "device_code", "rtu_code", "road", "evidence")},
@@ -65,7 +74,7 @@ def noise_groups(records: list[Row], clusters: list[Row], calibrated: set[str]) 
     return groups
 
 
-def _fix(row: Row, key: str, params: dict[str, float]) -> tuple[str, str]:
+def _fix(row: Row, key: str, params: dict[str, float], daylit_note: str) -> tuple[str, str]:
     """Keep observed settings separate from recommendations that need field confirmation."""
     if key == "under05":
         watts = reading(row.get("rated_w"))
@@ -78,6 +87,12 @@ def _fix(row: Row, key: str, params: dict[str, float]) -> tuple[str, str]:
             if dim and 0 < dim < 100:
                 action = f"调光 {dim:g}% 时参考下限 {threshold * dim / 100:.3g}A，按稳定亮灯电流复核后设置"
         return before, action
+    if key == "early_shutoff":
+        return _off_reference(row), "校准配电箱时钟，统一配电箱与单灯关灯计划，核实是否提前拉闸"
+    if key == "sunrise_daylit":
+        return daylit_note, "核对回传时差，开启异常亮灯报警延时或放宽关灯灰色地带"
+    if key == "orphan_ledger":
+        return "单控未关联有效灯杆", "现场核实后，已拆除的注销单控，仍在用的补绑灯杆"
     if key == "contactor_timing":
         return "关灯前仍在亮灯，接近关灯时报告失电", "校准箱内接触器与单灯时钟，关灯前后 25 分钟内结合亮灯证据复核"
     if key == "lit_stale":
@@ -98,7 +113,10 @@ def _fix(row: Row, key: str, params: dict[str, float]) -> tuple[str, str]:
 
 
 def noise_fix_rows(records: list[Row], node: str | None) -> list[list[str]]:
-    labels = {"dimming": "调光欠流", "ledger": "回路和灯具台账", "switch_window": "开关灯缓冲"}
+    labels = {
+        "dimming": "调光欠流", "ledger": "回路和灯具台账", "switch_window": "开关灯缓冲",
+        "early_shutoff": "校时与计划同步", "sunrise_daylit": "异常亮灯延时与灰色地带", "orphan_ledger": "清理设备台账",
+    }
     if node is not None and node not in labels:
         raise SmartLightError("请选择需要修改原系统配置的项目。")
     return [
@@ -122,7 +140,59 @@ _STALE = {
     "htch007": "灯源异常灭灯", "htch019": "灯源故障", "htch074": "进缆无电故障",
     "htch075": "超欠压故障", "htch028": "不在线", "htch045": "不在线（连续）",
 }
-_BLOCKED = {"htch006", "htch052", "htch047", "htch049", "htch050"}
+_BLOCKED = {"htch052", "htch047", "htch049", "htch050"}
+
+
+def _off_times(row: Row) -> list[tuple[time, str]]:
+    times: list[tuple[time, str]] = []
+    for field, label in (("alarm_sunrise", "日出"), ("planned_off", "计划关灯")):
+        raw = str(row.get(field) or "").strip()
+        if not re.fullmatch(r"0?[5-9]:[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?", raw):
+            continue
+        clock = time.fromisoformat("0" + raw if raw[1] == ":" else raw)
+        if clock <= time(9):
+            times.append((clock, label))
+    return times
+
+
+def _off_reference(row: Row) -> str:
+    return "，".join(f"{label} {clock:%H:%M}" for clock, label in _off_times(row)) or "计划关灯和日出时刻待核实"
+
+
+def _supply_batches(rows: list[Row], now: datetime, archived: set[str]) -> dict[str, tuple[datetime, int]]:
+    """Count distinct active events in one cabinet and calendar minute, before any rule claims them."""
+    batches: dict[tuple[str, datetime], set[str]] = {}
+    for row in rows:
+        if row.get("hitch_dic_id") != "htch074" or row.get("hitch_name") != "进缆无电故障":
+            continue
+        aid = str(row["alarm_id"])
+        code = str(row.get("rtu_code") or "").strip()
+        first = _stamp(row.get("occur_time"))
+        last = _stamp(row.get("last_seen_time") or row.get("occur_time"))
+        if (not code or row.get("has_pole") is not True or not last or not first or first > last
+                or last > now or row.get("disabled") or row.get("bucket") == "disabled"
+                or aid in archived or f"LAMP-{aid}" in archived):
+            continue
+        batches.setdefault((code, last.replace(second=0, microsecond=0)), set()).add(aid)
+    return {aid: (minute, len(ids)) for (_, minute), ids in batches.items() if len(ids) >= 5 for aid in ids}
+
+
+def _sunrise_daylit(row: Row, first: datetime, now: datetime) -> tuple[str, str] | None:
+    last = _stamp(row.get("last_seen_time"))
+    times = _off_times(row)
+    if (not times or not last or row.get("has_pole") is not True or row.get("safety_block")
+            or row.get("hitch_name") != "灯源异常亮灯" or not now - timedelta(hours=48) <= first <= last <= now
+            or first.date() != last.date() or last.hour >= 8):
+        return None
+    clock, label = max(times)
+    base = datetime.combine(last.date(), clock)
+    if not base - timedelta(minutes=10) <= first <= last <= base + timedelta(minutes=25):
+        return None
+    minutes = abs((first - base).total_seconds()) / 60
+    return "sunrise_daylit", (
+        f"{first:%m-%d %H:%M:%S} 报警，{last:%H:%M:%S} 末次刷新，距{label} {clock:%H:%M} 仅 {minutes:.1f} 分钟。"
+        "原系统灰色地带与亮灯延时未覆盖本次报警，请核对关灯回传时差。"
+    )
 
 
 def maintenance_eligible(row: Row, now: datetime | None, blocked: set[str]) -> bool:
@@ -193,6 +263,20 @@ def _lit_stale(row: Row, first: datetime) -> tuple[str, str] | None:
     if kind in {"htch028", "htch045"} and row.get("is_online") != 1:
         return None
     return "lit_stale", f"同臂 {at:%Y-%m-%d %H:%M:%S} 已亮灯，{v:g}V / {w:g}W。建议按亮灯证据核销旧告警。"
+
+
+def _supply_hit(row: Row, first: datetime, now: datetime) -> tuple[str, str] | None:
+    """Prioritize measured shutoff evidence. Never clear a night-time burst as a recovered lamp."""
+    if row.get("safety_block") or row.get("later_dark"):
+        return None
+    if buffered := _cut_buffer(row, now):
+        return buffered
+    last = _stamp(row.get("last_seen_time")) or first
+    if not row.get("batch_evidence"):
+        return _lit_stale(row, max(first, last))
+    if not now - timedelta(hours=48) <= last <= now or not time(5) <= last.time() < time(7, 30):
+        return None
+    return "early_shutoff", row["batch_evidence"] + "请校准配电箱时钟，统一配电箱和单灯关灯计划。"
 
 
 def _series(row: Row, first: datetime) -> tuple[list[Row], list[Row]]:
@@ -392,30 +476,53 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
 def separate_plan_alarms(
     rows: list[Row], *, cabinet: bool, periodic: bool, snapshot_at: Any, loads: dict[str, list[Row]],
     archived: set[str], outages: dict[str, list[Row]], matches: list[Row],
-    undercurrent_params: Any = None,
+    undercurrent_params: Any = None, daylit_note: str = "",
 ) -> list[Row]:
     """Partition before correlation so independent fault counts exclude threshold matches."""
     params = parse_undercurrent_params(undercurrent_params)
     now = _stamp(snapshot_at)
     remaining: list[Row] = []
+    active_lamps = not cabinet and not periodic
+    batches = _supply_batches(rows, now, archived) if active_lamps and now else {}
     for row in rows:
         aid = str(row["alarm_id"])
         start = _stamp(row.get("occur_date" if cabinet else "occur_time"))
-        code = str(row.get("rtu_code") or "")
-        name = row.get("hitch_name")
-        if (not now or not start or start > now or row.get("disabled") or not code or row.get("bucket") == "disabled"
-                or row.get("hitch_dic_id") in _BLOCKED or "漏电" in str(name) or "异常亮灯" in str(name)
-                or aid in archived or (periodic and (f"REC-{aid}" in archived or now - start > timedelta(hours=36)))):
+        code = str(row.get("rtu_code") or "").strip()
+        name = str(row.get("hitch_name") or "单灯故障")
+        kind = row.get("hitch_dic_id")
+        orphan = active_lamps and row.get("has_pole") is False
+        if (not now or not start or start > now or row.get("disabled") or row.get("bucket") == "disabled"
+                or aid in archived or (active_lamps and f"LAMP-{aid}" in archived)
+                or (periodic and (f"REC-{aid}" in archived or now - start > timedelta(hours=36)))):
             remaining.append(row)
             continue
+        if orphan and (kind in {"htch002", "htch047", "htch049", "htch050"} or row.get("safety_block")
+                       or any(word in name for word in ("漏电", "触电", "接地", "过流", "过电流", "短路"))):
+            row["noise_keep"] = "orphan_ledger"
+            remaining.append(row)
+            continue
+        if (kind in _BLOCKED or "漏电" in name or ("异常亮灯" in name and kind != "htch006")
+                or (not code and not orphan)):
+            remaining.append(row)
+            continue
+        batch = batches.get(aid)
+        if batch:
+            minute, count = batch
+            row["noise_keep"] = "early_shutoff"
+            row["batch_evidence"] = f"同箱共 {count} 盏灯在 {minute:%m-%d %H:%M} 同步报进缆无电。{_off_reference(row)}。"
         # A later daytime outage cannot explain an earlier, already inactive night record.
         end = max(start, _stamp(row.get("last_seen_time") or row.get("last_date")) or start) if periodic else now
         others = [c for c in outages.get(code, []) if c["alarm_id"] != aid
                   and (_stamp(c.get("occur_date")) or start) <= end]
-        if any(c["hitch_name"] != "回路断路" for c in others):
-            remaining.append(row)
-            continue
-        if cabinet:
+        if kind == "htch006":
+            hit = _sunrise_daylit(row, start, now) if active_lamps and not others and code else None
+        elif orphan:
+            controller = row.get("orphan_controller")
+            label = f"单控编号 {controller}。" if controller else ""
+            hit = "orphan_ledger", f"{label}台账未查到对应灯杆，可能已拆除未注销或漏绑灯杆，请核实后注销或补绑。"
+        elif any(c["hitch_name"] != "回路断路" for c in others):
+            hit = None
+        elif cabinet:
             hit = _circuit_rule(row, start, loads.get(aid, []))
             if not hit and not others and row.get("hitch_dic_id") in {None, "htch069", "htch057"}:
                 hit = _box(row, start, loads.get(aid, []))
@@ -424,15 +531,10 @@ def separate_plan_alarms(
             ):
                 hit = row["configured_rule"], f"{row['hitch_intro']}，已按本地回路配置复核。"
                 row["circuit_resolved"] = True
-        elif not periodic and row.get("hitch_dic_id") in _STALE:
-            hit = None
-            if row["hitch_dic_id"] == "htch074":
-                if not others and not row.get("safety_block"):
-                    hit = _cut_buffer(row, now)
-                    if not hit and not row.get("later_dark"):
-                        hit = _lit_stale(row, max(start, _stamp(row.get("last_seen_time")) or start))
-            else:
-                hit = _lit_stale(row, start)
+        elif active_lamps and kind == "htch074":
+            hit = _supply_hit(row, start, now) if not others else None
+        elif active_lamps and kind in _STALE:
+            hit = _lit_stale(row, start)
         elif not periodic and name == "过流报警":
             hit = _steady_lamp(row, start)
         elif (not others and name == "欠流报警" and row.get("hitch_dic_id") in {None, "htch003"}
@@ -452,12 +554,16 @@ def separate_plan_alarms(
         device = (row.get("control_cabinet_name") or "配电箱") if cabinet else (
             f"{pole or '杆号待核'} {row.get('lamp_effect_name') or ''}".strip()
         )
-        before, change = _fix(row, key, params)
+        if orphan:
+            device = pole or "无台账单控"
+        title = f"{device}（{code}） / {name}" if code else f"{device} / {name}"
+        has_pole = bool(pole) and not orphan
+        before, change = _fix(row, key, params, daylit_note)
         matches.append({
             "alarm_name": name, "original_setting": before, "recommendation": change,
             "event_id": f"PLAN-{aid}", "kind": "plan_false", "rule_key": key, "periodic": periodic,
-            "title": f"{device}（{code}） / {name}", "device_code": pole or code, "rtu_code": code,
-            "has_pole": bool(pole), "sample_poles": [pole] if pole else [], "road": road, "focus_road": road,
+            "title": title, "device_code": pole or code, "rtu_code": code,
+            "has_pole": has_pole, "sample_poles": [pole] if has_pole else [], "road": road, "focus_road": road,
             "evidence": f"首次告警 {start:%Y-%m-%d %H:%M:%S}。{evidence}",
             "raw_count": 1, "disposed": False, "recovered": False,
             "circuit_resolved": bool(row.get("circuit_resolved")),

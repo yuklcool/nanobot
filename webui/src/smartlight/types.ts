@@ -432,8 +432,9 @@ export type CanvasControlActResponse =
   | { stage: "conflict" | "failed"; message: string; result?: CanvasControlResult };
 
 export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disposed" | "plan_false" | "urgent" | "communication" | "hardware";
-export type AlarmRuleKey = "under05" | "rating" | "timing" | "lit_stale" | "overcurrent_mismatch" | "empty_circuit" | "contactor_timing";
-export type NoiseGroupKey = "dimming" | "ledger" | "switch_window" | "lit_stale";
+type SingleNoiseRule = "lit_stale" | "early_shutoff" | "sunrise_daylit" | "orphan_ledger";
+export type AlarmRuleKey = "under05" | "rating" | "timing" | "overcurrent_mismatch" | "empty_circuit" | "contactor_timing" | SingleNoiseRule;
+export type NoiseGroupKey = "dimming" | "ledger" | "switch_window" | SingleNoiseRule;
 export type AlarmCalibration = {
   action: "calibrate" | "restore";
   rule_key: AlarmRuleKey | NoiseGroupKey | "all" | "chronic_offline_ledger";
@@ -475,6 +476,9 @@ export interface CanvasAlarmFunnel {
   plan_calibrated?: number;
   unrated_boxes?: number;
   unrated_disabled?: number;
+  grey_zone_min?: number;
+  daylit_delay_min?: number;
+  daylit_delay_enabled?: boolean;
   raw_total: number;
   daytime_or_transient_filtered: number;
   disabled_excluded?: number;
@@ -1388,8 +1392,12 @@ export function normalizeControlAct(raw: unknown): CanvasControlActResponse {
   };
 }
 
+function singleNoiseRule(value: unknown): value is SingleNoiseRule {
+  return value === "lit_stale" || value === "early_shutoff" || value === "sunrise_daylit" || value === "orphan_ledger";
+}
+
 function alarmRuleKey(value: unknown): AlarmRuleKey | undefined {
-  return value === "under05" || value === "rating" || value === "timing" || value === "lit_stale"
+  return value === "under05" || value === "rating" || value === "timing" || singleNoiseRule(value)
     || value === "overcurrent_mismatch" || value === "empty_circuit" || value === "contactor_timing" ? value : undefined;
 }
 
@@ -1444,7 +1452,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     noise_groups: asArray(data.noise_groups).flatMap((item): NoiseGroup[] => {
       const row = asRecord(item);
       const key = row.group_key;
-      if (key !== "dimming" && key !== "ledger" && key !== "switch_window" && key !== "lit_stale") return [];
+      if (key !== "dimming" && key !== "ledger" && key !== "switch_window" && !singleNoiseRule(key)) return [];
       return [{
         group_key: key, rule_keys: asArray(row.rule_keys).map(alarmRuleKey).filter((k): k is AlarmRuleKey => !!k),
         can_count: asNum(row.can_count), applied_count: asNum(row.applied_count), pending_count: asNum(row.pending_count),
@@ -1475,6 +1483,9 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       plan_calibrated: asNum(funnel.plan_calibrated),
       unrated_boxes: asOptNum(funnel.unrated_boxes),
       unrated_disabled: asOptNum(funnel.unrated_disabled),
+      grey_zone_min: asOptNum(funnel.grey_zone_min),
+      daylit_delay_min: asOptNum(funnel.daylit_delay_min),
+      daylit_delay_enabled: typeof funnel.daylit_delay_enabled === "boolean" ? funnel.daylit_delay_enabled : undefined,
       disabled_excluded: asOptNum(funnel.disabled_excluded),
       recent_offline: asOptNum(funnel.recent_offline),
       archived_active: asOptNum(funnel.archived_active),
