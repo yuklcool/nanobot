@@ -184,6 +184,8 @@ def canvas_focus_from_tool_call(
             focus["source"] = _clean_str(args.get("status")) or "all"
     if tool_name == "smartlight_schedule" and args.get("view") in ("expiring", "gaps", "plans_overview", "plan_gaps"):
         return "control", {"category": "plan_gaps" if args["view"] in ("gaps", "plan_gaps") else "plans_overview", "summary": summary}
+    if tool_name == "smartlight_schedule" and args.get("view") == "strategy_studio":
+        return "control", {"category": "strategy_studio", "summary": summary, **({"road": road} if road else {})}
     if tool_name == "smartlight_schedule" and road:
         tab = "control"
         focus.update(target_type="street", target=road)

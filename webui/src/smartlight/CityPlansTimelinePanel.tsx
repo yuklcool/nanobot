@@ -70,7 +70,8 @@ function StepEditor({ plan, road, save }: { plan?: Plan; road?: string; save: Sa
   </form>;
 }
 
-function Timeline({ plan, sunset, sunrise, save }: { plan: Plan; sunset: string; sunrise: string; save: Save }) {
+type Launch = (seed: { plan_id?: string; roads?: string[]; verify?: boolean; intent?: string }) => void;
+function Timeline({ plan, sunset, sunrise, save, launch }: { launch?: Launch; plan: Plan; sunset: string; sunrise: string; save: Save }) {
   const missing = plan.lamps - plan.same - plan.different - plan.uncertain;
   const moments = new Map<string, Set<string>>();
   for (const step of plan.steps) {
@@ -89,6 +90,12 @@ function Timeline({ plan, sunset, sunrise, save }: { plan: Plan; sunset: string;
         </span>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
+        {launch && <>
+          <Button size="sm" variant="outline" onClick={() => launch({ plan_id: plan.plan_id })}>
+            {plan.unmatched_effects.length || plan.unmatched_roads.length ? "AI 纠偏精修" : "载入 AI 编排舱 / 逐杆预览"}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => launch({ plan_id: plan.plan_id, verify: true })}>巡测档位核验</Button>
+        </>}
         {plan.localRoad && <strong className="mr-auto text-primary">工作台新配方案{plan.sync && " / 已标记分时电流基准"}</strong>}
         {plan.expiring && !plan.localRoad && <Button size="sm"
           onClick={() => void save({ action: "renew", plan_id: plan.plan_id })}>一键续期</Button>}
@@ -158,7 +165,8 @@ function Timeline({ plan, sunset, sunrise, save }: { plan: Plan; sunset: string;
   );
 }
 
-export function CityPlansTimelinePanel({ load, act, revision, initialGaps = false, onImport, onSendPrompt }: {
+export function CityPlansTimelinePanel({ load, act, launch, revision, initialGaps = false, onImport, onSendPrompt }: {
+  launch?: Launch;
   act?: (request: PlanRequest) => Promise<unknown>;
   revision?: number;
   initialGaps?: boolean;
@@ -277,6 +285,8 @@ export function CityPlansTimelinePanel({ load, act, revision, initialGaps = fals
                     {g.monthly_kwh == null ? "暂不估算" : `月可省 ${fmt(g.monthly_kwh)} kWh${g.monthly_cny == null ? "" : " / " + fmt(g.monthly_cny) + " 元"}`}
                   </strong>
                 </div>
+                {launch && <Button size="sm" variant="outline" onClick={() => launch({ roads: [g.road],
+                  intent: "日落全亮，22:00调光70%，00:00调光50%，日出关灯" })}>AI 生成多时段方案</Button>}
                 {g.unmatched && <p className={warning}>方案已选该路，但未匹配灯具。请核对路侧、杆序和灯具用途。</p>}
                 <p>{g.poles} 杆 / {g.lamps} 盏 / 主道 {g.main_lamps} 盏 / 辅道 {g.aux_lamps} 盏 / {g.kw == null ? "额定功率待核实" : g.kw + " kW"}</p>
                 <p>单控在线率 {ratio(g.online, g.controllers)}（{g.online}/{g.controllers}） / 在线灯具 {g.onlineLamps} 盏</p>
@@ -318,7 +328,7 @@ export function CityPlansTimelinePanel({ load, act, revision, initialGaps = fals
             <span className="text-muted-foreground">按额定功率加权的相对负荷</span>
           </div>
           <div className="sl-plan-grid grid gap-3">
-            {plans.map((plan) => <Timeline key={version + plan.plan_id} plan={plan} save={save} sunrise={data.sunrise} sunset={data.sunset} />)}
+            {plans.map((plan) => <Timeline launch={launch} key={version + plan.plan_id} plan={plan} save={save} sunrise={data.sunrise} sunset={data.sunset} />)}
           </div>
           {!plans.length && <p>没有符合条件的有效方案</p>}
         </>

@@ -118,6 +118,8 @@ from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, night_minute, schedule_
 from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.snapshot_cache import SnapshotCache
+from nanobot.smartlight.strategy_engine import StrategyRequest, active_ratings, aligned_underload
+from nanobot.smartlight.strategy_service import strategy
 from nanobot.smartlight.trends import cabinet_history, city_trends
 from nanobot.smartlight.work_orders import LocalMaintenance
 from nanobot.smartlight.xlsx_export import encode_workbook, encode_xlsx_export_payload
@@ -1955,6 +1957,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     actual = _to_float(row.get("active_power")) * 100 / dim
             if abs(actual - watts) <= watts * 0.1:
                 match["circuit_resolved"] = True
+        studio = self._ledger.lighting_plans()
+        if studio and now:
+            ratings = active_ratings(studio, now.date().isoformat())
+            by_id = {"PLAN-" + str(c["alarm_id"]): c for c in active_boxes}
+            for match in matches:
+                if (match["rule_key"] == "rating" and not match["periodic"]
+                        and aligned_underload(by_id.get(match["event_id"], {}), ratings)):
+                    match["circuit_resolved"] = True
+                    match["evidence"] += " 已与工作台分时电流基准核对相符。"
         matches.sort(key=lambda item: item["periodic"])
         # Independent electrical safety alerts precede ordinary faults, even in a large city list.
         independent.sort(key=lambda item: (item.get("bucket") == "chronic",
@@ -4215,6 +4226,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "rehearsal": is_rehearsal,
             "alarms": fresh,
         }
+
+    async def canvas_strategy(self, req: StrategyRequest) -> dict[str, Any]:
+        now = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
+        return await strategy(req, now, self._ledger, self._sql, self.snapshots, self._plan_data)
 
     async def _plan_data(self, renewed: list[str]) -> dict[str, Any]:
         watts = power_expr("a", self._ledger.lamp_power_configs())

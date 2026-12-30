@@ -582,8 +582,8 @@ class SmartLightDataHealthTool(_SmartLightTool):
 @tool_parameters(
     tool_parameters_schema(
         road=StringSchema("按道路名称过滤（可选）。", nullable=True),
-        view=StringSchema("全城临期续期清单用 expiring，未覆盖节能方案的高耗能道路用 gaps。与道路筛选互斥。",
-                          enum=["expiring", "gaps"], nullable=True),
+        view=StringSchema("全城临期用 expiring，空白道路用 gaps，按道路编排、逐杆预览用 strategy_studio。",
+                          enum=["expiring", "gaps", "strategy_studio"], nullable=True),
     )
 )
 class SmartLightScheduleTool(_SmartLightTool):
@@ -599,6 +599,9 @@ class SmartLightScheduleTool(_SmartLightTool):
 
     async def execute(self, road: str | None = None, view: str | None = None) -> str:
         try:
+            if view == "strategy_studio":
+                res = await self._service.schedule(road=road)
+                return _json_dumps(res.to_payload())
             if view:
                 if road or view not in {"expiring", "gaps"}:
                     return ToolResult.error("请选择全城临期、节能空白道路或单条道路中的一项。")

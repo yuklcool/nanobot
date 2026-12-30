@@ -214,7 +214,18 @@ class CircuitGovernance:
             # Preserve the independent 48-hour evidence gates. A local plan never fabricates a measured current.
             rows = [dict(b, heads=[[*h[:5], h[5] or h[2] in marked, *h[6:]]
                                   for h in cast(list[list[Any]], b.get("heads") or [])]) for b in rows]
-        return assemble(rows, *self._ledger.circuit_records())
+        from .strategy_engine import active_ratings
+
+        boxes = assemble(rows, *self._ledger.circuit_records())
+        ratings = active_ratings(self._ledger.lighting_plans(), today)
+        for box in boxes:
+            for line in box["circuits"]:
+                setting = ratings.get((box["rtu_code"], line["addr"]))
+                if setting and setting["line"] == line["rturoad_id"] and not line.get("protected"):
+                    line["strategy_ratings"] = setting["amps"]
+                    line["basis"] += "。工作台分时基准 " + " / ".join(
+                        f"{p['time']} {a:g}A" for p, a in zip(setting["curve"], setting["amps"], strict=True))
+        return boxes
 
     async def get_canvas_circuits_preview(self, *, rtu_code: str | None = None, road: str | None = None) -> Row:
         return report(await self._circuit_state(), CircuitFilter(rtu_code=rtu_code, road=road))

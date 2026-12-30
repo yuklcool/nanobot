@@ -3,6 +3,7 @@ import { MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Zap } from "@/icons
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
+import { AiStrategyStudioPanel, StudioSavedPlans, type Seed, type StudioCatalog, type StudioRpc } from "./AiStrategyStudioPanel";
 import { CityPlansTimelinePanel } from "./CityPlansTimelinePanel";
 import type {
   CanvasControlActResponse,
@@ -177,6 +178,8 @@ export function ControlSimulatorView({
   onSimulate,
   onControlAct,
   loadPlans,
+  strategy,
+  onStrategyChange,
   actPlans,
   plansRevision,
   onSendPrompt,
@@ -195,6 +198,8 @@ export function ControlSimulatorView({
     aux_enabled: boolean;
     aux_dimming: number;
   }, debounce?: boolean) => void;
+  strategy?: StudioRpc;
+  onStrategyChange?: () => void;
   loadPlans: () => Promise<unknown>;
   actPlans?: (request: PlanRequest) => Promise<unknown>;
   plansRevision?: number;
@@ -211,7 +216,22 @@ export function ControlSimulatorView({
   onSendPrompt: (prompt: string) => void;
 }) {
   const showPlans = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
-  const [plansOpen, setPlansOpen] = useState(showPlans);
+  const [view, setView] = useState(showPlans ? "plans" : focus?.category === "strategy_studio" ? "studio" : "sandbox");
+  const [seed, setSeed] = useState<Seed>(focus?.road ? { roads: [focus.road] } : {});
+  const [fine, setFine] = useState(false);
+  const [catalog, setCatalog] = useState<StudioCatalog>();
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let current = true;
+    if (!strategy) return;
+    setCatalogFailed(false);
+    void strategy<StudioCatalog>({ action: "catalog" }).then(result => {
+      if (current && result?.roads?.length) setCatalog(result);
+      else if (current) setCatalogFailed(true);
+    }).catch(() => { if (current) setCatalogFailed(true); });
+    return () => { current = false; };
+  }, [strategy, reload, plansRevision]);
   const [dimStart, setDimStart] = useState("22:30");
   const [dimEnd, setDimEnd] = useState("");
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -253,7 +273,12 @@ export function ControlSimulatorView({
           : "street");
     const nextTarget =
       focus.target ?? focus.pole_code ?? focus.cabinet_code ?? focus.rtu_code ?? focus.road ?? "";
-    if (showPlans || nextTarget) setPlansOpen(showPlans);
+    if (focus.category === "strategy_studio") {
+      setSeed(focus.road ? { roads: [focus.road] } : {});
+      setView("studio");
+      return;
+    }
+    if (showPlans || nextTarget) setView(showPlans ? "plans" : "sandbox");
     if (nextTarget) {
       setDimStart(focus.dim_start ?? "22:30");
       setDimEnd(focus.dim_end ?? "");
@@ -374,7 +399,7 @@ export function ControlSimulatorView({
 
   function applyPreset(main: number | null, aux: number, road?: string) {
     if (road) {
-      setPlansOpen(false);
+      setView("sandbox");
       setTargetType("street");
       setTargetValue(road);
       setContextRoad(road);
@@ -501,21 +526,57 @@ export function ControlSimulatorView({
     return `46,32 ${change},32 ${change},${y} ${stopX},${y} ${resume}382,106`;
   };
 
+  function launch(next: Seed) {
+    setSeed(next);
+    setView("studio");
+    tabsRef.current?.scrollIntoView?.({ block: "nearest" });
+  }
+  function saved() {
+    setView("plans");
+    setReload(v => v + 1);
+    onStrategyChange?.();
+  }
+  const targetSeed: Seed = {
+    ...(targetType === "street" ? { roads: [effectiveTarget] }
+      : targetType === "pole" ? { pole: effectiveTarget } : { cabinet: effectiveTarget }),
+    intent: `日落全亮，${dimStart} ${mainEnabled ? "主道灯"+mainDimming+"%" : ""}，${auxEnabled ? "辅道灯"+auxDimming+"%" : ""}，${dimEnd ? dimEnd + "全亮，日出" : "日出"}关灯`,
+  };
   const viewSwitch = (
-    <div ref={tabsRef} className="flex flex-wrap gap-1.5" role="group" aria-label="控灯与策略视图">
-      {["🎛️ 实时控灯与仿真沙盘", "🗓️ 全城在运行节能策略时间轴"].map((label, index) => (
-        <button type="button" key={label} aria-pressed={plansOpen === !!index} disabled={busyStep !== null}
-          className={cn("rounded-full px-3 py-2 text-xs font-medium", plansOpen === !!index
-            ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}
-          onClick={() => setPlansOpen(!!index)}>{label}</button>
-      ))}
+    <div ref={tabsRef} className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl p-2.5">
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="控灯与策略视图">
+        {([["studio","🧠 AI 智能方案编排与逐杆预览舱"], ["plans","🗓️ 全城在运行节能策略时间轴"],
+          ["sandbox","🎛️ 实时控灯与仿真沙盘"]] as const).map(([key,label]) => (
+          <button type="button" key={key} aria-pressed={view === key} disabled={busyStep !== null}
+            className={cn("rounded-full px-3 py-2 text-xs font-medium", view === key
+              ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}
+            onClick={() => { if (key === "studio" && view !== key) setSeed({}); setView(key); }}>{label}</button>
+        ))}
+      </div>
+      {catalog && <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+        {(["today","winter","summer"] as const).map((s,i) => <span key={s} className={i === 0 ? "font-semibold text-primary" : ""}>
+          {["今日","冬至","夏至"][i]} 日落 {catalog.solar[s].sunset} / 日出 {catalog.solar[s].sunrise}</span>)}
+      </div>}
     </div>
   );
-  if (plansOpen) return (
+  if (view === "studio") return (
+    <div className="min-w-0 space-y-3 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
+      {viewSwitch}
+      {catalog && strategy ? <AiStrategyStudioPanel key={focusSeq} rpc={strategy} catalog={catalog} seed={focus?.category === "strategy_studio" && !seed.plan_id && !seed.intent && !seed.spec && focus.road ? { roads: [focus.road] } : seed} onSaved={saved} />
+        : catalogFailed ? <button className="text-xs text-primary" onClick={() => setReload(v => v+1)}>重新加载道路与天文时刻</button>
+        : <p className="text-xs text-muted-foreground">正在加载道路与天文时刻…</p>}
+    </div>
+  );
+  if (view === "plans") return (
     <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
       {viewSwitch}
+      {catalog && strategy && <StudioSavedPlans catalog={catalog} launch={launch} restore={id => {
+        if (!window.confirm("撤销这套工作台方案及其关联的支路时间和分时电流基准？")) return;
+        void strategy({ action: "restore", plan_id: id }).then(saved).catch(() =>
+          beginAttempt().show?.({ tone: "error", message: "撤销未完成，请刷新重试。" }));
+      }} />}
       <CityPlansTimelinePanel key={focusSeq} revision={plansRevision} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
-        act={actPlans} onImport={(road) => applyPreset(100, 50, road)} />
+        launch={strategy ? launch : undefined} act={async request => { const result = await actPlans?.(request); setReload(v => v+1); return result; }}
+        onImport={(road) => applyPreset(100, 50, road)} />
     </div>
   );
 
@@ -533,6 +594,15 @@ export function ControlSimulatorView({
 
       {inactive && <p className="text-xs font-medium">所属配电箱已停用，仅展示台账测算，暂停预览。</p>}
       {sel?.cabinet_state === "offline" && <p className="text-xs font-medium">终端离线，未确认供电状态。测算不代表指令可送达。</p>}
+      {catalog && sel && strategy && <section className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button className="rounded-lg border border-primary/40 px-3 py-2 text-primary" disabled={!!busyStep}
+            aria-expanded={fine} onClick={() => setFine(!fine)}>{fine ? "收起精细预演" : "临时隔杆、路侧与多灯源预演"}</button>
+          <button className="rounded-lg bg-primary/10 px-3 py-2 text-primary" disabled={!!busyStep}
+            onClick={() => launch(targetSeed)}>送入 AI 编排舱固化为常态方案</button>
+        </div>
+        {fine && <AiStrategyStudioPanel key={JSON.stringify(targetSeed)} rpc={strategy} seed={targetSeed} catalog={catalog} transfer={launch} onSaved={saved} />}
+      </section>}
       <div className="sl-control-grid">
         {/* Left Column: Target Mode + Target Selector + Dual-Arm Sliders + Relay Lock */}
         <div className="sl-control-col-6 sl-card space-y-3 rounded-xl p-3.5">

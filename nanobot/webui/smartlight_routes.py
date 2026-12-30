@@ -28,6 +28,7 @@ from nanobot.smartlight.governance_center import GovernanceAction
 from nanobot.smartlight.operations import clip
 from nanobot.smartlight.plan_governance import CLOCK, PlanAction
 from nanobot.smartlight.snapshot_cache import SnapshotCache
+from nanobot.smartlight.strategy_engine import StrategyRequest
 from nanobot.smartlight.work_orders import NOTE_ACTION, ORDER_ACTION, WorkQuery
 
 if TYPE_CHECKING:
@@ -425,6 +426,11 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
 
     if action == "smartlight.canvas.governance_act":
         return await service.act_canvas_governance(GovernanceAction.model_validate(payload))
+    if action == "smartlight.canvas.strategy":
+        method = getattr(service, "canvas_strategy", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前数据源未提供策略编排。")
+        return await method(StrategyRequest.model_validate(payload))
     if action == "smartlight.canvas.plans_act":
         return await service.act_canvas_plans(PlanAction.model_validate(payload))
     if action == "smartlight.canvas.pole_patrol":
@@ -477,6 +483,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.governance_overview",
         "smartlight.canvas.governance_act",
         "smartlight.canvas.plans_act",
+        "smartlight.canvas.strategy",
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",
         "smartlight.canvas.pole_patrol",

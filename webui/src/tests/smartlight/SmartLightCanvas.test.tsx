@@ -3467,6 +3467,46 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("opens a focused strategy, previews seasonal per-arm loads and checks telemetry without sending controls", async () => {
+    const sun = { sunset: "18:00", sunrise: "06:00" };
+    const unit = { side: "", effect: "", mode: "all", pct: 100, branch: "" };
+    const spec = { name: "江北路节能", roads: ["江北路"], start: "2026-12-30", end: "2027-12-31",
+      channel: "lamp", protect: true, cycle: 3, sync_relay: true, sync_rating: true, stagger: true, holiday: false,
+      nodes: [{ kind: "sunset", offset: 0, units: [unit] }, { kind: "sunrise", offset: 0, units: [{ ...unit, mode: "off" }] }] };
+    const actions: Record<string, unknown>[] = [];
+    const rpc = async <T,>(payload: Record<string, unknown>) => {
+      actions.push(payload);
+      if (payload.action === "catalog") return { solar: { today: sun, summer: sun, winter: sun }, saved: [],
+        roads: [{ road: "江北路", plans: [], count: 1, online: 1, effects: ["主道灯"] }] } as T;
+      if (payload.action === "draft") return { spec, notes: [] } as T;
+      if (payload.action === "verify") return { rows: [{ pole: "江北路001", controller: "控制器一", state: "有差异",
+        target: 100, pct: 60, watts: 36 }] } as T;
+      return { errors: [], silent: [], conflicts: [], ratings: [], branches: [], targets: [], skipped: 0, blocked: 0,
+        rated: 0.06, curve: [{ time: "18:00", minute: 360, kw: 0.06 }, { time: "06:00", minute: 1080, kw: 0 }],
+        arms: [{ id: "1", pole: "江北路001", road: "江北路", side: "东侧", effect: "主道灯", watts: 60, values: [100,0] }] } as T;
+    };
+    const control = vi.fn();
+    const view = render(<ToastProvider><ControlSimulatorView data={null} loading={false}
+      focus={{ category: "strategy_studio", road: "江北路" }} focusSeq={1} strategy={rpc}
+      loadPlans={vi.fn()} onSimulate={vi.fn()} onControlAct={control} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      const matrix = await screen.findByTestId("studio-poles");
+      expect(matrix).toHaveTextContent("江北路001");
+      expect(matrix).toHaveTextContent("100%");
+      fireEvent.click(screen.getByRole("button", { name: "06:00" }));
+      expect(matrix).toHaveTextContent("0%");
+      fireEvent.click(screen.getByRole("button", { name: "夏至" }));
+      await waitFor(() => expect(actions.at(-1)?.season).toBe("summer"));
+      expect(screen.getByText("保存并启用工作台方案")).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "当前" }));
+      await waitFor(() => expect(screen.getByText("单灯指令与昨夜巡测核验")).toBeEnabled());
+      fireEvent.click(screen.getByText("单灯指令与昨夜巡测核验"));
+      expect(await screen.findByText("有差异")).toBeVisible();
+      expect(actions.map(r => r.action)).not.toContain("save");
+      expect(control).not.toHaveBeenCalled();
+    } finally { view.unmount(); }
+  });
+
   it("keeps the custom window in simulation only and collapses uncomplicated relay feedback", () => {
     const data = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim", { target: "景观大道" }));
     data.relays = data.relays.filter(r => !r.protected_24h);

@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
 """
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS local_lighting_plans (
+    plan_id TEXT PRIMARY KEY, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_strategy_receipts (
+    receipt_id TEXT PRIMARY KEY, payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS local_lamp_power_configs (
     alone_lamp_id TEXT PRIMARY KEY, pole_code TEXT NOT NULL, effect TEXT NOT NULL,
     catalog_w REAL NOT NULL CHECK(catalog_w>0), calibrated_w INTEGER NOT NULL CHECK(calibrated_w>0),
@@ -234,6 +240,20 @@ class SmartLightOpsLedger:
                     fields = [info[1] for info in db.execute(f"PRAGMA table_info({table})")]
                     params = ",".join(":" + name for name in fields)
                     db.executemany(f"INSERT INTO {table} VALUES ({params})", after[table])
+
+    def lighting_plans(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {r[0]: json.loads(r[1]) for r in self._conn.execute(
+                "SELECT plan_id,payload FROM local_lighting_plans ORDER BY rowid DESC")}
+
+    def save_lighting(self, key: str, payload: dict[str, Any] | None, *, receipt: bool = False) -> None:
+        with self._lock, self._conn as db:
+            if payload is None:
+                db.execute("DELETE FROM local_lighting_plans WHERE plan_id=?", (key,))
+            elif receipt:
+                db.execute("INSERT INTO local_strategy_receipts VALUES (?,?)", (key, json.dumps(payload)))
+            else:
+                db.execute("INSERT INTO local_lighting_plans VALUES (?,?)", (key, json.dumps(payload)))
 
     def plan_records(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         with self._lock:

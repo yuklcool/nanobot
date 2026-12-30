@@ -423,6 +423,8 @@ export function SmartLightCanvasPane({
   const [plansRevision, setPlansRevision] = useState(0);
   const [lastOtherTabSeq, setLastOtherTabSeq] = useState(-1);
   const isPlanFocus = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
+  const strategy = useCallback(<T,>(payload: Record<string, unknown>) =>
+    client.requestMutation<T>("smartlight.canvas.strategy", payload), [client]);
   const forcePlans = useRef(false);
   const loadPlans = useCallback(() => {
     const force = forcePlans.current;
@@ -1173,6 +1175,13 @@ export function SmartLightCanvasPane({
           <ControlSimulatorView
             data={controlSim}
             loadPlans={loadPlans}
+            strategy={strategy}
+            onStrategyChange={() => {
+              loadedTabsRef.current.delete("alarms");
+              loadedTabsRef.current.delete("audit");
+              void fetchBriefing();
+              void fetchGovernance();
+            }}
             actPlans={async request => {
               const result = await client.requestMutation("smartlight.canvas.plans_act", request);
               loadedTabsRef.current.delete("audit");
