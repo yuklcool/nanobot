@@ -8,7 +8,7 @@ from statistics import median
 from typing import Any
 
 from nanobot.smartlight.alarm_evidence import cabinet_description
-from nanobot.smartlight.electrical import reading
+from nanobot.smartlight.electrical import parse_undercurrent_params, reading, undercurrent_threshold
 from nanobot.smartlight.errors import SmartLightError
 
 RULES = ("under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit", "contactor_timing")
@@ -227,22 +227,29 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
     return ("overcurrent_mismatch" if kind == "htch068" else "empty_circuit"), "。".join(notes) + "。"
 
 
-def _lamp(row: Row, start: datetime, now: datetime) -> tuple[str, str] | None:
+def _lamp(
+    row: Row, start: datetime, now: datetime, params: dict[str, float] | None = None,
+) -> tuple[str, str] | None:
     sample = _stamp(row.get("sample_at"))
     volts = reading(row.get("voltage"))
     watts = reading(row.get("active_power"))
     amps = reading(row.get("lamp_isp"))
     rated = reading(row.get("rated_w"))
+    threshold = undercurrent_threshold(row.get("lamp_type_name"), rated, params)
     # Low nameplate power alone cannot prove that a lamp was on.
     if (not sample or not start <= sample <= now or not volts or not 180 <= volts <= 255
-            or not amps or not 0 < amps < 0.5 or not watts or watts <= 5
+            or not amps or not (0 < amps <= threshold or 0 < amps < 0.5) or not watts or watts <= 5
             or (reading(row.get("is_switch_on")) or 0) <= 0):
         return None
     label = f"额定 {rated:g}W，" if rated and rated > 0 else ""
     age = "记录已超过36小时，请复核新巡测。" if now - sample > timedelta(hours=36) else ""
+    state = (
+        f"触发现行欠流阈值 {threshold:g}A 且正常带载。"
+        if amps <= threshold
+        else f"已回升高于现行欠流阈值 {threshold:g}A 且正常带载。"
+    )
     return "under05", (
-        f"{label}末次巡测 {sample:%Y-%m-%d %H:%M:%S}，{volts:g}V、{watts:g}W、{amps:g}A。"
-        f"当时有功率，电流低于 0.5A。{age}"
+        f"{label}末次巡测 {sample:%Y-%m-%d %H:%M:%S}，{volts:g}V、{watts:g}W、{amps:g}A，{state}{age}"
     )
 
 
@@ -292,8 +299,10 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
 def separate_plan_alarms(
     rows: list[Row], *, cabinet: bool, periodic: bool, snapshot_at: Any, loads: dict[str, list[Row]],
     archived: set[str], outages: dict[str, list[Row]], matches: list[Row],
+    undercurrent_params: Any = None,
 ) -> list[Row]:
     """Partition before correlation so independent fault counts exclude threshold matches."""
+    params = parse_undercurrent_params(undercurrent_params)
     now = _stamp(snapshot_at)
     remaining: list[Row] = []
     for row in rows:
@@ -335,7 +344,7 @@ def separate_plan_alarms(
             hit = _steady_lamp(row, start)
         elif (not others and name == "欠流报警" and row.get("hitch_dic_id") in {None, "htch003"}
               and (not periodic or start.hour >= 17 or start.hour < 8)):
-            hit = _lamp(row, start, now)
+            hit = _lamp(row, start, now, params)
         else:
             hit = None
         if not hit:

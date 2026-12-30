@@ -6,7 +6,7 @@ import json
 import math
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -257,3 +257,100 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
         **phase_readings(cab, phases), "relays": list(relays.values()),
         "time_based_rating": timed, "rating_periods": _rating_periods(cab.get("rating_periods") or [], ratings),
     }
+
+
+def parse_undercurrent_params(raw: Any) -> dict[str, float]:
+    """Parse live ``htch003-*`` dynamic thresholds from PostgreSQL rows or JSON."""
+    payload = raw
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return {}
+    pairs: list[tuple[Any, Any]] = []
+    if isinstance(payload, dict):
+        pairs = list(cast(dict[str, Any], payload).items())
+    elif isinstance(payload, list):
+        for item in cast(list[Any], payload):
+            if isinstance(item, dict):
+                rec = cast(dict[str, Any], item)
+                pairs.append((rec.get("param_code"), rec.get("param_value")))
+    out: dict[str, float] = {}
+    for code, value in pairs:
+        num = reading(value)
+        if code and num is not None and num > 0:
+            out[str(code).strip()] = num
+    return out
+
+
+def undercurrent_threshold(
+    lamp_type_name: Any = None, rated_w: Any = None, params: dict[str, float] | None = None,
+) -> float:
+    """Resolve the active single-lamp undercurrent threshold from dynamic parameters."""
+    p = params or {}
+    kind = str(lamp_type_name or "").strip()
+    watts = reading(rated_w) or 0.0
+    if "白钠" in kind:
+        return p.get("htch003-cosmoPolis-current", 0.05)
+    if "钠" in kind:
+        p1 = p.get("htch003-sodium-1-lampPower", 250.0)
+        bounds = [p[k] for k in (
+            "htch003-sodium-2-minLampPower", "htch003-sodium-2-maxLampPower", "htch003-sodium-3-lampPower",
+        ) if k in p]
+        p2 = max(bounds) if bounds else 300.0
+        if watts <= p1:
+            return p.get("htch003-sodium-1-current", 0.2)
+        if watts <= p2:
+            return p.get("htch003-sodium-2-current", 0.4)
+        return p.get("htch003-sodium-3-current", 0.6)
+    if not kind or "LED" in kind.upper() or "氙" in kind:
+        split_w = p.get("htch003-ledHid-1-lampPower", p.get("htch003-ledHid-2-lampPower", 100.0))
+        if watts <= split_w:
+            return p.get("htch003-ledHid-1-current", 0.15)
+        return p.get("htch003-ledHid-2-current", 0.2)
+    return p.get("htch003-other-current", 0.2)
+
+
+def undercurrent_rule_note(params: dict[str, float] | None = None) -> str:
+    """Summarize live configured undercurrent parameters without internal table names."""
+    if not params:
+        return ""
+    split_w = params.get("htch003-ledHid-1-lampPower", params.get("htch003-ledHid-2-lampPower", 100.0))
+    low_a = params.get("htch003-ledHid-1-current", 0.15)
+    high_a = params.get("htch003-ledHid-2-current", 0.2)
+    other_a = params.get("htch003-other-current", 0.2)
+    return f"现行参数：LED ≤{split_w:g}W 为 {low_a:g}A、>{split_w:g}W 为 {high_a:g}A，其他灯种 {other_a:g}A。"
+
+
+def parse_elecparam_point(raw: Any, stamp: datetime | None) -> dict[str, Any] | None:
+    """Convert an alarm snapshot JSON string into a patrol measurement point."""
+    if not raw or not stamp:
+        return None
+    obj = raw
+    if isinstance(obj, str):
+        try:
+            obj = json.loads(obj)
+        except ValueError:
+            return None
+    if not isinstance(obj, dict):
+        return None
+    record = cast(dict[str, Any], obj)
+
+    def _clean(key: str) -> float | None:
+        val = reading(record.get(key))
+        return None if val is None or val == -1 else val
+
+    sw = _clean("isSwitchOn")
+    dim = _clean("dimmingValue")
+    point = {
+        "cop_date": str(stamp),
+        "voltage_v": _clean("voltage"),
+        "current_a": _clean("lampIsp"),
+        "active_w": _clean("activePower"),
+        "power_factor": _clean("powerFactor"),
+        "dimming": dim if dim is not None and 0 <= dim <= 100 else None,
+        "switch_on": (sw > 0) if sw is not None else None,
+    }
+    if all(point[k] is None for k in ("voltage_v", "current_a", "active_w", "dimming")):
+        return None
+    return point

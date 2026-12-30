@@ -22,7 +22,7 @@ NAMES = {"alarms": "告警阈值与亮灯自愈", "coords": "灯杆坐标补录"
          "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与空白道路", "power": "单灯额定瓦数校准"}
 RULE_NAMES = {
     OFFLINE_RULE: "超七天通信失联转维保专账", "contactor_timing": "箱变与单灯关灯时序缓冲",
-    "under05": "小功率或调光低于 0.5A", "rating": "调光后回路欠流", "timing": "开关灯过渡欠流",
+    "under05": "小功率或调光灯欠流", "rating": "调光后回路欠流", "timing": "开关灯过渡欠流",
     "lit_stale": "巡测已亮灯未消警", "overcurrent_mismatch": "稳态带载超过台账额定", "empty_circuit": "空载或回路映射失配",
 }
 

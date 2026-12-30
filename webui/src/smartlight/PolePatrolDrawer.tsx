@@ -12,11 +12,17 @@ type Point = {
   current_a: number | null; active_w: number | null; power_factor: number | null;
   event_kind: "normal" | "switch" | "alarm"; event_tag: string;
 };
-type Arm = { alone_lamp_id: string; effect: string; rated_w: number | null; points: Point[] };
+type Arm = {
+  alone_lamp_id: string; effect: string; rated_w: number | null;
+  lamp_type_name?: string | null; undercurrent_a?: number | null; points: Point[];
+};
 type Alarm = {
   alarm_id: string; event_id: string | null; archivable: boolean; alone_lamp_id: string | null;
-  name: string; effect: string; historical: boolean; first_at: string; last_at: string; pending_days: number | null;
-  trigger_snapshot: string; refresh_snapshot: string; nearest_point_ts: string | null; tag: string; reason: string;
+  name: string; effect: string; historical: boolean; first_at: string; last_at: string;
+  cleared_at?: string; pending_days: number | null;
+  trigger_snapshot: string; refresh_snapshot: string; clear_snapshot?: string;
+  threshold_a?: number | null;
+  nearest_point_ts: string | null; tag: string; reason: string;
   trigger_points: Point[];
 };
 export type PatrolData = {
@@ -36,8 +42,10 @@ function Trace({ points, index, rated, events, select }: {
   const stamps = points.map(p => time(p.cop_date));
   const ticks = [...new Set(events.flatMap(a => [a.first_at, a.last_at]).filter(Boolean).map(time))]
     .filter(t => t >= stamps[0] - 1800000 && t <= stamps[stamps.length - 1] + 1800000);
-  const start = Math.min(stamps[0], ...ticks);
-  const end = Math.max(stamps[stamps.length - 1], ...ticks);
+  const clearTicks = [...new Set(events.flatMap(a => [a.cleared_at]).filter((s): s is string => Boolean(s)).map(time))]
+    .filter(t => t >= stamps[0] - 1800000 && t <= stamps[stamps.length - 1] + 1800000);
+  const start = Math.min(stamps[0], ...ticks, ...clearTicks);
+  const end = Math.max(stamps[stamps.length - 1], ...ticks, ...clearTicks);
   const peak = Math.max(1, rated ?? 0, ...points.map(p => p.active_w ?? 0));
   const x = (t: number) => end === start ? 300 : 10 + 580 * (t - start) / (end - start);
   const y = (v: number, max: number) => 170 - 150 * v / max;
@@ -71,6 +79,7 @@ function Trace({ points, index, rated, events, select }: {
         <span className="text-violet-700 dark:text-violet-300">虚线 调光 0 至 100%</span>
         {!!rated && <span>灰线 额定 {rated}W</span>}
         {ticks.length > 0 && <span className="text-destructive">红线 告警触发或刷新</span>}
+        {clearTicks.length > 0 && <span className="text-emerald-700 dark:text-emerald-300">绿线 自动消警</span>}
       </div>
       <svg viewBox="0 0 600 180" className="h-40 w-full cursor-crosshair touch-pan-y rounded-md bg-muted/40"
         preserveAspectRatio="none" aria-label="巡测功率与调光曲线" role="img"
@@ -84,6 +93,8 @@ function Trace({ points, index, rated, events, select }: {
         {segments("active_w")}{segments("dimming")}
         {ticks.map(t =>
           <line key={t} x1={x(t)} x2={x(t)} y1="4" y2="170" className="text-destructive" stroke="currentColor" strokeDasharray="5 4" strokeWidth="2" />)}
+        {clearTicks.map(t =>
+          <line key={"clr-" + t} x1={x(t)} x2={x(t)} y1="4" y2="170" className="text-emerald-600 dark:text-emerald-400" stroke="currentColor" strokeDasharray="4 3" strokeWidth="2" />)}
         <line x1={x(stamps[index])} x2={x(stamps[index])} y1="5" y2="170" stroke="currentColor" opacity=".65" />
       </svg>
       <div className="flex justify-between text-[11px] text-muted-foreground">
@@ -147,9 +158,14 @@ function Verification({ data, target, archive, busy, repair }: {
             {a.pending_days != null && <span>{a.pending_days ? "持续 " + a.pending_days + " 天" : "不足 1 天"}</span>}
             <span className="ml-auto rounded bg-muted px-1.5 py-0.5 font-medium">{a.tag}</span>
           </span>
-          <span className="block text-muted-foreground">首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}</span>
+          <span className="block text-muted-foreground">
+            首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}{a.cleared_at ? " / 解除 " + a.cleared_at : ""}
+          </span>
           <span className="block">触发附近 {a.trigger_snapshot}</span>
           {a.last_at && a.last_at !== a.first_at && <span className="block">刷新附近 {a.refresh_snapshot}</span>}
+          {a.cleared_at && a.clear_snapshot && (
+            <span className="block text-emerald-700 dark:text-emerald-300">解除附近 {a.clear_snapshot}</span>
+          )}
           <span className="block font-medium">{a.reason}</span>
         </button>
         {a.trigger_points.length > 0 && <button type="button" className="px-2.5 pb-2 text-primary hover:underline"

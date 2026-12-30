@@ -4156,3 +4156,107 @@ def test_cross_street_road_scope_aligns_causal_chain_equipment_and_pole_lamps() 
     )
     assert cab_chain["nodes"][5]["subtitle"] == "2 条挂灯"
     assert cab_chain["nodes"][6]["title"] == "下游灯杆 30 杆"
+
+
+async def test_dynamic_undercurrent_thresholds_and_historical_clear_snapshot(tmp_path: Path) -> None:
+    """Verify dynamic dictionary undercurrent thresholds and 潇贺大道611 auto-clear explanation."""
+    from nanobot.smartlight.electrical import parse_undercurrent_params, undercurrent_threshold
+    from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_report
+
+    live_params = parse_undercurrent_params([
+        {"param_code": "htch003-ledHid-1-lampPower", "param_value": "100"},
+        {"param_code": "htch003-ledHid-1-current", "param_value": "0.15"},
+        {"param_code": "htch003-ledHid-2-lampPower", "param_value": "100"},
+        {"param_code": "htch003-ledHid-2-current", "param_value": "0.2"},
+        {"param_code": "htch003-other-current", "param_value": "0.2"},
+        {"param_code": "htch003-cosmoPolis-current", "param_value": "0.05"},
+        {"param_code": "htch003-sodium-1-lampPower", "param_value": "250"},
+        {"param_code": "htch003-sodium-1-current", "param_value": "0.2"},
+        {"param_code": "htch003-sodium-2-minLampPower", "param_value": "300"},
+        {"param_code": "htch003-sodium-2-maxLampPower", "param_value": "250"},
+        {"param_code": "htch003-sodium-2-current", "param_value": "0.4"},
+        {"param_code": "htch003-sodium-3-lampPower", "param_value": "300"},
+        {"param_code": "htch003-sodium-3-current", "param_value": "0.6"},
+    ])
+    assert undercurrent_threshold("LED灯", 90, live_params) == 0.15
+    assert undercurrent_threshold("LED灯", 220, live_params) == 0.2
+    assert undercurrent_threshold("节能灯", 30, live_params) == 0.2
+    assert undercurrent_threshold("白钠灯", 90, live_params) == 0.05
+    assert undercurrent_threshold("钠灯", 250, live_params) == 0.2
+    assert undercurrent_threshold("钠灯", 280, live_params) == 0.4
+    assert undercurrent_threshold("钠灯", 400, live_params) == 0.6
+
+    # Verify dictionary updates take effect dynamically without hardcoded constants
+    tuned_params = parse_undercurrent_params({
+        "htch003-ledHid-1-lampPower": "120",
+        "htch003-ledHid-1-current": "0.08",
+        "htch003-ledHid-2-current": "0.25",
+    })
+    assert undercurrent_threshold("LED灯", 110, tuned_params) == 0.08
+    assert undercurrent_threshold("LED灯", 150, tuned_params) == 0.25
+
+    # Exact 潇贺大道611 scenario: 辅道灯 90W triggers at 30% dimming (0.14A <= 0.15A)
+    # and auto-clears at 04:00:07 when dimming returns to 50% (0.16A > 0.15A).
+    arms = [
+        {"alone_lamp_id": "main", "lamp_effect_name": "主道灯", "lamp_type_name": "LED灯", "rated_w": 220},
+        {"alone_lamp_id": "aux", "lamp_effect_name": "辅道灯", "lamp_type_name": "LED灯", "rated_w": 90},
+    ]
+    samples = [
+        {"alone_lamp_id": "aux", "cop_date": "2026-12-29 22:00:07", "switch_on": True,
+         "voltage_v": 235.1, "current_a": 0.20, "active_w": 44.4, "dimming": 50},
+        {"alone_lamp_id": "aux", "cop_date": "2026-12-30 00:10:35", "switch_on": True,
+         "voltage_v": 236.2, "current_a": 0.14, "active_w": 26.79, "dimming": 30},
+        {"alone_lamp_id": "aux", "cop_date": "2026-12-30 03:52:51", "switch_on": True,
+         "voltage_v": 237.3, "current_a": 0.14, "active_w": 26.91, "dimming": 30},
+        {"alone_lamp_id": "aux", "cop_date": "2026-12-30 04:00:07", "switch_on": True,
+         "voltage_v": 237.2, "current_a": 0.16, "active_w": 32.64, "dimming": 50},
+    ]
+    past_alarm = {
+        "alarm_id": "07d6360a",
+        "alone_lamp_id": "aux",
+        "hitch_name": "欠流报警",
+        "lamp_effect_name": "辅道灯",
+        "occur_time": "2026-12-30 00:10:35",
+        "last_seen_time": "2026-12-30 03:52:51",
+        "cleared_time": "2026-12-30 04:00:07",
+        "conduct_elecparam": json.dumps({
+            "voltage": 237.2, "dimmingValue": 50, "lampIsp": 0.16, "activePower": 32.64, "isSwitchOn": 100,
+        }),
+        "historical": True,
+    }
+    patrol = assemble_patrol(
+        {"pole_code": "潇贺大道611"}, arms, [past_alarm], samples,
+        datetime(2026, 12, 29, 12, 0), datetime(2026, 12, 30, 12, 0),
+        undercurrent_params=live_params,
+    )
+    assert "0.5A" not in patrol["verdict_text"]
+    assert len(patrol["past_alarms"]) == 1
+    ev = patrol["past_alarms"][0]
+    assert ev["cleared_at"] == "2026-12-30 04:00:07"
+    assert "0.16A" in ev["clear_snapshot"] and "调光 50%" in ev["clear_snapshot"]
+    assert ev["threshold_a"] == 0.15
+    assert "额定 90W" in ev["reason"] and "触发现行欠流阈值 0.15A" in ev["reason"]
+    assert "04:00 调光至 50% 后电流回升至 0.16A（高于阈值 0.15A），已自动消警" in ev["reason"]
+    rep = patrol_report(patrol)
+    assert rep["records"][0]["解除时间"] == "2026-12-30 04:00:07"
+
+    # End-to-end service alarm triage also exposes dynamic threshold_note without 0.5A
+    data = {
+        "snapshot_at": "2026-12-30 08:00:00",
+        "undercurrent_params": tuned_params,
+        "observations": [], "underload": [], "cabinets": [], "recovered": [], "recovered_cabinets": [],
+        "lamps": [{
+            "alarm_id": "u1", "hitch_name": "欠流报警", "hitch_dic_id": "htch003", "rtu_code": "07740075",
+            "lamp_post_code": "潇贺大道611", "lamp_effect_name": "辅道灯", "lamp_type_name": "LED灯",
+            "rated_w": 90, "voltage": 236.2, "active_power": 26.79, "lamp_isp": 0.08, "is_switch_on": 100,
+            "occur_time": "2026-12-30 00:10:35", "sample_at": "2026-12-30 03:52:51",
+        }],
+    }
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+    ))
+    alarms_view = await svc.get_canvas_alarms(filter="plan_false")
+    u_rule = next(r for r in alarms_view["plan_rules"] if r["rule_key"] == "under05")
+    assert "LED ≤120W 为 0.08A、>120W 为 0.25A" in u_rule["threshold_note"]
+    assert "0.5A" not in alarms_view["clusters"][0]["evidence"]
+    assert "触发现行欠流阈值 0.08A" in alarms_view["clusters"][0]["evidence"]

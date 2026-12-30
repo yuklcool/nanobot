@@ -1409,6 +1409,7 @@ SELECT tp.*,
                    'channel_code', al.alone_lamp_code,
                    'lamp_effect_id', al.lamp_effect_id,
                    'lamp_effect_name', COALESCE(eff.lamp_effect_name, '未分类'),
+                   'lamp_type_name', lt.enum_item_name,
                    'rated_w', COALESCE(al.lamp_power, 0)::float8,
                    'rtu_road_id', al.rtu_road_id,
                    'is_online', COALESCE(lc.is_online, 0),
@@ -1440,6 +1441,7 @@ LEFT JOIN controller_counts cnt ON cnt.lamp_post_id = tp.lamp_post_id
 LEFT JOIN pole_classified pc ON pc.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = tp.lamp_post_id
 LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
+LEFT JOIN sl.b_enum_item lt ON lt.enum_item_id = al.lamp_type_id
 LEFT JOIN arm_faults af ON af.lamp_post_id = al.lamp_post_id AND af.eff_key = al.lamp_effect_id
 LEFT JOIN sl.l_alonelamp_control ctrl ON ctrl.alone_lamp_control_id = al.alone_lamp_control_id
 LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
@@ -2304,6 +2306,7 @@ lamp_items AS (
                  AND t.on_off_date=m.last_date::date HAVING COUNT(DISTINCT t.off_time1)=1)
            END AS planned_off,
            dark.lamp_post_id IS NOT NULL AS dark_arm, lc.is_online, lc.dimming_value,
+           lt.enum_item_name AS lamp_type_name,
            rated.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM merged_active_lamp_alarms m
     LEFT JOIN sl.r_rtu r ON r.rtu_id = m.resolved_rtu_id
@@ -2320,6 +2323,7 @@ lamp_items AS (
     ) head ON TRUE
     LEFT JOIN dark_posts dark ON dark.lamp_post_id = lp.lamp_post_id
     LEFT JOIN sl.l_alonelamp rated ON rated.alone_lamp_id = head.alone_lamp_id
+    LEFT JOIN sl.b_enum_item lt ON lt.enum_item_id = rated.lamp_type_id
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = rated.alone_lamp_id
 ),
 self_recovered_lamp AS (
@@ -2338,9 +2342,11 @@ self_recovered_lamp AS (
            COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time,
            lp.lamp_post_id IS NOT NULL AS has_pole,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
+           lt.enum_item_name AS lamp_type_name,
            al.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM sl.l_hitch_alarm la
     LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_id = la.alone_lamp_id AND al.lamp_post_id = la.lamp_post_id
+    LEFT JOIN sl.b_enum_item lt ON lt.enum_item_id = al.lamp_type_id
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = al.alone_lamp_id
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id
@@ -2354,6 +2360,7 @@ SELECT
     (SELECT starts::text FROM night) AS night_start, (SELECT ends::text FROM night) AS night_end,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured) AS unrated_boxes,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured AND disabled) AS unrated_disabled,
+    (SELECT JSON_OBJECT_AGG(param_code, param_value) FROM sl.b_alonelamp_alarm_param WHERE hitch_code = 'htch003') AS undercurrent_params,
     (SELECT JSON_AGG(u) FROM underload u) AS underload,
     (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
      WHERE a.conduct_statue = 0) AS cabinets,
@@ -2524,16 +2531,25 @@ SELECT COALESCE(JSON_AGG(x ORDER BY x.cop_date), '[]') AS samples FROM (
 """
 
 
+UNDERCURRENT_PARAMS_SQL = (
+    "SELECT param_code, param_value FROM sl.b_alonelamp_alarm_param "
+    "WHERE hitch_code = 'htch003' ORDER BY param_code"
+)
+
+
 def build_past_undercurrent_sql(post_id: str, start: datetime, end: datetime) -> str:
     """At the next switch-on the source moves resolved threshold alarms out of the live feed."""
     return f"""
 SELECT a.his_hitch_alarm_id AS alarm_id, a.alone_lamp_id, d.hitch_name, e.lamp_effect_name,
-       a.alarm_add_date AS occur_time, a.last_date AS last_seen_time
+       a.alarm_add_date AS occur_time, a.last_date AS last_seen_time,
+       a.conduct_date AS cleared_time,
+       a.add_elecparam, a.last_elecparam, a.conduct_elecparam
 FROM sl.l_his_hitch_alarm a
 JOIN sl.b_hitch_dic d USING (hitch_dic_id)
 LEFT JOIN sl.b_alonelamp_effect e ON e.lamp_effect_id = a.lamp_effect_id
 WHERE a.lamp_post_id = {sql_quote(post_id)} AND d.hitch_name = '欠流报警' AND a.alarm_state = 2
-  AND a.alarm_add_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{end}'
+  AND COALESCE(a.conduct_date, a.last_date, a.alarm_add_date) >= TIMESTAMP '{start}'
+  AND a.alarm_add_date <= TIMESTAMP '{end}'
 ORDER BY a.alarm_add_date DESC
 """
 

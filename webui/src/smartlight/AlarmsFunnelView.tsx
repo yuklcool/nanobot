@@ -36,12 +36,15 @@ const ruleActions: Partial<Record<AlarmRuleKey, string>> = {
   empty_circuit: "一键启用空载与回路核验",
 };
 
-function ruleExplanation(key: AlarmRuleKey, boxes?: number, disabled?: number) {
+function ruleExplanation(key: AlarmRuleKey, boxes?: number, disabled?: number, thresholdNote?: string) {
   if (key === "contactor_timing") return "进缆无电在关灯计划或日出前后 25 分钟刷新，同臂此前 25 分钟内有正常亮灯实测。";
   if (key === "lit_stale") return "告警后同一灯臂在最近一夜有亮灯实测，同杆未发现带电零功率灯臂。";
   if (key === "overcurrent_mismatch") return "近 3 次电压正常、负载稳定。按调光折算共控功率，回路按电流中位数上浮 20% 供复核。";
   if (key === "empty_circuit") return "未挂灯且连续两夜空载，或告警后至少八成灯仍亮。核对备用回路和接线。";
-  if (key === "under05") return "末次巡测有电，亮灯功率超过 5W，电流低于 0.5A。请核对小功率灯具或调光后的欠流阈值。";
+  if (key === "under05") {
+    const liveNote = thresholdNote ? thresholdNote + " " : "";
+    return "末次巡测有电且亮灯功率超过 5W，按灯具类型与额定功率动态匹配欠流阈值。" + liveNote + "请核对调光档位或欠流参数。";
+  }
   if (key === "timing") return "06:53 至 07:10 或日落前后 10 分钟内出现欠流。请核对单灯与接触器的开关时间差。";
   const coverage = boxes === undefined ? "" : `全城 ${boxes} 座配电箱未配分时段额定电流${disabled ? "（含停用 " + disabled + " 座）" : ""}。`;
   return coverage + "20:00 至次日 06:52 出现回路欠流，请核对调光后的电流基准。";
@@ -628,7 +631,7 @@ export function AlarmsFunnelView({
                   </div>
                   <p className="tabular-nums">当前活跃 {rule.active} 条 / 近 36 小时周期记录 {rule.periodic} 条</p>
                   {!!rule.circuit_resolved && <p>参数配置已消解 {rule.circuit_resolved} 条</p>}
-                  <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled)}</p>
+                  <p className="flex-1 text-muted-foreground">{ruleExplanation(key, funnel?.unrated_boxes, funnel?.unrated_disabled, rule.threshold_note)}</p>
                   <Button type="button" size="sm" variant={rule.calibrated ? "outline" : "default"}
                     className="h-auto min-h-8 whitespace-normal px-2 text-xs" disabled={!onCalibrate || loading || busyKey !== null}
                     onClick={() => void calibrate(key, rule.calibrated)}>

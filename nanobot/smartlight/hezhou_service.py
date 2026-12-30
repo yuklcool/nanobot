@@ -40,10 +40,12 @@ from nanobot.smartlight.directory import valid_hezhou_coord as _valid_hezhou_coo
 from nanobot.smartlight.electrical import (
     arm_readings,
     cabinet_wiring,
+    parse_undercurrent_params,
     reading,
     relay_current,
     relay_label,
     relay_position,
+    undercurrent_rule_note,
 )
 from nanobot.smartlight.errors import (
     SmartLightConfigError,
@@ -62,6 +64,7 @@ from nanobot.smartlight.hezhou_sql import (
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     SQL_MAX_ROWS_CEILING,
     SUN_CLOCK_SQL,
+    UNDERCURRENT_PARAMS_SQL,
     HezhouSqlClient,
     ReplayWindow,
     build_alarm_patrol_sql,
@@ -1881,11 +1884,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     if (box.get("rtu_code"), load["address"]) in occupied:
                         load["declared_heads"] = max(1, load.get("declared_heads") or 0)
         matches: list[dict[str, Any]] = []
+        uc_params = parse_undercurrent_params(result.get("undercurrent_params"))
 
         def separate(rows: list[dict[str, Any]], *, cabinet: bool, periodic: bool) -> list[dict[str, Any]]:
             return separate_plan_alarms(
                 rows, cabinet=cabinet, periodic=periodic, snapshot_at=result.get("snapshot_at"),
                 archived=archived, outages=outages, loads=loads, matches=matches,
+                undercurrent_params=uc_params,
             )
 
         past_lamps = recovered
@@ -2165,6 +2170,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "plan_records": matches,
             "patrol_alarms": by_pole,
             "repair_details": repair_details,
+            "undercurrent_params": uc_params,
         }
         if read_revision == self._ledger.revision():
             self._alarm_revision = read_revision
@@ -4078,12 +4084,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         records = cast(list[dict[str, Any]], snap["plan_records"])
         calibrated = self._ledger.alarm_calibrations()
         rules: list[dict[str, Any]] = []
+        uc_note = undercurrent_rule_note(cast(dict[str, float] | None, snap.get("undercurrent_params")))
         for key in RULES:
             hits = [row for row in records if row["rule_key"] == key]
             periodic = sum(bool(row["periodic"]) for row in hits)
-            rules.append({"rule_key": key, "active": len(hits) - periodic, "periodic": periodic,
-                          "circuit_resolved": sum(bool(row.get("circuit_resolved")) for row in hits),
-                          "calibrated": key in calibrated})
+            rule_entry: dict[str, Any] = {
+                "rule_key": key, "active": len(hits) - periodic, "periodic": periodic,
+                "circuit_resolved": sum(bool(row.get("circuit_resolved")) for row in hits),
+                "calibrated": key in calibrated,
+            }
+            if key == "under05" and uc_note:
+                rule_entry["threshold_note"] = uc_note
+            rules.append(rule_entry)
         resolved = sum(row["rule_key"] in calibrated or bool(row.get("circuit_resolved")) for row in records)
         counts = {**snap["category_counts"], "plan_false": len(records) - resolved}
         if filter in {"cabinet", "lamp", "recovered"}:
@@ -4346,12 +4358,17 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     rtu_code=raw.get("rtu_code"))
         snapshot = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("patrol-alarms")
         alarms = list(snapshot["patrol_alarms"].get(code, []))
-        samples, history = await asyncio.gather(
+        samples, history, param_rows = await asyncio.gather(
             self._sql.query_one(build_pole_patrol_sql(post, patrol_windows(start, end, alarms)), request_id="patrol-history"),
             self._sql.query(build_past_undercurrent_sql(post, start, end), request_id="patrol-past"),
+            self._sql.query(UNDERCURRENT_PARAMS_SQL, request_id="patrol-alarm-params"),
         )
         alarms.extend({**item, "historical": True} for item in history)
-        return assemble_patrol(pole, _parse_arms(raw.get("arms")), alarms, _parse_json_list(samples.get("samples")), start, end)
+        uc_params = parse_undercurrent_params(param_rows) or snapshot.get("undercurrent_params")
+        return assemble_patrol(
+            pole, _parse_arms(raw.get("arms")), alarms, _parse_json_list(samples.get("samples")),
+            start, end, undercurrent_params=uc_params,
+        )
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         days = await self._sql.query(build_trend_days_sql(cabinet_code), max_rows=14, request_id="canvas-trend-days")

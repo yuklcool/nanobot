@@ -438,6 +438,7 @@ export interface AlarmRule {
   periodic: number;
   circuit_resolved?: number;
   calibrated: boolean;
+  threshold_note?: string;
 }
 
 export interface CanvasAlarmCategoryCounts {
@@ -1410,9 +1411,13 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     plan_rules: asArray(data.plan_rules).flatMap((item): AlarmRule[] => {
       const row = asRecord(item);
       const key = alarmRuleKey(row.rule_key);
+      const note = typeof row.threshold_note === "string" && row.threshold_note.trim()
+        ? row.threshold_note.trim()
+        : undefined;
       return key ? [{ rule_key: key, active: asNum(row.active), periodic: asNum(row.periodic),
         circuit_resolved: asNum(row.circuit_resolved),
-        calibrated: asBool(row.calibrated) }] : [];
+        calibrated: asBool(row.calibrated),
+        ...(note ? { threshold_note: note } : {}) }] : [];
     }),
     funnel: {
       raw_total: asNum(funnel.raw_total, 0),

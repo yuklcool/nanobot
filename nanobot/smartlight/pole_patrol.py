@@ -6,7 +6,12 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from nanobot.smartlight.electrical import reading
+from nanobot.smartlight.electrical import (
+    parse_elecparam_point,
+    parse_undercurrent_params,
+    reading,
+    undercurrent_threshold,
+)
 
 Row = dict[str, Any]
 _RADIUS = timedelta(minutes=30)
@@ -67,14 +72,57 @@ def _snapshot(point: Row | None) -> str:
     return " / ".join(values) if len(values) > 1 else values[0] + " 电参缺失"
 
 
-def _assess(name: str, trigger: Row | None, refresh: Row | None, last: datetime | None) -> tuple[str, str]:
+def _assess(
+    name: str,
+    trigger: Row | None,
+    refresh: Row | None,
+    last: datetime | None,
+    *,
+    clear: Row | None = None,
+    cleared: datetime | None = None,
+    rated_w: float | None = None,
+    threshold_a: float = 0.15,
+) -> tuple[str, str]:
     if "漏电" in name or "过流" in name or "接地" in name:
         return "安全隐患", "即使有亮灯记录，仍需现场复核线路安全。"
-    if name == "欠流报警" and trigger and _lit(trigger) and 0 < (trigger.get("current_a") or 0) < 0.5:
+    if name == "欠流报警" and trigger and _lit(trigger) and (trigger.get("current_a") or 0) > 0:
+        amps = float(trigger["current_a"])
+        watts = trigger.get("active_w")
         dim = trigger.get("dimming")
+        arm_spec = f"额定 {rated_w:g}W，" if rated_w and rated_w > 0 else ""
+        power_note = f"（仍有 {watts:g}W 功率）" if watts else "（仍有功率）"
+        clear_note = ""
+        if cleared and clear and (clear.get("current_a") or 0) > threshold_a:
+            clear_dim = clear.get("dimming")
+            if clear_dim is not None:
+                clear_note = (
+                    f"{str(cleared)[11:16]} 调光至 {clear_dim:g}% 后电流回升至 "
+                    f"{clear['current_a']:g}A（高于阈值 {threshold_a:g}A），已自动消警。"
+                )
+            else:
+                clear_note = (
+                    f"{str(cleared)[11:16]} 电流回升至 {clear['current_a']:g}A"
+                    f"（高于阈值 {threshold_a:g}A），已自动消警。"
+                )
+        if amps <= threshold_a:
+            if dim is not None and 0 < dim < 100:
+                return "调光低流", (
+                    f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A，触发现行欠流阈值 {threshold_a:g}A{power_note}。"
+                    f"{clear_note or '请核对调光档位与欠流阈值。'}"
+                )
+            return "带电低流", (
+                f"{arm_spec}巡测实测 {amps:g}A{power_note}，触发现行欠流阈值 {threshold_a:g}A。"
+                f"{clear_note or '请核对灯具额定功率与欠流阈值。'}"
+            )
         if dim is not None and 0 < dim < 100:
-            return "调光低流", f"调光 {dim:g}% 时实测 {trigger['current_a']:g}A，低于 0.5A，仍有功率。请核对欠流阈值。"
-        return "带电低流", "巡测有功率，电流低于 0.5A，请核对灯具额定值和欠流阈值。"
+            return "调光低流", (
+                f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
+                f"{clear_note or '请结合欠流参数变更复核。'}"
+            )
+        return "带电低流", (
+            f"{arm_spec}巡测实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
+            f"{clear_note or '请结合欠流参数变更复核。'}"
+        )
     if trigger and (trigger.get("voltage_v") or 0) > 100 and trigger.get("active_w") == 0 and trigger.get("current_a") == 0:
         return "有电无流", "触发附近有电压、无电流和功率，请核对关灯指令、驱动与光源。"
     if "无电" in name and last and 6 <= last.hour < 8 and refresh and _lit(refresh):
@@ -140,14 +188,23 @@ def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
 
 
 def assemble_patrol(
-    pole: Row, raw_arms: list[Row], alarms: list[Row], samples: list[Row], start: datetime, end: datetime,
+    pole: Row,
+    raw_arms: list[Row],
+    alarms: list[Row],
+    samples: list[Row],
+    start: datetime,
+    end: datetime,
+    undercurrent_params: Any = None,
 ) -> Row:
+    params = parse_undercurrent_params(undercurrent_params)
     arms: list[Row] = []
     events: list[Row] = []
     series: dict[str, dict[datetime, Row]] = {}
     for raw in raw_arms:
         key = str(raw["alone_lamp_id"])
         effect = raw.get("lamp_effect_name") or "未分类"
+        rated_w = reading(raw.get("rated_w"))
+        lamp_type = raw.get("lamp_type_name")
         points: dict[datetime, Row] = {}
         series[key] = points
         previous: Row | None = None
@@ -165,40 +222,70 @@ def assemble_patrol(
             points[stamp] = point
             if start <= stamp <= end:
                 previous = point
-        arms.append({"alone_lamp_id": key, "effect": effect, "rated_w": reading(raw.get("rated_w")),
-                     "points": [p for t, p in points.items() if start <= t <= end]})
+        arms.append({
+            "alone_lamp_id": key,
+            "effect": effect,
+            "rated_w": rated_w,
+            "lamp_type_name": lamp_type,
+            "undercurrent_a": undercurrent_threshold(lamp_type, rated_w, params),
+            "points": [p for t, p in points.items() if start <= t <= end],
+        })
 
     for row in alarms:
         first, last = _time(row.get("occur_time")), _time(row.get("last_seen_time"))
+        cleared = _time(row.get("cleared_time"))
         historical = bool(row.get("historical"))
-        if historical and (not first or not start <= first <= end):
+        if historical and (not first or not (
+            start <= first <= end
+            or (cleared and start <= cleared <= end)
+            or (last and start <= last <= end)
+        )):
             continue
         effect = row.get("lamp_effect_name")
         key = row.get("alone_lamp_id")
         if not key:
             candidates = [a["alone_lamp_id"] for a in arms if not effect or a["effect"] == effect]
             key = candidates[0] if len(candidates) == 1 else None
+        arm_meta = next((a for a in arms if a["alone_lamp_id"] == key), None)
+        rated_w = arm_meta["rated_w"] if arm_meta and arm_meta["rated_w"] is not None else reading(row.get("rated_w"))
+        lamp_type = (arm_meta.get("lamp_type_name") if arm_meta else None) or row.get("lamp_type_name")
+        threshold_a = undercurrent_threshold(lamp_type, rated_w, params)
         points = series.get(key or "", {})
         name = re.sub(r"htch\d+|sl\.\w+", "", str(row.get("hitch_name") or ""), flags=re.I).strip() or "单灯告警"
         nearby: list[Row | None] = []
-        for when, label in ((first, "触发"), (last, "刷新")):
+        for when, label, snap_key in (
+            (first, "触发", "add_elecparam"),
+            (last, "刷新", "last_elecparam"),
+        ):
             hit = _nearest(points, when) if when else None
-            nearby.append(hit)
             if hit and (label == "触发" or first != last):
                 hit["event_kind"] = "alarm"
                 hit["event_tag"] = "、".join(filter(None, [hit["event_tag"], name + label]))
+            nearby.append(hit or parse_elecparam_point(row.get(snap_key), when))
         trigger, refresh = nearby
-        tag, reason = _assess(name, trigger, refresh, last)
+        clear_hit = _nearest(points, cleared) if historical and cleared else None
+        if clear_hit:
+            if clear_hit["event_kind"] == "normal":
+                clear_hit["event_kind"] = "switch"
+            clear_hit["event_tag"] = "、".join(filter(None, [clear_hit["event_tag"], name + "解除"]))
+        clear = clear_hit or (parse_elecparam_point(row.get("conduct_elecparam"), cleared) if historical else None)
+        tag, reason = _assess(
+            name, trigger, refresh, last,
+            clear=clear, cleared=cleared, rated_w=rated_w, threshold_a=threshold_a,
+        )
         selected = trigger if first and start <= first <= end else refresh
         if not selected or not start <= datetime.fromisoformat(selected["cop_date"]) <= end:
             selected = trigger if first and first < start else None
         events.append({
             "alarm_id": row["alarm_id"], "event_id": row.get("event_id"), "archivable": bool(row.get("archivable")),
             "alone_lamp_id": key, "name": name, "historical": historical,
-            "effect": effect or next((a["effect"] for a in arms if a["alone_lamp_id"] == key), "灯臂待核"),
+            "effect": effect or (arm_meta["effect"] if arm_meta else "灯臂待核"),
             "first_at": str(first) if first else "", "last_at": str(last) if last else "",
+            "cleared_at": str(cleared) if historical and cleared else "",
             "pending_days": max(0, (end - first).days) if first and not historical else None,
             "trigger_snapshot": _snapshot(trigger), "refresh_snapshot": _snapshot(refresh),
+            "clear_snapshot": _snapshot(clear) if historical and cleared else "",
+            "threshold_a": threshold_a if name == "欠流报警" else None,
             "nearest_point_ts": selected["cop_date"] if selected else None, "tag": tag, "reason": reason,
             "trigger_points": [p for t, p in points.items() if first and first < start and abs(t - first) <= _RADIUS],
         })
@@ -219,10 +306,13 @@ def patrol_report(data: Row) -> Row:
         ],
         "未消告警数": len(data["alarms"]),
         "records": [
-            {"状态": "历史记录" if e["historical"] else "未消告警", "告警": e["name"], "灯臂": e["effect"],
-             "首次发生": e["first_at"], "首次附近巡测": e["trigger_snapshot"],
-             "末次刷新": e["last_at"], "刷新附近巡测": e["refresh_snapshot"],
-             "研判": e["tag"], "说明": e["reason"]}
+            {
+                "状态": "历史记录" if e["historical"] else "未消告警", "告警": e["name"], "灯臂": e["effect"],
+                "首次发生": e["first_at"], "首次附近巡测": e["trigger_snapshot"],
+                "末次刷新": e["last_at"], "刷新附近巡测": e["refresh_snapshot"],
+                **({"解除时间": e["cleared_at"], "解除附近巡测": e["clear_snapshot"]} if e.get("cleared_at") else {}),
+                "研判": e["tag"], "说明": e["reason"],
+            }
             for e in data["alarms"] + data["past_alarms"]
         ],
     }

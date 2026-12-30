@@ -15,6 +15,7 @@ import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
 import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
+import { PolePatrolDrawer } from "../../smartlight/PolePatrolDrawer";
 import { BriefingView } from "../../smartlight/BriefingView";
 import { CabinetHistoryDrawer } from "../../smartlight/CabinetHistoryDrawer";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
@@ -3749,5 +3750,108 @@ describe("Lighting asset shortcuts", () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it("renders dynamic undercurrent thresholds and historical auto-clear snapshots without hardcoded 0.5A", async () => {
+    const data = normalizeAlarms({
+      funnel: { raw_total: 10, non_dispatch: 0, clustered_lamp_alarms: 0, plan_total: 1,
+        active_clusters: 0, isolated_faults: 9, actionable_events: 9, plan_calibrated: 0 },
+      plan_rules: [{
+        rule_key: "under05",
+        active: 1,
+        periodic: 0,
+        calibrated: false,
+        threshold_note: "现行参数：LED ≤100W 为 0.15A、>100W 为 0.2A，其他灯种 0.2A。",
+      }],
+      clusters: [{
+        kind: "plan_false",
+        event_id: "PLAN-611",
+        rule_key: "under05",
+        has_pole: true,
+        device_code: "潇贺大道611",
+        title: "潇贺大道611 辅道灯 / 欠流报警",
+        evidence: "额定 90W，末次巡测 2026-12-30 03:52:51，237.3V、26.91W、0.14A，触发现行欠流阈值 0.15A 且正常带载。",
+      }],
+    });
+
+    const funnelView = render(
+      <ToastProvider>
+        <AlarmsFunnelView
+          data={data}
+          loading={false}
+          filter="plan_false"
+          onFilterChange={vi.fn()}
+          onDispose={vi.fn()}
+          onCalibrate={vi.fn()}
+          onExportRepairXlsx={vi.fn()}
+          onNavigateTab={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("alarm-rule-under05")).toHaveTextContent("LED ≤100W 为 0.15A、>100W 为 0.2A");
+    expect(screen.getByTestId("alarm-rule-under05").textContent).not.toContain("0.5A");
+    funnelView.unmount();
+
+    const patrolView = render(
+      <ToastProvider>
+        <PolePatrolDrawer
+          target={{ pole_code: "潇贺大道611", hours: 24 }}
+          onLoad={vi.fn().mockResolvedValue({
+            pole_code: "潇贺大道611",
+            road: "潇贺大道",
+            cabinet_code: "0075",
+            cabinet_name: "潇贺大道8#南粤家具广场",
+            rtu_code: "07740075",
+            hours: 24,
+            verdict_tone: "ok",
+            verdict_text: "辅道灯 12-29 18:12 至 12-30 05:25，54 次巡测均有亮灯记录。00:10 历史欠流报警，额定 90W，调光 30% 时实测 0.14A，触发现行欠流阈值 0.15A（仍有 26.79W 功率）。04:00 调光至 50% 后电流回升至 0.16A（高于阈值 0.15A），已自动消警。",
+            arms: [{
+              alone_lamp_id: "aux",
+              effect: "辅道灯",
+              rated_w: 90,
+              lamp_type_name: "LED灯",
+              undercurrent_a: 0.15,
+              points: [
+                { cop_date: "2026-12-30 00:10:35", switch_on: true, dimming: 30, voltage_v: 236.2, current_a: 0.14, active_w: 26.79, power_factor: 0.81, event_kind: "alarm", event_tag: "欠流报警触发" },
+                { cop_date: "2026-12-30 04:00:07", switch_on: true, dimming: 50, voltage_v: 237.2, current_a: 0.16, active_w: 32.64, power_factor: 0.86, event_kind: "switch", event_tag: "调光至 50%、欠流报警解除" },
+              ],
+            }],
+            alarms: [],
+            past_alarms: [{
+              alarm_id: "07d6360a",
+              event_id: null,
+              archivable: false,
+              alone_lamp_id: "aux",
+              name: "欠流报警",
+              effect: "辅道灯",
+              historical: true,
+              first_at: "2026-12-30 00:10:35",
+              last_at: "2026-12-30 03:52:51",
+              cleared_at: "2026-12-30 04:00:07",
+              pending_days: null,
+              trigger_snapshot: "12-30 00:10:35 / 236.2V / 0.14A / 26.79W / 调光 30%",
+              refresh_snapshot: "12-30 03:52:51 / 237.3V / 0.14A / 26.91W / 调光 30%",
+              clear_snapshot: "12-30 04:00:07 / 237.2V / 0.16A / 32.64W / 调光 50%",
+              threshold_a: 0.15,
+              nearest_point_ts: "2026-12-30 00:10:35",
+              tag: "调光低流",
+              reason: "额定 90W，调光 30% 时实测 0.14A，触发现行欠流阈值 0.15A（仍有 26.79W 功率）。04:00 调光至 50% 后电流回升至 0.16A（高于阈值 0.15A），已自动消警。",
+              trigger_points: [],
+            }],
+          })}
+          onClose={vi.fn()}
+          onSendPrompt={vi.fn()}
+          onArchive={vi.fn()}
+          onRepair={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    const drawer = within(await screen.findByTestId("pole-patrol-drawer"));
+    await drawer.findByText(/解除 2026-12-30 04:00:07/);
+    expect(drawer.getByText(/解除附近 12-30 04:00:07 \/ 237\.2V \/ 0\.16A \/ 32\.64W \/ 调光 50%/)).toBeVisible();
+    expect(drawer.getByText("绿线 自动消警")).toBeVisible();
+    expect(screen.getByTestId("pole-patrol-drawer").textContent).not.toContain("0.5A");
+    patrolView.unmount();
   });
 });
