@@ -2,8 +2,8 @@ import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import type { CoordinateActions } from "./CoordGovernanceDrawer";
 import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
-import { useEffect, useMemo, useState } from "react";
-import { ListFilter, MessageSquare, Search, ShieldCheck, Zap } from "@/icons";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ListFilter, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -23,7 +23,7 @@ import type {
   CanvasTopologyScopeMode,
 } from "./types";
 
-type DrawerTab = "cabinets" | "poles";
+export type DrawerTab = "cabinets" | "poles" | "detail";
 export type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored" | "unmapped" | "normal";
 
 export type SelectedSpatialEntity =
@@ -41,7 +41,7 @@ function poleSeverityRank(pole: CanvasPoleNode): number {
 function poleDotColorClass(pole: CanvasPoleNode): string {
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
-  if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-amber-500";
+  if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-orange-500";
   if (isUnmonitoredPole(pole)) {
     return pole.sub_status === "patrol_pending" ? "bg-cyan-500" : "bg-slate-500";
   }
@@ -68,6 +68,8 @@ function poleBadgeClass(pole: CanvasPoleNode): string {
 }
 
 export function SpatialAssetDrawer({
+  activeTab,
+  setActiveTab,
   coordinates,
   cabinets,
   poles,
@@ -94,6 +96,8 @@ export function SpatialAssetDrawer({
   onSendPoleToControl,
   onAskAi,
 }: {
+  activeTab: DrawerTab;
+  setActiveTab: (tab: DrawerTab) => void;
   cabinets: readonly CanvasCabinetNode[];
   coordinates?: CoordinateActions;
   coveragePoles?: readonly CanvasPoleNode[];
@@ -120,11 +124,18 @@ export function SpatialAssetDrawer({
   onSendPoleToControl: (pole: CanvasPoleNode) => void;
   onAskAi: (prompt: string) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<DrawerTab>("poles");
+  const listRef = useRef<HTMLDivElement>(null);
+  const listScroll = useRef({ poles: 0, cabinets: 0 });
+  useLayoutEffect(() => {
+    if (listRef.current && activeTab !== "detail") listRef.current.scrollTop = listScroll.current[activeTab];
+  }, [activeTab]);
+  useLayoutEffect(() => {
+    listScroll.current = { poles: 0, cabinets: 0 };
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [filterQuery, roadFilter, statusFilter, activeRoadName, scopeMode]);
   const [faultFirstSort, setFaultFirstSort] = useState<boolean>(true);
   const [poleRenderLimit, setPoleRenderLimit] = useState<number>(80);
 
-  // Reset cross-street chip when pole dataset no longer contains that road
   const streetBuckets = useMemo(() => {
     const map = new Map<string, { road: string; count: number; faults: number }>();
     for (const pole of poles) {
@@ -173,7 +184,7 @@ export function SpatialAssetDrawer({
 
   const normalizedQuery = filterQuery.trim().toLowerCase();
 
-  // Honest local filtering — NEVER falls back to showing all poles when 0 items match!
+  // Preserve empty matches so operators can expand the search citywide.
   const filteredCabinets = useMemo(() => {
     if (!normalizedQuery) return cabinets;
     return cabinets.filter(
@@ -204,60 +215,46 @@ export function SpatialAssetDrawer({
     [filteredPoles, poleRenderLimit],
   );
 
+  const cabinet = selectedEntity?.kind === "cabinet" ? selectedEntity.item : null;
+  const pole = selectedEntity?.kind === "pole" ? selectedEntity.item : null;
+  const count = cabinet ? filteredCabinets.length : filteredPoles.length;
+  const index = cabinet ? filteredCabinets.indexOf(cabinet) : pole ? filteredPoles.indexOf(pole) : -1;
+  function step(delta: number) {
+    if (!count) return;
+    const next = index < 0 ? (delta < 0 ? count - 1 : 0) : (index + delta + count) % count;
+    if (cabinet) onSelectCabinet(filteredCabinets[next], { flyTo: true });
+    else onSelectPole(filteredPoles[next], { flyTo: true });
+  }
+
+  const tabs = [
+    ["cabinets", `配电箱 (${cabinets.length})`],
+    ["poles", `单灯杆 (${matchedPoles.length})`],
+    ["detail", "当前详情"],
+  ] as const;
   return (
-    <div
-      data-testid="topology-inspector-card"
-      className="sl-drawer-pane-height sl-card flex min-h-0 flex-col justify-between overflow-hidden rounded-xl"
-    >
-      {/* Top Segmented Directory Header: 配电箱 (N) | 单灯杆 (M) */}
-      <div className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-border bg-card p-2.5">
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted/60 p-0.5 text-xs">
-          <button
-            type="button"
-            data-testid="drawer-tab-cabinets"
-            aria-pressed={activeTab === "cabinets"}
-            onClick={() => setActiveTab("cabinets")}
-            className={cn(
-              "flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors",
-              activeTab === "cabinets"
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:text-foreground",
+    <div data-testid="topology-inspector-card"
+      className="sl-drawer-pane-height sl-card flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-card text-xs">
+      <div className="m-2 grid shrink-0 grid-cols-[1fr_minmax(max-content,1.35fr)_1fr] gap-0.5 rounded-lg border bg-muted/60 p-0.5 text-[11px]">
+        {tabs.map(([tab, label]) => (
+          <button key={tab} type="button" data-testid={`drawer-tab-${tab}`} aria-pressed={activeTab === tab}
+            onClick={() => setActiveTab(tab)}
+            className={cn("flex h-7 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 font-semibold transition-colors",
+              activeTab === tab ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-background hover:text-foreground")}>
+            {label}
+            {tab === "poles" && visibleFaults > 0 && (
+              <span className={cn("rounded-full px-1 text-[10px] tabular-nums",
+                activeTab === tab ? "bg-primary-foreground/20" : "bg-destructive/15 text-destructive")}>异常{visibleFaults}</span>
             )}
-          >
-            <span>配电箱 ({cabinets.length})</span>
+            {tab === "detail" && selectedEntity && <span aria-hidden className="size-1.5 rounded-full bg-current" />}
           </button>
+        ))}
+      </div>
 
-          <button
-            type="button"
-            data-testid="drawer-tab-poles"
-            aria-pressed={activeTab === "poles"}
-            onClick={() => setActiveTab("poles")}
-            className={cn(
-              "flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors",
-              activeTab === "poles"
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>单灯杆 ({matchedPoles.length})</span>
-            {visibleFaults > 0 ? (
-              <span
-                className={cn(
-                  "rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold",
-                  activeTab === "poles"
-                    ? "bg-primary-foreground/20 text-primary-foreground"
-                    : "bg-destructive/15 text-destructive",
-                )}
-              >
-                异常{visibleFaults}
-              </span>
-            ) : null}
-          </button>
-        </div>
-
+      {activeTab !== "detail" ? <>
+      <div className="shrink-0 space-y-1.5 border-b px-2 pb-2">
         {/* Fast Local Filter Input + Sort Toggle */}
         <div className="flex items-center gap-1.5">
-          <div className="relative flex-1">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <input
               type="text"
@@ -271,7 +268,7 @@ export function SpatialAssetDrawer({
                   onExecuteGlobalSearch(filterQuery.trim());
                 }
               }}
-              placeholder="筛选当前范围杆号/终端号..."
+              placeholder={activeTab === "poles" ? "筛选杆号、道路或箱号" : "筛选箱号、名称或终端号"}
               className="h-7 w-full rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
           </div>
@@ -319,7 +316,7 @@ export function SpatialAssetDrawer({
                     aria-pressed={active}
                     onClick={() => setStatusFilter(chip.id)}
                     className={cn(
-                      "rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                      "rounded-full px-1.5 py-0.5 text-[11px] leading-4 font-medium transition-colors",
                       active
                         ? "bg-primary text-primary-foreground"
                         : "border border-border/70 bg-card text-muted-foreground hover:text-foreground",
@@ -329,14 +326,10 @@ export function SpatialAssetDrawer({
                   </button>
                 );
               })}
+              {coordinates && (poleCounts.unmapped > 0 || statusFilter === "unmapped") &&
+                <button type="button" className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                  disabled={coordinates.busy} onClick={coordinates.open}>坐标一键补齐</button>}
             </div>
-
-            {coordinates && (poleCounts.unmapped > 0 || statusFilter === "unmapped") &&
-              <Button size="sm" variant="outline" className="w-full" disabled={coordinates.busy}
-                onClick={coordinates.open}>坐标一键补齐</Button>}
-            {poleCounts.unmonitored > 0 && (
-              <p className="text-[11px] leading-4 text-muted-foreground">待回传表示暂无法判断亮灭，不计入异常。无坐标只影响地图定位。</p>
-            )}
             {streetBuckets.length >= 2 ? (
               <div
                 data-testid="pole-street-filters"
@@ -386,7 +379,8 @@ export function SpatialAssetDrawer({
       </div>
 
       {/* Scrollable Asset Directory Body */}
-      <div className="min-h-28 flex-1 overflow-y-auto p-2">
+      <div key={activeTab} ref={listRef} onScroll={ev => { listScroll.current[activeTab] = ev.currentTarget.scrollTop; }}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
         {activeTab === "cabinets" ? (
           filteredCabinets.length === 0 ? (
             <HonestZeroMatchState
@@ -498,7 +492,7 @@ export function SpatialAssetDrawer({
                   data-testid={`drawer-pole-row-${pole.pole_code}`}
                   onClick={() => onSelectPole(pole, { flyTo: mapped })}
                   className={cn(
-                    "flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+                    "flex w-full items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors",
                     isSelected
                       ? "border-primary bg-secondary/75"
                       : "border-border/60 bg-card hover:border-primary/40",
@@ -506,9 +500,9 @@ export function SpatialAssetDrawer({
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", poleDotColorClass(pole))} />
-                    <span className="truncate font-medium text-foreground">{pole.pole_code}</span>
+                    <span className="truncate font-medium text-foreground" title={pole.pole_code}>{pole.pole_code}</span>
                     {streetBuckets.length >= 2 && pole.road ? (
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.2 text-[10px] text-muted-foreground">
+                      <span className="max-w-16 truncate rounded bg-muted px-1 text-[10px] text-muted-foreground">
                         {pole.road}
                       </span>
                     ) : null}
@@ -518,7 +512,7 @@ export function SpatialAssetDrawer({
                       </span>
                     ) : null}
                   </div>
-                  <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 font-mono text-[11px] tabular-nums">
+                  <div className="ml-auto flex shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] tabular-nums">
                     <span className="text-muted-foreground">
                       {pole.historical_reading && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
@@ -544,71 +538,65 @@ export function SpatialAssetDrawer({
           </div>
         )}
       </div>
-
-      {/* Pinned Bottom Electrical Inspector Card */}
-      <div
-        key={selectedEntity?.kind === "pole" ? selectedEntity.item.pole_code : selectedEntity?.item.rtu_code}
-        data-testid="drawer-pinned-inspector"
-        className="min-h-24 max-h-[45%] overflow-y-auto border-t border-border/70 bg-card/95 p-2.5 text-xs"
-      >
-        {selectedEntity && <div className="mb-2 flex flex-wrap gap-1.5">
-          <CopyCoordinatesButton point={selectedEntity.item} road={selectedEntity.item.road}
-            name={selectedEntity.kind === "pole" ? selectedEntity.item.pole_code
-              : selectedEntity.item.name || selectedEntity.item.cabinet_code} />
-          {onRepair && (
-            <Button type="button" variant="outline" size="sm" className="h-7 text-xs"
-              onClick={() => {
-                const { road, lng, lat } = selectedEntity.item;
-                const position = hasValidCoord(lng, lat) ? { lng, lat } : {};
-                if (selectedEntity.kind === "pole") {
-                  const pole = selectedEntity.item;
-                  onRepair({ source_kind: "pole", source_ref: pole.pole_code, road, ...position,
-                    title: pole.pole_code + " 现场检修", pole_code: pole.pole_code, cabinet_code: pole.cabinet_code,
-                    diagnosis: poleContext(pole).slice(0, 2000) });
-                } else {
-                  const cab = selectedEntity.item;
-                  onRepair({ source_kind: "cabinet", source_ref: cab.rtu_code || cab.cabinet_code, road, ...position,
-                    title: cab.name + " 配电箱检修", cabinet_code: cab.rtu_code || cab.cabinet_code,
-                    severity: cab.status === "offline" || cab.status === "alarm" ? "high" : "medium",
-                    diagnosis: cabinetContext(cab) });
-                }
-              }}>🔧 建抢修单</Button>
-          )}
-        </div>}
-        {selectedEntity?.kind === "cabinet" ? (
-          <PinnedCabinetInspector
-            cabinet={selectedEntity.item}
-            poles={coveragePoles}
-            activeRoadName={activeRoadName}
-            scopeMode={scopeMode}
-            onHistory={onHistory}
-            onSwitchToCabinetScope={() => onSwitchToCabinetScope(selectedEntity.item)}
-            onSendToControl={() => onSendCabinetToControl(selectedEntity.item)}
-            onAskAi={() =>
-              onAskAi(
-                cabinetContext(selectedEntity.item) + "请按全箱核对供电与下游巡测，区分通信、采样和实际故障，给出核查建议。",
-              )
-            }
-          />
-        ) : selectedEntity?.kind === "pole" ? (
-          <PinnedPoleInspector
-            coordinates={coordinates}
-            pole={selectedEntity.item}
-            onPatrol={onPatrol}
-            power={power}
-            onSendToControl={() => onSendPoleToControl(selectedEntity.item)}
-            onAskAi={() =>
-              onAskAi(
-                poleContext(selectedEntity.item) + "。请逐臂核对开关反馈、调光与实测功率，缺测时不要推断亮灭。",
-              )
-            }
-          />
-        ) : (
-          <div className="py-3 text-center text-xs text-muted-foreground">
-            点击地图或上方列表中的配电箱/单灯杆，查看末次巡测和灯臂明细。
+      </> : (
+        <div data-testid="drawer-pinned-inspector" className="flex min-h-0 flex-1 flex-col">
+          <div className="flex shrink-0 items-center justify-between gap-1 border-b px-2 pb-2 text-[11px]">
+            <button type="button" className="font-semibold text-primary hover:underline"
+              onClick={() => setActiveTab(cabinet ? "cabinets" : "poles")}>
+              {cabinet ? "← 返回配电箱清单" : "← 返回单灯杆清单"}
+            </button>
+            <div className="flex gap-1">
+              {[-1, 1].map(delta => <button key={delta} type="button" disabled={!count || (count === 1 && index === 0)}
+                className="rounded border px-2 py-1 hover:bg-accent disabled:opacity-50"
+                onClick={() => step(delta)}>{delta < 0 ? "‹ 上一个" : "下一个 ›"}</button>)}
+            </div>
           </div>
-        )}
-      </div>
+          <div key={pole?.pole_code ?? cabinet?.rtu_code} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
+            {cabinet ? (
+              <PinnedCabinetInspector cabinet={cabinet} poles={coveragePoles} activeRoadName={activeRoadName}
+                scopeMode={scopeMode} onSwitchToCabinetScope={() => onSwitchToCabinetScope(cabinet)} />
+            ) : pole ? (
+              <PinnedPoleInspector coordinates={coordinates} pole={pole} onPatrol={onPatrol} power={power} />
+            ) : <p className="py-3 text-center text-muted-foreground">请从清单或地图选择配电箱或单灯杆。</p>}
+          </div>
+          {selectedEntity && <div className="shrink-0 space-y-1.5 border-t bg-card p-2">
+            <div className="grid grid-cols-[1.35fr_1fr] gap-1.5">
+              {pole && onPatrol && <Button type="button" size="sm" className="h-8 px-1 text-xs"
+                onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史巡测曲线与告警核验</Button>}
+              {cabinet && onHistory && <Button type="button" size="sm" className="h-8 px-1 text-xs"
+                onClick={() => onHistory(cabinet.rtu_code || cabinet.cabinet_code)}>历史电流与用电曲线</Button>}
+              <Button type="button" size="sm" variant="outline" className="h-8 px-1 text-xs"
+                onClick={() => selectedEntity.kind === "pole" ? onSendPoleToControl(selectedEntity.item)
+                  : onSendCabinetToControl(selectedEntity.item)}>送入控灯沙盘</Button>
+            </div>
+            <div className="grid grid-cols-[1fr_1.3fr_1fr] gap-1 [&>button]:h-7 [&>button]:whitespace-nowrap [&>button]:px-0.5 [&>button]:text-[11px]">
+              {onRepair && <Button type="button" variant="outline" size="sm"
+                onClick={() => {
+                  const { road, lng, lat } = selectedEntity.item;
+                  const position = hasValidCoord(lng, lat) ? { lng, lat } : {};
+                  if (selectedEntity.kind === "pole") {
+                    const pole = selectedEntity.item;
+                    onRepair({ source_kind: "pole", source_ref: pole.pole_code, road, ...position,
+                      title: pole.pole_code + " 现场检修", pole_code: pole.pole_code, cabinet_code: pole.cabinet_code,
+                      diagnosis: poleContext(pole).slice(0, 2000) });
+                  } else {
+                    const cab = selectedEntity.item;
+                    onRepair({ source_kind: "cabinet", source_ref: cab.rtu_code || cab.cabinet_code, road, ...position,
+                      title: cab.name + " 配电箱检修", cabinet_code: cab.rtu_code || cab.cabinet_code,
+                      severity: cab.status === "offline" || cab.status === "alarm" ? "high" : "medium",
+                      diagnosis: cabinetContext(cab) });
+                  }
+                }}>建抢修单</Button>}
+              <CopyCoordinatesButton point={selectedEntity.item} road={selectedEntity.item.road}
+                name={pole?.pole_code || cabinet?.name || cabinet?.cabinet_code || ""} />
+              <Button type="button" size="sm" variant="outline" onClick={() => onAskAi(selectedEntity.kind === "pole"
+                ? poleContext(selectedEntity.item) + "。请逐臂核对开关反馈、调光与实测功率，缺测时不要推断亮灭。"
+                : cabinetContext(selectedEntity.item) + "请按全箱核对供电与下游巡测，区分通信、采样和实际故障，给出核查建议。"
+              )}>问小羲诊断</Button>
+            </div>
+          </div>}
+        </div>
+      )}
     </div>
   );
 }
@@ -653,19 +641,13 @@ function PinnedCabinetInspector({
   poles,
   activeRoadName,
   scopeMode,
-  onHistory,
   onSwitchToCabinetScope,
-  onSendToControl,
-  onAskAi,
 }: {
   cabinet: CanvasCabinetNode;
   poles: readonly CanvasPoleNode[];
   activeRoadName: string;
   scopeMode: CanvasTopologyScopeMode;
-  onHistory?: (code: string) => void;
   onSwitchToCabinetScope: () => void;
-  onSendToControl: () => void;
-  onAskAi: () => void;
 }) {
   const localCabPoles = useMemo(
     () => poles.filter((p) => poleBelongsToCabinet(p, cabinet)),
@@ -703,14 +685,11 @@ function PinnedCabinetInspector({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="break-words font-bold text-foreground">{cabinet.name}</span>
+        <span className="break-words text-sm font-bold text-foreground">{cabinet.name}</span>
         <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
           {statusBadge.text}
         </span>
       </div>
-      {onHistory && <Button type="button" variant="outline" size="sm" className="h-7 w-full text-xs"
-        onClick={() => onHistory(cabinet.rtu_code || cabinet.cabinet_code)}>历史电流与用电曲线</Button>}
-
       <div className="font-mono text-[11px] text-muted-foreground">
         箱号 {cabinet.cabinet_code} | 终端号 {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
       </div>
@@ -766,16 +745,6 @@ function PinnedCabinetInspector({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap gap-1.5 pt-1">
-        <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
-          <span>送入控灯沙盘</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={onAskAi} className="h-7 gap-1 px-2 text-xs">
-          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
-          <span>让小羲深度诊断</span>
-        </Button>
-      </div>
     </div>
   );
 }
@@ -794,7 +763,7 @@ function cabinetContext(cab: CanvasCabinetNode) {
 
 function poleContext(pole: CanvasPoleNode) {
   const status = poleStatusLabel(pole);
-  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armDetail(arm), arm.alarm_names].filter(Boolean).join("，")).join("；");
+  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names].filter(Boolean).join("，")).join("；");
   return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
     + (pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
     + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "")
@@ -808,15 +777,21 @@ function armMeasurement(arm: CanvasPoleArm) {
   return `额定 ${rated}，实测 ${measured}`;
 }
 
-function armDetail(arm: CanvasPoleArm) {
+function armState(arm: CanvasPoleArm) {
   if (arm.has_power_reading === false && arm.voltage_v === undefined && arm.current_a === undefined) {
     return "暂无有效电参，亮灭待核实";
   }
   const supply = arm.energized === undefined ? "供电未知" : arm.energized ? "带电" : "未带电";
-  const volts = arm.voltage_v === undefined ? "电压暂无" : arm.voltage_v.toFixed(1) + " V";
-  const amps = arm.current_a === undefined ? "电流暂无" : arm.current_a.toFixed(3) + " A";
   const source = arm.restored ? "当前离线，末次巡测（同秒历史）" : "末次巡测";
-  return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"} / ${volts} / ${amps} / 功率因数 ${arm.power_factor?.toFixed(2) ?? "暂无"}`;
+  return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"}`;
+}
+
+function armValues(arm: CanvasPoleArm) {
+  return [
+    ["电压", arm.voltage_v === undefined ? "暂无" : arm.voltage_v.toFixed(1) + " V"],
+    ["电流", arm.current_a === undefined ? "暂无" : arm.current_a.toFixed(3) + " A"],
+    ["功率因数", arm.power_factor?.toFixed(2) ?? "暂无"],
+  ];
 }
 
 function ArmReadings({ arm, verify, power, pole }: {
@@ -844,10 +819,10 @@ function ArmReadings({ arm, verify, power, pole }: {
   const reference = dimmed && rated > 0 ? rated * arm.dimming / 100 : null;
   const low = arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
   return (
-    <div className="space-y-1 rounded-lg border border-border/60 bg-background p-2 text-[11px] tabular-nums">
+    <div className="min-w-0 space-y-1 rounded-lg border border-border/70 bg-background p-2 text-[11px] leading-4 tabular-nums">
       <div className="flex flex-wrap justify-between gap-x-1 font-medium">
         <span>{arm.effect}（{arm.reference_w ? "台账" : "额定"} {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
-        <span>实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
+        <span className="text-xs font-bold text-primary">实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
       </div>
       {config?.applied ? <p className="font-medium text-primary">
         {config.calibrated_w}W（已校准，原台账 {arm.rated_w}W）
@@ -860,6 +835,12 @@ function ArmReadings({ arm, verify, power, pole }: {
         </Button>
         {error && <p role="alert" className="text-destructive">校准未确认，请刷新后复核最新巡测。</p>}
       </>}
+      <dl className="grid grid-cols-3 divide-x rounded-md bg-muted/60 py-1 text-center">
+        {armValues(arm).map(([label, value]) => (
+          <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-mono font-semibold">{value}</dd></div>
+        ))}
+      </dl>
+      <p>{armState(arm)}</p>
       {reference !== null ? (
         <p className="text-muted-foreground">按调光比例估算约 {Number(reference.toFixed(1))}W</p>
       ) : arm.dimming_measured !== false && arm.switch_on && (
@@ -872,16 +853,15 @@ function ArmReadings({ arm, verify, power, pole }: {
           偏差 {delta === undefined ? "暂无" : (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"}
         </span>
       </div>)}
-      <p>{armDetail(arm)}</p>
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
       <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
       {arm.alarm_names?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
-        <button type="button" key={name} disabled={!verify} className="mr-1 font-medium text-destructive hover:underline"
+        <button type="button" key={name} disabled={!verify} className="mr-1 rounded bg-destructive/10 px-1 font-medium text-destructive hover:underline"
           onClick={() => verify?.(name)}>告警 {name}</button>
       ))}
       {arm.non_current_alarms?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
         <button type="button" key={`nc-${name}`} disabled={!verify}
-          className="mr-1 font-medium text-orange-700 hover:underline dark:text-orange-300"
+          className="mr-1 rounded bg-orange-500/10 px-1 font-medium text-orange-800 hover:underline dark:text-orange-300"
           onClick={() => verify?.(name)}>非当前未解除 {name}</button>
       ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
@@ -894,15 +874,11 @@ function PinnedPoleInspector({
   pole,
   onPatrol,
   power,
-  onSendToControl,
-  onAskAi,
 }: {
   pole: CanvasPoleNode;
   coordinates?: CoordinateActions;
   onPatrol?: (target: PatrolTarget) => void;
   power?: PowerActions;
-  onSendToControl: () => void;
-  onAskAi: () => void;
 }) {
   const mapped = hasValidCoord(pole.lng, pole.lat);
   const local = pole.coord_source === "interpolated" || pole.coord_source === "map_picked";
@@ -911,7 +887,7 @@ function PinnedPoleInspector({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="break-all font-bold text-foreground">{pole.pole_code}</span>
+        <span className="break-all text-sm font-bold text-foreground">{pole.pole_code}</span>
         <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", poleBadgeClass(pole))}>
           {poleStatusLabel(pole)}
         </span>
@@ -921,16 +897,6 @@ function PinnedPoleInspector({
         <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
         <span>{pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
         {pole.last_report_at && <span>{pole.historical_reading ? "历史读数" : "末次回传"} {pole.last_report_at}</span>}
-      </div>
-      <div className="flex flex-wrap gap-1.5 pt-1">
-        <Button type="button" size="sm" onClick={onSendToControl} className="h-7 flex-1 gap-1 px-2 text-xs">
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
-          <span>送入控灯沙盘</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={onAskAi} className="h-7 gap-1 px-2 text-xs">
-          <MessageSquare className="h-3.5 w-3.5" aria-hidden />
-          <span>让小羲深度诊断此杆电参</span>
-        </Button>
       </div>
 
       {coordinates && (!mapped || local) && (
@@ -954,8 +920,6 @@ function PinnedPoleInspector({
           </div>
         </section>
       )}
-      {onPatrol && <Button type="button" size="sm" className="h-8 w-full text-xs"
-        onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史巡测曲线与告警核验</Button>}
       {(pole.alarm_names && pole.alarm_names.length > 0) || (pole.non_current_alarm_names && pole.non_current_alarm_names.length > 0) ? (
         <div className="flex flex-wrap gap-1">
           {pole.alarm_names?.map((name, idx) => (
@@ -978,7 +942,7 @@ function PinnedPoleInspector({
       ) : null}
 
       {pole.arms.length > 0 ? (
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-1.5">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-1.5">
           {pole.arms.map((arm, index) => <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} power={power} pole={pole.pole_code}
             verify={onPatrol && ((event) => onPatrol({ pole_code: pole.pole_code, event, effect: arm.effect }))} />)}
         </div>

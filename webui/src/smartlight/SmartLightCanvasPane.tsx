@@ -245,6 +245,9 @@ export function SmartLightCanvasPane({
   const [alarmFilter, setAlarmFilter] = useState<CanvasAlarmFilter>("all");
   const [auditChartMode, setAuditChartMode] = useState<"rate" | "energy">("rate");
   const [auditHealthNode, setAuditHealthNode] = useState<string | null>(null);
+  const scrollTopByTabRef = useRef<Partial<Record<SmartLightCanvasTab, number>>>({});
+  const [visitedAlarms, setVisitedAlarms] = useState(activeTab === "alarms");
+  const [returnToAlarms, setReturnToAlarms] = useState<{ source: string; seq: number }>();
   const [visitedTopology, setVisitedTopology] = useState<boolean>(activeTab === "topology");
 
   const [loadingMap, setLoadingMap] = useState<Record<SmartLightCanvasTab, boolean>>({
@@ -274,14 +277,22 @@ export function SmartLightCanvasPane({
   }, []);
 
   useLayoutEffect(() => {
-    if (open && activeTab === "topology" && contentRef.current) contentRef.current.scrollTop = 0;
-  }, [activeTab, open, focusSeq]);
+    const content = contentRef.current;
+    if (!open || !content) return;
+    const targeted = focus && focusSeq > consumedFocusSeqRef.current;
+    const top = targeted ? 0 : scrollTopByTabRef.current[activeTab] ?? 0;
+    content.scrollTop = top;
+    // A newly focused event scrolls to its own search field once the data arrives.
+    if (targeted) return;
+    const frame = requestAnimationFrame(() => { content.scrollTop = top; });
+    return () => cancelAnimationFrame(frame);
+  }, [activeTab, open, focus, focusSeq]);
 
   useEffect(() => {
-    if (open && activeTab === "topology") {
-      setVisitedTopology(true);
-    }
-  }, [activeTab, open]);
+    if (activeTab !== "topology" || returnToAlarms?.seq !== focusSeq) setReturnToAlarms(undefined);
+    if (open && activeTab === "topology") setVisitedTopology(true);
+    if (open && activeTab === "alarms") setVisitedAlarms(true);
+  }, [activeTab, open, focusSeq, returnToAlarms]);
 
   const setTabLoading = useCallback((tab: SmartLightCanvasTab, loading: boolean) => {
     if (!mountedRef.current) return;
@@ -849,7 +860,6 @@ export function SmartLightCanvasPane({
 
   function governanceDetails(key: GovernanceDomain, pole?: string) {
     setGovernanceFocus(undefined);
-    if (contentRef.current) contentRef.current.scrollTop = 0;
     if (key === "power" && pole) onSelectTab("topology", { pole_code: pole });
     else if (key === "plans") onSelectTab("control", { category: "plans_overview" });
     else if (key === "alarms") onSelectTab("alarms", { category: "plan_false" });
@@ -898,7 +908,6 @@ export function SmartLightCanvasPane({
     },
     onNavigate: (tab: SmartLightCanvasTab, next: SmartLightCanvasFocusTarget) => {
       setDirectory(null);
-      if (contentRef.current) contentRef.current.scrollTop = 0;
       if (tab === "alarms") {
         setAlarmFilter(
           next.category === "plan_false" || next.category === "recovered" || next.category === "disposed"
@@ -1111,7 +1120,6 @@ export function SmartLightCanvasPane({
         changeOrder={work.changeOrder} onClose={() => work.setDrawer(null)}
         onLocate={(next) => {
           work.setDrawer(null);
-          if (contentRef.current) contentRef.current.scrollTop = 0;
           onSelectTab("topology", next);
         }} />}
       {directory === "search" && <GlobalSearchPalette {...directoryActions} />}
@@ -1122,7 +1130,9 @@ export function SmartLightCanvasPane({
         onClose={() => setPatrol(null)} onRepair={work.create} onSendPrompt={onSendPrompt} />}
 
       {/* Scrollable Active Tab Content with CSS Container Query Context (@container canvas) */}
-      <div ref={contentRef} className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div ref={contentRef}
+        onScroll={event => { scrollTopByTabRef.current[activeTab] = event.currentTarget.scrollTop; }}
+        className="smartlight-canvas-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeTab === "briefing" ? (
           <BriefingView governance={governance} onGovernance={() => openGovernance()}
             notes={{ board: work.board, busy: work.busy, changeNote: work.changeNote, highlight: focus?.category === "shift_notes" }}
@@ -1143,7 +1153,6 @@ export function SmartLightCanvasPane({
             loading={loadingMap.briefing}
             onExportHandover={() => handleExportXlsx("shift_handover")}
             onNavigateTab={(tab, next) => {
-              if (contentRef.current) contentRef.current.scrollTop = 0;
               if (tab === "alarms") { setAlarmFilter("all"); setAlarmKeyword(""); }
               onSelectTab(tab, next);
             }}
@@ -1154,6 +1163,7 @@ export function SmartLightCanvasPane({
         {visitedTopology || activeTab === "topology" ? (
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
+              alarmSource={returnToAlarms?.source}
               onRealtime={() => changeWindow(false)}
               onCircuitsChanged={() => {
                 loadedTabsRef.current.delete("audit");
@@ -1215,31 +1225,38 @@ export function SmartLightCanvasPane({
           />
         ) : null}
 
-        {activeTab === "alarms" ? (
-          <AlarmsFunnelView
-            board={work.board}
-            onOrders={(query = "") => { work.setDrawer({ query }); void refreshWork(); }}
-            onRepair={work.create}
-            key={focus?.event_id ? focusSeq : "alarms"}
-            initialEvent={focus?.event_id}
-            initialKeyword={focus?.event_id ? focus.alarm_type : undefined}
-            keyword={alarmKeyword}
-            onKeyword={setAlarmKeyword}
-            data={alarms}
-            loading={loadingMap.alarms}
-            filter={alarmFilter}
-            onFilterChange={(next) => {
-              // 0ms client-side filter switch — never mutates global alarms state or top badge
-              setAlarmFilter(next);
-            }}
-            onDispose={handleAlarmsDispose}
-            onPatrol={setPatrol}
-            onCalibrate={handleAlarmsCalibrate}
-            onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
-            onExportNoiseXlsx={group => handleExportXlsx("noise_fix_sheet", group)}
-            onNavigateTab={onSelectTab}
-            onSendPrompt={onSendPrompt}
-          />
+        {visitedAlarms || activeTab === "alarms" ? (
+          <div className={cn(activeTab !== "alarms" && "hidden")}>
+            <AlarmsFunnelView
+              board={work.board}
+              onOrders={(query = "") => { work.setDrawer({ query }); void refreshWork(); }}
+              onRepair={work.create}
+              isActive={activeTab === "alarms"}
+              focusSeq={activeTab === "alarms" && focus && focus.category !== "work_orders" ? focusSeq : undefined}
+              initialEvent={focus?.event_id}
+              initialKeyword={focus?.event_id ? focus.alarm_type : undefined}
+              keyword={alarmKeyword}
+              onKeyword={setAlarmKeyword}
+              data={alarms}
+              loading={loadingMap.alarms}
+              filter={alarmFilter}
+              onFilterChange={setAlarmFilter}
+              onDispose={handleAlarmsDispose}
+              onPatrol={setPatrol}
+              onCalibrate={handleAlarmsCalibrate}
+              onExportRepairXlsx={() => handleExportXlsx("repair_sheet")}
+              onExportNoiseXlsx={group => handleExportXlsx("noise_fix_sheet", group)}
+              onNavigateTab={(tab, next) => {
+                if (tab === "topology" && next) {
+                  scrollTopByTabRef.current.alarms = contentRef.current?.scrollTop ?? 0;
+                  const source = next.pole_code || next.cabinet_code || next.rtu_code || next.road || "告警设备";
+                  setReturnToAlarms({ source, seq: focusSeq + 1 });
+                }
+                onSelectTab(tab, next);
+              }}
+              onSendPrompt={onSendPrompt}
+            />
+          </div>
         ) : null}
 
         {activeTab === "audit" ? (

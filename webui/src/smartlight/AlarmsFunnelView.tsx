@@ -92,6 +92,8 @@ export function AlarmsFunnelView({
   onOrders,
   onRepair,
   onPatrol,
+  isActive = true,
+  focusSeq,
   initialEvent,
   initialKeyword,
   keyword: savedKeyword,
@@ -111,6 +113,8 @@ export function AlarmsFunnelView({
   onOrders?: (query?: string) => void;
   onRepair?: CreateRepair;
   onPatrol?: (target: PatrolTarget) => void;
+  isActive?: boolean;
+  focusSeq?: number;
   initialEvent?: string;
   initialKeyword?: string;
   keyword?: string;
@@ -128,12 +132,24 @@ export function AlarmsFunnelView({
   const beginAttempt = useToastAttempt("smartlight-alarms");
   const [localKeyword, setLocalKeyword] = useState(initialKeyword ?? "");
   const [focusedEvent, setFocusedEvent] = useState(initialEvent);
-  const keyword = focusedEvent ? initialKeyword ?? "" : savedKeyword ?? localKeyword;
+  const [focusKeyword, setFocusKeyword] = useState(initialKeyword);
+  const keyword = focusedEvent ? focusKeyword ?? "" : savedKeyword ?? localKeyword;
   const setKeyword = onKeyword ?? setLocalKeyword;
   const searchRef = useRef<HTMLInputElement>(null);
+  const consumedFocus = useRef<number | undefined>(undefined);
+  const pendingScroll = useRef(initialEvent);
   useEffect(() => {
-    if (focusedEvent && !loading) searchRef.current?.scrollIntoView?.({ block: "center" });
-  }, [focusedEvent, loading]);
+    if (!isActive || focusSeq === undefined || consumedFocus.current === focusSeq) return;
+    consumedFocus.current = focusSeq;
+    pendingScroll.current = initialEvent;
+    setFocusedEvent(initialEvent);
+    setFocusKeyword(initialKeyword);
+  }, [focusSeq, initialEvent, initialKeyword, isActive]);
+  useEffect(() => {
+    if (!isActive || loading || !focusedEvent || pendingScroll.current !== focusedEvent) return;
+    pendingScroll.current = undefined;
+    searchRef.current?.scrollIntoView?.({ block: "center" });
+  }, [focusedEvent, focusSeq, loading, isActive]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [ledgerOpen, setLedgerOpen] = useState(false);

@@ -1210,6 +1210,52 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     };
   }
 
+  it("uses one full-height page and steps through the filtered poles and cabinets", () => {
+    const data = makeCorridorTopology(4);
+    const query = vi.fn();
+    const view = render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={query} onHistory={vi.fn()} onRepair={vi.fn()} onPatrol={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    try {
+      const root = screen.getByTestId("topology-inspector-card");
+      const drawer = within(root);
+      const checkPage = (page: string) => {
+        expect(drawer.getByTestId("drawer-tab-" + page)).toHaveAttribute("aria-pressed", "true");
+        expect(root.querySelectorAll(".overflow-y-auto")).toHaveLength(1);
+        expect(root.querySelector(".overflow-y-auto .overflow-y-auto")).toBeNull();
+      };
+      checkPage("poles");
+      expect(drawer.queryByTestId("drawer-pinned-inspector")).toBeNull();
+      fireEvent.change(drawer.getByTestId("drawer-local-search"), { target: { value: "潇贺" } });
+      fireEvent.click(drawer.getByTestId("drawer-pole-row-潇贺大道西段002"));
+      checkPage("detail");
+      expect(drawer.queryByTestId("drawer-local-search")).toBeNull();
+      expect(drawer.getByText("历史巡测曲线与告警核验").closest(".overflow-y-auto")).toBeNull();
+      fireEvent.click(drawer.getByText("‹ 上一个"));
+      expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("潇贺大道西段004");
+      fireEvent.click(drawer.getByText("下一个 ›"));
+      expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("潇贺大道西段002");
+      fireEvent.click(drawer.getByText("← 返回单灯杆清单"));
+      checkPage("poles");
+      expect(drawer.getByTestId("drawer-local-search")).toHaveValue("潇贺");
+      fireEvent.change(drawer.getByTestId("drawer-local-search"), { target: { value: "" } });
+      fireEvent.click(drawer.getByTestId("drawer-tab-cabinets"));
+      checkPage("cabinets");
+      expect(drawer.queryByTestId("pole-sort-toggle")).toBeNull();
+      fireEvent.click(drawer.getByTestId("drawer-cabinet-row-07740084"));
+      checkPage("detail");
+      expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("桃源路1#配电箱");
+      expect(drawer.getByText("历史电流与用电曲线").closest(".overflow-y-auto")).toBeNull();
+      fireEvent.click(drawer.getByText("下一个 ›"));
+      expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("潇贺大道2#配电箱");
+      expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ cabinet_code: "07740085" }));
+      fireEvent.click(drawer.getByText("← 返回配电箱清单"));
+      checkPage("cabinets");
+      fireEvent.click(screen.getByTestId("map-cabinet-07740084"));
+      checkPage("detail");
+      expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("07740084");
+    } finally { view.unmount(); }
+  });
+
   it("reviews, adopts, adjusts and restores missing positions without replacing existing pole pins", async () => {
     const fixture = makeCorridorTopology();
     const first = fixture.poles[0]!;
@@ -1513,6 +1559,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       focus={null} focusSeq={0} onQuery={onQuery} onNavigateTab={navigate} onSendPrompt={send} />);
     try {
       const diagram = within(screen.getByRole("region", { name: "配电箱模拟接线图" }));
+      fireEvent.click(screen.getByTestId("drawer-tab-detail"));
       fireEvent.click(screen.getByRole("button", { name: "历史电流与用电曲线" }));
       expect(history).toHaveBeenCalledWith(fixture.cabinets[0].rtu_code);
       expect(diagram.getByText(/不平衡度/)).toHaveTextContent("20.0% / 偏高");
@@ -1547,7 +1594,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       fireEvent.click(marker);
       expect(button).toHaveAttribute("aria-current", "true");
       const panel = screen.getByTestId("drawer-pinned-inspector");
-      expect(panel).toHaveTextContent("0.280 A / 功率因数 0.95");
+      expect(panel).toHaveTextContent("电流0.280 A功率因数0.95");
       expect(panel).toHaveTextContent("北京时间）2026-12-27 21:00:00");
       expect(panel).toHaveTextContent("通信异常");
       expect(panel).toHaveTextContent("按调光比例估算约 30W");
@@ -1557,7 +1604,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       fireEvent.click(within(panel).getByText("告警 通信异常"));
       expect(patrol).toHaveBeenCalledWith({ pole_code: first.pole_code, effect: "辅道灯", event: "通信异常" });
       expect(within(panel).getAllByText(/调光 100% 时功率偏低/)).toHaveLength(1);
-      fireEvent.click(within(panel).getByRole("button", { name: "让小羲深度诊断此杆电参" }));
+      fireEvent.click(within(panel).getByRole("button", { name: "问小羲诊断" }));
       expect(send).toHaveBeenCalledWith(expect.stringContaining("调光 50%"));
       fireEvent.click(within(panel).getByRole("button", { name: "送入控灯沙盘" }));
       expect(navigate).toHaveBeenCalledWith("control", expect.objectContaining({ target: first.pole_code }));
@@ -1644,7 +1691,9 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     const view = render(renderScope(data));
     fireEvent.click(screen.getByTestId("map-locate-fault"));
     expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ cabinet_code: other.rtu_code }));
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
     fireEvent.click(screen.getByTestId("drawer-pole-row-爱莲西路001"));
+    fireEvent.click(screen.getByText("← 返回单灯杆清单"));
     fireEvent.click(screen.getByTestId("drawer-pole-row-潇贺大道西段002"));
     expect(query).toHaveBeenCalledTimes(2);
     expect(query).toHaveBeenLastCalledWith({ road: "桃源路", cabinet_code: other.rtu_code, scope_mode: "road" });
@@ -1653,6 +1702,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     view.rerender(renderScope({ ...data, selected: { ...data.selected, cabinet_code: "" } }));
     fireEvent.click(screen.getByRole("button", { name: /仅看当前箱/ }));
     expect(query).toHaveBeenLastCalledWith({ road: "桃源路", cabinet_code: "07740084" });
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
     fireEvent.click(screen.getByTestId("pole-filter-fault"));
     expect(screen.getByText(/仅看异常杆/)).toHaveAttribute("aria-pressed", "true");
     fireEvent.change(screen.getByTestId("drawer-local-search"), { target: { value: "不存在" } });
@@ -1664,6 +1714,8 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     view.rerender(renderScope({ ...data, poles: [data.poles[1]!], cabinets: [other],
       selected: { road: "潇贺大道西段", cabinet_code: other.rtu_code, search: "潇贺大道西段002" } }));
     expect(screen.getByLabelText("选择道路")).toHaveValue("潇贺大道西段");
+    expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent("潇贺大道西段002");
+    fireEvent.click(screen.getByText("← 返回单灯杆清单"));
     expect(screen.getByTestId("pole-filter-all")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("map-pole-潇贺大道西段002")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /查看整条路/ }));
@@ -1731,6 +1783,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     try {
       render(<ToastProvider><TopologySpatialView data={data} loading={false} focus={null}
         focusSeq={0} onQuery={query} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+      fireEvent.click(screen.getByTestId("drawer-tab-detail"));
       const copy = () => screen.getByRole("button", { name: /复制定位坐标/ });
       fireEvent.click(copy());
       expect(write).toHaveBeenCalledWith("桃源路1#配电箱 / 桃源路 / GCJ-02 111.520100,24.405100");
@@ -2004,11 +2057,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       const scopeBar = screen.getByTestId("topology-scope-switcher");
       expect(scopeBar).toHaveTextContent("按道路查看: 宝泉巷 (5杆 | 异常0)");
       expect(scopeBar).toHaveTextContent("按配电箱全辖查看: 0079 万宝街 (30杆 | 跨2条路 | 异常4杆)");
+      fireEvent.click(screen.getByTestId("drawer-tab-detail"));
       expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent(
         "本路(宝泉巷)供电 5 杆(异常0) | 全箱跨街总辖 30 杆(异常4)",
       );
 
       // M-13: Typing "万宝" while viewing 宝泉巷's 5 poles shows honest 0-match state (NEVER falls back to showing 5 宝泉巷 poles!)
+      fireEvent.click(screen.getByTestId("drawer-tab-poles"));
       const localSearch = screen.getByTestId("drawer-local-search");
       fireEvent.change(localSearch, { target: { value: "万宝" } });
       expect(screen.getByTestId("drawer-empty-search")).toHaveTextContent(
@@ -2421,6 +2476,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       expect(screen.getByTestId("map-pole-星光路001")).toHaveAttribute("opacity", "1");
       expect(screen.getByTestId("map-pole-星光路101")).toHaveAttribute("opacity", "0.35");
 
+      fireEvent.click(screen.getByTestId("drawer-tab-detail"));
       // C-01 & D-11: Clicking [送入控灯沙盘] on 0088 (registered on 建设路, viewed on 星光路) passes target_type="cabinet", road="星光路"!
       fireEvent.click(
         within(screen.getByTestId("drawer-pinned-inspector")).getByRole("button", { name: /送入控灯沙盘/ }),
@@ -3173,6 +3229,60 @@ describe("Lighting asset shortcuts", () => {
     fireEvent.click(screen.getByText("全部恢复原状"));
     await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "restore", noise_only: true }));
     view.unmount();
+  });
+
+  it("restores a noise card, retained page, search and scroll on shortcut and tab returns without reloading alarms", async () => {
+    const { socket, close } = workspace();
+    try {
+      const respond = socket.autoRespond!;
+      socket.autoRespond = (action, payload) => {
+        const result = respond(action, payload);
+        if (action === "smartlight.canvas.topology" && payload.search === "建设路088") {
+          const topology = result as CanvasTopologyResponse;
+          topology.poles[0]!.pole_code = "建设路088";
+          topology.selected.pole_code = "建设路088";
+        }
+        return result;
+      };
+      fireEvent.click(await screen.findByTestId("smartlight-tab-alarms"));
+      fireEvent.click(await screen.findByTestId("alarm-filter-plan_false"));
+      const alarmView = screen.getByTestId("smartlight-view-alarms");
+      const scroll = alarmView.closest<HTMLElement>(".smartlight-canvas-scroll")!;
+      const group = within(await screen.findByTestId("noise-group-dimming"));
+      fireEvent.click(group.getByText("查看能消哪些"));
+      const retained = screen.getByText("消不掉，留在真故障的明细（共 1 条）");
+      fireEvent.click(retained);
+      fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "建设路" } });
+      const requests = () => socket.sent.filter(frame => frame.action === "smartlight.canvas.alarms").length;
+      const before = requests();
+      for (const shortcut of [true, false]) {
+        scroll.scrollTop = 732;
+        fireEvent.scroll(scroll);
+        fireEvent.click(screen.getByTestId("alarm-locate-LAMP-K"));
+        const back = await screen.findByText("← 返回告警台继续分析");
+        expect(back).toBeVisible();
+        expect(screen.getByText(/来自告警台定位/)).toHaveTextContent("建设路088");
+        await waitFor(() => expect(screen.getByTestId("drawer-pinned-inspector")).toHaveTextContent("建设路088"));
+        expect(alarmView.parentElement).toHaveClass("hidden");
+        expect(scroll.scrollTop).toBe(0);
+        expect(screen.getByTestId("drawer-tab-detail")).toHaveAttribute("aria-pressed", "true");
+        scroll.scrollTop = 91;
+        fireEvent.scroll(scroll);
+        fireEvent.click(shortcut ? back : screen.getByTestId("smartlight-tab-alarms"));
+        await act(async () => { await new Promise(requestAnimationFrame); });
+        expect(scroll.scrollTop).toBe(732);
+        expect(screen.getByTestId("smartlight-view-alarms")).toBe(alarmView);
+        expect(screen.getByTestId("alarm-filter-plan_false")).toHaveAttribute("aria-pressed", "true");
+        expect(group.getByText("正在查看明细")).toBeVisible();
+        expect(retained).toHaveAttribute("aria-pressed", "true");
+        expect(screen.getByLabelText("搜索告警")).toHaveValue("建设路");
+        expect(screen.getByTestId("alarm-body-LAMP-K")).toBeVisible();
+        expect(requests()).toBe(before);
+      }
+      fireEvent.click(screen.getByTestId("smartlight-tab-topology"));
+      expect(screen.queryByText("← 返回告警台继续分析")).toBeNull();
+      expect(scroll.scrollTop).toBe(91);
+    } finally { close(); }
   });
 
   it("separates threshold records, calibrates and restores without changing true fault counts", async () => {
@@ -4060,6 +4170,9 @@ describe("Lighting asset shortcuts", () => {
 
       fireEvent.click(palette.getByText("测试路003 欠流报警"));
       expect(await screen.findByTestId("alarm-cluster-PLAN-A")).toHaveTextContent("已校准");
+      fireEvent.click(screen.getByTestId("alarm-locate-PLAN-A"));
+      fireEvent.click(await screen.findByText("← 返回告警台继续分析"));
+      expect(screen.getByTestId("alarm-cluster-PLAN-A")).toHaveTextContent("已校准");
       expect(screen.queryByTestId("alarm-cluster-PLAN-B")).toBeNull();
       expect(screen.getByTestId("alarm-filter-plan_false")).toHaveAttribute("aria-pressed", "true");
     } finally {

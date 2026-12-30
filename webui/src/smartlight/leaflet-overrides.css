@@ -136,27 +136,18 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 }
 
 .sl-drawer-pane-height {
-  height: 440px;
+  height: 620px;
 }
 
 @container canvas (min-width: 860px) {
   .sl-workbench-grid {
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-  }
-  .sl-workbench-map-col {
-    grid-column: span 8 / span 8;
-  }
-  .sl-workbench-drawer-col {
-    grid-column: span 4 / span 4;
+    grid-template-columns: minmax(0, 2fr) minmax(340px, 1fr);
   }
   .sl-workbench-full-col {
-    grid-column: span 12 / span 12;
+    grid-column: 1 / -1;
   }
   .sl-map-pane-height {
-    height: 540px;
-  }
-  .sl-drawer-pane-height {
-    height: 540px;
+    height: 620px;
   }
 }
 
@@ -306,10 +297,6 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 }
 
 @container canvas (min-width: 1200px) {
-  .sl-map-pane-height,
-  .sl-drawer-pane-height {
-    height: clamp(540px, calc(100dvh - 205px), 830px);
-  }
   .sl-map-pane-expanded {
     height: clamp(620px, calc(100dvh - 190px), 960px) !important;
   }
