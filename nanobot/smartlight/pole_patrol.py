@@ -288,7 +288,7 @@ def _assess(
             )
     if "无电" in name and last and 6 <= last.hour < 8 and refresh and _lit(refresh):
         sample = _time(refresh["cop_date"])
-        if sample and timedelta() <= last - sample <= timedelta(minutes=10):
+        if sample and timedelta() <= last - sample <= timedelta(minutes=20):
             return "清晨刷新待核", "刷新前仍亮灯，可能与清晨关灯有关。缺少分闸反馈，不能认定为误报。"
     if not trigger:
         return "待现场复核", "触发附近缺少同臂记录，不能用后续亮灯反推当时状态。"

@@ -498,6 +498,30 @@ def test_patrol_unresolved_safety_first_then_newest_in_each_group() -> None:
     assert [a["alarm_id"] for a in data["past_alarms"]] == ["past"]
 
 
+@pytest.mark.parametrize(("clock", "seconds_before", "matched"), [
+    ("06:24", 13 * 60, True),
+    ("06:24", 25 * 60, False),
+    ("23:00", 13 * 60, False),
+    ("06:00", 20 * 60, True),
+    ("07:59", 20 * 60 + 1, False),
+    ("08:00", 13 * 60, False),
+    ("06:24", -1, False),
+])
+def test_morning_power_loss_patrol_window(clock: str, seconds_before: int, matched: bool) -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    last = datetime.fromisoformat(f"2027-01-01 {clock}")
+    arm = dict(alone_lamp_id="main")
+    alarm = dict(arm, alarm_id="cut", hitch_name="进缆无电故障", hitch_dic_id="htch074",
+                 occur_time=last, last_seen_time=last)
+    sample = dict(arm, cop_date=last - timedelta(seconds=seconds_before), voltage_v=234.8, active_w=43.67, switch_on=1)
+    result = assemble_patrol({}, [arm], [alarm], [sample], last - timedelta(hours=1), last + timedelta(minutes=1))
+    event, = result["alarms"]
+    assert event["tag"] == ("清晨刷新待核" if matched else "待现场复核")
+    if matched:
+        assert event["reason"] == "刷新前仍亮灯，可能与清晨关灯有关。缺少分闸反馈，不能认定为误报。"
+
+
 def test_midnight_patrol_off_position_and_night_schedule_evidence() -> None:
     from nanobot.smartlight.pole_patrol import assemble_patrol
 
