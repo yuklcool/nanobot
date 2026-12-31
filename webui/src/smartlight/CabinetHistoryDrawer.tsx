@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { DailyChart, metric, Trace } from "./TrendChartsPanel";
@@ -13,7 +13,11 @@ const lines = [
   ["leak_ma", "漏电", "text-violet-600 dark:text-violet-300"],
 ] as const;
 
-function HourPlot({ hours, leakage, selected, onSelect }: {
+function selectedIndex(index: number | undefined, length: number) {
+  return Math.max(0, Math.min(index ?? length - 1, length - 1));
+}
+
+function HourPlot({ hours, leakage, selected: index, onSelect }: {
   hours: CurrentHour[]; leakage: boolean; selected: number; onSelect: (index: number) => void;
 }) {
   const series = lines.filter(([key]) => leakage === (key === "leak_ma") && hours.some((h) => h[key] !== undefined));
@@ -21,6 +25,7 @@ function HourPlot({ hours, leakage, selected, onSelect }: {
   const unit = leakage ? " mA" : " A";
   const x = (i: number) => (i + 0.5) * 700 / hours.length;
   if (!series.length) return leakage ? null : <p>暂无三相巡测数据</p>;
+  const selected = selectedIndex(index, hours.length);
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-medium">
@@ -55,8 +60,12 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
 }) {
   const [dayIndex, setDayIndex] = useState<number>();
   const [hourIndex, setHourIndex] = useState<number>();
-  const dayPos = dayIndex ?? (data?.days.length ?? 0) - 1;
-  const hourPos = hourIndex ?? (data?.hours.length ?? 0) - 1;
+  useEffect(() => {
+    setDayIndex(undefined);
+    setHourIndex(undefined);
+  }, [code]);
+  const dayPos = selectedIndex(dayIndex, data?.days.length ?? 0);
+  const hourPos = selectedIndex(hourIndex, data?.hours.length ?? 0);
   const day = data?.days[dayPos];
   const hour = data?.hours[hourPos];
   const hasPatrol = data?.hours.some((h) => lines.some(([key]) => h[key] !== undefined));

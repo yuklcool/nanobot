@@ -25,10 +25,10 @@ export function ShiftNotesCard({ board, changeNote, busy, highlight }: {
             <span>当班值班交接备忘录</span>
           </h3>
           <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-            自动汇入早班单
+            自动汇入交接单
           </span>
         </div>
-        <p className="text-muted-foreground">近 7 天及置顶事项将自动汇总进《早班值班交接单.xlsx》</p>
+        <p className="text-muted-foreground">近 7 天及置顶事项将自动汇总进值班交接单 Excel</p>
       </div>
       <form className="space-y-2" onSubmit={async (ev) => {
         ev.preventDefault();

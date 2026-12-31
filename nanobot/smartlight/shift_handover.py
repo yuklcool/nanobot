@@ -49,6 +49,19 @@ def export_shift_handover(
         ["待派单 / 抢修中（张）", f"{counts['pending']} / {counts['in_progress']}"],
         ["台账范围", f"{mode}模式，控灯与消警各取最近 10 条，按更新时间倒序排列"],
     ]
+    active_plans, expiring = scale.get("active_plans"), scale.get("expiring_plans")
+    today, expired = scale.get("expiring_today"), scale.get("expired_plans")
+    plans: list[str] = []
+    if active_plans is not None:
+        plans.append(f"有效 {active_plans}")
+    if expiring is not None:
+        plans.append(f"7日内到期 {expiring}" + (f"（含今日到期 {today}）" if (today or 0) > 0 else ""))
+    elif (today or 0) > 0:
+        plans.append(f"今日到期 {today}")
+    if (expired or 0) > 0:
+        plans.append(f"已过期 {expired}（请及时续期）")
+    if plans:
+        overview.append(["节能方案（套）", "，".join(plans)])
     if funnel := kpis.get("alarm_funnel"):
         overview.extend([
             ["去重后告警（条）", funnel["raw_total"]],

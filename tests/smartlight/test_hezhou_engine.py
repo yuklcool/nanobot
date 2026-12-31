@@ -2453,6 +2453,37 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
     assert len(sql_calls) > 10
 
 
+@pytest.mark.parametrize(("plans", "expected"), [
+    (dict(active_plans=4, expiring_plans=2, expiring_today=1, expired_plans=3),
+     "有效 4，7日内到期 2（含今日到期 1），已过期 3（请及时续期）"),
+    (dict(active_plans=0, expiring_plans=0, expired_plans=0), "有效 0，7日内到期 0"),
+    (dict(expired_plans=2), "已过期 2（请及时续期）"),
+    (dict(expiring_plans=1), "7日内到期 1"),
+    ({}, None),
+])
+def test_shift_handover_plan_summary(plans: dict[str, int], expected: str | None) -> None:
+    from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+    from nanobot.smartlight.shift_handover import export_shift_handover
+
+    ledger = SmartLightOpsLedger()
+    try:
+        exported = export_shift_handover(
+            day="2027-01-01", city="示例市", ledger=ledger, repair_columns=["告警"], repairs=[], readings=[],
+            briefing=dict(clock=dict(sunrise="06:30", sunset="18:00"), kpis={}, insights=[], live_control=False,
+                          scale=dict(rtus_total=1, rtus_online=1, rtus_offline=0, **plans)),
+        )
+    finally:
+        ledger.close()
+    assert exported["filename"] == "示例市照明早班值班交接单_20270101.xlsx"
+    book = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
+    assert len(book.worksheets) == 5
+    overview = dict(book["值班总览与研判"].values)
+    if expected is None:
+        assert "节能方案（套）" not in overview
+    else:
+        assert overview["节能方案（套）"] == expected
+
+
 async def test_briefing_year_boundary_renewals_and_lit_alarms(tmp_path: Path) -> None:
     base, _ = _make_sql_mock()
     today = "2026-12-31"

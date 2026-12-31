@@ -3192,6 +3192,35 @@ describe("Cabinet trend analysis", () => {
     expect(rows[3]).toMatchObject({ comparable: false, nonzero_prior_days: 3 });
   });
 
+  it("clamps shortened history and resets both selections to the latest readings on cabinet changes", () => {
+    const history = (code: string, length: number) => {
+      const days = Array.from({ length }, (_, i) => ({ day: "2027-01-" + (i + 1).toString().padStart(2, "0"), kwh: i + 1 }));
+      const hours = days.map(({ day }, i) => ({ hour: day + " 00:00", total: i + 1, leak_ma: i }));
+      return <CabinetHistoryDrawer code={code} data={normalizeTrends({ days, hours })} onClose={vi.fn()} onSendPrompt={vi.fn()} />;
+    };
+    const view = render(history("A", 14));
+    try {
+      fireEvent.click(screen.getByLabelText("2027-01-10 10 kWh"));
+      fireEvent.change(screen.getByLabelText("选择电流时段"), { target: { value: "9" } });
+      expect(screen.getByText("2027-01-10 00:00（北京时间）")).toBeVisible();
+      view.rerender(history("A", 3));
+      expect(screen.getByText("2027-01-03 / 3 kWh")).toBeVisible();
+      expect(screen.getByText("进线合计 3 A")).toBeVisible();
+      view.rerender(history("A", 14));
+      view.rerender(history("B", 3));
+      expect(screen.getByText("2027-01-03 / 3 kWh")).toBeVisible();
+      expect(screen.getByLabelText("选择漏电时段")).toHaveValue("2");
+      fireEvent.click(screen.getByLabelText("2027-01-01 1 kWh"));
+      fireEvent.change(screen.getByLabelText("选择漏电时段"), { target: { value: "0" } });
+      view.rerender(history("C", 4));
+      expect(screen.getByText("2027-01-04 / 4 kWh")).toBeVisible();
+      expect(screen.getByText("2027-01-04 00:00（北京时间）")).toBeVisible();
+      view.rerender(history("D", 0));
+      expect(screen.getByText("暂无日结记录")).toBeVisible();
+      expect(screen.queryByRole("slider")).toBeNull();
+    } finally { view.unmount(); }
+  });
+
   it("shows independent outgoing readings, sampling conflicts and invalid settlements", () => {
     const data = normalizeTrends({ days: [{ day: "2026-12-22", invalid: 1 }], hours: [
       { hour: "2026-12-23 10:00", total: 0, outgoing: 16.2, feedback_mismatch: true },
@@ -3725,6 +3754,28 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("offers city-neutral quick searches and clears results when the search is emptied", async () => {
+    const { socket, close } = workspace();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /搜路\/箱/ }));
+      const dialog = within(await screen.findByRole("dialog", { name: "全域搜索" }));
+      const field = dialog.getByRole("searchbox");
+      expect(field).toHaveAttribute("placeholder", "输入道路、箱号、灯杆号或告警类型（如 0085、漏电、过流）");
+      const chips = within(dialog.getByTestId("search-quick-chips"));
+      expect(chips.getAllByRole("button").map(b => b.textContent)).toEqual(["漏电", "过流", "灯源异常灭灯", "灯源异常亮灯", "不在线"]);
+      fireEvent.click(chips.getByText("漏电"));
+      expect(field).toHaveValue("漏电");
+      expect(dialog.queryByTestId("search-quick-chips")).toBeNull();
+      await dialog.findByText(/53 条告警/);
+      fireEvent.change(field, { target: { value: "  " } });
+      expect(dialog.getByTestId("search-quick-chips")).toBeVisible();
+      expect(dialog.queryByText(/53 条告警/)).toBeNull();
+      expect(dialog.queryByRole("status")).toBeNull();
+      expect(socket.sent.filter(f => f.action === "smartlight.canvas.global_search").map(f => f.payload))
+        .toEqual([expect.objectContaining({ query: "漏电" })]);
+    } finally { close(); }
+  });
+
   it("debounces global search, handles keyboard navigation and locates the exact alarm", async () => {
     const sessionSearch = vi.fn();
     const appKey = (event: KeyboardEvent) => {
@@ -3916,6 +3967,8 @@ describe("Lighting asset shortcuts", () => {
     const { socket, close } = workspace();
     try {
       const notes = within(await screen.findByRole("region", { name: "当班值班交接备忘录" }));
+      expect(notes.getByText("自动汇入交接单")).toBeVisible();
+      expect(notes.getByText("近 7 天及置顶事项将自动汇总进值班交接单 Excel")).toBeVisible();
       fireEvent.change(notes.getByLabelText("备忘正文"), { target: { value: "夜间复查" } });
       fireEvent.click(notes.getByText("新增备忘"));
       fireEvent.click(await notes.findByText("置顶"));
@@ -4113,6 +4166,8 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
       fireEvent.click(modal.getByRole("button", { name: "箱无告警（未挂杆） (1)" }));
+      expect(modal.getByText("箱无告警（未挂杆）")).toHaveClass("bg-slate-500/10");
+      expect(modal.getByRole("article").parentElement).toHaveClass("pb-4");
       expect(modal.getAllByRole("article")).toHaveLength(1);
       expect(modal.getByText("箱与下游无告警 (0)")).toBeVisible();
       fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "宝泉巷" } });

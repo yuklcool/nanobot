@@ -10,6 +10,7 @@ const states = Object.keys(cabinetLabels) as MatrixGroup[];
 const tone = {
   alarm: "bg-destructive/10 text-destructive", offline: "bg-orange-500/15 text-orange-800 dark:text-orange-300",
   downstream_warn: "bg-sky-500/10 text-sky-800 dark:text-sky-300",
+  unmounted: "bg-slate-500/10 text-slate-700 dark:text-slate-300",
   healthy: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300", disabled: "bg-muted text-muted-foreground",
 };
 const action = "rounded-md border border-border bg-background px-2 py-1.5 hover:bg-accent";
@@ -56,13 +57,13 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
             <option value="risk">异常优先</option><option value="current">进线电流降序</option><option value="code">箱号升序</option>
           </select>
         </div>
-        <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2 overflow-y-auto overscroll-contain">
+        <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2 overflow-y-auto overscroll-contain pb-4">
           <p role="status" className="text-muted-foreground">{failed ? <button type="button" onClick={retry}>矩阵数据暂不可用，点击重试</button> : !data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}</p>
           {rows.map((c) => (
             <article key={c.rtu_code} className="space-y-2 rounded-xl border border-border/70 p-3">
               <header className="flex flex-wrap items-center justify-between gap-1">
                 <strong className="min-w-0 break-words text-sm">{c.cabinet_code} {c.name}</strong>
-                <span className={cn("rounded-md px-2 py-1 font-medium", tone[c.status])}>{cabinetLabels[cabinetGroup(c)]}
+                <span className={cn("rounded-md px-2 py-1 font-medium", tone[cabinetGroup(c)])}>{cabinetLabels[cabinetGroup(c)]}
                   {c.status === "alarm" && " " + c.alarm_count + " 条"}</span>
               </header>
               <p className="break-words text-muted-foreground">
