@@ -82,6 +82,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_hourly_current_sql,
     build_past_undercurrent_sql,
     build_plans_overview_sql,
+    build_pole_live_alarms_sql,
     build_pole_patrol_sql,
     build_q1_1_cockpit_summary_sql,
     build_q2_1_cabinets_sql,
@@ -118,7 +119,7 @@ from nanobot.smartlight.operations import (
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger, extract_disposed_raw_alarm_ids
 from nanobot.smartlight.plan_governance import apply_steps, road_steps
 from nanobot.smartlight.plans import TARIFF_CNY_PER_KWH, night_minute, schedule_baseline
-from nanobot.smartlight.pole_patrol import assemble_patrol, patrol_windows
+from nanobot.smartlight.pole_patrol import assemble_patrol, merge_patrol_alarms, patrol_windows
 from nanobot.smartlight.shift_handover import export_shift_handover
 from nanobot.smartlight.snapshot_cache import SnapshotCache
 from nanobot.smartlight.strategy_engine import StrategyRequest, active_ratings, aligned_underload
@@ -4424,11 +4425,27 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
         start = end - timedelta(hours=hours)
         pole = _convert_pole_row(raw, fallback_road="", is_daytime=bool(raw.get("is_daytime_cut")), now_dt=end)
-        await self._locate_poles([pole])
         pole.update(cabinet_code=raw.get("control_cabinet_code"), cabinet_name=raw.get("control_cabinet_name"),
                     rtu_code=raw.get("rtu_code"))
-        snapshot = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("patrol-alarms")
+
+        async def alarm_snapshot() -> dict[str, Any]:
+            return self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot("patrol-alarms")
+
+        snapshot, live, _ = await asyncio.gather(
+            alarm_snapshot(),
+            self._sql.query(build_pole_live_alarms_sql(post), request_id="patrol-live"),
+            self._locate_poles([pole]),
+        )
+        disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
+        disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
         alarms = list(snapshot["patrol_alarms"].get(code, []))
+        for item in live:
+            aid = str(item["alarm_id"])
+            if aid in disposed_raw or f"REC-{aid}" in disposed_map or f"PLAN-{aid}" in disposed_map:
+                continue
+            alarms.append({**item, "origin_tbl": "live", "live_alarm_state": item["alarm_state"]})
+        arms = _parse_arms(raw.get("arms"))
+        alarms = merge_patrol_alarms(arms, alarms)
         samples, history, param_rows = await asyncio.gather(
             self._sql.query_one(build_pole_patrol_sql(post, patrol_windows(start, end, alarms)), request_id="patrol-history"),
             self._sql.query(build_past_undercurrent_sql(post, start, end), request_id="patrol-past"),
@@ -4436,7 +4453,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         )
         alarms.extend({**item, "historical": True, "non_current": False} for item in history)
         return assemble_patrol(
-            pole, _parse_arms(raw.get("arms")), alarms, _parse_json_list(samples.get("samples")),
+            pole, arms, alarms, _parse_json_list(samples.get("samples")),
             start, end, alarm_params=param_rows, undercurrent_params=snapshot.get("undercurrent_params"),
         )
 

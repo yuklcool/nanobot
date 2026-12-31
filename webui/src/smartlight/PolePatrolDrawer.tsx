@@ -4,21 +4,12 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { hasValidCoord } from "./map-geometry";
-import type { CreateRepair, PatrolPoint } from "./types";
+import type { CreateRepair, PatrolAlarm as Alarm, PatrolPoint } from "./types";
 
 export type PatrolTarget = { pole_code: string; hours?: 24 | 48; event?: string; effect?: string };
 type Arm = {
   alone_lamp_id: string; effect: string; rated_w: number | null;
   lamp_type_name?: string | null; undercurrent_a?: number | null; points: PatrolPoint[];
-};
-type Alarm = {
-  alarm_id: string; event_id: string | null; archivable: boolean; alone_lamp_id: string | null;
-  name: string; effect: string; historical: boolean; non_current?: boolean; first_at: string; last_at: string;
-  cleared_at?: string; pending_days: number | null;
-  trigger_snapshot: string; refresh_snapshot: string; clear_snapshot?: string;
-  trigger_rule?: string | null; threshold_a?: number | null;
-  nearest_point_ts: string | null; tag: string; reason: string;
-  trigger_points: PatrolPoint[];
 };
 export type PatrolData = {
   pole_code: string; road: string; cabinet_code: string; cabinet_name: string; rtu_code: string;
@@ -112,6 +103,7 @@ function Trace({ points, index, rated, events, select }: {
   );
 }
 
+const isNonCurrent = (a: Alarm) => a.non_current || a.live_state === "non_current";
 const lowTags = ["调光低流", "带电低流", "功率因数偏低"];
 const isLit = (p: PatrolPoint) => p.switch_on && (p.voltage_v ?? 0) > 100 && (p.active_w ?? 0) > 0;
 
@@ -165,9 +157,9 @@ function patrolTimeline(data: PatrolData) {
   for (const a of [...data.alarms, ...data.past_alarms]) {
     const base = { alarm: a, armId: a.alone_lamp_id, effect: a.effect };
     const safety = a.tag === "安全隐患";
-    const warning = a.non_current || lowTags.includes(a.tag);
+    const warning = isNonCurrent(a) || lowTags.includes(a.tag);
     const historical = a.historical || !!a.cleared_at;
-    const status = historical ? "历史已解除" : safety ? "安全隐患" : a.non_current ? "非当前"
+    const status = historical ? "历史已解除" : safety ? "安全隐患" : isNonCurrent(a) ? "非当前"
       : warning ? "疑似" + a.tag : "未消";
     const tone = historical ? "history" : safety || !warning ? "danger" : "warning";
     const pf = a.tag === "功率因数偏低";
@@ -176,7 +168,7 @@ function patrolTimeline(data: PatrolData) {
     if (a.cleared_at) {
       add({ ...base, at: a.cleared_at, title: a.name + " 自动消警", tone: "clear",
         reading: snapshotReading(a.clear_snapshot, false), priority: 1 });
-    } else if (!historical && !a.non_current && (safety || !warning) && time(a.last_at) - time(a.first_at) >= 60000) {
+    } else if (!historical && !isNonCurrent(a) && (safety || !warning) && time(a.last_at) - time(a.first_at) >= 60000) {
       add({ ...base, at: a.last_at, title: a.name + "刷新", status, tone,
         reading: snapshotReading(a.refresh_snapshot, pf), priority: 3 });
     }
@@ -209,7 +201,7 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
   const [expanded, setExpanded] = useState(false);
   const [showText, setShowText] = useState(false);
   const { ordered, keyTimes } = useMemo(() => patrolTimeline(data), [data]);
-  const nonCurrent = data.alarms.filter(a => a.non_current).length;
+  const nonCurrent = data.alarms.filter(isNonCurrent).length;
   return (
     <section data-testid="patrol-visual-summary" className="space-y-2">
       <div className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-2",
@@ -270,6 +262,11 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
                   <span className="text-muted-foreground sm:min-w-14">[{entry.effect}]</span>
                   <span className={cn("font-medium sm:min-w-28", entry.tone === "clear" && "text-emerald-700 dark:text-emerald-300")}>{entry.title}</span>
                   <span className="font-mono text-muted-foreground">{entry.reading}</span>
+                  {entry.alarm?.report_first_at && entry.at === entry.alarm.first_at && (
+                    <span className="rounded bg-muted px-1 text-[11px] text-muted-foreground">
+                      挂账始于 {entry.alarm.report_first_at.slice(5, 10)}
+                    </span>
+                  )}
                   {entry.status && <span className={cn("rounded px-1 font-medium sm:ml-auto sm:text-[11px]",
                     entry.tone === "danger" ? "bg-destructive/10 text-destructive"
                       : entry.tone === "history" ? "bg-muted text-muted-foreground"
@@ -295,7 +292,8 @@ function Verification({ data, target, archive, busy, repair }: {
   data: PatrolData; target: PatrolTarget; archive: (ids: string[]) => void; busy: boolean; repair: () => void;
 }) {
   const events = [...data.alarms, ...data.past_alarms];
-  const requested = events.find(a => (a.event_id === target.event || a.name === target.event)
+  const requested = events.find(a => target.event
+    && (a.event_id === target.event || a.live_event_id === target.event || a.name === target.event)
     && (!target.effect || a.effect === target.effect));
   const initial = requested ?? (target.event ? undefined : data.alarms[0]);
   const [alarm, setAlarm] = useState(initial);
@@ -354,24 +352,34 @@ function Verification({ data, target, archive, busy, repair }: {
           a.historical ? "py-1.5 text-[11px]" : "py-2")}
           aria-pressed={selected} onClick={() => locate(a)}>
           <span className="flex flex-wrap items-center gap-1.5">
-            <strong className={a.historical ? "" : a.non_current ? "text-orange-700 dark:text-orange-300" : "text-destructive"}>{a.name}</strong>{a.effect}
-            {a.non_current && (
+            <strong className={a.historical ? "" : isNonCurrent(a) ? "text-orange-700 dark:text-orange-300" : "text-destructive"}>{a.name}</strong>{a.effect}
+            {isNonCurrent(a) && (
               <span className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[11px] font-medium text-orange-800 dark:text-orange-200">
-                非当前（未解除）
+                {a.source_mode === "both" ? "实时非当前" : "非当前（未解除）"}
               </span>
+            )}
+            {a.source_mode === "report_only" && (
+              <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">仅报表未核销</span>
             )}
             {a.historical && (
               <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                 已解除
               </span>
             )}
-            {a.pending_days != null && <span>{a.pending_days ? "持续 " + a.pending_days + " 天" : "不足 1 天"}</span>}
+            {a.pending_days != null && <span>{a.source_mode === "both" && "本轮"}{a.pending_days ? "持续 " + a.pending_days + " 天" : "不足 1 天"}</span>}
             <span className="ml-auto rounded bg-muted px-1.5 py-0.5 font-medium">{a.tag}</span>
           </span>
           <span className="block space-y-0.5 rounded-md bg-muted/40 px-2 py-1 font-mono text-[11px] leading-4 tabular-nums">
-            <span className="block text-muted-foreground">
-              首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}{a.cleared_at ? " / 解除 " + a.cleared_at : ""}
-            </span>
+            {a.report_first_at ? <>
+              <span className="block font-medium">本轮首次 {a.first_at} / 刷新 {a.last_at || "未知"}</span>
+              <span className="block text-muted-foreground">
+                最早挂账 {a.report_first_at}（报表未核销{a.report_pending_days != null && "，累计 " + a.report_pending_days + " 天"}）
+              </span>
+            </> : (
+              <span className="block text-muted-foreground">
+                首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}{a.cleared_at ? " / 解除 " + a.cleared_at : ""}
+              </span>
+            )}
             <span className="block">触发附近 {a.trigger_snapshot}</span>
             {a.last_at && a.last_at !== a.first_at && <span className="block">刷新附近 {a.refresh_snapshot}</span>}
             {a.cleared_at && a.clear_snapshot && (
@@ -502,7 +510,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
     }
   }
 
-  const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (a.non_current ? "（非当前未解除）" : "") + " " + a.effect + "，触发附近 " + a.trigger_snapshot)].join(" ");
+  const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (isNonCurrent(a) ? "（实时非当前，未解除）" : "") + " " + a.effect + "，触发附近 " + a.trigger_snapshot)].join(" ");
   return (
     <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card px-3 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[660px] sm:px-5"

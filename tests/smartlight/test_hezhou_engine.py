@@ -301,6 +301,117 @@ async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -
     assert "FROM active_lamp_live_only WHERE alarm_id NOT IN ('archived-id')" in merged
 
 
+@pytest.mark.parametrize("main_state", [0, 1])
+async def test_patrol_merge_live_round_before_history_query(tmp_path: Path, main_state: int) -> None:
+    code = "江北路206"
+    pole = dict(lamp_post_id="post206", lamp_post_code=code, street_name="江北路", rtu_code="07740085",
+                gcj_lng=111.55, gcj_lat=24.4, arms=[
+                    dict(alone_lamp_id=key, lamp_effect_name=effect, lamp_type_name="LED灯", rated_w=90)
+                    for key, effect in [("main", "主道灯"), ("side", "辅道灯")]
+                ])
+    base = dict(lamp_post_code=code, hitch_dic_id="htch007", hitch_name="灯源异常灭灯",
+                rtu_code="07740085", last_seen_time="2026-12-31 06:38:05")
+    main = dict(base, alone_lamp_id="main", lamp_effect_name="主道灯")
+    side = dict(base, alone_lamp_id="side", lamp_effect_name="辅道灯")
+    reports = [
+        dict(main, alarm_id="r1", origin_tbl="report", occur_time="2026-12-01 18:00:02"),
+        dict(side, alarm_id="r2", origin_tbl="report", occur_time="2026-12-07 04:00:27"),
+    ]
+    live = [
+        dict(main, alarm_id="l1", alarm_state=main_state, occur_time="2026-12-15 18:08:45"),
+        dict(side, alarm_id="l2", alarm_state=1, occur_time="2026-12-31 04:00:09"),
+    ]
+    # The shared snapshot omits the shadowed current row, but includes non-current rows.
+    recovered = [dict(r, origin_tbl="live", item_category="SELF_RECOVERED") for r in live if r["alarm_state"]]
+    snapshot = dict(cabinets=[], observations=[], recovered_cabinets=[], underload=[], lamps=reports,
+                    recovered=recovered, snapshot_at="2026-12-31 20:00:00")
+    calls: list[str] = []
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        rid, text = body["request_id"], body["sql"]
+        calls.append(rid)
+        rows: list[dict[str, Any]] = []
+        if rid == "patrol-pole":
+            rows = [pole]
+        elif rid == "patrol-live":
+            assert "FROM sl.l_hitch_alarm la" in text and "la.lamp_post_id = 'post206'" in text
+            assert "la.alarm_state IN (0, 1)" in text and "la.alarm_add_date" in text
+            rows = live + [dict(main, alarm_id="disposed", alarm_state=0, hitch_dic_id="htch050",
+                                hitch_name="灯杆漏电", occur_time="2026-10-01 01:30:00"),
+                           dict(side, alarm_id="archived", alarm_state=1, hitch_dic_id="htch003",
+                                hitch_name="欠流报警", occur_time="2026-10-02 01:30:00")]
+        elif rid.endswith("alarms"):
+            rows = [snapshot]
+        elif rid == "patrol-history":
+            assert "patrol-live" in calls and "2026-10-" not in text
+            assert "2026-12-15 17:38:45" in text and "2026-12-15 18:38:45" in text
+            assert "2026-12-01" not in text and "2026-12-07" not in text
+            rows = [{"samples": [
+                dict(alone_lamp_id="main", cop_date="2026-12-15 18:08:44", voltage_v=231, current_a=0.2,
+                     switch_on=False, power_factor=0.43, active_w=21.8),
+                dict(alone_lamp_id="side", cop_date="2026-12-31 04:00:10", active_w=0),
+            ]}]
+        elif rid == "patrol-alarm-params":
+            rows = [{"param_code": "htch006-ledHidLamp-" + key, "param_value": value} for key, value in (
+                ("lampPower-1", 100), ("voltage-1", 80), ("lampIsp-1", 0.05), ("powerFactor-1", 0.5),
+            )]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql),
+                                 clock=lambda: datetime.fromisoformat("2026-12-31T12:00:00+00:00"))
+    svc._ledger.mark_alarms_disposed([("disposed", 1), ("REC-archived", 1)], disposed_at="2026-12-31 07:30:00")
+    result = await svc.get_canvas_pole_patrol(pole_code=code)
+    assert len(result["alarms"]) == 2
+    first, second = result["alarms"]
+    assert first["event_id"] == "LAMP-r1" and first["alarm_id"] == "r1" and first["archivable"]
+    assert first["first_at"] == "2026-12-15 18:08:45" and first["pending_days"] == 16
+    assert first["report_first_at"] == "2026-12-01 18:00:02" and first["report_pending_days"] == 30
+    assert first["live_state"] == ("active" if main_state == 0 else "non_current")
+    assert "18:08:44" in first["trigger_snapshot"] and "PF 0.43" in first["trigger_rule"]
+    assert first["trigger_points"][0]["cop_date"] == "2026-12-15 18:08:44"
+    assert second["event_id"] == "LAMP-r2" and second["archivable"]
+    assert second["first_at"] == "2026-12-31 04:00:09" and second["pending_days"] == 0
+    assert second["report_first_at"] == "2026-12-07 04:00:27" and second["report_pending_days"] == 24
+    assert second["live_state"] == "non_current" and not second["non_current"]
+    assert all(a["source_mode"] == "both" and a["last_at"] == base["last_seen_time"] for a in (first, second))
+    cached = svc._recent_alarm_snapshot()
+    assert cached and len(cached["patrol_alarms"][code]) == 2 + len(recovered)
+    assert cached["patrol_alarms"][code][0]["occur_time"] == reports[0]["occur_time"]
+
+
+def test_patrol_merge_preserves_source_ownership_round_boundaries_and_history() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    end = datetime(2026, 12, 31, 20)
+    arm = dict(alone_lamp_id="m", lamp_effect_name="主道灯")
+    report = dict(origin_tbl="report", alarm_id="r", hitch_name="灯源异常灭灯", lamp_effect_name="主道灯",
+                  occur_time="2026-12-31 04:00:00", last_seen_time="2026-12-31 06:00:00",
+                  event_id="PLAN-r", archivable=True)
+    live = dict(arm, origin_tbl="live", alarm_id="l", hitch_name="灯源异常灭灯", hitch_dic_id="htch007",
+                occur_time="2026-12-31 04:00:59", last_seen_time="2026-12-31 05:00:00", alarm_state=1)
+    past = dict(live, historical=True, cleared_time="2026-12-31 06:30:00")
+
+    def patrol(*alarms: dict[str, Any]) -> dict[str, Any]:
+        return assemble_patrol({}, [arm], list(alarms), [], end - timedelta(days=1), end)
+
+    data = patrol(dict(live, event_id="REC-l"), report, live, past)
+    assert len(data["alarms"]) == len(data["past_alarms"]) == 1
+    card = data["alarms"][0]
+    assert card["report_first_at"] is None and card["report_pending_days"] is None
+    assert card["last_at"] == report["last_seen_time"] and card["event_id"] == "PLAN-r"
+    assert card["live_event_id"] == "REC-l"
+    boundary = patrol(report, dict(live, occur_time="2026-12-31 04:01:00"))["alarms"][0]
+    assert boundary["report_first_at"] == report["occur_time"] and boundary["report_pending_days"] == 0
+    only_report = patrol(report)["alarms"][0]
+    assert only_report["source_mode"] == "report_only" and only_report["report_first_at"] is None
+    assert only_report["first_at"] == report["occur_time"] and not only_report["non_current"]
+    only_live = patrol(live)["alarms"][0]
+    assert only_live["source_mode"] == "live_only" and only_live["live_state"] == "non_current"
+    assert only_live["non_current"] and only_live["report_first_at"] is None
+    assert len(patrol(report, dict(live, hitch_dic_id="htch003", hitch_name="欠流报警"))["alarms"]) == 2
+
+
 def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
     from nanobot.smartlight.pole_patrol import assemble_patrol
 

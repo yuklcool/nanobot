@@ -4110,6 +4110,48 @@ describe("Lighting asset shortcuts", () => {
     patrolView.unmount();
   });
 
+  it("shows one merged patrol card per arm with live trigger and original report dates", async () => {
+    const point = { cop_date: "2026-12-15 18:08:44", switch_on: false, dimming: 50, voltage_v: 231, current_a: 0.2,
+      active_w: 21.8, power_factor: 0.43, event_kind: "alarm", event_tag: "灯源异常灭灯触发" };
+    const main = {
+      alarm_id: "r1", event_id: "LAMP-r1", live_event_id: "REC-l1", name: "灯源异常灭灯", effect: "主道灯",
+      alone_lamp_id: "main", tag: "功率因数偏低", source_mode: "both", live_state: "non_current", non_current: false,
+      first_at: "2026-12-15 18:08:45", last_at: "2026-12-31 06:38:05", pending_days: 16,
+      report_first_at: "2026-12-01 18:00:02", report_pending_days: 30, trigger_points: [point],
+      trigger_snapshot: "12-15 18:08:44 / 231V / 0.2A / 21.8W / PF 0.43", reason: "请核对亮灯情况。",
+    };
+    const side = { ...main, alarm_id: "r2", event_id: "LAMP-r2", live_event_id: "REC-l2", effect: "辅道灯",
+      alone_lamp_id: "side", first_at: "2026-12-31 04:00:09", pending_days: 0, report_first_at: "2026-12-07 04:00:27",
+      report_pending_days: 24, trigger_points: [], trigger_snapshot: "12-31 04:00:10 / 0W", tag: "有电无流" };
+    const view = render(<ToastProvider><PolePatrolDrawer target={{ pole_code: "江北路206", event: "REC-l2" }}
+      onLoad={vi.fn().mockResolvedValue({
+        pole_code: "江北路206", hours: 24, verdict_tone: "warn", verdict_text: "请核对灯臂",
+        arms: [{ alone_lamp_id: "main", effect: "主道灯", points: [] },
+          { alone_lamp_id: "side", effect: "辅道灯", points: [{ ...point, active_w: 0, cop_date: "2026-12-31 04:00:10" }] }],
+        alarms: [main, side], past_alarms: [],
+      })} onClose={vi.fn()} onArchive={vi.fn()} onRepair={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      const summary = within(await screen.findByTestId("patrol-visual-summary"));
+      expect(summary.getByText("未消 2（含非当前 2）")).toBeVisible();
+      const cards = screen.getAllByRole("article");
+      expect(cards).toHaveLength(2);
+      expect(within(cards[1]).getByRole("button")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByText("实时非当前")).toHaveLength(2);
+      expect(cards[0]).toHaveTextContent("本轮首次 2026-12-15 18:08:45 / 刷新 2026-12-31 06:38:05");
+      expect(cards[0]).toHaveTextContent("最早挂账 2026-12-01 18:00:02（报表未核销，累计 30 天）");
+      expect(cards[0]).toHaveTextContent("本轮持续 16 天");
+      expect(cards[1]).toHaveTextContent("本轮首次 2026-12-31 04:00:09");
+      expect(cards[1]).toHaveTextContent("最早挂账 2026-12-07 04:00:27（报表未核销，累计 24 天）");
+      expect(cards[1]).toHaveTextContent("不足 1 天");
+      const timeline = within(summary.getByTestId("patrol-event-timeline"));
+      expect(timeline.getAllByRole("button", { name: /灯源异常灭灯触发/ })).toHaveLength(2);
+      const trigger = timeline.getByRole("button", { name: /12-15 18:08.*主道灯.*挂账始于 12-01/ });
+      expect(timeline.getByRole("button", { name: /12-31 04:00.*辅道灯.*挂账始于 12-07/ })).toBeVisible();
+      fireEvent.click(trigger);
+      expect(screen.getByTestId("patrol-cursor")).toHaveTextContent(point.cop_date);
+    } finally { view.unmount(); }
+  });
+
   it("links the patrol timeline to each arm, trigger, refresh and clearance while keeping the full verdict available", async () => {
     const point = (cop_date: string, dimming: number, active_w: number) => ({
       cop_date, dimming, active_w, switch_on: true, voltage_v: 228, current_a: 0.1, power_factor: 0.91,

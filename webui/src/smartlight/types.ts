@@ -196,6 +196,21 @@ export interface PatrolPoint {
   event_tag: string;
 }
 
+export interface PatrolAlarm {
+  alarm_id: string; event_id: string | null; archivable: boolean; alone_lamp_id: string | null;
+  name: string; effect: string; historical: boolean; non_current?: boolean; first_at: string; last_at: string;
+  report_first_at?: string | null;
+  report_pending_days?: number | null;
+  live_state?: "active" | "non_current" | "report_only" | null;
+  source_mode?: "both" | "live_only" | "report_only" | null;
+  live_event_id?: string | null;
+  cleared_at?: string; pending_days: number | null;
+  trigger_snapshot: string; refresh_snapshot: string; clear_snapshot?: string;
+  trigger_rule?: string | null; threshold_a?: number | null;
+  nearest_point_ts: string | null; tag: string; reason: string;
+  trigger_points: PatrolPoint[];
+}
+
 export interface CanvasPoleArm {
   voltage_v?: number;
   current_a?: number;

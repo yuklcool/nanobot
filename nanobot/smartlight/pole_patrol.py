@@ -336,6 +336,66 @@ def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
     return tone, "".join(dict.fromkeys(summaries))
 
 
+def _alarm_name(row: Row) -> str:
+    return re.sub(r"htch\d+|sl\.\w+", "", str(row.get("hitch_name") or ""), flags=re.I).strip() or "单灯告警"
+
+
+def _arm_id(row: Row, arms: list[Row]) -> str | None:
+    if row.get("alone_lamp_id"):
+        return str(row["alone_lamp_id"])
+    effect = row.get("lamp_effect_name")
+    candidates = [str(a["alone_lamp_id"]) for a in arms if not effect or a.get("lamp_effect_name") == effect]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def merge_patrol_alarms(arms: list[Row], alarms: list[Row]) -> list[Row]:
+    """Reconcile the two clocks before selecting history windows, without mutating the shared snapshot."""
+    by_id: dict[tuple[str, str], Row] = {}
+    separate: list[Row] = []
+    for row in alarms:
+        origin = row.get("origin_tbl")
+        if row.get("historical") or row.get("source_mode") or origin not in ("live", "report"):
+            separate.append(row)
+            continue
+        identity = (origin, str(row["alarm_id"]))
+        # The fresh pole query supplies the live clock, the snapshot supplies local ownership.
+        by_id[identity] = {**by_id.get(identity, {}), **row}
+
+    groups: dict[tuple[str, str], list[Row]] = {}
+    for item in by_id.values():
+        arm = _arm_id(item, arms)
+        name = _alarm_name(item)
+        fault = item.get("hitch_dic_id") or _CODES.get(name) or name
+        arm_key = arm or item.get("lamp_effect_name") or str(item["alarm_id"])
+        groups.setdefault((arm_key, fault), []).append({**item, "alone_lamp_id": arm})
+
+    merged: list[Row] = []
+    for rows in groups.values():
+        report = min((r for r in rows if r["origin_tbl"] == "report"),
+                     key=lambda r: _time(r.get("occur_time")) or datetime.max, default=None)
+        live = max((r for r in rows if r["origin_tbl"] == "live"),
+                   key=lambda r: _time(r.get("occur_time")) or datetime.min, default=None)
+        last = max(rows, key=lambda r: _time(r.get("last_seen_time")) or datetime.min)
+        owner = report or live or rows[0]
+        event = dict(owner)
+        event.update(source_mode="report_only", live_state=None, non_current=False,
+                     last_seen_time=last.get("last_seen_time"), last_elecparam=last.get("last_elecparam"))
+        if live:
+            state = live.get("live_alarm_state", live.get("alarm_state"))
+            non_current = str(state) == "1" if state is not None else bool(live.get("non_current"))
+            event.update(source_mode="both" if report else "live_only",
+                         live_state="non_current" if non_current else "active",
+                         non_current=non_current and not report, live_event_id=live.get("event_id"))
+            first = _time(live.get("occur_time"))
+            if first:
+                event.update(occur_time=first, add_elecparam=live.get("add_elecparam"))
+                earlier = _time(report.get("occur_time")) if report else None
+                if earlier and first - earlier >= timedelta(minutes=1):
+                    event["report_first_at"] = str(earlier)
+        merged.append(event)
+    return merged + separate
+
+
 def assemble_patrol(
     pole: Row,
     raw_arms: list[Row],
@@ -386,7 +446,8 @@ def assemble_patrol(
             "points": [p for t, p in points.items() if start <= t <= end],
         })
 
-    for row in alarms:
+    for row in merge_patrol_alarms(raw_arms, alarms):
+        report_first = _time(row.get("report_first_at"))
         first, last = _time(row.get("occur_time")), _time(row.get("last_seen_time"))
         cleared = _time(row.get("cleared_time"))
         historical = bool(row.get("historical"))
@@ -398,16 +459,13 @@ def assemble_patrol(
         )):
             continue
         effect = row.get("lamp_effect_name")
-        key = row.get("alone_lamp_id")
-        if not key:
-            candidates = [a["alone_lamp_id"] for a in arms if not effect or a["effect"] == effect]
-            key = candidates[0] if len(candidates) == 1 else None
+        key = _arm_id(row, raw_arms)
         arm_meta = next((a for a in arms if a["alone_lamp_id"] == key), None)
         rated_w = arm_meta["rated_w"] if arm_meta and arm_meta["rated_w"] is not None else reading(row.get("rated_w"))
         lamp_type = (arm_meta.get("lamp_type_name") if arm_meta else None) or row.get("lamp_type_name")
         threshold_a = configured_current("htch003", lamp_family(lamp_type), rated_w, params)
         points = series.get(key or "", {})
-        name = re.sub(r"htch\d+|sl\.\w+", "", str(row.get("hitch_name") or ""), flags=re.I).strip() or "单灯告警"
+        name = _alarm_name(row)
         nearby: list[Row | None] = []
         for when, label, snap_key in (
             (first, "触发", "add_elecparam"),
@@ -441,6 +499,10 @@ def assemble_patrol(
             "first_at": str(first) if first else "", "last_at": str(last) if last else "",
             "cleared_at": str(cleared) if historical and cleared else "",
             "pending_days": max(0, (end - first).days) if first and not historical else None,
+            "report_first_at": row.get("report_first_at"),
+            "report_pending_days": max(0, (end - report_first).days) if report_first else None,
+            "source_mode": row.get("source_mode"), "live_state": row.get("live_state"),
+            "live_event_id": row.get("live_event_id"),
             "trigger_snapshot": _snapshot(trigger), "refresh_snapshot": _snapshot(refresh),
             "clear_snapshot": _snapshot(clear) if historical and cleared else "",
             "trigger_rule": rule, "threshold_a": threshold_a if code == "htch003" else None,

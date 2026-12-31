@@ -2550,6 +2550,22 @@ def build_alarm_patrol_sql(lamps: set[str], boxes: set[str], start: datetime, en
     return f"SELECT {heads} AS heads, {phases} AS phases"
 
 
+def build_pole_live_alarms_sql(post_id: str) -> str:
+    """Read the current round even when a pending report owns the citywide event."""
+    return f"""
+SELECT la.hitch_alarm_id AS alarm_id, la.alone_lamp_id, la.hitch_dic_id,
+       COALESCE(d.hitch_name, '单灯故障') AS hitch_name,
+       eff.lamp_effect_name, la.alarm_state, la.alarm_add_date::text AS occur_time,
+       la.last_date::text AS last_seen_time
+FROM sl.l_hitch_alarm la
+LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
+LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_id = la.alone_lamp_id AND al.lamp_post_id = la.lamp_post_id
+LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = COALESCE(la.lamp_effect_id, al.lamp_effect_id)
+WHERE la.lamp_post_id = {sql_quote(post_id)} AND la.alarm_state IN (0, 1)
+ORDER BY la.alarm_add_date DESC NULLS LAST, la.hitch_alarm_id
+"""
+
+
 def build_pole_patrol_sql(post_id: str, windows: list[tuple[datetime, datetime]]) -> str:
     """Literal local bounds let PostgreSQL eliminate unrelated inherited partitions."""
     # Each disjoint time range must be prunable on its own. A single OR
