@@ -7,10 +7,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from nanobot.smartlight.electrical import (
+    configured_current,
+    lamp_family,
+    parse_alarm_params,
     parse_elecparam_point,
     parse_undercurrent_params,
     reading,
-    undercurrent_threshold,
 )
 
 Row = dict[str, Any]
@@ -66,14 +68,155 @@ def _snapshot(point: Row | None) -> str:
     if not point:
         return "前后30分钟无同臂巡测"
     values = [str(point["cop_date"])[5:]]
-    for key, unit in (("voltage_v", "V"), ("current_a", "A"), ("active_w", "W"), ("dimming", "%")):
+    for key, unit in (("voltage_v", "V"), ("current_a", "A"), ("active_w", "W")):
         if point.get(key) is not None:
-            values.append(("调光 " if key == "dimming" else "") + f"{point[key]:g}{unit}")
+            values.append(f"{point[key]:g}{unit}")
+    if point.get("power_factor") is not None:
+        values.append(f"PF {point['power_factor']:.2f}")
+    if point.get("dimming") is not None:
+        values.append(f"调光 {point['dimming']:g}%")
     return " / ".join(values) if len(values) > 1 else values[0] + " 电参缺失"
+
+
+_CODES = {
+    "过流报警": "htch002", "欠流报警": "htch003", "灯源异常亮灯": "htch006",
+    "灯源异常灭灯": "htch007", "灯源故障": "htch019", "单灯过压": "htch041",
+    "单灯欠压": "htch042", "单灯过载": "htch054", "单灯欠载": "htch055",
+}
+
+
+def _lighting_rule(
+    family: str, label: str, watts: float | None, params: dict[str, float], point: Row, off: bool,
+) -> tuple[str | None, bool]:
+    kind = family + "Lamp" if family in {"ledHid", "sodium"} else family
+    prefix = f"htch006-{kind}-"
+    suffix = ""
+    split = params.get(prefix + "lampPower-1") or params.get(prefix + "lampPower-2")
+    if family == "ledHid" and split:
+        if not watts or watts < 0:
+            return None, False
+        suffix = "-1" if watts <= split else "-2"
+    v = params.get(prefix + "voltage" + suffix)
+    a = params.get(prefix + "lampIsp" + suffix)
+    pf = params.get(prefix + "powerFactor" + suffix)
+    if v is None or a is None or pf is None:
+        return None, False
+    rule = f"{label}亮灯判定要求电压 > {v:g}V、电流 ≥ {a:g}A、PF ≥ {pf:.2f}"
+    factor = point.get("power_factor")
+    power = point.get("active_w")
+    current = point.get("current_a")
+    if (off and factor is not None and factor < pf and power is not None and power > 0
+            and (point.get("voltage_v") or 0) > v and current is not None and current >= a and current > 0):
+        comparison = f"触发附近实测 PF {factor:.2f} 低于 {pf:.2f}"
+        if point.get("switch_on") == 0:
+            return f"{rule}，{comparison}，系统判为关灯（实测仍有 {power:g}W）。", True
+        return f"{rule}，{comparison}，实测仍有 {power:g}W。", point.get("switch_on") is None
+    return rule + "。", False
+
+
+def _source_fault_rule(family: str, params: dict[str, float], point: Row) -> str | None:
+    # Sodium lamps have distinct current conditions for each PF interval.
+    sodium = family == "sodium"
+    prefix = "htch019-sodiumLamp-" if sodium else f"htch019-{family}-"
+    factor = point.get("power_factor")
+    current = point.get("current_a")
+    volts = point.get("voltage_v")
+    rules: list[str] = []
+    for suffix in (("-1", "-2", "-3") if sodium else ("",)):
+        voltage = params.get(prefix + "voltage" + suffix)
+        upper = params.get(prefix + "maxLampIsp", params.get(prefix + "lampIsp" + suffix))
+        if voltage is None or upper is None:
+            continue
+        inclusive = suffix in {"-2", "-3"}
+        voltage_text = f"电压 {'≥' if inclusive else '>'} {voltage:g}V"
+        voltage_hit = volts is not None and (volts >= voltage if inclusive else volts > voltage)
+        if suffix == "-3":
+            exact = params.get(prefix + "powerFactor-3")
+            if exact is None:
+                continue
+            pf_text = f"PF = {exact:.2f}"
+            pf_hit = factor == exact
+        else:
+            low = params.get(prefix + "minPowerFactor" + suffix)
+            high = params.get(prefix + "maxPowerFactor" + suffix)
+            if low is None or high is None or high <= low:
+                continue
+            include_low = family == "cosmoPolis"
+            pf_text = f"{low:.2f} {'≤' if include_low else '<'} PF {'≤' if sodium else '<'} {high:.2f}"
+            pf_hit = (factor is not None and (factor >= low if include_low else factor > low)
+                      and (factor <= high if sodium else factor < high))
+        if sodium and factor is not None and not pf_hit:
+            continue
+        minimum = params.get(prefix + "minLampIsp")
+        if minimum is not None:
+            amps = f"{minimum:g}A ≤ 电流 < {upper:g}A"
+            current_hit = current is not None and minimum <= current < upper
+        elif suffix == "-1":
+            amps = f"电流 ≥ {upper:g}A"
+            current_hit = current is not None and current >= upper
+        elif suffix == "-3":
+            amps = f"电流 > {upper:g}A"
+            current_hit = current is not None and current > upper
+        else:
+            amps = f"电流 {'≤' if inclusive else '<'} {upper:g}A"
+            current_hit = current is not None and (current <= upper if inclusive else current < upper)
+        rule = f"{voltage_text}、{amps}、{pf_text}"
+        if not sodium or factor is not None:
+            hits: list[str] = []
+            if current_hit:
+                hits.append("电流符合" if suffix in {"-1", "-3"} else "电流偏低")
+            if pf_hit:
+                hits.append("功率因数符合" if suffix == "-2" else "功率因数偏低")
+            if hits:
+                rule += "，触发附近" + "、".join(hits)
+            if not (current_hit and pf_hit and voltage_hit):
+                rule += "，未确认同时满足全部条件"
+        rules.append(rule)
+    return " 或 ".join(rules) or None
+
+
+def _trigger_rule(
+    code: str, lamp_type: str, watts: float | None, params: dict[str, float], point: Row,
+) -> tuple[str | None, bool]:
+    """Compare only the triggering arm's sample against current software settings."""
+    family = lamp_family(lamp_type)
+    label = {"ledHid": "LED" if "LED" in lamp_type.upper() else "氙灯",
+             "sodium": "钠灯", "cosmoPolis": "白钠灯", "other": "其他灯源"}.get(family, "")
+
+    def compare(rule: str, field: str, unit: str) -> str:
+        value = point.get(field)
+        return rule + (f"，触发附近实测 {value:g}{unit}。" if value is not None else "，触发附近缺测。")
+
+    if code in {"htch041", "htch042"}:
+        op, key = (">", "maxVoltage") if code == "htch041" else ("<", "minVoltage")
+        voltage = params.get(f"{code}-{key}")
+        if voltage:
+            return compare(f"电压 {op} {voltage:g}V", "voltage_v", "V"), False
+    if not family:
+        return None, False
+    if code in {"htch006", "htch007"}:
+        return _lighting_rule(family, label, watts, params, point, code == "htch007")
+    if code == "htch019":
+        return _source_fault_rule(family, params, point), False
+    rated = f" {watts:g}W" if watts and watts > 0 else ""
+    if code in {"htch002", "htch003"}:
+        amps = configured_current(code, family, watts, params)
+        if amps:
+            op = "≥" if code == "htch002" else "≤"
+            return compare(f"{label}{rated} 电流 {op} {amps:g}A", "current_a", "A"), False
+    if code in {"htch054", "htch055"} and watts and watts > 0:
+        op, key = ("≥", "overLoadRate") if code == "htch054" else ("≤", "lowLoadRate")
+        kind = "ledHidCosmoPolis" if family in {"ledHid", "cosmoPolis"} else family
+        rate = params.get(f"{code}-{key}-{kind}")
+        if rate:
+            rule = f"{label}{rated} 功率 {op} 额定 × {rate:g}（{watts * rate:g}W）"
+            return compare(rule, "active_w", "W"), False
+    return None, False
 
 
 def _assess(
     name: str,
+    code: str,
     trigger: Row | None,
     refresh: Row | None,
     last: datetime | None,
@@ -81,12 +224,15 @@ def _assess(
     clear: Row | None = None,
     cleared: datetime | None = None,
     rated_w: float | None = None,
-    threshold_a: float = 0.15,
+    threshold_a: float | None = None,
+    low_pf: bool = False,
     non_current: bool = False,
 ) -> tuple[str, str]:
-    if "漏电" in name or "过流" in name or "接地" in name:
+    if code == "htch002" or "漏电" in name or "过流" in name or "接地" in name:
         return "安全隐患", "即使有亮灯记录，仍需现场复核线路安全。"
-    if name == "欠流报警" and trigger and _lit(trigger) and (trigger.get("current_a") or 0) > 0:
+    if low_pf:
+        return "功率因数偏低", "请核对调光后的功率因数和现场亮灯情况。"
+    if code == "htch003" and threshold_a is not None and trigger and _lit(trigger) and (trigger.get("current_a") or 0) > 0:
         amps = float(trigger["current_a"])
         watts = trigger.get("active_w")
         dim = trigger.get("dimming")
@@ -198,8 +344,12 @@ def assemble_patrol(
     start: datetime,
     end: datetime,
     undercurrent_params: Any = None,
+    *,
+    alarm_params: Any = None,
 ) -> Row:
-    params = parse_undercurrent_params(undercurrent_params)
+    params = parse_alarm_params(alarm_params)
+    if not any(k.startswith("htch003-") for k in params):
+        params.update(parse_undercurrent_params(undercurrent_params))
     arms: list[Row] = []
     events: list[Row] = []
     series: dict[str, dict[datetime, Row]] = {}
@@ -216,6 +366,8 @@ def assemble_patrol(
             if not stamp or sample.get("alone_lamp_id") != key:
                 continue
             point: Row = {k: reading(sample.get(k)) for k in ("voltage_v", "current_a", "active_w", "power_factor", "dimming")}
+            if point["power_factor"] == -1:
+                point["power_factor"] = None
             point.update(cop_date=str(stamp), switch_on=sample.get("switch_on"), event_kind="normal", event_tag="")
             if previous and start <= stamp <= end:
                 if point["switch_on"] is not None and previous["switch_on"] is not None and point["switch_on"] != previous["switch_on"]:
@@ -230,7 +382,7 @@ def assemble_patrol(
             "effect": effect,
             "rated_w": rated_w,
             "lamp_type_name": lamp_type,
-            "undercurrent_a": undercurrent_threshold(lamp_type, rated_w, params),
+            "undercurrent_a": configured_current("htch003", lamp_family(lamp_type), rated_w, params),
             "points": [p for t, p in points.items() if start <= t <= end],
         })
 
@@ -253,7 +405,7 @@ def assemble_patrol(
         arm_meta = next((a for a in arms if a["alone_lamp_id"] == key), None)
         rated_w = arm_meta["rated_w"] if arm_meta and arm_meta["rated_w"] is not None else reading(row.get("rated_w"))
         lamp_type = (arm_meta.get("lamp_type_name") if arm_meta else None) or row.get("lamp_type_name")
-        threshold_a = undercurrent_threshold(lamp_type, rated_w, params)
+        threshold_a = configured_current("htch003", lamp_family(lamp_type), rated_w, params)
         points = series.get(key or "", {})
         name = re.sub(r"htch\d+|sl\.\w+", "", str(row.get("hitch_name") or ""), flags=re.I).strip() or "单灯告警"
         nearby: list[Row | None] = []
@@ -273,9 +425,11 @@ def assemble_patrol(
                 clear_hit["event_kind"] = "switch"
             clear_hit["event_tag"] = "、".join(filter(None, [clear_hit["event_tag"], name + "解除"]))
         clear = clear_hit or (parse_elecparam_point(row.get("conduct_elecparam"), cleared) if historical else None)
+        code = row.get("hitch_dic_id") or _CODES.get(name, "")
+        rule, low_pf = _trigger_rule(code, str(lamp_type or ""), rated_w, params, trigger or {})
         tag, reason = _assess(
-            name, trigger, refresh, last,
-            clear=clear, cleared=cleared, rated_w=rated_w, threshold_a=threshold_a, non_current=non_current,
+            name, code, trigger, refresh, last, clear=clear, cleared=cleared, rated_w=rated_w,
+            threshold_a=threshold_a, low_pf=low_pf, non_current=non_current,
         )
         selected = trigger if first and start <= first <= end else refresh
         if not selected or not start <= datetime.fromisoformat(selected["cop_date"]) <= end:
@@ -289,7 +443,7 @@ def assemble_patrol(
             "pending_days": max(0, (end - first).days) if first and not historical else None,
             "trigger_snapshot": _snapshot(trigger), "refresh_snapshot": _snapshot(refresh),
             "clear_snapshot": _snapshot(clear) if historical and cleared else "",
-            "threshold_a": threshold_a if name == "欠流报警" else None,
+            "trigger_rule": rule, "threshold_a": threshold_a if code == "htch003" else None,
             "nearest_point_ts": selected["cop_date"] if selected else None, "tag": tag, "reason": reason,
             "trigger_points": [p for t, p in points.items() if first and first < start and abs(t - first) <= _RADIUS],
         })

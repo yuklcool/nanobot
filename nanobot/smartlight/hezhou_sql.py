@@ -2571,16 +2571,18 @@ SELECT COALESCE(JSON_AGG(x ORDER BY x.cop_date), '[]') AS samples FROM (
 """
 
 
-UNDERCURRENT_PARAMS_SQL = (
-    "SELECT param_code, param_value FROM sl.b_alonelamp_alarm_param "
-    "WHERE hitch_code = 'htch003' ORDER BY param_code"
-)
+ALARM_PARAMS_SQL = """
+SELECT param_code, param_value FROM sl.b_alonelamp_alarm_param
+WHERE hitch_code IN ('htch002','htch003','htch006','htch019','htch041','htch042','htch054','htch055')
+  AND param_code NOT LIKE '%-pct'
+ORDER BY param_code
+"""
 
 
 def build_past_undercurrent_sql(post_id: str, start: datetime, end: datetime) -> str:
     """At the next switch-on the source moves resolved threshold alarms out of the live feed."""
     return f"""
-SELECT a.his_hitch_alarm_id AS alarm_id, a.alone_lamp_id, d.hitch_name, e.lamp_effect_name,
+SELECT a.his_hitch_alarm_id AS alarm_id, a.alone_lamp_id, a.hitch_dic_id, d.hitch_name, e.lamp_effect_name,
        a.alarm_add_date AS occur_time, a.last_date AS last_seen_time,
        a.conduct_date AS cleared_time,
        a.add_elecparam, a.last_elecparam, a.conduct_elecparam

@@ -184,6 +184,18 @@ export interface CanvasCabinetNode {
   street_breakdown?: CanvasCabinetStreetBreakdown[];
 }
 
+export interface PatrolPoint {
+  cop_date: string;
+  switch_on: boolean | null;
+  dimming: number | null;
+  voltage_v: number | null;
+  current_a: number | null;
+  active_w: number | null;
+  power_factor?: number | null;
+  event_kind: "normal" | "switch" | "alarm";
+  event_tag: string;
+}
+
 export interface CanvasPoleArm {
   voltage_v?: number;
   current_a?: number;

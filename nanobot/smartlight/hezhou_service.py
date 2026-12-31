@@ -58,6 +58,7 @@ from nanobot.smartlight.errors import (
 )
 from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.hezhou_sql import (
+    ALARM_PARAMS_SQL,
     COORDINATE_ROADS,
     NIGHT_CLOCK_SQL,
     Q1_2_STREET_RATES,
@@ -67,7 +68,6 @@ from nanobot.smartlight.hezhou_sql import (
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     SQL_MAX_ROWS_CEILING,
     SUN_CLOCK_SQL,
-    UNDERCURRENT_PARAMS_SQL,
     HezhouSqlClient,
     ReplayWindow,
     build_alarm_patrol_sql,
@@ -4432,13 +4432,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         samples, history, param_rows = await asyncio.gather(
             self._sql.query_one(build_pole_patrol_sql(post, patrol_windows(start, end, alarms)), request_id="patrol-history"),
             self._sql.query(build_past_undercurrent_sql(post, start, end), request_id="patrol-past"),
-            self._sql.query(UNDERCURRENT_PARAMS_SQL, request_id="patrol-alarm-params"),
+            self._sql.query(ALARM_PARAMS_SQL, request_id="patrol-alarm-params"),
         )
         alarms.extend({**item, "historical": True, "non_current": False} for item in history)
-        uc_params = parse_undercurrent_params(param_rows) or snapshot.get("undercurrent_params")
         return assemble_patrol(
             pole, _parse_arms(raw.get("arms")), alarms, _parse_json_list(samples.get("samples")),
-            start, end, undercurrent_params=uc_params,
+            start, end, alarm_params=param_rows, undercurrent_params=snapshot.get("undercurrent_params"),
         )
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:

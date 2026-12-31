@@ -259,8 +259,8 @@ def cabinet_wiring(cab: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str,
     }
 
 
-def parse_undercurrent_params(raw: Any) -> dict[str, float]:
-    """Parse live ``htch003-*`` dynamic thresholds from PostgreSQL rows or JSON."""
+def parse_alarm_params(raw: Any) -> dict[str, float]:
+    """Zero is a valid lower bound in the lamp fault dictionary."""
     payload = raw
     if isinstance(payload, str):
         try:
@@ -278,9 +278,52 @@ def parse_undercurrent_params(raw: Any) -> dict[str, float]:
     out: dict[str, float] = {}
     for code, value in pairs:
         num = reading(value)
-        if code and num is not None and num > 0:
+        if code and num is not None and num >= 0:
             out[str(code).strip()] = num
     return out
+
+
+def parse_undercurrent_params(raw: Any) -> dict[str, float]:
+    return {key: value for key, value in parse_alarm_params(raw).items() if value > 0}
+
+
+def lamp_family(name: Any) -> str:
+    kind = str(name or "").strip()
+    if "白钠" in kind:
+        return "cosmoPolis"
+    if "钠" in kind:
+        return "sodium"
+    if "LED" in kind.upper() or "氙" in kind or "HID" in kind.upper():
+        return "ledHid"
+    return "other" if kind else ""
+
+
+def _sodium_upper(prefix: str, params: dict[str, float]) -> float | None:
+    # Some dictionaries reverse the names of the two middle band endpoints.
+    return max((params[prefix + suffix] for suffix in (
+        "-2-minLampPower", "-2-maxLampPower", "-3-lampPower",
+    ) if prefix + suffix in params), default=None)
+
+
+def configured_current(
+    code: str, family: str, watts: float | None, params: dict[str, float],
+) -> float | None:
+    """Select the configured absolute current band, never a percentage or a guessed wattage."""
+    prefix = f"{code}-{family}"
+    if family in {"ledHid", "sodium"}:
+        split = params.get(prefix + "-1-lampPower")
+        if split is None and family == "ledHid":
+            split = params.get(prefix + "-2-lampPower")
+        if not watts or watts < 0 or not split:
+            return None
+        band = 1 if watts <= split else 2
+        if family == "sodium" and band == 2:
+            upper = _sodium_upper(prefix, params)
+            if upper is None or upper <= split:
+                return None
+            band = 2 if watts <= upper else 3
+        prefix += f"-{band}"
+    return params.get(prefix + "-current") or None
 
 
 def undercurrent_threshold(
@@ -294,10 +337,7 @@ def undercurrent_threshold(
         return p.get("htch003-cosmoPolis-current", 0.05)
     if "钠" in kind:
         p1 = p.get("htch003-sodium-1-lampPower", 250.0)
-        bounds = [p[k] for k in (
-            "htch003-sodium-2-minLampPower", "htch003-sodium-2-maxLampPower", "htch003-sodium-3-lampPower",
-        ) if k in p]
-        p2 = max(bounds) if bounds else 300.0
+        p2 = _sodium_upper("htch003-sodium", p) or 300.0
         if watts <= p1:
             return p.get("htch003-sodium-1-current", 0.2)
         if watts <= p2:

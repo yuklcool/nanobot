@@ -7,7 +7,7 @@ import base64
 import io
 import json
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -223,7 +223,7 @@ async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -
     from nanobot.webui.smartlight_routes import CANVAS_ACTIONS, _dispatch_validated
 
     code = "城西路（八达路段）006"
-    arm = dict(alone_lamp_id="main", lamp_effect_name="主道灯", rated_w=60,
+    arm = dict(alone_lamp_id="main", lamp_effect_name="主道灯", lamp_type_name="LED灯", rated_w=60,
                cop_date="2026-12-29 06:13:56", measured_dimming=None, dimming_value=100,
                active_power_w=32.21, is_switch_on=100)
     pole = dict(lamp_post_id="post", lamp_post_code=code, street_name="城西路", rtu_code="07740044",
@@ -248,7 +248,13 @@ async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -
             assert "TIMESTAMP '2026-12-29 06:13:56'" in text and "side" not in text and "NOW()" not in text
             assert "h.cop_date = requested.stamp" in text
             rows = [{"alone_lamp_id": "main", "cop_date": arm["cop_date"], "dimming": 50}]
+        elif key == "patrol-alarm-params":
+            assert all(code in text for code in ("htch002", "htch003", "htch006", "htch019",
+                                                  "htch041", "htch042", "htch054", "htch055"))
+            rows = [{"param_code": "htch003-ledHid-1-lampPower", "param_value": "100"},
+                    {"param_code": "htch003-ledHid-1-current", "param_value": "0.17"}]
         elif key == "patrol-history":
+            assert "NULLIF(power_factor, -1) AS power_factor" in text
             assert "FROM sl.l_his_coplog" in text and "lamp_post_id = 'post'" in text
             assert "is_online" not in text and "NOW()" not in text and "NULLIF(dimming_value, -1)" in text
             assert "TIMESTAMP '2026-12-28 20:00:00'" in text and "TIMESTAMP '2026-12-29 20:00:00'" in text
@@ -274,6 +280,7 @@ async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -
     assert result["arms"][1]["points"][0]["event_kind"] == "normal"
     events = {e["event_id"]: e for e in result["alarms"]}
     assert events["PLAN-low"]["tag"] == "调光低流" and "0.15A" in result["verdict_text"]
+    assert "≤ 0.17A" in events["PLAN-low"]["trigger_rule"]
     assert events["LAMP-report"]["nearest_point_ts"] == arm["cop_date"]
     assert "05:14:06" in events["LAMP-report"]["trigger_snapshot"]
     assert "32.21W" in events["LAMP-report"]["refresh_snapshot"]
@@ -292,6 +299,110 @@ async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -
     assert "archived-id" not in before.split("active_lamp_rep_dedup AS")[1]
     assert "FROM active_lamp_rep_dedup WHERE alarm_id NOT IN ('archived-id')" in merged
     assert "FROM active_lamp_live_only WHERE alarm_id NOT IN ('archived-id')" in merged
+
+
+def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    stamp = datetime(2026, 12, 31, 6, 36, 57)
+    arm = dict(alone_lamp_id="side", lamp_type_name="LED灯", lamp_effect_name="辅道灯", rated_w=50)
+    sample = dict(alone_lamp_id="side", cop_date=stamp, voltage_v=226.5, current_a=0.22,
+                  active_w=23.92, switch_on=False, power_factor=0.48, dimming=50)
+    alarm = dict(alarm_id="off", alone_lamp_id="side", hitch_dic_id="htch007", hitch_name="灯源异常灭灯",
+                 occur_time=stamp, last_seen_time=stamp + timedelta(minutes=10))
+    params = {
+        "htch006-ledHidLamp-lampPower-1": "100", "htch006-ledHidLamp-voltage-1": "80",
+        "htch006-ledHidLamp-lampIsp-1": "0.05", "htch006-ledHidLamp-powerFactor-1": "0.5",
+        "htch006-ledHidLamp-voltage-2": "95", "htch006-ledHidLamp-lampIsp-2": "0.1",
+        "htch006-ledHidLamp-powerFactor-2": "0.65",
+    }
+    start, end = stamp - timedelta(hours=1), stamp + timedelta(hours=1)
+    data = assemble_patrol(
+        {"pole_code": "贺州大道134"}, [dict(arm, alone_lamp_id="main", lamp_effect_name="主道灯"), arm],
+        [alarm, dict(alarm, alarm_id="leak", hitch_dic_id="htch050", hitch_name="灯杆漏电")],
+        [dict(sample, alone_lamp_id="main", power_factor=0.95, switch_on=True), sample,
+         dict(sample, cop_date=alarm["last_seen_time"], power_factor=0.5, switch_on=True)],
+        start, end, alarm_params=params,
+    )
+    assert data["arms"][1]["points"][0]["power_factor"] == 0.48
+    off, leak = data["alarms"]
+    assert off["trigger_snapshot"] == "12-31 06:36:57 / 226.5V / 0.22A / 23.92W / PF 0.48 / 调光 50%"
+    assert "PF 0.50" in off["refresh_snapshot"]
+    assert "电压 > 80V、电流 ≥ 0.05A、PF ≥ 0.50" in off["trigger_rule"]
+    assert "PF 0.48 低于 0.50" in off["trigger_rule"] and "23.92W" in off["trigger_rule"]
+    assert off["tag"] == "功率因数偏低"
+    assert leak["trigger_rule"] is None and leak["tag"] == "安全隐患" and data["verdict_tone"] == "err"
+
+    for changed in (dict(power_factor=0.5), dict(voltage_v=80), dict(current_a=0), dict(active_w=0),
+                    dict(power_factor=None), dict(switch_on=True)):
+        result = assemble_patrol({}, [arm], [alarm], [dict(sample, **changed)], start, end, alarm_params=params)
+        assert result["alarms"][0]["tag"] != "功率因数偏低"
+    on = dict(alarm, hitch_dic_id="htch006", hitch_name="灯源异常亮灯")
+    large = assemble_patrol({}, [dict(arm, rated_w=150)], [on], [sample], start, end, alarm_params=params)
+    assert "电压 > 95V、电流 ≥ 0.1A、PF ≥ 0.65" in large["alarms"][0]["trigger_rule"]
+    missing = assemble_patrol({}, [arm], [alarm], [dict(sample, power_factor=None)], start, end)
+    assert missing["alarms"][0]["trigger_rule"] is None
+    assert "PF" not in missing["alarms"][0]["trigger_snapshot"]
+
+
+def test_patrol_dynamic_thresholds_and_safety_priority() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    when = datetime(2026, 12, 31, 6)
+    arm = dict(alone_lamp_id="a", lamp_type_name="LED灯", rated_w=50)
+    sample = dict(alone_lamp_id="a", cop_date=when, voltage_v=232, current_a=0.03, power_factor=0.4, active_w=6)
+    params = {
+        "htch002-ledHid-1-lampPower": 45, "htch002-ledHid-2-current": 1.7,
+        "htch003-ledHid-1-lampPower": 55, "htch003-ledHid-1-current": 0.08,
+        "htch041-maxVoltage": 251, "htch042-minVoltage": 182,
+        "htch054-overLoadRate-ledHidCosmoPolis": 1.3, "htch055-lowLoadRate-ledHidCosmoPolis": 0.72,
+        "htch019-ledHid-voltage": 102, "htch019-ledHid-minLampIsp": 0, "htch019-ledHid-maxLampIsp": 0.06,
+        "htch019-ledHid-minPowerFactor": "0", "htch019-ledHid-maxPowerFactor": 0.55,
+    }
+    names = {"002": "过流报警", "003": "欠流报警", "041": "单灯过压", "042": "单灯欠压",
+             "054": "单灯过载", "055": "单灯欠载", "019": "灯源故障", "074": "进缆无电故障"}
+    alarms = [dict(alarm_id=k, hitch_dic_id="htch" + k, hitch_name=v, occur_time=when) for k, v in names.items()]
+    data = assemble_patrol({}, [arm], alarms, [sample], when, when + timedelta(hours=1),
+                           alarm_params=[{"param_code": k, "param_value": v} for k, v in params.items()])
+    rules = {a["alarm_id"]: a["trigger_rule"] for a in data["alarms"]}
+    assert "≥ 1.7A" in rules["002"] and "0.03A" in rules["002"]
+    assert data["alarms"][0]["tag"] == "安全隐患" and "现场复核" in data["alarms"][0]["reason"]
+    assert "≤ 0.08A" in rules["003"] and "0.03A" in rules["003"]
+    assert "> 251V" in rules["041"] and "232V" in rules["041"]
+    assert "< 182V" in rules["042"] and "232V" in rules["042"]
+    assert "额定 × 1.3" in rules["054"] and "65W" in rules["054"] and "6W" in rules["054"]
+    assert "额定 × 0.72" in rules["055"] and "36W" in rules["055"]
+    assert all(part in rules["019"] for part in ("102V", "0.06A", "0.55", "电流偏低", "功率因数偏低"))
+    assert rules["074"] is None
+    assert "htch" not in str(rules.values())
+
+
+def test_patrol_lamp_family_and_missing_settings() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    stamp = datetime(2026, 12, 31, 6)
+    alarms = [dict(alarm_id=name, hitch_name=name, occur_time=stamp)
+              for name in ("欠流报警", "灯源故障", "灯源异常亮灯", "单灯过载")]
+    sample = dict(alone_lamp_id="a", cop_date=stamp, voltage_v=222, current_a=0.19, power_factor=0.55)
+    params = {
+        "htch003-sodium-1-lampPower": 250, "htch003-sodium-2-maxLampPower": 250,
+        "htch003-sodium-2-minLampPower": 300, "htch003-sodium-2-current": 0.4,
+        "htch019-sodiumLamp-voltage-2": 156, "htch019-sodiumLamp-lampIsp-2": 0.22,
+        "htch019-sodiumLamp-minPowerFactor-2": 0.16, "htch019-sodiumLamp-maxPowerFactor-2": 1,
+        "htch006-cosmoPolis-voltage": 119, "htch006-cosmoPolis-lampIsp": 0.07,
+        "htch006-cosmoPolis-powerFactor": 0.46, "htch054-overLoadRate-other": 1.4,
+    }
+
+    def rules(kind: str) -> list[Any]:
+        arm = dict(alone_lamp_id="a", lamp_type_name=kind, rated_w=280)
+        data = assemble_patrol({}, [arm], alarms, [sample], stamp, stamp + timedelta(hours=1), alarm_params=params)
+        return [a["trigger_rule"] for a in data["alarms"]]
+
+    sodium = rules("高压钠灯")
+    assert "≤ 0.4A" in sodium[0] and "电流 ≤ 0.22A" in sodium[1]
+    assert "PF ≥ 0.46" in rules("白钠灯")[2]
+    assert "392W" in rules("节能灯")[3]
+    assert rules("") == rules("LED灯") == [None] * 4
 
 
 def test_patrol_missing_readings_and_historical_switches() -> None:
@@ -4640,7 +4751,8 @@ async def test_xinxing_beilu_055_surfaces_all_unresolved_alarms_across_search_pa
         elif rid == "patrol-past":
             rows = cleared_history
         elif rid == "patrol-alarm-params":
-            rows = [{"lamp_type_name": "LED灯", "power_max": 100, "isp_min": 0.15}]
+            rows = [{"param_code": "htch003-ledHid-1-lampPower", "param_value": "100"},
+                    {"param_code": "htch003-ledHid-1-current", "param_value": "0.15"}]
         elif rid == "canvas-topo-sun":
             rows = [{"is_daytime_cut": True}]
         return httpx.Response(200, json={"ok": True, "rows": rows})

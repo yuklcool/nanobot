@@ -4,26 +4,21 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { hasValidCoord } from "./map-geometry";
-import type { CreateRepair } from "./types";
+import type { CreateRepair, PatrolPoint } from "./types";
 
 export type PatrolTarget = { pole_code: string; hours?: 24 | 48; event?: string; effect?: string };
-type Point = {
-  cop_date: string; switch_on: boolean | null; dimming: number | null; voltage_v: number | null;
-  current_a: number | null; active_w: number | null; power_factor: number | null;
-  event_kind: "normal" | "switch" | "alarm"; event_tag: string;
-};
 type Arm = {
   alone_lamp_id: string; effect: string; rated_w: number | null;
-  lamp_type_name?: string | null; undercurrent_a?: number | null; points: Point[];
+  lamp_type_name?: string | null; undercurrent_a?: number | null; points: PatrolPoint[];
 };
 type Alarm = {
   alarm_id: string; event_id: string | null; archivable: boolean; alone_lamp_id: string | null;
   name: string; effect: string; historical: boolean; non_current?: boolean; first_at: string; last_at: string;
   cleared_at?: string; pending_days: number | null;
   trigger_snapshot: string; refresh_snapshot: string; clear_snapshot?: string;
-  threshold_a?: number | null;
+  trigger_rule?: string | null; threshold_a?: number | null;
   nearest_point_ts: string | null; tag: string; reason: string;
-  trigger_points: Point[];
+  trigger_points: PatrolPoint[];
 };
 export type PatrolData = {
   pole_code: string; road: string; cabinet_code: string; cabinet_name: string; rtu_code: string;
@@ -33,11 +28,12 @@ export type PatrolData = {
 
 const value = (n: number | null, unit = "") => n == null ? "缺测" : n + unit;
 const time = (date: string) => Date.parse(date.replace(" ", "T") + "+08:00");
-const switchText = (p: Point) => p.switch_on == null ? "未知" : p.switch_on ? "开" : "关";
+const factor = (p: PatrolPoint) => p.power_factor?.toFixed(2) ?? "-";
+const switchText = (p: PatrolPoint) => p.switch_on == null ? "未知" : p.switch_on ? "开" : "关";
 const pill = "rounded-md border border-border px-2 py-1.5 hover:bg-muted aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary";
 
 function Trace({ points, index, rated, events, select }: {
-  points: Point[]; index: number; rated: number | null; events: Alarm[]; select: (i: number) => void;
+  points: PatrolPoint[]; index: number; rated: number | null; events: Alarm[]; select: (i: number) => void;
 }) {
   const stamps = points.map(p => time(p.cop_date));
   const ticks = [...new Set(events.flatMap(a => [a.first_at, a.last_at]).filter(Boolean).map(time))]
@@ -109,7 +105,7 @@ function Trace({ points, index, rated, events, select }: {
         <div className="mt-1 grid grid-cols-2 gap-y-1 sm:grid-cols-3">
           <span>功率 {value(point.active_w, "W")}</span><span>调光 {value(point.dimming, "%")}</span>
           <span>电压 {value(point.voltage_v, "V")}</span><span>电流 {value(point.current_a, "A")}</span>
-          <span>功率因数 {value(point.power_factor)}</span><span>开关 {switchText(point)}</span>
+          <span>功率因数 {factor(point)}</span><span>开关 {switchText(point)}</span>
         </div>
       </div>
     </div>
@@ -176,6 +172,9 @@ function Verification({ data, target, archive, busy, repair }: {
           {a.cleared_at && a.clear_snapshot && (
             <span className="block text-emerald-700 dark:text-emerald-300">解除附近 {a.clear_snapshot}</span>
           )}
+          {a.trigger_rule && <span className="block leading-relaxed">
+            <strong className="text-primary">触发条件</strong> {a.trigger_rule}
+          </span>}
           <span className="block font-medium">{a.reason}</span>
         </button>
         {a.trigger_points.length > 0 && <button type="button" className="px-2.5 pb-2 text-primary hover:underline"
@@ -214,7 +213,7 @@ function Verification({ data, target, archive, busy, repair }: {
       <div className="max-h-64 overflow-y-auto rounded-lg border border-border">
         <table className="w-full table-fixed text-center text-[11px]">
           <thead className="sticky top-0 bg-muted">
-            <tr>{["时间", "开关/调光", "电压/电流", "有功功率", "事件标记"].map(h => <th className="py-2" key={h}>{h}</th>)}</tr>
+            <tr>{["时间", "开关/调光", "电压/电流", "功率 / PF", "事件标记"].map(h => <th className="py-2" key={h}>{h}</th>)}</tr>
           </thead>
           <tbody>{visible.map(p => <tr key={p.cop_date} className={cn("border-t border-border", p.cop_date === stamp && "bg-primary/10")}>
             <td><button type="button" className="py-1.5 hover:underline" onClick={() => setStamp(p.cop_date)}>
@@ -222,7 +221,12 @@ function Verification({ data, target, archive, busy, repair }: {
             </button></td>
             <td>{switchText(p)}<br />{value(p.dimming, "%")}</td>
             <td>{value(p.voltage_v, "V")}<br />{value(p.current_a, "A")}</td>
-            <td>{value(p.active_w, "W")}</td>
+            <td className="tabular-nums">{value(p.active_w, "W")}<br />
+              <span className={(p.active_w ?? 0) >= 5 && p.power_factor != null && p.power_factor < 0.5
+                ? "font-semibold text-orange-700 dark:text-orange-300" : "text-muted-foreground"}>
+                PF {factor(p)}
+              </span>
+            </td>
             <td className={p.event_kind === "alarm" ? "text-destructive" : "text-muted-foreground"}>{p.event_tag || "常规"}</td>
           </tr>)}</tbody>
         </table>

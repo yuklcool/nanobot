@@ -4103,6 +4103,41 @@ describe("Lighting asset shortcuts", () => {
     patrolView.unmount();
   });
 
+  it("compares the trigger rule with the selected arm and shows PF without adding a sixth column", async () => {
+    const stamp = "2026-12-31 06:36:57";
+    const point = { cop_date: stamp, switch_on: false, dimming: 50, voltage_v: 226.5, current_a: 0.22,
+      active_w: 23.92, power_factor: 0.48, event_kind: "alarm", event_tag: "灯源异常灭灯触发" };
+    const alarm = { alarm_id: "first", alone_lamp_id: "aux", effect: "辅道灯", first_at: stamp, last_at: stamp,
+      name: "灯源异常灭灯", tag: "功率因数偏低", reason: "请核对现场亮灯情况。", nearest_point_ts: stamp,
+      trigger_snapshot: "12-31 06:36:57 / 226.5V / 0.22A / 23.92W / PF 0.48 / 调光 50%", trigger_points: [] };
+    const rule = "LED 亮灯判定要求电压 > 80V、电流 ≥ 0.05A、PF ≥ 0.50，触发附近实测 PF 0.48 低于 0.50。";
+    const view = render(<ToastProvider><PolePatrolDrawer target={{ pole_code: "贺州大道134", hours: 24 }}
+      onLoad={vi.fn().mockResolvedValue({
+        pole_code: "贺州大道134", hours: 24, verdict_tone: "warn", verdict_text: "请核验灯臂",
+        arms: [{ alone_lamp_id: "aux", effect: "辅道灯", rated_w: 50, points: [
+          point, { ...point, cop_date: "2026-12-31 06:38:57", power_factor: null },
+          { ...point, cop_date: "2026-12-31 06:39:57", power_factor: 0.5 },
+          { ...point, cop_date: "2026-12-31 06:40:57", power_factor: 0, active_w: 0 },
+        ] }],
+        alarms: [{ ...alarm, trigger_rule: rule }, { ...alarm, alarm_id: "second", name: "疑似漏电", trigger_rule: null }],
+        past_alarms: [],
+      })} onClose={vi.fn()} onArchive={vi.fn()} onRepair={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      const drawer = within(await screen.findByTestId("pole-patrol-drawer"));
+      const table = within(await drawer.findByRole("table"));
+      expect(table.getAllByRole("columnheader")).toHaveLength(5);
+      expect(table.getByText("功率 / PF")).toBeVisible();
+      expect(table.getByText("PF 0.48")).toHaveClass("text-orange-700", "dark:text-orange-300");
+      expect(table.getByText("PF 0.48").closest("td")).toHaveTextContent("23.92W");
+      expect(table.getByText("PF -")).toBeVisible();
+      expect(table.getByText("PF 0.50")).not.toHaveClass("text-orange-700");
+      expect(table.getByText("PF 0.00")).not.toHaveClass("text-orange-700");
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("功率因数 0.48");
+      expect(drawer.getByText(/触发条件/).closest("article")).toHaveTextContent(rule);
+      expect(drawer.getByText("疑似漏电").closest("article")).not.toHaveTextContent("触发条件");
+    } finally { view.unmount(); }
+  });
+
   it("surfaces non-current unresolved alarms in global search, patrol drawer, alarms funnel, and topology inspector", async () => {
     const { socket, close } = workspace();
     try {
