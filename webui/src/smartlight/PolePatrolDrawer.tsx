@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
@@ -112,6 +112,185 @@ function Trace({ points, index, rated, events, select }: {
   );
 }
 
+const lowTags = ["调光低流", "带电低流", "功率因数偏低"];
+const isLit = (p: PatrolPoint) => p.switch_on && (p.voltage_v ?? 0) > 100 && (p.active_w ?? 0) > 0;
+
+function headline(data: PatrolData) {
+  const safety = [...new Set(data.alarms.filter(a => a.tag === "安全隐患").map(a => a.name))];
+  if (safety.length) return "存在安全告警（" + safety[0] + (safety.length > 1 ? "等" : "") + "），请优先现场排查";
+  if (data.alarms.length) {
+    if (data.alarms.every(a => lowTags.includes(a.tag))) {
+      return data.arms.some(a => a.points.some(isLit))
+        ? "巡测有亮灯记录，疑似调光或功率因数触发告警"
+        : "疑似电流或功率因数触发告警，请核对亮灭";
+    }
+    return "存在 " + data.alarms.length + " 条未消告警，请结合时间轴核验";
+  }
+  if (!data.arms.length || data.arms.every(a => !a.points.length)) return "暂无巡测记录，亮灭待核";
+  if (data.arms.some(a => !a.points.length)) return "部分灯臂缺少巡测，亮灭待核";
+  if (data.arms.some(a => !a.points.some(isLit))) return "部分灯臂未见亮灯记录，请核验供电和灯具";
+  if (data.verdict_tone === "err") return "巡测曾出现异常，请复核分臂电参";
+  return data.arms.every(a => a.points.every(isLit))
+    ? "巡测亮灯正常，当前无未消告警" : "各臂均有亮灯记录，当前无未消告警";
+}
+
+const dots = {
+  danger: "bg-destructive", warning: "bg-orange-500", history: "bg-orange-400/60",
+  clear: "bg-emerald-500", reading: "bg-blue-500",
+};
+type TimelineEntry = {
+  at: string; armId: string | null; effect: string; title: string; reading: string;
+  tone: keyof typeof dots; priority: number; status?: string; alarm?: Alarm;
+};
+
+function snapshotReading(snapshot: string | undefined, pf: boolean) {
+  const parts = snapshot?.split(" / ") ?? [];
+  const factor = pf && parts.find(part => part.startsWith("PF "));
+  return factor || parts.filter(part => /[AW%]$/.test(part)).map(part => part.replace("调光 ", "")).join(" / ");
+}
+
+function patrolTimeline(data: PatrolData) {
+  // One time marker per second. Keep distinct alarms and arms individually selectable.
+  const groups = new Map<number, TimelineEntry[]>();
+  function add(entry: TimelineEntry) {
+    const second = Math.floor(time(entry.at) / 1000);
+    if (!Number.isFinite(second)) return;
+    const rows = groups.get(second) ?? [];
+    if (!rows.some(r => r.armId === entry.armId && r.effect === entry.effect && r.title === entry.title)) {
+      rows.push(entry);
+      groups.set(second, rows);
+    }
+  }
+
+  for (const a of [...data.alarms, ...data.past_alarms]) {
+    const base = { alarm: a, armId: a.alone_lamp_id, effect: a.effect };
+    const safety = a.tag === "安全隐患";
+    const warning = a.non_current || lowTags.includes(a.tag);
+    const historical = a.historical || !!a.cleared_at;
+    const status = historical ? "历史已解除" : safety ? "安全隐患" : a.non_current ? "非当前"
+      : warning ? "疑似" + a.tag : "未消";
+    const tone = historical ? "history" : safety || !warning ? "danger" : "warning";
+    const pf = a.tag === "功率因数偏低";
+    add({ ...base, at: a.first_at, title: a.name + "触发", status, tone,
+      reading: snapshotReading(a.trigger_snapshot, pf), priority: safety && !historical ? 0 : 1 });
+    if (a.cleared_at) {
+      add({ ...base, at: a.cleared_at, title: a.name + " 自动消警", tone: "clear",
+        reading: snapshotReading(a.clear_snapshot, false), priority: 1 });
+    } else if (!historical && !a.non_current && (safety || !warning) && time(a.last_at) - time(a.first_at) >= 60000) {
+      add({ ...base, at: a.last_at, title: a.name + "刷新", status, tone,
+        reading: snapshotReading(a.refresh_snapshot, pf), priority: 3 });
+    }
+  }
+  for (const arm of data.arms) {
+    const first = arm.points.find(isLit);
+    const last = arm.points.at(-1);
+    function sample(p: PatrolPoint, title: string) {
+      const reading = [p.dimming != null && p.dimming + "%", p.active_w != null && p.active_w + "W"]
+        .filter(Boolean).join(" / ");
+      add({ at: p.cop_date, armId: arm.alone_lamp_id, effect: arm.effect, title, reading, tone: "reading", priority: 2 });
+    }
+    if (first) sample(first, "开灯记录");
+    if (last && ![...groups.values()].some(rows => rows.some(r => r.armId === arm.alone_lamp_id
+      && r.at.slice(0, 16) === last.cop_date.slice(0, 16)))) sample(last, "末次巡测");
+  }
+  const ordered = [...groups.entries()].sort(([a], [b]) => a - b);
+  const priority = (rows: TimelineEntry[]) => Math.min(...rows.map(r => r.priority));
+  // At equal priority retain the actual end of the night before intermediate readings.
+  const last = ordered.at(-1)?.[0];
+  const keyTimes = new Set([...ordered].sort(([ta, a], [tb, b]) =>
+    priority(a) - priority(b) || Number(tb === last) - Number(ta === last),
+  ).slice(0, 6).map(([second]) => second));
+  return { ordered, keyTimes };
+}
+
+function VisualSummary({ data, armId, onArm, onEvent }: {
+  data: PatrolData; armId?: string | null; onArm: (arm: Arm) => void; onEvent: (entry: TimelineEntry) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [showText, setShowText] = useState(false);
+  const { ordered, keyTimes } = useMemo(() => patrolTimeline(data), [data]);
+  const nonCurrent = data.alarms.filter(a => a.non_current).length;
+  return (
+    <section data-testid="patrol-visual-summary" className="space-y-2">
+      <div className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-2",
+        data.verdict_tone === "err" ? "border-destructive/40 bg-destructive/5"
+          : data.verdict_tone === "warn" ? "border-orange-500/40 bg-orange-500/5" : "border-emerald-500/40 bg-emerald-500/5")}>
+        <h3 className="font-semibold">AI 同轴核验结论</h3>
+        <span className="order-last w-full font-medium sm:order-none sm:w-auto">{headline(data)}</span>
+        <span className="ml-auto flex flex-wrap gap-1 text-[11px] font-medium">
+          <span className="rounded bg-background/80 px-1.5">未消 {data.alarms.length}{nonCurrent > 0 && "（含非当前 " + nonCurrent + "）"}</span>
+          {data.past_alarms.length > 0 && <span className="rounded bg-emerald-500/10 px-1.5 text-emerald-800 dark:text-emerald-300">
+            已解除 {data.past_alarms.length}
+          </span>}
+        </span>
+      </div>
+      <div className="space-y-1">
+        {data.arms.map((arm, i) => {
+          const lit = arm.points.filter(isLit).length;
+          const total = arm.points.length;
+          const levels: number[] = [];
+          for (const p of arm.points) {
+            if (p.dimming != null && levels.at(-1) !== p.dimming) levels.push(p.dimming);
+          }
+          return <button key={arm.alone_lamp_id || i} type="button" aria-pressed={armId === arm.alone_lamp_id}
+            onClick={() => onArm(arm)}
+            className="block w-full rounded-lg border border-border px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60 aria-pressed:border-primary/50 aria-pressed:bg-primary/5">
+            <span className="flex items-center gap-2">
+              <strong>{arm.effect} {arm.rated_w != null && arm.rated_w > 0 && arm.rated_w + "W"}</strong>
+              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                <span className={cn("block h-full rounded-full", lit === total ? "bg-emerald-500" : "bg-blue-500")}
+                  style={{ width: (total ? lit / total * 100 : 0) + "%" }} />
+              </span>
+              <span className="text-[11px] font-medium">{total ? lit + "/" + total + " 亮灯" : "暂无巡测"}</span>
+            </span>
+            {levels.length > 0 && <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+              调光{levels.map((level, index) => <span key={index} className="inline-flex items-center gap-1">
+                {index > 0 && "→"}<span className="rounded bg-muted px-1.5 text-foreground">{levels.length === 1 && "恒定 "}{level}%</span>
+              </span>)}
+            </span>}
+          </button>;
+        })}
+      </div>
+      <div data-testid="patrol-event-timeline" className="rounded-lg border border-border px-2.5 py-2">
+        <div className="mb-1 flex items-center justify-between">
+          <h4 className="font-semibold">整晚事件时间轴</h4>
+          {!!ordered.length && <span className="text-[11px] text-muted-foreground">点击节点查看曲线</span>}
+        </div>
+        {!ordered.length && <p className="text-muted-foreground">暂无可核验的时间节点</p>}
+        <ol className="space-y-0.5">
+          {ordered.map(([second, rows]) => (expanded || keyTimes.has(second)) && (
+            <li key={second} className="relative pl-3 before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-border">
+              {rows.map((entry, i) => <button key={i} type="button" onClick={() => onEvent(entry)}
+                className="relative flex w-full items-baseline gap-2 rounded px-1 py-1 text-left text-[11px] hover:bg-muted focus-visible:bg-muted sm:text-xs">
+                <span className={cn("absolute top-2.5 -left-3 size-2 rounded-full ring-2 ring-card", dots[entry.tone])} />
+                <span className="w-[11ch] shrink-0 font-mono whitespace-nowrap text-muted-foreground">
+                  {i === 0 && <time dateTime={entry.at.replace(" ", "T")} title={entry.at}>{entry.at.slice(5, 16)}</time>}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="text-muted-foreground sm:min-w-14">[{entry.effect}]</span>
+                  <span className={cn("font-medium sm:min-w-28", entry.tone === "clear" && "text-emerald-700 dark:text-emerald-300")}>{entry.title}</span>
+                  <span className="font-mono text-muted-foreground">{entry.reading}</span>
+                  {entry.status && <span className={cn("rounded px-1 font-medium sm:ml-auto sm:text-[11px]",
+                    entry.tone === "danger" ? "bg-destructive/10 text-destructive"
+                      : entry.tone === "history" ? "bg-muted text-muted-foreground"
+                      : "bg-orange-500/10 text-orange-800 dark:text-orange-300")}>{entry.status}</span>}
+                </span>
+              </button>)}
+            </li>
+          ))}
+        </ol>
+        <div className="flex items-center justify-between text-[11px] font-medium text-primary">
+          {ordered.length > 6 && <button type="button" className="mt-1 hover:underline" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "展开全部 " + ordered.length + " 个节点"}</button>}
+          {data.verdict_text && <button type="button" aria-expanded={showText} className="mt-1 ml-auto hover:underline"
+            onClick={() => setShowText(!showText)}>{showText ? "收起文字版结论" : "查看文字版结论"}</button>}
+        </div>
+        {showText && <p className="mt-2 border-t pt-2 text-muted-foreground">{data.verdict_text}</p>}
+      </div>
+    </section>
+  );
+}
+
 function Verification({ data, target, archive, busy, repair }: {
   data: PatrolData; target: PatrolTarget; archive: (ids: string[]) => void; busy: boolean; repair: () => void;
 }) {
@@ -133,21 +312,46 @@ function Verification({ data, target, archive, busy, repair }: {
   const archiveIds = data.alarms.flatMap(a => a.archivable && a.event_id ? [a.event_id] : []);
   const visible = onlyEvents ? points.filter(p => p.event_kind !== "normal") : points;
 
-  function locate(a: Alarm, trigger = false) {
-    const past = trigger || a.trigger_points.some(p => p.cop_date === a.nearest_point_ts);
+  function showChart() {
+    requestAnimationFrame(() => chart.current?.scrollIntoView?.({ block: "start", behavior: "smooth" }));
+  }
+
+  function selectArm(id: string, at: string | null = null) {
+    setArmId(id);
+    setAlarm(undefined);
+    setOld(false);
+    setStamp(at);
+  }
+
+  function locate(a: Alarm, at?: string) {
+    const past = at ? at === a.first_at && a.trigger_points.length > 0
+      : a.trigger_points.some(p => p.cop_date === a.nearest_point_ts);
     setAlarm(a);
     setOld(past);
     setArmId(a.alone_lamp_id ?? "");
-    setStamp(past ? a.trigger_points.reduce((best, p) => Math.abs(time(p.cop_date) - time(a.first_at))
-      < Math.abs(time(best.cop_date) - time(a.first_at)) ? p : best).cop_date : a.nearest_point_ts);
-    chart.current?.scrollIntoView?.({ block: "nearest" });
+    if (at) {
+      const samples = past ? a.trigger_points : data.arms.find(item => item.alone_lamp_id === a.alone_lamp_id)?.points;
+      // Match the server's 30-minute radius, never substituting a refresh for an old trigger.
+      const distance = (p: PatrolPoint) => Math.abs(time(p.cop_date) - time(at));
+      const nearest = samples?.reduce<PatrolPoint | undefined>((best, p) => !best || distance(p) < distance(best) ? p : best, undefined);
+      setStamp(nearest && distance(nearest) <= 30 * 60000 ? nearest.cop_date : null);
+    } else {
+      setStamp(a.nearest_point_ts);
+    }
+    showChart();
   }
 
   function card(a: Alarm) {
     const selected = alarm === a;
+    // The first sentence repeats the current rule. Keep the follow-up advice or clearance evidence.
+    const reason = a.trigger_rule && (a.tag === "调光低流" || a.tag === "带电低流")
+      ? a.reason.replace(/^[^。]*现行欠流阈值[^。]*。(?=.)/, first =>
+        first.includes("已高于") ? "触发附近电流已高于现行阈值。" : "") : a.reason;
     return (
-      <article key={a.alarm_id} className={cn("rounded-lg border", selected ? "border-primary bg-primary/5" : "border-border")}>
-        <button type="button" className="block w-full space-y-1 break-words p-2.5 text-left hover:bg-muted/60"
+      <article key={a.alarm_id} className={cn("rounded-lg border",
+        selected ? "border-primary bg-primary/5" : a.historical ? "border-border/50" : "border-border")}>
+        <button type="button" className={cn("block w-full space-y-1 break-words px-2.5 text-left hover:bg-muted/60",
+          a.historical ? "py-1.5 text-[11px]" : "py-2")}
           aria-pressed={selected} onClick={() => locate(a)}>
           <span className="flex flex-wrap items-center gap-1.5">
             <strong className={a.historical ? "" : a.non_current ? "text-orange-700 dark:text-orange-300" : "text-destructive"}>{a.name}</strong>{a.effect}
@@ -164,26 +368,33 @@ function Verification({ data, target, archive, busy, repair }: {
             {a.pending_days != null && <span>{a.pending_days ? "持续 " + a.pending_days + " 天" : "不足 1 天"}</span>}
             <span className="ml-auto rounded bg-muted px-1.5 py-0.5 font-medium">{a.tag}</span>
           </span>
-          <span className="block text-muted-foreground">
-            首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}{a.cleared_at ? " / 解除 " + a.cleared_at : ""}
+          <span className="block space-y-0.5 rounded-md bg-muted/40 px-2 py-1 font-mono text-[11px] leading-4 tabular-nums">
+            <span className="block text-muted-foreground">
+              首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}{a.cleared_at ? " / 解除 " + a.cleared_at : ""}
+            </span>
+            <span className="block">触发附近 {a.trigger_snapshot}</span>
+            {a.last_at && a.last_at !== a.first_at && <span className="block">刷新附近 {a.refresh_snapshot}</span>}
+            {a.cleared_at && a.clear_snapshot && (
+              <span className="block text-emerald-700 dark:text-emerald-300">解除附近 {a.clear_snapshot}</span>
+            )}
           </span>
-          <span className="block">触发附近 {a.trigger_snapshot}</span>
-          {a.last_at && a.last_at !== a.first_at && <span className="block">刷新附近 {a.refresh_snapshot}</span>}
-          {a.cleared_at && a.clear_snapshot && (
-            <span className="block text-emerald-700 dark:text-emerald-300">解除附近 {a.clear_snapshot}</span>
-          )}
           {a.trigger_rule && <span className="block leading-relaxed">
             <strong className="text-primary">触发条件</strong> {a.trigger_rule}
           </span>}
-          <span className="block font-medium">{a.reason}</span>
+          <span className="block font-medium">{reason}</span>
         </button>
         {a.trigger_points.length > 0 && <button type="button" className="px-2.5 pb-2 text-primary hover:underline"
-          onClick={() => locate(a, true)}>查看首次触发前后 30 分钟</button>}
+          onClick={() => locate(a, a.first_at)}>查看首次触发前后 30 分钟</button>}
       </article>
     );
   }
 
   return <>
+    <VisualSummary data={data} armId={armId} onArm={a => { selectArm(a.alone_lamp_id); showChart(); }}
+      onEvent={entry => {
+        if (entry.alarm) locate(entry.alarm, entry.at);
+        else if (entry.armId) { selectArm(entry.armId, entry.at); showChart(); }
+      }} />
     <section className="space-y-2">
       <h3 className="font-semibold">① 未消告警触发时刻对照（{data.alarms.length} 条）</h3>
       {target.event && !requested && <p>指定告警已不在本次记录中，请核对时间范围或归档状态。</p>}
@@ -191,18 +402,18 @@ function Verification({ data, target, archive, busy, repair }: {
       {!data.alarms.length && <p className="text-muted-foreground">该杆暂无未消告警</p>}
       {data.past_alarms.length > 0 && <><p className="text-muted-foreground">本时段已解除历史记录</p>{data.past_alarms.map(card)}</>}
     </section>
-    <section ref={chart} className="space-y-2">
+    <section ref={chart} className="scroll-mt-3 space-y-2">
       <h3 className="font-semibold">② {old ? "首次触发附近" : "近 " + data.hours + " 小时"}分臂巡测曲线</h3>
       <div className="flex flex-wrap gap-1">
         {data.arms.map((a, i) => <button type="button" key={a.alone_lamp_id || i} className={pill}
-          aria-pressed={!old && arm === a} onClick={() => { setArmId(a.alone_lamp_id); setAlarm(undefined); setOld(false); setStamp(null); }}>
+          aria-pressed={!old && arm === a} onClick={() => selectArm(a.alone_lamp_id)}>
           {old && arm === a && "返回近 " + data.hours + " 小时 "}{a.effect}
           {data.arms.filter(b => b.effect === a.effect).length > 1 && " " + (i + 1)}
         </button>)}
       </div>
-      {alarm && cursor < 0 && <p className="text-muted-foreground">未匹配到对应采样，不能据此判断告警时的亮灭。</p>}
-      {arm && points.length > 0 ? <Trace points={points} index={cursor < 0 ? points.length - 1 : cursor} rated={arm.rated_w}
-        events={related} select={i => setStamp(points[i].cop_date)} /> : <p>暂无对应巡测记录</p>}
+      {alarm && cursor < 0 && <p className="text-muted-foreground">未匹配到对应采样，不能据此判断告警时的亮灭。请选择灯臂查看全部巡测。</p>}
+      {arm && points.length > 0 && !(alarm && cursor < 0) ? <Trace points={points} index={cursor < 0 ? points.length - 1 : cursor} rated={arm.rated_w}
+        events={related} select={i => setStamp(points[i].cop_date)} /> : !alarm && <p>暂无对应巡测记录</p>}
     </section>
     <section className="space-y-2">
       <h3 className="font-semibold">③ 原始巡测记录明细表</h3>
@@ -294,7 +505,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
   const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (a.non_current ? "（非当前未解除）" : "") + " " + a.effect + "，触发附近 " + a.trigger_snapshot)].join(" ");
   return (
     <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
-      <SheetContent className="w-[calc(100vw-1rem)] gap-4 overflow-y-auto bg-card px-3 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[660px] sm:px-5"
+      <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card px-3 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[660px] sm:px-5"
         data-testid="pole-patrol-drawer">
         <SheetTitle className="break-all pr-8 text-base">{code} / 单灯巡测与告警核验</SheetTitle>
         <SheetDescription className="text-xs">
@@ -311,11 +522,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
               + summary + " 请给出现场核查建议。");
           }}>让小羲深度诊断此杆巡测</Button>}
         </div>
-        {data && <>
-          <section className={cn("rounded-lg border p-3", data.verdict_tone === "ok" ? "border-emerald-500/50 bg-emerald-500/10"
-            : data.verdict_tone === "err" ? "border-destructive/50 bg-destructive/10" : "border-orange-500/50 bg-orange-500/10")}>
-            <h3 className="mb-1 font-semibold">AI 同轴核验结论</h3>{data.verdict_text}
-          </section>
+        {data && (
           <Verification data={data} target={revision ? { pole_code: code } : target} archive={archive} busy={busy}
             repair={() => {
               onClose();
@@ -324,7 +531,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
                 ...(data.lng && data.lat && hasValidCoord(data.lng, data.lat) ? { lng: data.lng, lat: data.lat } : {}),
                 diagnosis: (summary ?? data.verdict_text).slice(0, 2000) });
             }} />
-        </>}
+        )}
       </SheetContent>
     </Sheet>
   );

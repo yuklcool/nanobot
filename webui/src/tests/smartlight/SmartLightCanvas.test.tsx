@@ -3097,6 +3097,13 @@ describe("Lighting asset shortcuts", () => {
       expect(await screen.findByTestId("patrol-cursor")).toHaveTextContent("00:10:14");
       const drawer = within(screen.getByTestId("pole-patrol-drawer"));
       expect(drawer.getByText("辅道灯", { selector: "button" })).toHaveAttribute("aria-pressed", "true");
+      const timeline = within(drawer.getByTestId("patrol-event-timeline"));
+      fireEvent.click(timeline.getByRole("button", { name: /欠流报警触发/ }));
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("2026-11-17 05:14:06");
+      fireEvent.click(timeline.getByRole("button", { name: /末次巡测/ }));
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("2026-12-29 00:25:14");
+      fireEvent.click(drawer.getByText("调光低流"));
+      expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("00:10:14");
       fireEvent.change(drawer.getByLabelText("逐点查看巡测"), { target: { value: "1" } });
       expect(drawer.getByTestId("patrol-cursor")).toHaveTextContent("00:25:14");
       fireEvent.click(drawer.getByText("仅调光切换与告警点"));
@@ -4103,6 +4110,74 @@ describe("Lighting asset shortcuts", () => {
     patrolView.unmount();
   });
 
+  it("links the patrol timeline to each arm, trigger, refresh and clearance while keeping the full verdict available", async () => {
+    const point = (cop_date: string, dimming: number, active_w: number) => ({
+      cop_date, dimming, active_w, switch_on: true, voltage_v: 228, current_a: 0.1, power_factor: 0.91,
+      event_kind: "normal", event_tag: "",
+    });
+    const main = [point("2026-12-30 18:01:00", 80, 171), point("2026-12-31 01:10:05", 80, 169),
+      point("2026-12-31 06:29:06", 80, 170), point("2026-12-31 07:00:00", 80, 171.7)];
+    const side = [point("2026-12-30 18:06:00", 80, 72), point("2026-12-30 22:01:02", 30, 21.6),
+      point("2026-12-31 03:56:00", 30, 22), point("2026-12-31 04:00:07", 50, 36),
+      point("2026-12-31 06:59:00", 80, 71)];
+    const verdict = "完整核验记录，供值班人员复制汇报。";
+    const send = vi.fn();
+    const view = render(<ToastProvider><PolePatrolDrawer target={{ pole_code: "潇贺大道561" }}
+      onLoad={vi.fn().mockResolvedValue({
+        pole_code: "潇贺大道561", hours: 24, verdict_tone: "err", verdict_text: verdict,
+        arms: [{ alone_lamp_id: "main", effect: "主道灯", rated_w: 220, points: main },
+          { alone_lamp_id: "side", effect: "辅道灯", rated_w: 90, points: side }],
+        alarms: [{ alarm_id: "safety", name: "灯杆漏电", tag: "安全隐患", effect: "主道灯", alone_lamp_id: "main",
+          first_at: "2026-12-31 01:10:00", last_at: "2026-12-31 06:29:00", trigger_points: [],
+          nearest_point_ts: main[1].cop_date, reason: "请现场复核线路安全。", trigger_snapshot: "01:10:05 / 169W",
+          refresh_snapshot: "06:29:06 / 170W" }],
+        past_alarms: [{ alarm_id: "past", name: "欠流报警", tag: "调光低流", effect: "辅道灯", alone_lamp_id: "side",
+          historical: true, first_at: "2026-12-30 22:01:00", last_at: "2026-12-31 03:56:00",
+          cleared_at: "2026-12-31 04:00:00", nearest_point_ts: side[1].cop_date, trigger_points: [],
+          trigger_snapshot: "12-30 22:01:02 / 228V / 0.1A / 21.6W / 调光 30%",
+          clear_snapshot: "12-31 04:00:07 / 228V / 0.16A / 36W / 调光 50%",
+          trigger_rule: "LED 90W 电流 ≤ 0.15A，触发附近实测 0.1A。",
+          reason: "额定 90W，调光 30% 时实测 0.1A，触发现行欠流阈值 0.15A。04:00 电流回升，已自动消警。" }],
+      })} onClose={vi.fn()} onArchive={vi.fn()} onRepair={vi.fn()} onSendPrompt={send} /></ToastProvider>);
+    try {
+      const summary = within(await screen.findByTestId("patrol-visual-summary"));
+      const timeline = within(summary.getByTestId("patrol-event-timeline"));
+      expect(summary.getByText(/优先现场排查/)).toHaveTextContent("灯杆漏电");
+      expect(summary.getByText("4/4 亮灯")).toBeVisible();
+      expect(summary.getByText("恒定 80%")).toBeVisible();
+      const sideButton = summary.getByRole("button", { name: /辅道灯.*90W/ });
+      expect(sideButton.textContent).toContain("80%→30%→50%→80%");
+      expect(screen.queryByText(verdict)).toBeNull();
+      expect(screen.queryByText(/触发现行欠流阈值/)).toBeNull();
+      expect(screen.getByText(/04:00 电流回升/)).toBeVisible();
+      fireEvent.click(summary.getByText("查看文字版结论"));
+      expect(summary.getByText(verdict)).toBeVisible();
+      fireEvent.click(sideButton);
+      expect(sideButton).toHaveAttribute("aria-pressed", "true");
+      const cursor = () => screen.getByTestId("patrol-cursor");
+      expect(cursor()).toHaveTextContent("06:59:00");
+      expect(timeline.getAllByRole("listitem")).toHaveLength(6);
+      fireEvent.click(timeline.getByText(/展开全部 .* 个节点/));
+      const times = timeline.getAllByRole("listitem").map(row => row.querySelector("time")!.dateTime);
+      expect(times).toEqual([...times].sort());
+      expect(times.length).toBeGreaterThan(6);
+      fireEvent.click(timeline.getByRole("button", { name: /主道灯.*开灯/ }));
+      expect(cursor()).toHaveTextContent("18:01:00");
+      fireEvent.click(timeline.getByRole("button", { name: /辅道灯.*欠流报警.*触发/ }));
+      expect(cursor()).toHaveTextContent("22:01:02");
+      expect(cursor()).toHaveTextContent("21.6W");
+      fireEvent.click(timeline.getByRole("button", { name: /辅道灯.*欠流报警.*自动消警/ }));
+      expect(cursor()).toHaveTextContent("04:00:07");
+      fireEvent.click(timeline.getByRole("button", { name: /灯杆漏电.*刷新/ }));
+      expect(cursor()).toHaveTextContent("06:29:06");
+      expect(sideButton).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(timeline.getByText("收起"));
+      expect(timeline.getAllByRole("listitem")).toHaveLength(6);
+      fireEvent.click(screen.getByText("让小羲深度诊断此杆巡测"));
+      expect(send).toHaveBeenCalledWith(expect.stringContaining(verdict));
+    } finally { view.unmount(); }
+  });
+
   it("compares the trigger rule with the selected arm and shows PF without adding a sixth column", async () => {
     const stamp = "2026-12-31 06:36:57";
     const point = { cop_date: stamp, switch_on: false, dimming: 50, voltage_v: 226.5, current_a: 0.22,
@@ -4313,6 +4388,14 @@ describe("Lighting asset shortcuts", () => {
     );
     const patrolDrawer = within(await screen.findByTestId("pole-patrol-drawer"));
     await patrolDrawer.findByText("① 未消告警触发时刻对照（2 条）");
+    const timeline = within(patrolDrawer.getByTestId("patrol-event-timeline"));
+    const simultaneous = timeline.getByRole("button", { name: /灯杆漏电触发/ }).closest("li")!;
+    expect(simultaneous.querySelectorAll("time")).toHaveLength(1);
+    expect(within(simultaneous).getByRole("button", { name: /欠流报警触发.*非当前/ })).toBeVisible();
+    expect(timeline.queryByRole("button", { name: /末次巡测/ })).toBeNull();
+    fireEvent.click(timeline.getByRole("button", { name: /灯杆漏电刷新/ }));
+    expect(patrolDrawer.getByText(/未匹配到对应采样/)).toBeVisible();
+    expect(patrolDrawer.queryByTestId("patrol-cursor")).toBeNull();
     expect(patrolDrawer.getByText("非当前（未解除）")).toBeVisible();
     expect(patrolDrawer.getByText("本时段已解除历史记录")).toBeVisible();
     expect(patrolDrawer.getByText("已解除")).toBeVisible();
