@@ -22,6 +22,8 @@ import { CabinetHistoryDrawer } from "../../smartlight/CabinetHistoryDrawer";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
+import { GovernanceCenterDrawer } from "../../smartlight/GovernanceCenterDrawer";
+import type { GovernanceOverview } from "../../smartlight/types";
 import {
   TILE_SIZE,
   buildSequentialCableRoutes,
@@ -871,7 +873,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
         ).toBe(true),
       );
 
-      await screen.findByTestId("smartlight-view-topology");
+      expect(await screen.findByTestId("smartlight-view-topology")).toHaveClass("pb-20");
       await waitFor(() =>
         expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("桃源路 0084箱支路1-2未吸合"),
       );
@@ -888,7 +890,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       ).length;
 
       fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
-      await screen.findByTestId("smartlight-view-briefing");
+      expect(await screen.findByTestId("smartlight-view-briefing")).toHaveClass("pb-20");
       fireEvent.click(screen.getByTestId("smartlight-tab-topology"));
       expect(screen.getByTestId("topology-causal-chain")).toHaveTextContent("景观大道 0084箱支路1-2未吸合");
       expect(
@@ -909,7 +911,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       // Jump from Pole Inspector -> TAB 3: ControlSimulatorView (zero duplicate control_sim mount RPC!)
       const ctrlReqBefore = socket.sent.filter((f) => f.action === "smartlight.canvas.control_sim").length;
       fireEvent.click(within(inspector).getByRole("button", { name: /送入控灯沙盘/ }));
-      await screen.findByTestId("smartlight-view-control");
+      expect(await screen.findByTestId("smartlight-view-control")).toHaveClass("pb-20");
       await waitFor(() =>
         expect(screen.getByTestId("relay-group-07740002")).toHaveTextContent("支路6（公安监控外接电）"),
       );
@@ -1024,7 +1026,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
 
       // TAB 5: EnergyAuditView — MISSING_METER_UPLOAD + total_count + [定位地图]
       fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
-      await screen.findByTestId("smartlight-view-audit");
+      expect(await screen.findByTestId("smartlight-view-audit")).toHaveClass("pb-20");
       await waitFor(() => expect(screen.getByText(/桃源路（116杆）/)).toBeInTheDocument());
 
       fireEvent.click(screen.getByRole("button", { name: "配电箱日用电异动稽核" }));
@@ -2929,6 +2931,64 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
 
 
 describe("SmartLight shift operations", () => {
+  it("separates alarm rule counts from pending events in governance and audit", () => {
+    const data: GovernanceOverview = {
+      pending_noise: 1556, comparisons: [], recent: [],
+      totals: { original: 14, automatic: 10, applied: 2, manual: 2, saved: 2 },
+      domains: [
+        { domain: "alarms", title: "告警阈值与亮灯自愈", original: 11, automatic: 9, applied: 1, manual: 1, saved: 1, note: "" },
+        { domain: "coords", title: "灯杆坐标补录", original: 3, automatic: 1, applied: 1, manual: 1, saved: 1, note: "" },
+      ],
+    };
+    const drawer = render(<GovernanceCenterDrawer data={data} loading={false} error={false} reload={vi.fn()}
+      close={vi.fn()} act={vi.fn()} details={vi.fn()} download={vi.fn()} />);
+    const alarms = screen.getByTestId("governance-alarms");
+    expect(alarms).toHaveTextContent("按规则计");
+    expect(alarms).toHaveTextContent("覆盖待核销误报 " + (1556).toLocaleString() + " 条");
+    expect(alarms).toHaveTextContent(/总规则\s*11\s*可自动\s*9\s*已启用\s*1\s*需手选\s*1/);
+    expect(screen.getByTestId("governance-coords")).toHaveTextContent("总待治理");
+    drawer.unmount();
+    render(<ToastProvider><EnergyAuditView data={normalizeAudit({})} governance={data} chartMode="rate"
+      loading={false} selectedHealthNode={null} onSelectChartMode={vi.fn()} onSelectHealthNode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    expect(screen.getByTestId("audit-governance-alarms")).toHaveTextContent("原生 11 类规则，工作台已启用 1 类");
+    expect(screen.getByTestId("audit-governance-coords")).toHaveTextContent("原生 3 项，工作台已配置 1 项");
+    expect(screen.queryByTestId("energy-filter-group")).toBeNull();
+  });
+
+  it("filters abnormal energy including zero and missing readings before paging and searching", () => {
+    const rows = [
+      { rtu_code: "ok", flag: "normal" }, { rtu_code: "zero", flag: "normal", status_code: "ZERO_METER_READING" },
+      { rtu_code: "missing", flag: "normal", status_code: "MISSING_METER_UPLOAD" },
+      { rtu_code: "drop", flag: "drop" },
+      ...Array.from({ length: 8 }, (_, i) => ({ rtu_code: "spike" + i, flag: "spike" })),
+    ];
+    const audit = (energy_anomalies: typeof rows) => <ToastProvider>
+      <EnergyAuditView data={normalizeAudit({ energy_anomalies })} chartMode="energy" loading={false}
+        selectedHealthNode={null} onSelectChartMode={vi.fn()} onSelectHealthNode={vi.fn()}
+        onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />
+    </ToastProvider>;
+    const view = render(audit(rows));
+    const filters = within(screen.getByTestId("energy-filter-group"));
+    expect(filters.getByText("全部 (12)")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("audit-expand-toggle")).toHaveTextContent("展开全部 12 条");
+    fireEvent.click(filters.getByText("仅看异动与缺抄 (11)"));
+    expect(screen.queryByTestId("energy-row-ok")).toBeNull();
+    expect(screen.getByTestId("energy-row-zero")).toBeVisible();
+    expect(screen.getByTestId("energy-row-missing")).toBeVisible();
+    expect(screen.getByTestId("energy-row-drop")).toBeVisible();
+    fireEvent.click(screen.getByText("展开全部 11 条"));
+    expect(screen.getAllByTestId(/^energy-row-/)).toHaveLength(11);
+    const search = screen.getByTestId("audit-search-input");
+    fireEvent.change(search, { target: { value: "spike" } });
+    expect(screen.getAllByTestId(/^energy-row-/)).toHaveLength(8);
+    fireEvent.change(search, { target: { value: "" } });
+    view.rerender(audit(rows.slice(0, 1)));
+    expect(screen.getByText("当前无异动或缺抄配电箱")).toBeVisible();
+    fireEvent.click(filters.getByText("全部 (1)"));
+    expect(screen.getByTestId("energy-row-ok")).toBeVisible();
+  });
+
   it("links four morning questions to the matching views and sends each once", () => {
     const send = vi.fn();
     const navigate = vi.fn();
@@ -3894,6 +3954,7 @@ describe("Lighting asset shortcuts", () => {
       loadPlans={vi.fn()} onSimulate={vi.fn()} onControlAct={control} onSendPrompt={vi.fn()} /></ToastProvider>);
     try {
       const matrix = await screen.findByTestId("studio-poles");
+      expect(screen.getByTestId("smartlight-view-control")).toHaveClass("pb-20");
       expect(matrix).toHaveTextContent("江北路001");
       expect(matrix).toHaveTextContent("100%");
       fireEvent.click(screen.getByRole("button", { name: "06:00" }));
@@ -3972,6 +4033,7 @@ describe("Lighting asset shortcuts", () => {
       expect(socket.sent.some((f) => f.action === "smartlight.canvas.plans_overview")).toBe(false);
       fireEvent.click(toggle);
       await screen.findByText("双臂优化");
+      expect(screen.getByTestId("smartlight-view-control")).toHaveClass("pb-20");
       expect(screen.getByText("75%")).toBeVisible();
       expect(screen.getByText(/到期（今天）/)).toBeVisible();
       expect(screen.getByText("档位相符 60 盏")).toBeVisible();

@@ -559,7 +559,7 @@ export function ControlSimulatorView({
     </div>
   );
   if (view === "studio") return (
-    <div className="min-w-0 space-y-3 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
+    <div className="min-w-0 space-y-3 px-3.5 pb-20 pt-3.5 [overflow-wrap:anywhere] sm:px-4 sm:pt-4" data-testid="smartlight-view-control">
       {viewSwitch}
       {catalog && strategy ? <AiStrategyStudioPanel key={focusSeq} rpc={strategy} catalog={catalog} seed={focus?.category === "strategy_studio" && !seed.plan_id && !seed.intent && !seed.spec && focus.road ? { roads: [focus.road] } : seed} onSaved={saved} />
         : catalogFailed ? <button className="text-xs text-primary" onClick={() => setReload(v => v+1)}>重新加载道路与天文时刻</button>
@@ -567,7 +567,7 @@ export function ControlSimulatorView({
     </div>
   );
   if (view === "plans") return (
-    <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
+    <div className="min-w-0 space-y-4 px-3.5 pb-20 pt-3.5 [overflow-wrap:anywhere] sm:px-4 sm:pt-4" data-testid="smartlight-view-control">
       {viewSwitch}
       {catalog && strategy && <StudioSavedPlans catalog={catalog} launch={launch} restore={id => {
         if (!window.confirm("撤销这套工作台方案及其关联的支路时间和分时电流基准？")) return;
@@ -581,7 +581,7 @@ export function ControlSimulatorView({
   );
 
   return (
-    <div className="min-w-0 space-y-4 p-3.5 [overflow-wrap:anywhere] sm:p-4" data-testid="smartlight-view-control">
+    <div className="min-w-0 space-y-4 px-3.5 pb-20 pt-3.5 [overflow-wrap:anywhere] sm:px-4 sm:pt-4" data-testid="smartlight-view-control">
       {viewSwitch}
       <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl p-3">
         <div>

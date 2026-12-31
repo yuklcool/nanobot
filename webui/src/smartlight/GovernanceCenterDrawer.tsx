@@ -94,9 +94,20 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
         {data.domains.map(d => <article key={d.domain} ref={focus === d.domain ? target : undefined}
           data-testid={"governance-" + d.domain} data-focused={focus === d.domain}
           className={cn("space-y-2.5 rounded-xl border p-3", focus === d.domain && "border-primary bg-primary/5 ring-1 ring-primary")}>
-          <h3 className="text-sm font-semibold">{d.title}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold">{d.title}</h3>
+            {d.domain === "alarms" && <>
+              <span className="rounded-full bg-muted px-2 py-1 font-medium">按规则计</span>
+              {data.pending_noise != null && (
+                <span className="rounded-full bg-primary/10 px-2 py-1 font-semibold text-blue-800 dark:text-blue-200">
+                  覆盖待核销误报 {data.pending_noise.toLocaleString()} 条
+                </span>
+              )}
+            </>}
+          </div>
           <div className="grid grid-cols-4 text-center">
-            {([["总待治理", d.original], ["可自动", d.automatic], ["已生效", d.applied], ["需人工", d.manual]] as const)
+            {([[d.domain === "alarms" ? "总规则" : "总待治理", d.original], ["可自动", d.automatic],
+              [d.domain === "alarms" ? "已启用" : "已生效", d.applied], [d.domain === "alarms" ? "需手选" : "需人工", d.manual]] as const)
               .map(([title, count]) => <div key={title}><span className="text-muted-foreground">{title}</span>
                 <strong className="block text-base">{count}</strong></div>)}
           </div>

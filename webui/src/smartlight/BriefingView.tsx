@@ -113,7 +113,7 @@ export function BriefingView({
   const alarmRatio = kpis.raw_alarms > 0 ? Math.min(100, Math.round((actionableEvents / kpis.raw_alarms) * 100)) : 0;
 
   return (
-    <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-briefing">
+    <div className="space-y-3.5 px-3.5 pb-20 pt-3.5 sm:px-4 sm:pt-4" data-testid="smartlight-view-briefing">
       {/* Cockpit Hero Banner */}
       <div className="sl-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5 sm:px-4">
         <div className="flex items-center gap-3">

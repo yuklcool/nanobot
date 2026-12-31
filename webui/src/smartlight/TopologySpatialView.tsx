@@ -728,7 +728,7 @@ export function TopologySpatialView({
   );
 
   if (city && client) return (
-    <div className="space-y-3 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+    <div className="space-y-3 px-3.5 pb-20 pt-3.5 sm:px-4 sm:pt-4" data-testid="smartlight-view-topology">
       {replayNotice}
       <div className="sl-card rounded-xl p-2.5">{modes}</div>
       {alarmReturn}
@@ -742,7 +742,7 @@ export function TopologySpatialView({
   );
 
   return (
-    <div className="space-y-3 p-3.5 sm:p-4" data-testid="smartlight-view-topology">
+    <div className="space-y-3 px-3.5 pb-20 pt-3.5 sm:px-4 sm:pt-4" data-testid="smartlight-view-topology">
       {replayNotice}
       {/* Unified Single-Card Spatial Command Toolbar */}
       <div className="sl-card space-y-2.5 rounded-xl p-3">

@@ -564,6 +564,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
     source_mode: SourceMode = "live"
+    _POWER_CACHE_SECONDS = 180
+    _LINE_CACHE_SECONDS = 120
 
     def __init__(
         self,
@@ -2787,7 +2789,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         pole["arms"] = arms
         saved_power = self._ledger.lamp_power_configs()
         cached = self._power_cache
-        proposals = {r["alone_lamp_id"]: r for r in cached[1]} if cached and time.monotonic()-cached[0] < 60 else {}
+        proposals = {r["alone_lamp_id"]: r for r in cached[1]} if (
+            cached and time.monotonic() - cached[0] < self._POWER_CACHE_SECONDS
+        ) else {}
         if saved_power or proposals:
             for pole in pole_rows:
                 arms = _parse_arms(pole.get("arms"))
@@ -4411,7 +4415,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
     async def _power_candidates(self, *, refresh: bool = False) -> list[dict[str, Any]]:
         async with self._power_lock:
-            if not refresh and self._power_cache and time.monotonic()-self._power_cache[0] < 60:
+            if not refresh and self._power_cache and time.monotonic() - self._power_cache[0] < self._POWER_CACHE_SECONDS:
                 return self._power_cache[1]
             night = await self._sql.query_one(NIGHT_CLOCK_SQL, request_id="power-clock")
             start, end = _parse_timestamp(night.get("starts")), _parse_timestamp(night.get("ends"))
@@ -4426,7 +4430,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
     async def _circuit_rows(self, *, refresh: bool = False) -> list[dict[str, Any]]:
         async with self._line_read_lock:
-            if not refresh and self._line_cache and time.monotonic() - self._line_cache[0] < 45:
+            if not refresh and self._line_cache and time.monotonic() - self._line_cache[0] < self._LINE_CACHE_SECONDS:
                 return self._line_cache[1]
             end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
             rows = await self._sql.query(build_circuit_governance_sql(end), request_id="circuit-governance")
@@ -4440,6 +4444,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             return rows
 
     def _circuits_changed(self) -> None:
+        self._line_cache = None
         self._alarm_read_cache = None
         self._dispatch_sheets.clear()
 
@@ -4450,11 +4455,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot()
         alarms = await self.get_canvas_alarms(filter="plan_false", snapshot_id=snap["snapshot_id"])
         cached = self._brief_health
-        if cached and cached[:2] == (snap["snapshot_id"], self._ledger.alarm_calibrations()):
+        calibrated = self._ledger.alarm_calibrations()
+        if cached and cached[:2] == (snap["snapshot_id"], calibrated):
             return alarms, cached[2]
         energy, cabinets, pages, native = await self._health_inputs(self._disposed_raw_ids())
         cards, _ = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages, native)
-        return alarms, health_summary(cards)
+        summary = health_summary(cards)
+        self._brief_health = (snap["snapshot_id"], calibrated, summary)
+        return alarms, summary
 
     async def _rating_gaps(self) -> tuple[list[dict[str, Any]], int]:
         configs, bindings = self._ledger.circuit_records()

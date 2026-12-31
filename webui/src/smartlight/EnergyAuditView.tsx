@@ -122,6 +122,7 @@ export function EnergyAuditView({
   const searchQuery = search ?? localSearch;
   const setSearchQuery = onSearch ?? setLocalSearch;
   const [showAllRows, setShowAllRows] = useState<boolean>(false);
+  const [abnormalOnly, setAbnormalOnly] = useState(false);
   const [localFilter, setLocalFilter] = useState("all");
   const filter = dimension ?? localFilter;
   const setFilter = onDimension ?? setLocalFilter;
@@ -149,7 +150,7 @@ export function EnergyAuditView({
 
   useEffect(() => {
     setShowAllRows(false);
-  }, [chartMode]);
+  }, [chartMode, abnormalOnly]);
 
   useEffect(() => {
     if (selectedHealthNode && data?.health_detail?.node === selectedHealthNode && detailPanelRef.current?.scrollIntoView) {
@@ -206,7 +207,7 @@ export function EnergyAuditView({
     return all.filter((r) => r.road.toLowerCase().includes(normalizedSearch));
   }, [data?.rate_ranking, normalizedSearch]);
 
-  const filteredEnergyRows = useMemo(() => {
+  const matchingEnergyRows = useMemo(() => {
     const all = data?.energy_anomalies ?? [];
     if (!normalizedSearch) return all;
     return all.filter(
@@ -217,6 +218,10 @@ export function EnergyAuditView({
     );
   }, [data?.energy_anomalies, normalizedSearch]);
 
+  const abnormalEnergyRows = useMemo(() => matchingEnergyRows.filter(item =>
+    item.flag !== "normal" || item.status_code === "ZERO_METER_READING" || item.status_code === "MISSING_METER_UPLOAD"
+  ), [matchingEnergyRows]);
+  const filteredEnergyRows = abnormalOnly ? abnormalEnergyRows : matchingEnergyRows;
   const visibleRateRows = showAllRows ? filteredRateRows : filteredRateRows.slice(0, 10);
   const visibleEnergyRows = showAllRows ? filteredEnergyRows : filteredEnergyRows.slice(0, 10);
 
@@ -246,7 +251,7 @@ export function EnergyAuditView({
   );
 
   return (
-    <div className="space-y-3.5 p-3.5 sm:p-4" data-testid="smartlight-view-audit">
+    <div className="space-y-3.5 px-3.5 pb-20 pt-3.5 sm:px-4 sm:pt-4" data-testid="smartlight-view-audit">
       {/* Header & Chart Mode Switcher */}
       <div className="sl-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl p-3.5">
         <div>
@@ -308,7 +313,20 @@ export function EnergyAuditView({
               : "与前 7 日有效日均电量比，变化达 50% 标记异动"}
           </span>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {chartMode === "energy" && (
+              <div role="group" aria-label="电表状态筛选" data-testid="energy-filter-group"
+                className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1 tabular-nums">
+                {[false, true].map(only => (
+                  <button key={String(only)} type="button" aria-pressed={abnormalOnly === only}
+                    onClick={() => setAbnormalOnly(only)}
+                    className={cn("rounded-full px-2.5 py-1.5 font-medium transition-colors",
+                      abnormalOnly === only ? "bg-primary text-primary-foreground dark:bg-blue-700" : "text-foreground hover:bg-card")}>
+                    {only ? `仅看异动与缺抄 (${abnormalEnergyRows.length})` : `全部 (${matchingEnergyRows.length})`}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
               <input
@@ -408,9 +426,9 @@ export function EnergyAuditView({
           <div className="py-4 text-xs text-muted-foreground">
             {loading
               ? "正在加载配电箱日用电异动稽核..."
-              : normalizedSearch
+              : normalizedSearch && !matchingEnergyRows.length
                 ? "无匹配配电箱记录"
-                : "近期配电箱日用电平稳，未检出显著突增或骤降"}
+                : abnormalOnly ? "当前无异动或缺抄配电箱" : "近期配电箱日用电平稳，未检出显著突增或骤降"}
           </div>
         ) : (
           <div className="space-y-2 pt-1">
@@ -565,7 +583,9 @@ export function EnergyAuditView({
               className="sl-card space-y-1 rounded-xl p-3 text-left text-xs transition-colors hover:border-primary">
               <span className="block font-semibold text-foreground">{d.title}</span>
               <span className="block text-muted-foreground">{d.note}</span>
-              <span className="block">原生 {d.original} 项，工作台已配置 {d.applied} 项</span>
+              <span className="block">{d.domain === "alarms"
+                ? `原生 ${d.original} 类规则，工作台已启用 ${d.applied} 类`
+                : `原生 ${d.original} 项，工作台已配置 ${d.applied} 项`}</span>
               <span className="font-semibold text-primary">一键配置治理 →</span>
             </button>)}
           </div>

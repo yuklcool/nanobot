@@ -5041,6 +5041,63 @@ async def test_maintenance_opt_in_reversible_and_dawn_evidence(tmp_path: Path) -
     assert (await svc.get_canvas_alarms())["funnel"]["plan_total"] == 0
 
 
+async def test_governance_checks_reuse_health_until_configuration_changes(tmp_path: Path) -> None:
+    from nanobot.smartlight.governance_center import GovernanceAction
+
+    sql, calls = _make_sql_mock()
+    diag, probes = _make_diag_mock()
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=sql, diagnosis_transport=diag)
+    first, summary = await svc._governance_checks()
+    cold = len(calls), len(probes)
+    second, repeated = await svc._governance_checks()
+    assert first["snapshot_id"] == second["snapshot_id"] and summary == repeated
+    assert cold == (len(calls), len(probes))
+    assert (await svc.act_canvas_governance(GovernanceAction(action="apply_all_recommended", domain="alarms")))["changed"]
+    updated, _ = await svc._governance_checks()
+    assert updated["snapshot_id"] != first["snapshot_id"] and len(probes) > cold[1]
+    assert all(rule["calibrated"] for rule in updated["plan_rules"])
+    svc.ledger.close()
+
+
+async def test_governance_candidate_cache_lifetimes_and_write_refresh(tmp_path: Path) -> None:
+    from time import monotonic
+
+    from nanobot.smartlight.governance_center import GovernanceAction
+
+    calls: list[str] = []
+
+    def sql(request: httpx.Request) -> httpx.Response:
+        key = json.loads(request.content)["request_id"]
+        calls.append(key)
+        if key == "power-clock":
+            row = dict(starts="2026-12-29 18:00:00", ends="2026-12-29 21:00:00")
+        elif key == "lamp-power":
+            row = {"items": [dict(alone_lamp_id="lamp", pole_code="P001", effect="主道灯", catalog_w=120,
+                                  samples=[[f"2026-12-29 20:{m}:00", 230, 180, 0.9, 50, 1] for m in ("30", "15", "00")])]}
+        else:
+            assert key == "circuit-governance"
+            row = dict(rtu_code="box", heads=[], lines=[])
+        return httpx.Response(200, json={"ok": True, "rows": [row]})
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql))
+    power = await svc._power_candidates()
+    lines = await svc._circuit_rows()
+    svc._power_cache = (monotonic() - 175, power)
+    svc._line_cache = (monotonic() - 115, lines)
+    assert await svc._power_candidates() == power and await svc._circuit_rows() == lines
+    assert calls == ["power-clock", "lamp-power", "circuit-governance"]
+    svc._power_cache = (monotonic() - 181, power)
+    svc._line_cache = (monotonic() - 121, lines)
+    await svc._power_candidates()
+    await svc._circuit_rows()
+    assert calls.count("lamp-power") == calls.count("circuit-governance") == 2
+    assert (await svc.act_canvas_governance(GovernanceAction(action="apply_all_recommended", domain="power")))["changed"]
+    assert calls.count("lamp-power") == 3
+    await svc._circuit_rows()
+    assert calls.count("circuit-governance") == 3
+    svc.ledger.close()
+
+
 def test_power_requires_stable_electrical_samples_and_unambiguous_standard() -> None:
     from nanobot.smartlight.lamp_power import power_sql, recommend
 
@@ -5056,6 +5113,9 @@ def test_power_requires_stable_electrical_samples_and_unambiguous_standard() -> 
     assert recommend(dict(row, samples=row["samples"][:2])) is None
     query = power_sql(datetime(2026, 12, 29, 18), datetime(2026, 12, 30, 2))
     assert "TIMESTAMP '2026-12-29 18:00:00'" in query and "htch050" in query
+    samples = query.split("samples AS MATERIALIZED (")[1].split("), evidence AS")[0]
+    assert "h.alone_lamp_id IN (SELECT alone_lamp_id FROM heads)" in samples
+    assert "FROM sl.l_alonelamp" not in samples
 
 
 def test_cross_street_road_scope_aligns_causal_chain_equipment_and_pole_lamps() -> None:
