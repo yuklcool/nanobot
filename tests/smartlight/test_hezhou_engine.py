@@ -460,6 +460,44 @@ def test_patrol_merge_preserves_source_ownership_round_boundaries_and_history() 
     assert len(patrol(report, dict(live, hitch_dic_id="htch003", hitch_name="欠流报警"))["alarms"]) == 2
 
 
+def test_patrol_night_segments_and_latest_dimming() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    arm = dict(alone_lamp_id="one", lamp_effect_name="主道灯")
+    start = datetime(2026, 12, 30, 23, 30)
+
+    def verdict(*points: tuple[int, int | None]) -> str:
+        samples = [dict(arm, cop_date=start + timedelta(minutes=minute), dimming=dim,
+                        voltage_v=226, switch_on=True, active_w=42) for minute, dim in points]
+        return assemble_patrol({}, [arm], [], samples, start, start + timedelta(hours=48))["verdict_text"]
+
+    first = [(0, 100), (20, 70), (40, 70)]
+    assert verdict(*first) == "主道灯 12-30 23:30 至 12-31 00:10，3 次巡测均有亮灯记录，调光 100% → 70%。"
+    both = verdict(*first, (1320, 80), (1330, 60))
+    assert "主道灯共 5 次巡测均有亮灯记录（分 2 段：12-30 23:30 至 12-31 00:10 3 次；12-31 21:30~21:40 2 次）" in both
+    assert "调光 80% → 60%" in both and "100%" not in both and "另有" not in both
+    assert "调光 100% → 70%" in verdict(*first, (1320, None))
+    many = verdict(*first, (100, 90), (200, 75), (1320, 60))
+    assert "共 4 段，最近两段" in many and "12-30" not in many and "12-31 02:50" in many and "12-31 21:30" in many
+
+
+def test_patrol_unresolved_safety_first_then_newest_in_each_group() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    start = datetime(2026, 12, 31, 19)
+    alarms = [
+        dict(alarm_id="inactive", hitch_name="欠流报警", occur_time=start + timedelta(hours=4), non_current=True),
+        dict(alarm_id="active", hitch_name="欠流报警", occur_time=start + timedelta(hours=2)),
+        dict(alarm_id="leak", hitch_name="灯杆漏电", occur_time=start, non_current=True),
+        dict(alarm_id="refresh", hitch_name="单灯欠压", occur_time=start, last_seen_time=start + timedelta(hours=3)),
+        dict(alarm_id="over", hitch_name="过流报警", occur_time=start + timedelta(hours=1)),
+        dict(alarm_id="past", hitch_name="接地报警", occur_time=start, historical=True),
+    ]
+    data = assemble_patrol({}, [], alarms, [], start, start + timedelta(hours=5))
+    assert [a["alarm_id"] for a in data["alarms"]] == ["over", "leak", "refresh", "active", "inactive"]
+    assert [a["alarm_id"] for a in data["past_alarms"]] == ["past"]
+
+
 def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
     from nanobot.smartlight.pole_patrol import assemble_patrol
 
@@ -484,7 +522,7 @@ def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
         start, end, alarm_params=params,
     )
     assert data["arms"][1]["points"][0]["power_factor"] == 0.48
-    off, leak = data["alarms"]
+    leak, off = data["alarms"]
     assert off["trigger_snapshot"] == "12-31 06:36:57 / 226.5V / 0.22A / 23.92W / PF 0.48 / 调光 50%"
     assert "PF 0.50" in off["refresh_snapshot"]
     assert "电压 > 80V、电流 ≥ 0.05A、PF ≥ 0.50" in off["trigger_rule"]
@@ -2385,6 +2423,51 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
     assert len(sql_calls) > 10
 
 
+async def test_briefing_year_boundary_renewals_and_lit_alarms(tmp_path: Path) -> None:
+    base, _ = _make_sql_mock()
+    today = "2026-12-31"
+    street = dict(street_name="测试路", abnormal_close_count=111, pole_count=61, live_fault_poles=56,
+                  live_lit_poles=5, live_lit_alarm_poles=53, live_unlit_poles=3)
+
+    async def sql(request: httpx.Request) -> httpx.Response:
+        key = json.loads(request.content)["request_id"]
+        due = int(today == "2026-12-31")
+        if key == "canvas-brief-q11":
+            row = dict(sun_date=today, is_daytime_cut=False, expiring_plans=due, expiring_today=due,
+                       expired_plans=2 - due, active_plans=due)
+        elif key in {"canvas-brief-q12", "canvas-brief-streets"}:
+            row = street
+        elif key == "canvas-plans":
+            row = dict(as_of=today + " 00:10", sunrise="06:30", sunset="18:00", expired=2 - due, disabled=0,
+                       plans=[dict(plan_id="one", name="夜间方案", end_date="2026-12-31")],
+                       inventory=[dict(street_id="s", road="测试路", watts=90, effect="主道灯", lamps=1,
+                                       rated=True, poles=["p"])])
+        else:
+            return await base.handle_async_request(request)
+        return httpx.Response(200, json={"ok": True, "rows": [row]})
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(sql),
+                                 diagnosis_transport=_make_diag_mock()[0])
+    brief = await svc.get_canvas_briefing()
+    assert brief["scale"]["expiring_today"] == brief["scale"]["expired_plans"] == 1
+    insight = brief["insights"][0]
+    assert insight["id"] == "insight-critical-outage"
+    assert "最近巡测 61 杆中已亮灯 58 杆（其中 53 杆带告警亮灯），灭灯 3 杆。" in insight["detail"]
+    assert "调光欠流" in insight["detail"] and "接触器" not in insight["detail"]
+    street.update(live_lit_alarm_poles=3, live_unlit_poles=53)
+    today = "2027-01-01"
+    after = await svc.get_canvas_briefing()
+    assert after["scale"]["expiring_today"] == 0 and after["scale"]["expired_plans"] == 2
+    assert "灭灯 53 杆" in after["insights"][0]["detail"] and "接触器" in after["insights"][0]["detail"]
+    svc.ledger.save_plans([dict(plan_id="one", plan_name="夜间方案", renewed_end_date="2027-12-31",
+                                conflict_resolved=None, custom_steps_json=None)], [])
+    for today in ("2026-12-31", "2027-01-01"):
+        scale = (await svc.get_canvas_briefing())["scale"]
+        assert scale["expired_plans"] == 1 and scale["expiring_today"] == scale["expiring_plans"] == 0
+        assert scale["renewed"] == scale["active_plans"] == 1
+    svc.ledger.close()
+
+
 async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch(tmp_path: Path) -> None:
     sql_transport, requests = _make_sql_mock()
     diag_transport, diag_urls = _make_diag_mock()
@@ -3628,6 +3711,9 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     assert "::numeric, 2)::float8 AS total_rated_kw" in effects_sql
     assert "end_date IS NULL OR p.end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date" in plans_sql
     assert "end_date IS NULL OR end_date >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date" in Q1_1_COCKPIT_SUMMARY
+    assert "is_enable = 1 AND end_date = (NOW() AT TIME ZONE 'Asia/Shanghai')::date" in Q1_1_COCKPIT_SUMMARY
+    assert "is_enable = 1 AND end_date IS NOT NULL AND end_date < (NOW() AT TIME ZONE 'Asia/Shanghai')::date" in Q1_1_COCKPIT_SUMMARY
+    assert "AS expiring_today" in Q1_1_COCKPIT_SUMMARY and "AS expired_plans" in Q1_1_COCKPIT_SUMMARY
     assert "WHEN u.on_off_model = 3 THEN '关灯'" in plans_sql
     assert "lp.transformer_id IN (SELECT control_cabinet_id" in cab_plans_sql
     assert "lp.lamp_post_code = '建设路245'" in build_q3_3_street_plans_sql(street_name="建设路", pole_code="建设路245")

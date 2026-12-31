@@ -847,7 +847,13 @@ plans AS (
            ) AS active_plans,
            COUNT(*) FILTER (
                WHERE is_enable = 1 AND end_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai')::date AND (NOW() AT TIME ZONE 'Asia/Shanghai')::date + 7
-           ) AS expiring_plans
+           ) AS expiring_plans,
+           COUNT(*) FILTER (
+               WHERE is_enable = 1 AND end_date = (NOW() AT TIME ZONE 'Asia/Shanghai')::date
+           ) AS expiring_today,
+           COUNT(*) FILTER (
+               WHERE is_enable = 1 AND end_date IS NOT NULL AND end_date < (NOW() AT TIME ZONE 'Asia/Shanghai')::date
+           ) AS expired_plans
     FROM sl.l_onoff_plan
 ),
 alarms AS (

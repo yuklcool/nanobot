@@ -2965,6 +2965,44 @@ describe("SmartLight shift operations", () => {
     view.unmount();
   });
 
+  it("switches to night handover and keeps expired plans visible after midnight", () => {
+    const send = vi.fn();
+    const raw = createFixtureRpcResponder()("smartlight.canvas.briefing", {}) as { clock: object; scale: object };
+    const report = (today: number, expired: number) => <ToastProvider><BriefingView
+      data={normalizeBriefing({ ...raw, clock: { ...raw.clock, is_daytime_cut: false },
+        scale: { ...raw.scale, expiring_plans: today, expiring_today: today, expired_plans: expired } })}
+      loading={false} onSendPrompt={send} onNavigateTab={vi.fn()} onExportHandover={vi.fn()} /></ToastProvider>;
+    const view = render(report(3, 1));
+    fireEvent.click(screen.getByRole("button", { name: "让小羲生成值班交接汇报" }));
+    expect(send).toHaveBeenCalledWith(expect.stringContaining("夜间值班交接汇报"));
+    expect(screen.getByRole("button", { name: "导出值班交接单" })).toBeVisible();
+    const plans = screen.getByTestId("briefing-kpi-plans");
+    expect(plans).toHaveTextContent("7 天内到期 3 套（含今日到期 3 套）");
+    expect(within(plans).getByText("已过期 1 套，请及时续期")).toHaveClass("text-destructive");
+    view.rerender(report(0, 4));
+    expect(plans).toHaveTextContent("7 天内无到期方案");
+    expect(plans).not.toHaveTextContent("含今日到期");
+    expect(plans).toHaveTextContent("已过期 4 套，请及时续期");
+    view.unmount();
+  });
+
+  it("distinguishes higher, lower and unchanged consumption against the current plan", () => {
+    const data = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim", {}));
+    const preview = (amount: number) => <ToastProvider><ControlSimulatorView
+      data={{ ...data, simulation: { ...data.simulation, incremental_saving_kwh_month: amount } }}
+      loading={false} focus={null} focusSeq={0} loadPlans={vi.fn()} onSimulate={vi.fn()}
+      onControlAct={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    const view = render(preview(-9215.6));
+    expect(screen.getByText("较现行方案预计每月增耗 " + (9215.6).toLocaleString() + " kWh（现行方案均亮更低）"))
+      .toHaveClass("bg-orange-500/10", "text-orange-800", "dark:text-orange-200");
+    view.rerender(preview(32));
+    expect(screen.getByText("较现行方案每月多省 32 kWh")).toHaveClass("text-emerald-700", "dark:text-emerald-300");
+    view.rerender(preview(0));
+    expect(screen.getByText("与现行方案月耗电基本持平")).toBeVisible();
+    expect(screen.queryByText(/预计每月增耗/)).toBeNull();
+    view.unmount();
+  });
+
   it("drops a previous cabinet road when the target or control mode changes", () => {
     const data = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim", {}));
     data.cabinets = ["07740088", "07740089"].map((value) => ({

@@ -282,6 +282,12 @@ def _assess(
     return "待现场复核", "巡测与告警时间可能不同，请核对供电、灯具和现场记录。"
 
 
+def _run_summary(run: list[Row]) -> str:
+    first, last = run[0]["cop_date"], run[-1]["cop_date"]
+    span = f"{first[5:16]}~{last[11:16]}" if first[:10] == last[:10] else f"{first[5:16]} 至 {last[5:16]}"
+    return f"{span} {len(run)} 次"
+
+
 def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
     summaries: list[str] = []
     tone = "warn" if any(not e["historical"] for e in events) else "ok"
@@ -301,25 +307,28 @@ def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
                 runs.append([])
             runs[-1].append(p)
         # Never describe daytime gaps between two nights as continuous lighting.
-        longest = max(runs, key=len)
         steps: list[str] = []
-        for p in longest:
-            if p["dimming"] is not None and _lit(p):
-                dim = f"{p['dimming']:g}%"
-                if not steps or dim != steps[-1]:
-                    steps.append(dim)
         summary = f"{label}共 {len(points)} 次巡测，其中 {lit} 次有亮灯记录"
         if lit == len(points):
-            span = f"{longest[0]['cop_date'][5:16]} 至 {longest[-1]['cop_date'][5:16]}"
-            summary = f"{label} {span}，{len(longest)} 次巡测均有亮灯记录"
-            if len(runs) > 1:
-                summary += f"（另有 {len(points) - len(longest)} 次亮灯记录）"
+            if len(runs) == 1:
+                span = f"{points[0]['cop_date'][5:16]} 至 {points[-1]['cop_date'][5:16]}"
+                summary = f"{label} {span}，{len(points)} 次巡测均有亮灯记录"
+            else:
+                prefix = f"分 {len(runs)} 段" if len(runs) <= 3 else f"共 {len(runs)} 段，最近两段"
+                segments = "；".join(_run_summary(run) for run in (runs if len(runs) <= 3 else runs[-2:]))
+                summary = f"{label}共 {len(points)} 次巡测均有亮灯记录（{prefix}：{segments}）"
+            dim_run = runs[-1] if any(p.get("dimming") is not None for p in runs[-1]) else max(runs, key=len)
+            for p in dim_run:
+                if p.get("dimming") is not None:
+                    dim = f"{p['dimming']:g}%"
+                    if not steps or dim != steps[-1]:
+                        steps.append(dim)
         if lit != len(points) and tone == "ok":
             tone = "warn"
         if any(p["switch_on"] and p["active_w"] == 0 and (p["voltage_v"] or 0) > 100 for p in points):
             tone = "err"
             summary += "，曾开灯有电压但功率为零"
-        if steps and lit == len(points):
+        if steps:
             summary += "，调光 " + (" → ".join(steps) if len(steps) <= 6 else f"末档 {steps[-1]}")
         summaries.append(summary + "。")
     if any(a["tag"] == "安全隐患" for a in events):
@@ -510,7 +519,10 @@ def assemble_patrol(
             "trigger_points": [p for t, p in points.items() if first and first < start and abs(t - first) <= _RADIUS],
         })
     tone, verdict = _verdict(arms, events)
-    return {**pole, "arms": arms, "alarms": [e for e in events if not e["historical"]],
+    unresolved = [e for e in events if not e["historical"]]
+    unresolved.sort(key=lambda e: e["last_at"] or e["first_at"], reverse=True)
+    unresolved.sort(key=lambda e: 0 if e["tag"] == "安全隐患" else 2 if e["non_current"] else 1)
+    return {**pole, "arms": arms, "alarms": unresolved,
             "past_alarms": [e for e in events if e["historical"]], "verdict_tone": tone, "verdict_text": verdict,
             "hours": int((end - start).total_seconds() / 3600)}
 

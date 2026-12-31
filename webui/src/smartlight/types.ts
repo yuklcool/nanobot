@@ -40,6 +40,8 @@ export interface CanvasScale {
   rated_kw: number | null;
   active_plans: number | null;
   expiring_plans?: number;
+  expiring_today?: number;
+  expired_plans?: number;
   native_expiring?: number;
   renewed?: number;
   configured?: number;
@@ -961,6 +963,8 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
       rated_kw: asOptNum(scale.rated_kw) ?? null,
       active_plans: asOptNum(scale.active_plans) ?? null,
       expiring_plans: asOptNum(scale.expiring_plans),
+      expiring_today: asOptNum(scale.expiring_today),
+      expired_plans: asOptNum(scale.expired_plans),
       native_expiring: asOptNum(scale.native_expiring), renewed: asNum(scale.renewed), configured: asNum(scale.configured),
     },
     kpis: {

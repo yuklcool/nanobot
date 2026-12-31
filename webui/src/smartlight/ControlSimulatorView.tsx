@@ -919,12 +919,17 @@ export function ControlSimulatorView({
             </div>
 
             {validWindow && !!affectedLamps && !loading && sim && sim.incremental_saving_kwh_month !== undefined ? (
-              <div className="text-[11px] text-muted-foreground">
-                {sim.incremental_saving_kwh_month < 0 ? "较现行方案每月增加" : "较现行方案每月节省"}{" "}
-                <strong className="font-mono text-foreground">
-                  {Math.abs(sim.incremental_saving_kwh_month).toLocaleString()} kWh
-                </strong>
-                <p>按选中灯臂分时估算，未覆盖按满亮，隔杆按半数亮。</p>
+              <div className="space-y-1 text-xs font-semibold leading-5 tabular-nums">
+                {sim.incremental_saving_kwh_month < 0 ? (
+                  <p className="rounded-md border border-orange-500/30 bg-orange-500/10 px-2 py-1 text-orange-800 dark:text-orange-200">
+                    较现行方案预计每月增耗 {Math.abs(sim.incremental_saving_kwh_month).toLocaleString()} kWh（现行方案均亮更低）
+                  </p>
+                ) : sim.incremental_saving_kwh_month > 0 ? (
+                  <p className="text-emerald-700 dark:text-emerald-300">
+                    较现行方案每月多省 {sim.incremental_saving_kwh_month.toLocaleString()} kWh
+                  </p>
+                ) : <p className="text-muted-foreground">与现行方案月耗电基本持平</p>}
+                <p className="text-[11px] font-normal text-muted-foreground">按选中灯臂分时估算，未覆盖按满亮，隔杆按半数亮。</p>
               </div>
             ) : validWindow && affectedLamps && !loading && data?.existing_plans.length ? (
               <p className="text-xs text-muted-foreground">所选灯臂无可比方案或指令冲突，暂不比较。</p>

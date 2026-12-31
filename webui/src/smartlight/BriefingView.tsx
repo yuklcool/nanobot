@@ -98,6 +98,7 @@ export function BriefingView({
 
   const { clock, scale, kpis, insights, health_summary: health } = data;
   const expiring = scale.expiring_plans;
+  const shift = clock.is_daytime_cut ? "早班" : "值班";
   const questions: [string, SmartLightCanvasTab, SmartLightCanvasFocusTarget][] = [
     [`${kpis.report_date || "最新日报"} 哪些路考核未亮盏数最多？`, "audit", { chart_mode: "rate" }],
     [`请汇总 ${kpis.root_cause_clusters} 项配电箱待办，按箱列出核查步骤与备件`, "alarms", { category: "cabinet" }],
@@ -136,21 +137,21 @@ export function BriefingView({
           <Button
             type="button" size="sm" variant="outline" className="h-8 gap-1.5 border-primary/30 bg-primary/5 px-3 text-xs font-semibold text-primary hover:bg-primary/10"
             onClick={() => onSendPrompt(
-              `请生成 ${clock.date} 早班交接汇报。亮灯率（${kpis.report_date || "日期待核"}）${kpis.open_rate_pct == null ? "暂无" : kpis.open_rate_pct + "%"}，`
+              `请生成 ${clock.date} ${clock.is_daytime_cut ? "早班" : "夜间值班"}交接汇报。亮灯率（${kpis.report_date || "日期待核"}）${kpis.open_rate_pct == null ? "暂无" : kpis.open_rate_pct + "%"}，`
               + `上线率（${kpis.online_report_date || kpis.report_date || "日期待核"}）${kpis.online_rate_pct == null ? "暂无" : kpis.online_rate_pct + "%"}，`
               + `待办 ${actionableEvents} 项（配电箱 ${kpis.root_cause_clusters}，独立单灯 ${kpis.isolated_faults}）。`
               + "请核对工单、交接备忘和电表日结日期，分别列出用电异动与缺抄。预演不算实控，缺测标明待核。",
             )}
           >
             <MessageSquare className="h-3.5 w-3.5" aria-hidden />
-            让小羲生成早班交接汇报
+            让小羲生成{shift}交接汇报
           </Button>
           <Button
             type="button" size="sm" className="h-8 gap-1.5 px-3 text-xs font-semibold shadow-sm"
             disabled={exporting} onClick={() => { void exportHandover(); }}
           >
             <Download className="h-3.5 w-3.5" aria-hidden />
-            {exporting ? "正在生成交接单..." : "导出早班交接单"}
+            {exporting ? "正在生成交接单..." : `导出${shift}交接单`}
           </Button>
         </div>
       </div>
@@ -245,6 +246,12 @@ export function BriefingView({
             {expiring === undefined ? "临期情况待核实" : expiring > 0 ? (
               <strong className="text-orange-800 dark:text-orange-300">7 天内到期 {expiring} 套</strong>
             ) : "7 天内无到期方案"}
+            {(scale.expiring_today ?? 0) > 0 && (
+              <span className="font-semibold text-destructive">（含今日到期 {scale.expiring_today} 套）</span>
+            )}
+            {(scale.expired_plans ?? 0) > 0 && (
+              <span className="mt-1 block font-semibold text-destructive">已过期 {scale.expired_plans} 套，请及时续期</span>
+            )}
             {!!(scale.renewed || scale.configured) && <span className="block">
               原台账临期 {scale.native_expiring ?? 0} 套，工作台续期 {scale.renewed} 套、新配 {scale.configured} 条路
             </span>}

@@ -2316,10 +2316,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         reg_roads = _to_int(cockpit.get("street_total"), len(catalog_rows))
         active_roads = _to_int(cockpit.get("active_street_total"), len(catalog_rows))
         active_plans = _to_int(cockpit.get("active_plans"))
+        expiring_today = _to_int(cockpit.get("expiring_today"))
+        expired_plans = _to_int(cockpit.get("expired_plans"))
         checks: dict[str, Any] = {}
         if any(self._ledger.plan_records()):
-            checks = (await self.get_canvas_plans_overview())["plan_checks"]
+            overview = await self.get_canvas_plans_overview()
+            checks = overview["plan_checks"]
             active_plans = checks["active"]
+            expiring_today = sum(p.get("days_left") == 0 for p in overview["plans"])
+            expired_plans = overview["expired"]
 
         # Insight 1: Critical Root-Cause Outage (cross-verify tonight's live status & NEVER glue unrelated cabinets!)
         live_by_road = {str(s.get("street_name") or ""): s for s in catalog_rows if s.get("street_name")}
@@ -2338,6 +2343,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         has_live_metrics = live_st is not None and "live_lit_poles" in live_st
         live_poles = _to_int(live_st.get("pole_count")) if live_st else 0
         live_lit = _to_int(live_st.get("live_lit_poles")) if live_st else 0
+        live_lit_alarm = _to_int(live_st.get("live_lit_alarm_poles")) if live_st else 0
+        live_unlit = _to_int(live_st.get("live_unlit_poles")) if live_st else 0
         live_faults = _to_int(live_st.get("live_fault_poles")) if live_st else 0
         recovered_tonight = (
             has_live_metrics
@@ -2360,29 +2367,31 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         )
 
         if crit_road and crit_unlit >= 20 and not recovered_tonight:
+            lit_total = live_lit + live_lit_alarm
+            live_note = ""
+            advice = "请核对回路与异常灯杆是否对应。" if same_road_cluster else "请核对接触器和出线开关。"
+            if has_live_metrics and live_poles > 0 and live_lit_alarm > 0:
+                live_note = (
+                    f"最近巡测 {live_poles} 杆中已亮灯 {lit_total} 杆"
+                    f"（其中 {live_lit_alarm} 杆带告警亮灯），灭灯 {live_unlit} 杆。"
+                )
+                if live_unlit == 0 or lit_total >= live_poles * 0.85:
+                    advice = "请核对日报口径与单灯告警原因（含调光欠流）。"
+            elif has_live_metrics and live_faults > 0 and not same_road_cluster:
+                live_note = f"最近巡测 {live_poles} 杆，{live_faults} 杆异常。"
             if same_road_cluster is not None:
                 sr_rtu = str(same_road_cluster.get("rtu_code") or "")
                 sr_title = str(same_road_cluster.get("title") or sr_rtu)
-                detail_txt = (
-                    f"同路另有告警「{sr_title}」。请核对回路与异常灯杆是否对应。"
-                )
+                live_note += f"同路另有告警「{sr_title}」。"
                 crit_focus: dict[str, Any] = {"road": crit_road, "cabinet_code": sr_rtu}
             else:
-                live_note = (
-                    f"最近巡测 {live_poles} 杆，{live_faults} 杆异常。"
-                    if has_live_metrics and live_faults > 0
-                    else ""
-                )
-                detail_txt = (
-                    f"{live_note}请核对接触器和出线开关。"
-                )
                 crit_focus = {"road": crit_road}
             insight_crit = {
                 "id": "insight-critical-outage",
                 "level": "critical",
                 "badge": "日报未亮",
                 "title": f"{crit_road}日报考核未亮 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
-                "detail": detail_txt,
+                "detail": live_note + advice,
                 "target_tab": "topology",
                 "focus": crit_focus,
                 "ask_prompt": f"{cockpit.get('open_rate_date') or '最近一期'} {crit_road}日报考核未亮 {crit_unlit} 盏，亮灯率 {crit_open}%。请按末次巡测逐杆核对箱、支路与单灯，区分缺测和实际熄灯。",
@@ -2496,6 +2505,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "rated_kw": round(_to_float(cockpit.get("total_rated_kw")), 2) if cockpit.get("total_rated_kw") is not None else None,
                 "active_plans": active_plans,
                 "expiring_plans": checks.get("expiring", cockpit.get("expiring_plans")),
+                "expiring_today": expiring_today,
+                "expired_plans": expired_plans,
                 "native_expiring": cockpit.get("expiring_plans"),
                 "renewed": checks.get("renewed", 0), "configured": checks.get("configured", 0),
             },
@@ -3454,7 +3465,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         if invalid or conflict:
             issues = [f"{n} 杆{label}" for n, label in ((invalid, "巡测无效"), (conflict, "关灯位有功率")) if n]
-            verdict_detail += "其中" + "、".join(issues) + "，暂不能确认亮灭。"
+            verdict_detail += "其中 " + "、".join(issues) + "，暂不能确认亮灭。"
 
         if undercurrent_only_poles and undercurrent_only_poles * 2 >= fault_poles:
             verdict_detail += (f"其中 {undercurrent_only_poles} 杆仅报调光欠流且实际亮灯，"
