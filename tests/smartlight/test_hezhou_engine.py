@@ -50,6 +50,7 @@ from nanobot.smartlight.hezhou_sql import (
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     Q_STREETS_CATALOG,
     HezhouSqlClient,
+    build_alarm_snapshot_sql,
     build_directory_sql,
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
@@ -183,6 +184,53 @@ def _alarm_data() -> dict[str, Any]:
         "recovered_cabinets": [],
         "recovered": [{"alarm_id": "LA-8001", "item_category": "SELF_RECOVERED", "hitch_name": "灯杆漏电"}],
     }
+
+
+def test_raw_alarm_snapshot_excludes_active_mirrors_and_keeps_newest_per_arm() -> None:
+    for query in (build_alarm_snapshot_sql(), Q1_1_COCKPIT_SUMMARY):
+        recovered = " ".join(query.split("self_recovered_lamp AS (")[1].split("\n)")[0].split())
+        assert "SELECT DISTINCT ON (" in recovered
+        assert "COALESCE(NULLIF(lp.lamp_post_code, ''), la.hitch_alarm_id)" in recovered
+        assert "WHERE la.alarm_state = 1 AND NOT EXISTS" in recovered
+        assert "FROM merged_active_lamp_alarms m WHERE m.lamp_post_code <> ''" in recovered
+        assert "m.lamp_post_code = COALESCE(lp.lamp_post_code, '')" in recovered
+        assert "m.hitch_dic_id = COALESCE(la.hitch_dic_id, '')" in recovered
+        effect = "COALESCE(la.lamp_effect_id, al.lamp_effect_id, '')"
+        assert f"m.lamp_effect_id = '' OR {effect} = '' OR m.lamp_effect_id = {effect}" in recovered
+        order = recovered.split("ORDER BY ")[1]
+        assert "COALESCE(la.hitch_dic_id, '')" in order and effect in order
+        assert order.endswith("COALESCE(la.conduct_date, la.last_date) DESC NULLS LAST, la.hitch_alarm_id")
+    assert "COUNT(*) FROM self_recovered_lamp) AS self_recovered_lamp_alarms" in Q1_1_COCKPIT_SUMMARY
+
+
+async def test_raw_alarm_breakdown_counts_all_sources_before_filtering(tmp_path: Path) -> None:
+    data = _alarm_data()
+    data["recovered"].extend([
+        {"alarm_id": "past-1", "item_category": "SELF_RECOVERED", "hitch_name": "灯源故障（htch010）"},
+        {"alarm_id": "past-2", "item_category": "SELF_RECOVERED", "hitch_name": " HTCH045 "},
+    ])
+    data["recovered_cabinets"] = [
+        {"alarm_id": "past-3", "occur_date": "2026-12-24 06:00:00", "rtu_id": "x", "hitch_name": "回路断路", "conduct_statue": 1},
+        {"alarm_id": "past-4", "occur_date": "2026-12-24 06:00:00", "rtu_id": "y", "hitch_name": None, "conduct_statue": 1},
+    ]
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+    ))
+    result = await svc.get_canvas_alarms(filter="cabinet")
+    funnel = result["funnel"]
+    counts = funnel["raw_breakdown"]
+    assert counts["lamp_types"] == [
+        {"name": "进缆无电故障", "count": 52}, {"name": "单灯告警", "count": 3},
+        {"name": "灯源故障", "count": 2}, {"name": "不在线", "count": 1}, {"name": "灯杆漏电", "count": 1},
+    ]
+    assert counts["cabinet_types"] == [
+        {"name": "回路断路", "count": 2}, {"name": "支路漏电报警", "count": 1}, {"name": "配电箱告警", "count": 1},
+    ]
+    assert sum(x["count"] for x in counts["lamp_types"]) == counts["lamp_total"] == 59
+    assert sum(x["count"] for x in counts["cabinet_types"]) == counts["cabinet_total"] == 4
+    assert counts["lamp_total"] + counts["cabinet_total"] == funnel["raw_total"] == 63
+    assert (funnel["raw_total"] - funnel["non_dispatch"] - funnel["clustered_lamp_alarms"]
+            - funnel["plan_total"]) == funnel["actionable_events"]
 
 
 @pytest.mark.asyncio
@@ -710,6 +758,8 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
     result = await svc.get_canvas_alarms()
     f = result["funnel"]
     assert f["raw_total"] == f["plan_total"] + f["self_recovered"] + f["actionable_events"] == 7
+    assert f["raw_breakdown"]["lamp_types"] == [{"name": "欠流报警", "count": 4}, {"name": "灯杆漏电", "count": 1}]
+    assert f["raw_breakdown"]["cabinet_types"] == [{"name": "回路欠电流", "count": 2}]
     assert f["actionable_events"] == 2 and f["plan_total"] == 4
     assert [(r["active"], r["periodic"]) for r in result["plan_rules"]] == [(1, 1), (1, 0), (0, 1)] + [(0, 0)] * 7
     planned = await _dispatch_validated(svc, "smartlight.canvas.alarms", {"filter": "plan_false"})
@@ -2026,7 +2076,7 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     # 5 & 6. Alarms Funnel & Disposal Persistence across restarts!
     alarms_before = await svc.get_canvas_alarms(filter="all")
     funnel = alarms_before["funnel"]
-    assert funnel["raw_total"] == 59
+    assert funnel["raw_total"] == brief["kpis"]["raw_alarms"] == 59
     assert funnel["daytime_or_transient_filtered"] == 2
     assert funnel["disabled_excluded"] == funnel["recent_offline"] == 1
     assert funnel["chronic_comm_offline"] == len(alarms_before["offline_ledger"]) == 1

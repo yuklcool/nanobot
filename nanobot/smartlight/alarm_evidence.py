@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -17,6 +18,25 @@ Row = dict[str, Any]
 _SUPPLY = {"进缆无电故障", "进线无电", "失电", "单灯欠压", "欠流报警"}
 _OUTAGE = {"回路断路", "电源停电", "缺相"}
 _WINDOW = timedelta(minutes=30)
+
+
+def raw_alarm_breakdown(lamps: Iterable[object], cabinets: Iterable[object]) -> Row:
+    """Group names before any recovery, noise, linkage or archive filtering."""
+    def types(names: Iterable[object], fallback: str) -> list[Row]:
+        counts: Counter[str] = Counter()
+        for value in names:
+            name = re.sub(r"htch\d+|sl\.[a-z0-9_]+|[a-z]+_[a-z0-9_]+", "", str(value or ""), flags=re.I)
+            name = re.sub(r"（\s*）|\(\s*\)|\[\s*\]|【\s*】", "", name).strip(" :：-/")
+            counts[name or fallback] += 1
+        return [{"name": name, "count": count}
+                for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
+    lamp_types = types(lamps, "单灯告警")
+    cabinet_types = types(cabinets, "配电箱告警")
+    return {
+        "lamp_total": sum(row["count"] for row in lamp_types), "lamp_types": lamp_types,
+        "cabinet_total": sum(row["count"] for row in cabinet_types), "cabinet_types": cabinet_types,
+    }
 
 
 def _time(value: Any) -> datetime | None:

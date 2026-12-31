@@ -15,6 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
+from nanobot.smartlight.alarm_evidence import raw_alarm_breakdown
 from nanobot.smartlight.coord_governance import overlay, preview
 from nanobot.smartlight.diagnosis_client import health_summary
 from nanobot.smartlight.directory import search_results
@@ -1630,6 +1631,9 @@ class LiveSmartLightService(LocalMaintenance, GovernanceCenter):
         return {
             "funnel": {
                 "raw_total": len(clusters),
+                "raw_breakdown": raw_alarm_breakdown(
+                    (row["type"] for row in lamp), (row["type"] for row in rtu),
+                ),
                 "daytime_or_transient_filtered": 0,
                 "chronic_comm_offline": 0,
                 "self_recovered": 0,

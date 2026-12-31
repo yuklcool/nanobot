@@ -313,6 +313,28 @@ merged_active_lamp_alarms AS (
 )"""
 
 
+# Exclude active mirrors before counting non-current alarms in both the briefing and the full snapshot.
+_RECOVERED_LAMP_KEY = """
+        COALESCE(NULLIF(lp.lamp_post_code, ''), la.hitch_alarm_id) COLLATE "C",
+        COALESCE(la.hitch_dic_id, '') COLLATE "C",
+        COALESCE(la.lamp_effect_id, al.lamp_effect_id, '') COLLATE "C"
+""".strip()
+_RECOVERED_LAMP_SELECTION = f"""
+    WHERE la.alarm_state = 1
+      AND NOT EXISTS (
+          SELECT 1 FROM merged_active_lamp_alarms m
+          WHERE m.lamp_post_code <> ''
+            AND m.lamp_post_code = COALESCE(lp.lamp_post_code, '')
+            AND m.hitch_dic_id = COALESCE(la.hitch_dic_id, '')
+            AND (m.lamp_effect_id = ''
+                 OR COALESCE(la.lamp_effect_id, al.lamp_effect_id, '') = ''
+                 OR m.lamp_effect_id = COALESCE(la.lamp_effect_id, al.lamp_effect_id, ''))
+      )
+    ORDER BY {_RECOVERED_LAMP_KEY},
+             COALESCE(la.conduct_date, la.last_date) DESC NULLS LAST, la.hitch_alarm_id
+"""
+
+
 @dataclass(frozen=True)
 class ReplayWindow:
     start: datetime
@@ -695,11 +717,19 @@ daily AS (
 
 def build_q1_1_cockpit_summary_sql(disposed_alarm_ids: Iterable[str] = (), *, watts: str = "al.lamp_power") -> str:
     """Build Q1.1 cockpit summary with non-expired plans (26), active road count (96), and deduplicated active alarms."""
-    dedup_ctes = build_dedup_active_lamp_alarms_ctes_sql(disposed_alarm_ids)
     disp_csv = _clean_disposed_sql_list(disposed_alarm_ids)
     ra_disp_filter = f"AND hitch_alarm_id NOT IN ({disp_csv})" if disp_csv else ""
+    # Local archives affect pending counts only, never the cross-table exclusion.
+    lamp_disp_filter = f"AND alarm_id NOT IN ({disp_csv})" if disp_csv else ""
     return f"""
-WITH {dedup_ctes},
+WITH {build_dedup_active_lamp_alarms_ctes_sql()},
+self_recovered_lamp AS (
+    SELECT DISTINCT ON ({_RECOVERED_LAMP_KEY}) la.hitch_alarm_id
+    FROM sl.l_hitch_alarm la
+    LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id
+    LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_id = la.alone_lamp_id AND al.lamp_post_id = la.lamp_post_id
+    {_RECOVERED_LAMP_SELECTION}
+),
 disabled_rtus_q1 AS (
     SELECT r.rtu_id FROM sl.r_rtu r WHERE r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0
 ),
@@ -827,10 +857,10 @@ alarms AS (
            (SELECT COUNT(*) FROM sl.r_hitch_alarm WHERE conduct_statue = 1) AS recovered_rtu_alarms,
            (SELECT COUNT(*) FROM sl.l_hitch_alarm_report WHERE COALESCE(is_conduct, 0) = 0) AS raw_lamp_report_alarms,
            (SELECT COUNT(*) FROM sl.l_hitch_alarm WHERE alarm_state = 0) AS active_lamp_live_alarms,
-           (SELECT COUNT(*) FROM merged_active_lamp_alarms WHERE COALESCE(resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus_q1)) AS undisposed_dedup_lamp_alarms,
+           (SELECT COUNT(*) FROM merged_active_lamp_alarms WHERE COALESCE(resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus_q1) {lamp_disp_filter}) AS undisposed_dedup_lamp_alarms,
            (SELECT COUNT(*) FROM sl.l_hitch_alarm_report WHERE COALESCE(is_conduct, 0) = 0 AND hitch_dic_id IN ('htch028', 'htch045')) AS lamp_offline_noise,
-           (SELECT COUNT(*) FROM merged_active_lamp_alarms WHERE hitch_dic_id NOT IN ('htch028', 'htch045') AND COALESCE(resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus_q1)) AS actionable_lamp_report_alarms,
-           (SELECT COUNT(*) FROM sl.l_hitch_alarm WHERE alarm_state = 1) AS self_recovered_lamp_alarms,
+           (SELECT COUNT(*) FROM merged_active_lamp_alarms WHERE hitch_dic_id NOT IN ('htch028', 'htch045') AND COALESCE(resolved_rtu_id, '') NOT IN (SELECT rtu_id FROM disabled_rtus_q1) {lamp_disp_filter}) AS actionable_lamp_report_alarms,
+           (SELECT COUNT(*) FROM self_recovered_lamp) AS self_recovered_lamp_alarms,
            (SELECT COUNT(DISTINCT rtu_id) FROM sl.r_hitch_alarm WHERE conduct_statue = 0) AS fault_rtu_clusters
 ),
 {_SETTLED_PERIOD}, {_daily_meters()},
@@ -2363,11 +2393,12 @@ lamp_items AS (
     LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = rated.alone_lamp_id
 ),
 self_recovered_lamp AS (
-    SELECT la.hitch_alarm_id AS alarm_id,
+    SELECT DISTINCT ON ({_RECOVERED_LAMP_KEY})
+           la.hitch_alarm_id AS alarm_id,
            'live'::text AS origin_tbl,
            'SELF_RECOVERED'::text AS item_category,
            COALESCE(la.hitch_dic_id, '') AS hitch_dic_id,
-           COALESCE(d.hitch_name, '非当前单灯告警') AS hitch_name,
+           COALESCE(d.hitch_name, '单灯告警') AS hitch_name,
            COALESCE(s.street_name, '') AS valid_street_name,
            COALESCE(s.street_name, '') AS street_name,
            COALESCE(lp.lamp_post_code, '') AS lamp_post_code,
@@ -2387,9 +2418,9 @@ self_recovered_lamp AS (
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = la.lamp_post_id
     LEFT JOIN sl.b_street s ON s.street_id = COALESCE(lp.street_id, la.street_id)
-    LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = la.lamp_effect_id
+    LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = COALESCE(la.lamp_effect_id, al.lamp_effect_id)
     LEFT JOIN sl.r_rtu r ON r.control_cabinet_id = lp.transformer_id
-    WHERE la.alarm_state = 1
+    {_RECOVERED_LAMP_SELECTION}
 )
 SELECT
     (NOW() AT TIME ZONE 'Asia/Shanghai')::text AS snapshot_at,

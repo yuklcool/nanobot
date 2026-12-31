@@ -497,7 +497,15 @@ export interface CanvasAlarmCategoryCounts {
   disposed: number;
 }
 
+export interface RawAlarmBreakdown {
+  lamp_total: number;
+  cabinet_total: number;
+  lamp_types: { name: string; count: number }[];
+  cabinet_types: { name: string; count: number }[];
+}
+
 export interface CanvasAlarmFunnel {
+  raw_breakdown?: RawAlarmBreakdown;
   non_dispatch?: number;
   plan_total?: number;
   plan_calibrated?: number;
@@ -1428,6 +1436,27 @@ function alarmRuleKey(value: unknown): AlarmRuleKey | undefined {
     || value === "overcurrent_mismatch" || value === "empty_circuit" || value === "contactor_timing" ? value : undefined;
 }
 
+function normalizeRawBreakdown(raw: unknown, total: number): RawAlarmBreakdown | undefined {
+  if (!raw) return undefined;
+  const data = asRecord(raw);
+  const lampTotal = asOptNum(data.lamp_total);
+  const cabinetTotal = asOptNum(data.cabinet_total);
+  if (lampTotal === undefined || cabinetTotal === undefined || lampTotal + cabinetTotal !== total) return undefined;
+  function types(input: unknown, fallback: string) {
+    return asArray(input).map(item => {
+      const row = asRecord(item);
+      const name = asStr(row.name).replace(/htch\d+|sl\.[a-z0-9_]+|[a-z]+_[a-z0-9_]+/gi, "")
+        .replace(/（\s*）|\(\s*\)|\[\s*\]|【\s*】/g, "").trim();
+      return { name: name || fallback, count: asNum(row.count) };
+    }).filter(row => Number.isSafeInteger(row.count) && row.count > 0);
+  }
+  const lamps = types(data.lamp_types, "单灯告警");
+  const cabinets = types(data.cabinet_types, "配电箱告警");
+  if (lamps.reduce((sum, row) => sum + row.count, 0) !== lampTotal
+    || cabinets.reduce((sum, row) => sum + row.count, 0) !== cabinetTotal) return undefined;
+  return { lamp_total: lampTotal, cabinet_total: cabinetTotal, lamp_types: lamps, cabinet_types: cabinets };
+}
+
 export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
   const data = asRecord(raw);
   const funnel = asRecord(data.funnel);
@@ -1505,6 +1534,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     }),
     funnel: {
       raw_total: asNum(funnel.raw_total, 0),
+      raw_breakdown: normalizeRawBreakdown(funnel.raw_breakdown, asNum(funnel.raw_total)),
       plan_total: asNum(funnel.plan_total),
       non_dispatch: asOptNum(funnel.non_dispatch),
       plan_calibrated: asNum(funnel.plan_calibrated),

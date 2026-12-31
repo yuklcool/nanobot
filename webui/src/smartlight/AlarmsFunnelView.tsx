@@ -3,12 +3,14 @@ import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Wrench, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import type {
   AlarmCalibration,
   NoiseGroupKey,
   CanvasAlarmCluster,
+  CanvasAlarmFunnel,
   CanvasAlarmFilter,
   CanvasAlarmsDisposeResponse,
   CanvasAlarmsResponse,
@@ -32,6 +34,77 @@ const ruleTitles = {
   sunrise_daylit: "清晨异常亮灯延时",
   orphan_ledger: "无归属单控台账清理",
 };
+
+function RawAlarmCard({ funnel }: { funnel?: CanvasAlarmFunnel }) {
+  const [open, setOpen] = useState<"preview" | "clicked" | null>(null);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelLeave = () => clearTimeout(leaveTimer.current);
+  useEffect(() => cancelLeave, []);
+  const breakdown = funnel?.raw_breakdown;
+  const total = funnel?.raw_total.toLocaleString("zh-CN") ?? "…";
+  const content = <>
+    <span className="font-semibold text-muted-foreground">① 原始告警总数</span>
+    <strong className="my-1 font-mono text-xl tabular-nums text-foreground">{total} 条</strong>
+    <span className="text-balance text-muted-foreground">跨表按杆号、灯臂和类型去重，不重不漏。</span>
+  </>;
+  const card = "sl-card flex flex-col items-start rounded-xl border-l-4 border-l-slate-400 p-3 text-left";
+  if (!breakdown || !funnel?.raw_total) {
+    return <section data-testid="alarm-funnel-raw-card" className={card}>{content}</section>;
+  }
+
+  function preview() {
+    cancelLeave();
+    setOpen(current => current ?? "preview");
+  }
+  function leave() {
+    cancelLeave();
+    leaveTimer.current = setTimeout(() => setOpen(null), 150);
+  }
+
+  return <Popover open={open !== null} onOpenChange={next => setOpen(next ? "clicked" : null)}>
+    <PopoverTrigger asChild>
+      <button type="button" data-testid="alarm-funnel-raw-card"
+        className={cn(card, "hover:border-primary/50 focus-visible:ring-2 focus-visible:ring-primary")}
+        onMouseEnter={preview} onMouseLeave={leave} onFocus={preview}
+        onKeyDown={event => {
+          if (event.key === "Escape" && open) {
+            event.preventDefault();
+            setOpen(null);
+          }
+        }}
+        onClick={event => {
+          // Pointer focus opens a preview before the first click. Keep it open until the next click.
+          event.preventDefault();
+          cancelLeave();
+          setOpen(current => current === "clicked" ? null : "clicked");
+        }}>
+        {content}
+        <span className="mt-1 text-[11px] font-medium text-primary">悬停或点击查看分类</span>
+      </button>
+    </PopoverTrigger>
+    <PopoverContent data-testid="raw-alarm-breakdown-popover" aria-label="原始告警类型明细"
+      align="start" collisionPadding={10} onMouseEnter={cancelLeave} onMouseLeave={leave}
+      onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()}
+      className="z-30 w-[340px] max-w-[calc(100vw-20px)] space-y-3 rounded-xl border border-border bg-popover p-3 text-xs leading-5 shadow-lg sm:w-[420px]">
+      <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+        <h3 className="text-sm font-semibold">原始告警类型明细</h3>
+        <strong className="tabular-nums text-primary">共 {total} 条</strong>
+      </div>
+      {[
+        { title: "单灯告警", count: breakdown.lamp_total, rows: breakdown.lamp_types },
+        { title: "配电箱告警", count: breakdown.cabinet_total, rows: breakdown.cabinet_types },
+      ].map(group => group.count > 0 && <section key={group.title}>
+        <h4 className="mb-1 font-semibold text-primary">{group.title}（共 {group.count.toLocaleString("zh-CN")} 条）</h4>
+        <ul className="grid grid-cols-2 gap-x-4 gap-y-1">
+          {group.rows.map(row => <li key={row.name} className="flex items-baseline justify-between gap-1">
+            <span className="min-w-0 break-words">{row.name}</span>
+            <span className="font-mono font-semibold tabular-nums">{row.count.toLocaleString("zh-CN")}</span>
+          </li>)}
+        </ul>
+      </section>)}
+    </PopoverContent>
+  </Popover>;
+}
 
 function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: string; cls: string } {
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
@@ -436,11 +509,7 @@ export function AlarmsFunnelView({
       </div>
 
       <div className="sl-funnel-grid text-xs leading-5" data-testid="alarms-funnel-cards">
-        <section className="sl-card rounded-xl border-l-4 border-l-slate-400 p-3">
-          <h3 className="font-semibold text-muted-foreground">① 原始告警总数</h3>
-          <p className="my-1 font-mono text-xl font-bold tabular-nums text-foreground">{funnel?.raw_total.toLocaleString() ?? "…"} 条</p>
-          <p className="text-muted-foreground">含非当前记录，单灯按杆号、类型和灯臂去重。</p>
-        </section>
+        <RawAlarmCard key={String(isActive)} funnel={funnel} />
         <section className="sl-card rounded-xl border-l-4 border-l-sky-500 p-3">
           <h3 className="font-semibold text-muted-foreground">② 非当前与单独建账</h3>
           <p className="my-1 font-mono text-xl font-bold tabular-nums text-foreground">{funnel ? excluded.toLocaleString() : "…"} 条</p>

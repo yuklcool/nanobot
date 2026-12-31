@@ -2666,6 +2666,60 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }
   });
 
+  it("opens the raw alarm breakdown on hover, click and focus without exposing source codes", async () => {
+    const raw = {
+      lamp_total: "1859", cabinet_total: 43,
+      lamp_types: [{ name: "欠流报警（htch003）", count: "1858" }, { name: "不在线", count: 1 }],
+      cabinet_types: [{ name: "回路欠电流", count: 41 }, { name: "回路断路", count: 2 }],
+    };
+    const panel = (breakdown?: typeof raw, active = true) => <ToastProvider><AlarmsFunnelView
+      data={normalizeAlarms({ funnel: { raw_total: 1902, raw_breakdown: breakdown } })}
+      isActive={active} loading={false} filter="all" onFilterChange={vi.fn()} onDispose={vi.fn()}
+      onExportRepairXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    const view = render(panel(raw));
+    try {
+      const card = screen.getByTestId("alarm-funnel-raw-card");
+      const closed = () => expect(screen.queryByTestId("raw-alarm-breakdown-popover")).toBeNull();
+      expect(card).toHaveTextContent("跨表按杆号、灯臂和类型去重，不重不漏。");
+      closed();
+      fireEvent.mouseEnter(card);
+      const popup = await screen.findByTestId("raw-alarm-breakdown-popover");
+      expect(popup).toHaveTextContent("原始告警类型明细");
+      expect(popup).toHaveTextContent("共 1,902 条");
+      expect(popup).toHaveTextContent("单灯告警（共 1,859 条）");
+      expect(popup).toHaveTextContent("配电箱告警（共 43 条）");
+      expect(popup).not.toHaveTextContent(/htch|sl\.|alarm_state|报表|非当前/i);
+      for (const [name, count] of [["欠流报警", "1,858"], ["不在线", "1"], ["回路欠电流", "41"], ["回路断路", "2"]]) {
+        expect(within(popup).getByText(name).closest("li")).toHaveTextContent(count);
+      }
+      fireEvent.mouseLeave(card);
+      fireEvent.mouseEnter(popup);
+      expect(popup).toBeVisible();
+      fireEvent.mouseLeave(popup);
+      await waitFor(closed);
+      fireEvent.click(card);
+      expect(await screen.findByTestId("raw-alarm-breakdown-popover")).toBeVisible();
+      fireEvent.click(card);
+      await waitFor(closed);
+      act(() => card.focus());
+      expect(await screen.findByTestId("raw-alarm-breakdown-popover")).toBeVisible();
+      fireEvent.keyDown(card, { key: "Escape" });
+      await waitFor(closed);
+      expect(card).toHaveFocus();
+      fireEvent.click(card);
+      view.rerender(panel(raw, false));
+      await waitFor(closed);
+      view.rerender(panel());
+      expect(normalizeAlarms({ funnel: { raw_total: 10 } }).funnel.raw_breakdown).toBeUndefined();
+      expect(normalizeAlarms({ funnel: { raw_total: 10, raw_breakdown: raw } }).funnel.raw_breakdown).toBeUndefined();
+      expect(normalizeAlarms({ funnel: { raw_total: 1902, raw_breakdown: { ...raw, lamp_types: [] } } })
+        .funnel.raw_breakdown).toBeUndefined();
+      fireEvent.mouseEnter(screen.getByTestId("alarm-funnel-raw-card"));
+      closed();
+      expect(screen.queryByText(/悬停查看/)).toBeNull();
+    } finally { view.unmount(); }
+  });
+
   it("navigates REC-* RTU and CAB-* clusters to scope_mode='cabinet' and paginates >30 alarms (A-02, A-03)", () => {
     const clusters = Array.from({ length: 35 }, (_, idx) => ({
       event_id: idx === 0 ? "REC-07740012" : `CAB-0774${String(idx + 1).padStart(4, "0")}`,

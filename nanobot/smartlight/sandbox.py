@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 
+from nanobot.smartlight.alarm_evidence import raw_alarm_breakdown
 from nanobot.smartlight.diagnosis_client import FAST_DIAGNOSIS_NODES, health_summary
 from nanobot.smartlight.directory import cabinet_matrix, search_results
 from nanobot.smartlight.electrical import arm_readings, phase_readings
@@ -2385,6 +2386,10 @@ class DemoSmartLightService(LocalMaintenance, GovernanceCenter):
         return {
             "funnel": {
                 "raw_total": len(self._alarms),
+                "raw_breakdown": raw_alarm_breakdown(
+                    (a.alarm_type for a in self._alarms if a.source == "lamp"),
+                    (a.alarm_type for a in self._alarms if a.source == "rtu"),
+                ),
                 "daytime_or_transient_filtered": 2,
                 "chronic_comm_offline": 3,
                 "self_recovered": sum(1 for c in clusters if c["recovered"]),

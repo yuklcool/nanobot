@@ -15,7 +15,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
-from nanobot.smartlight.alarm_evidence import correlate
+from nanobot.smartlight.alarm_evidence import correlate, raw_alarm_breakdown
 from nanobot.smartlight.alarm_triage import (
     NOISE_GROUPS,
     OFFLINE_RULE,
@@ -1903,11 +1903,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         cabinets = alarm_rows("cabinets")
         lamps = alarm_rows("lamps")
-        recovered = alarm_rows("recovered")
+        past_lamps = alarm_rows("recovered")
         observations = alarm_rows("observations")
         past_boxes = alarm_rows("recovered_cabinets")
         await self._attach_alarm_patrol(result, lamps, cabinets, past_boxes)
-        raw_total = len(cabinets) + len(lamps) + len(recovered) + len(past_boxes)
+        raw_total = len(cabinets) + len(lamps) + len(past_lamps) + len(past_boxes)
+        breakdown = raw_alarm_breakdown(
+            (row.get("hitch_name") for row in lamps + past_lamps),
+            (row.get("hitch_name") for row in cabinets + past_boxes),
+        )
         disposed_map = self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control)
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
         archived = disposed_raw | set(disposed_map)
@@ -1940,8 +1944,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 undercurrent_params=uc_params, daylit_note=daylit_note,
             )
 
-        past_lamps = recovered
-        recovered = separate(recovered, cabinet=False, periodic=True)
+        recovered = separate(past_lamps, cabinet=False, periodic=True)
         recovered_boxes, _ = correlate(separate(past_boxes, cabinet=True, periodic=True), [], [], set())
         for box in recovered_boxes:
             recovered.append({
@@ -2184,6 +2187,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             raise SmartLightError("告警分类数量不一致，请刷新后重试。")
         funnel = {
             "raw_total": raw_total,
+            "raw_breakdown": breakdown,
             "plan_total": len(matches),
             "non_dispatch": excluded,
             **daylit_settings,
