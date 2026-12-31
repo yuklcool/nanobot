@@ -2943,7 +2943,7 @@ describe("SmartLight shift operations", () => {
       <AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()} onRepair={create}
         onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={jump} onSendPrompt={vi.fn()} />
     </ToastProvider>);
-    fireEvent.click(screen.getByText("查看独立台账"));
+    fireEvent.click(screen.getByText("查看长期离线台账"));
     expect(screen.getByText(/3天1小时/)).toBeVisible();
     const search = screen.getByLabelText("筛选离线台账");
     fireEvent.change(search, { target: { value: "0085" } });

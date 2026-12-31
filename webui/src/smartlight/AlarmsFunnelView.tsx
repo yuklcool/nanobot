@@ -451,7 +451,7 @@ export function AlarmsFunnelView({
           </p>}
           {!!data?.offline_ledger?.length && (
             <button type="button" onClick={() => setLedgerOpen(!ledgerOpen)} aria-expanded={ledgerOpen}
-              className="mt-1 font-semibold text-primary hover:underline">{ledgerOpen ? "收起离线台账" : "查看独立台账"}</button>
+              className="mt-1 font-semibold text-primary hover:underline">{ledgerOpen ? "收起长期离线台账" : "查看长期离线台账"}</button>
           )}
         </section>
         <section className="sl-card rounded-xl border-l-4 border-l-primary p-3">
