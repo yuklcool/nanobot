@@ -241,7 +241,7 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
                 <span className={cn("block h-full rounded-full", lit === total ? "bg-emerald-500" : "bg-blue-500")}
                   style={{ width: (total ? lit / total * 100 : 0) + "%" }} />
               </span>
-              <span className="text-[11px] font-medium">{total ? lit + "/" + total + " 亮灯" : "暂无巡测"}</span>
+              <span className="text-[11px] font-medium">{total ? "亮灯 " + lit + " / 共 " + total + " 次巡测" : "暂无巡测"}</span>
             </span>
             {levels.length > 0 && <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
               调光{levels.map((level, index) => <span key={index} className="inline-flex items-center gap-1">
@@ -253,7 +253,7 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
       </div>
       <div data-testid="patrol-event-timeline" className="rounded-lg border border-border px-2.5 py-2">
         <div className="mb-1 flex items-center justify-between">
-          <h4 className="font-semibold">整晚事件时间轴</h4>
+          <h4 className="font-semibold">关键事件时间轴</h4>
           {!!ordered.length && <span className="text-[11px] text-muted-foreground">点击节点查看曲线</span>}
         </div>
         {!ordered.length && <p className="text-muted-foreground">暂无可核验的时间节点</p>}

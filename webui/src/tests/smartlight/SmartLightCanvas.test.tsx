@@ -4143,7 +4143,8 @@ describe("Lighting asset shortcuts", () => {
       const summary = within(await screen.findByTestId("patrol-visual-summary"));
       const timeline = within(summary.getByTestId("patrol-event-timeline"));
       expect(summary.getByText(/优先现场排查/)).toHaveTextContent("灯杆漏电");
-      expect(summary.getByText("4/4 亮灯")).toBeVisible();
+      expect(summary.getByText("亮灯 4 / 共 4 次巡测")).toBeVisible();
+      expect(timeline.getByRole("heading", { name: "关键事件时间轴" })).toBeVisible();
       expect(summary.getByText("恒定 80%")).toBeVisible();
       const sideButton = summary.getByRole("button", { name: /辅道灯.*90W/ });
       expect(sideButton.textContent).toContain("80%→30%→50%→80%");
