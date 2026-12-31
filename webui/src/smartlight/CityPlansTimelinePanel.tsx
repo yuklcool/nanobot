@@ -11,6 +11,7 @@ const card = "min-w-0 space-y-2 rounded-xl border border-border/80 bg-card p-3";
 const warning = "rounded-md bg-orange-500/10 px-2 py-1 text-orange-800 dark:text-orange-300";
 
 type Plan = CityPlans["plans"][number];
+type PlanView = "timeline" | "gaps" | "expired";
 type Save = (request: PlanRequest, confirmation?: string) => Promise<boolean>;
 const input = "min-w-0 rounded-md border bg-background px-2 py-1.5";
 
@@ -176,7 +177,7 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
 }) {
   const [data, setData] = useState<CityPlans | null>(null);
   const [keyword, setKeyword] = useState("");
-  const [gaps, setGaps] = useState(initialGaps);
+  const [selection, setSelection] = useState<PlanView | null>(initialGaps ? "gaps" : null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -191,9 +192,12 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
       setData(next);
       setVersion(v => v + 1);
       setNotice("工作台配置已更新，现场指令未改变。");
-      if (request.action === "configure_road_plan") {
-        setGaps(false);
+      if (request.action === "configure_road_plan" || request.action === "renew") {
+        setSelection("timeline");
         setKeyword(request.road ?? "");
+      } else if (request.action === "restore" && !next.plans.length && next.expired_plans.length) {
+        setSelection("expired");
+        setKeyword("");
       }
       return true;
     } catch {
@@ -221,8 +225,16 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
   }}>重新加载节能方案</button>;
   if (!data) return <p role="status" className="text-xs text-muted-foreground">正在核对全城节能方案...</p>;
   const q = keyword.trim().toLowerCase();
-  const plans = data.plans.filter((p) => gaps || [p.name, ...p.roads, ...p.unmatched_roads, ...p.effects].some((v) => v.toLowerCase().includes(q)));
+  const expiredPlans = data.expired_plans;
+  const renewTarget = data.checks.renew_target;
+  const view = selection === "gaps" ? "gaps" : expiredPlans.length && (selection === "expired" || (!selection && !data.plans.length))
+    ? "expired" : "timeline";
+  const gaps = view === "gaps";
+  const plans = data.plans.filter((p) => view !== "timeline" || [p.name, ...p.roads, ...p.unmatched_roads, ...p.effects].some((v) => v.toLowerCase().includes(q)));
   const roads = data.gaps.filter((g) => !gaps || g.road.toLowerCase().includes(q));
+  const expiredRows = expiredPlans.filter(p => [p.name, ...p.roads].some(v => v.toLowerCase().includes(q)));
+  const tabs: [PlanView, string, number][] = [["timeline", "方案时间轴", plans.length], ["gaps", "未覆盖空白路段", roads.length]];
+  if (expiredPlans.length) tabs.push(["expired", "已过期可续期", expiredPlans.length]);
   const tiles = [
     ["有效方案", data.plans.length + " 套", `停用 ${data.disabled} / 过期 ${data.expired}`],
     ["道路覆盖", ratio(data.covered_roads, data.total_roads), `${data.covered_roads} / ${data.total_roads} 条`],
@@ -232,13 +244,22 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
   return (
     <section aria-label="节能策略全景" className="space-y-3 text-xs leading-relaxed tabular-nums [overflow-wrap:anywhere]">
       <fieldset className="min-w-0 space-y-3" disabled={busy}>
-      <section className={cn("space-y-2 rounded-xl border p-3", data.checks.expiring ? "bg-orange-500/10" : "bg-muted/40")}>
-        <strong className="text-sm">{data.checks.expiring ? "全城 " + data.checks.expiring + " 套控灯节能方案即将到期" : "未来 7 天无到期方案"}</strong>
+      <section className={cn("space-y-2 rounded-xl border p-3", data.checks.expiring || data.expired ? "bg-orange-500/10" : "bg-muted/40")}>
+        {data.checks.expiring > 0 && <strong className="block text-sm">全城 {data.checks.expiring} 套控灯节能方案即将到期</strong>}
+        {data.expired > 0 && <strong className="block text-sm text-orange-900 dark:text-orange-200">
+          全城有 {data.expired} 套已启用方案已过期{data.checks.recent_expired > 0 && `（其中近 30 天内到期 ${data.checks.recent_expired} 套）`}
+        </strong>}
+        {!data.checks.expiring && !data.expired && <strong className="text-sm">未来 7 天无到期方案</strong>}
         <p>原台账临期 {data.checks.native_expiring} 套，工作台已续期 {data.checks.renewed} 套、新配 {data.checks.configured} 条路。</p>
-        <p>仅保存在工作台，不下发现场。原方案到期前仍需在现场系统完成续期。</p>
+        <p>仅保存在工作台，不下发现场。现场系统仍需单独续期。</p>
         <div className="flex flex-wrap gap-2">
+          {expiredPlans.length > 0 && <Button size="sm" className="h-auto max-w-full whitespace-normal py-2 dark:bg-blue-700 dark:text-white"
+            onClick={() => void save({ action: "renew", scope: "all_expired" },
+              `确认将全部 ${expiredPlans.length} 套已过期方案续期至 ${renewTarget}？仅在工作台生效。`)}>
+            一键续期已过期方案至 {renewTarget}
+          </Button>}
           {data.checks.expiring > 0 && <Button size="sm" onClick={() => void save({ action: "renew", scope: "all_expiring" },
-            "确认将临期方案批量续期至 2027-12-31？仅在工作台生效。")}>一键批量续期至 2027-12-31</Button>}
+            `确认将临期方案批量续期至 ${renewTarget}？仅在工作台生效。`)}>一键批量续期至 {renewTarget}</Button>}
           {data.checks.renewed > 0 && <Button size="sm" variant="outline" onClick={() => void save({ action: "restore", scope: "renewals" },
             "撤销全部续期，保留其他更改？")}>撤销全部续期</Button>}
           {data.checks.overrides > 0 && <Button size="sm" variant="outline" onClick={() => void save({ action: "restore", scope: "all" },
@@ -256,17 +277,35 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        {["方案时间轴", "未覆盖空白路段"].map((label, i) => (
-          <button key={label} type="button" aria-pressed={gaps === !!i} onClick={() => { setGaps(!!i); setKeyword(""); }}
-            className={cn(pill, gaps === !!i ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}>
-            {label} ({i ? roads.length : plans.length})
+        {tabs.map(([key, label, count]) => (
+          <button key={key} type="button" aria-pressed={view === key} onClick={() => { setSelection(key); setKeyword(""); }}
+            className={cn(pill, view === key ? "bg-primary text-primary-foreground dark:bg-blue-700 dark:text-white" : "bg-muted hover:bg-accent")}>
+            {label} ({count})
           </button>
         ))}
-        <input type="search" aria-label="筛选节能方案或道路" placeholder={gaps ? "查找空白道路" : "查找方案、道路或灯具用途"}
+        <input type="search" aria-label="筛选节能方案或道路" placeholder={gaps ? "查找空白道路" : view === "expired" ? "查找过期方案或道路" : "查找方案、道路或灯具用途"}
           className="min-w-0 flex-1 basis-44 rounded-lg border border-border bg-background px-2.5 py-1.5"
           value={keyword} onChange={(e) => setKeyword(e.target.value)} />
       </div>
-      {gaps ? (
+      {view === "expired" ? (
+        <div className="sl-plan-grid grid gap-3">
+          {expiredRows.map(p => (
+            <article key={p.plan_id} className={card}>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-sm font-semibold">{p.name}</h4>
+                <strong className={warning}>已过期 {p.days_expired} 天</strong>
+              </div>
+              <p>覆盖道路：{p.roads.join("、") || "未匹配道路"}</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-muted-foreground">{p.end_date} 到期</span>
+                <Button size="sm" className="dark:bg-blue-700 dark:text-white"
+                  onClick={() => void save({ action: "renew", plan_id: p.plan_id })}>一键续期</Button>
+              </div>
+            </article>
+          ))}
+          {!expiredRows.length && <p>没有符合条件的已过期方案</p>}
+        </div>
+      ) : gaps ? (
         <>
           <p className="text-muted-foreground">
             仅按近两小时在线单控灯具估算。日落全亮，22:00 调至 70%，零点调至 50%，日出关灯。按 30 晚、每度 {data.tariff} 元计算，默认标记分时电流基准。
@@ -330,7 +369,9 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
           <div className="sl-plan-grid grid gap-3">
             {plans.map((plan) => <Timeline launch={launch} key={version + plan.plan_id} plan={plan} save={save} sunrise={data.sunrise} sunset={data.sunset} />)}
           </div>
-          {!plans.length && <p>没有符合条件的有效方案</p>}
+          {!data.plans.length && expiredPlans.length > 0
+            ? <Button size="sm" variant="outline" onClick={() => { setSelection("expired"); setKeyword(""); }}>查看并续期已过期方案</Button>
+            : !plans.length && <p>没有符合条件的有效方案</p>}
         </>
       )}
       </fieldset>

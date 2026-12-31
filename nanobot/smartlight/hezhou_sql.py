@@ -2108,6 +2108,22 @@ SELECT (SELECT TO_CHAR(stamp, 'YYYY-MM-DD HH24:MI') FROM local_time) AS as_of,
        (SELECT JSON_OBJECT_AGG(street_side_id,street_side_name) FROM sl.b_street_side) AS sides,
        (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable IS DISTINCT FROM 1) AS disabled,
        (SELECT COUNT(*) FROM sl.l_onoff_plan WHERE is_enable = 1 AND end_date < (NOW() AT TIME ZONE 'Asia/Shanghai')::date) AS expired,
+       (SELECT JSON_AGG(expired_plan ORDER BY end_date DESC, name) FROM (
+           SELECT p.onoff_plan_id AS plan_id, p.onoff_plan_name AS name, p.end_date::text AS end_date,
+                  (NOW() AT TIME ZONE 'Asia/Shanghai')::date - p.end_date AS days_expired,
+                  ARRAY(
+                      SELECT DISTINCT s.street_name
+                      FROM sl.l_onoff_time t
+                      JOIN sl.l_control_unit u USING (onoff_time_id)
+                      JOIN sl.control_unit_filter f USING (filter_id)
+                      JOIN sl.b_street s ON s.street_id = ANY(string_to_array(f.street_filter, ','))
+                      WHERE t.onoff_plan_id = p.onoff_plan_id AND COALESCE(t.is_enabled, 1) = 1
+                      ORDER BY s.street_name
+                  ) AS roads
+           FROM sl.l_onoff_plan p
+           WHERE p.is_enable = 1 AND p.end_date < (NOW() AT TIME ZONE 'Asia/Shanghai')::date
+             AND NOT EXISTS (SELECT 1 FROM enabled e WHERE e.plan_id = p.onoff_plan_id)
+       ) expired_plan) AS expired_list,
        (SELECT sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = (SELECT stamp::date FROM local_time) LIMIT 1) AS sunset,
        (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date = (SELECT stamp::date FROM local_time) LIMIT 1) AS sunrise
 """

@@ -20,6 +20,11 @@ END = "2027-12-31"
 CLOCK = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 
 
+def _renew_target(as_of: str) -> str:
+    today = date.fromisoformat(as_of[:10])
+    return f"{today.year + (today.month == 12)}-12-31"
+
+
 class PlanStep(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     time: str = Field(pattern=CLOCK)
@@ -29,7 +34,7 @@ class PlanStep(BaseModel):
 class PlanAction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     action: Literal["renew", "resolve_conflict", "configure_road_plan", "update_plan_steps", "restore"]
-    scope: Literal["all_expiring", "all_online_gaps", "all", "renewals"] | None = None
+    scope: Literal["all_expiring", "all_expired", "all_online_gaps", "all", "renewals"] | None = None
     plan_id: str | None = Field(default=None, min_length=1, max_length=180)
     road: str | None = Field(default=None, min_length=1, max_length=160)
     template_key: Literal["three_stage", "half_night", "custom"] = "three_stage"
@@ -118,11 +123,17 @@ def _overview(data: Row, overrides: dict[str, Row], roads: dict[str, Row]) -> Ro
         groups.setdefault(row["plan_id"], []).append({**row, "unit": row.get("unit") or str(i)})
     originals: list[Row] = data.get("plans") or []
     expired = data["expired"]
+    expired_list: list[Row] = data.get("expired_list") or []
+    expired_plans: list[Row] = [
+        dict(p, roads=p.get("roads") or [], recent=p["days_expired"] <= 30)
+        for p in expired_list
+        if (overrides.get(p["plan_id"], {}).get("renewed_end_date") or "") < today.isoformat()
+    ]
     for original in originals:
         key = original["plan_id"]
         item = dict(original)
         saved = overrides.get(key, {})
-        if saved.get("renewed_end_date"):
+        if (saved.get("renewed_end_date") or "") >= today.isoformat():
             if original.get("end_date") and original["end_date"] < today.isoformat():
                 expired = max(0, expired - 1)
             item.update(original_end=original.get("end_date"), end_date=saved["renewed_end_date"], renewed=True)
@@ -149,12 +160,15 @@ def _overview(data: Row, overrides: dict[str, Row], roads: dict[str, Row]) -> Ro
         steps.extend(dict(s, plan_id=key, streets=[streets[name]])
                      for s in road_steps(road, data["sunset"], data["sunrise"]))
     result = plans_overview(dict(data, plans=plans, steps=steps, expired=expired))
+    result["expired_plans"] = expired_plans
     for p in result["plans"]:
         if p["conflicts"]:
             p["resolution_preview"] = previews.get(p["plan_id"])
     new_count = sum(bool(p.get("local_road")) for p in plans)
     expiring = sum(bool(p.get("expiring")) for p in plans)
     result["plan_checks"] = dict(active=len(plans), expiring=expiring, renewed=sum(bool(p.get("renewed")) for p in plans),
+                                 expired_renewable=len(expired_plans), recent_expired=sum(p["recent"] for p in expired_plans),
+                                 renew_target=_renew_target(data["as_of"]),
                                  native_expiring=sum(bool(p.get("expiring")) for p in originals),
                                  governance_domain="plans", conflicts=sum(bool(p.get("conflicts")) for p in result["plans"]),
                                  gaps=len(result["gaps"]), configured=new_count, native_gaps=len(result["gaps"])+new_count,
@@ -169,9 +183,16 @@ class PlanGovernance:
     async def _plan_data(self, renewed: list[str]) -> Row:
         raise SmartLightUnavailableError("当前数据源未提供完整的节能方案与灯具范围。")
 
+    async def _current_plan_data(self, overrides: dict[str, Row]) -> Row:
+        renewed = [k for k, v in overrides.items() if v["renewed_end_date"]]
+        data = await self._plan_data(renewed)
+        # The database date is authoritative. An earlier workbench renewal can itself expire.
+        valid = [k for k in renewed if overrides[k]["renewed_end_date"] >= data["as_of"][:10]]
+        return data if valid == renewed else await self._plan_data(valid)
+
     async def get_canvas_plans_overview(self) -> Row:
         overrides, roads = self._ledger.plan_records()
-        data = await self._plan_data([k for k, v in overrides.items() if v["renewed_end_date"]])
+        data = await self._current_plan_data(overrides)
         return _overview(data, overrides, roads)
 
     async def act_canvas_plans(self, req: PlanAction) -> Row:
@@ -186,8 +207,11 @@ class PlanGovernance:
                 self._ledger.restore_plans(plan_id=req.plan_id, road=req.road, renewals_only=req.scope == "renewals")
                 return await self.get_canvas_plans_overview()
             overrides, roads = self._ledger.plan_records()
-            data = await self._plan_data([k for k, v in overrides.items() if v["renewed_end_date"]])
+            data = await self._current_plan_data(overrides)
             current = _overview(data, overrides, roads)
+            renew_expired = req.action == "renew" and (
+                req.scope == "all_expired" or any(p["plan_id"] == req.plan_id for p in current["expired_plans"])
+            )
             updates: dict[str, Row] = {}
             additions: dict[str, Row] = {}
             if req.action == "configure_road_plan" or (req.action == "update_plan_steps" and req.road):
@@ -203,16 +227,17 @@ class PlanGovernance:
                                            template_key="custom" if req.steps else req.template_key, steps_json=_template(req, data),
                                            sync_dimming_rating=req.sync_dimming_rating)
             else:
-                for plan in current["plans"]:
+                for plan in current["expired_plans"] if renew_expired else current["plans"]:
                     key = plan["plan_id"]
-                    if plan.get("local_road") or (key != req.plan_id and req.scope != "all_expiring"):
+                    if plan.get("local_road") or (key != req.plan_id and req.scope not in ("all_expiring", "all_expired")):
                         continue
                     record = dict(overrides.get(key) or dict(plan_id=key, plan_name=plan["name"], renewed_end_date=None,
                                                               conflict_resolved=None, custom_steps_json=None))
                     if req.action == "renew":
-                        if not plan.get("expiring") or plan["end_date"] >= END:
+                        target_end = current["plan_checks"]["renew_target"]
+                        if not (renew_expired or plan.get("expiring")) or plan["end_date"] >= target_end:
                             continue
-                        record["renewed_end_date"] = END
+                        record["renewed_end_date"] = target_end
                     elif not req.plan_id:
                         raise SmartLightError("请指定需要修改的方案。")
                     else:
@@ -241,6 +266,9 @@ class PlanGovernance:
                     updates[key] = record
             if not updates and not additions:
                 raise SmartLightError("没有符合条件的方案，请重新核对。")
+            if renew_expired:
+                self._ledger.save_plans(list(updates.values()), [])
+                return await self.get_canvas_plans_overview()
             result = _overview(data, {**overrides, **updates}, {**roads, **additions})
             if req.action in {"resolve_conflict", "update_plan_steps"} and any(
                 p["conflicts"] for p in result["plans"] if p["plan_id"] in updates

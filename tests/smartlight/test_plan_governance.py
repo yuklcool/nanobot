@@ -11,6 +11,7 @@ from nanobot.smartlight.alarm_triage import RULES
 from nanobot.smartlight.diagnosis_client import DIMENSIONS, health_summary
 from nanobot.smartlight.errors import SmartLightConflictError, SmartLightError
 from nanobot.smartlight.governance_center import GovernanceCenter
+from nanobot.smartlight.hezhou_sql import build_plans_overview_sql, include_renewed
 from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
 from nanobot.smartlight.plan_governance import PlanAction
 from nanobot.smartlight.plans import schedule_baseline
@@ -66,6 +67,65 @@ async def test_renew_resolution_reopen_rollback_and_new_year(tmp_path: Path) -> 
     reopened = await svc.get_canvas_plans_overview()
     assert reopened["plans"][0]["days_left"] == 364 and reopened["expired"] == 0
     assert not (await svc.act(action="restore", plan_id="native"))["plans"]
+
+
+@pytest.mark.asyncio
+async def test_expired_plans_reactivate_with_steps_and_restore(tmp_path: Path) -> None:
+    class YearEnd(Center):
+        async def _plan_data(self, renewed: list[str]) -> Row:
+            data = await super()._plan_data(renewed)
+            rows = [
+                dict(plan_id="a", name="主道节能", end_date="2026-12-31", days_expired=1),
+                dict(plan_id="b", name="夜间节能", end_date="2026-11-30", days_expired=32),
+            ]
+            data.update(plans=[], steps=[], expired=2, expired_list=[])
+            for row, group in zip(rows, data["inventory"][:2], strict=True):
+                if row["plan_id"] in renewed:
+                    data["plans"].append(dict(row, expiring=False))
+                    data["steps"].append(dict(plan_id=row["plan_id"], streets=[group["street_id"]], effects=[],
+                                              sides=[], numbers=[], clock="00:00", strat_time_type=0,
+                                              start_adjust_min=0, on_off_model=0, power_model=2,
+                                              dimming_pct=50, action_label="调光 50%"))
+                else:
+                    data["expired_list"].append(dict(row, roads=[group["road"]]))
+            return data
+
+    svc = YearEnd(tmp_path)
+    svc.date = "2027-01-01"
+    initial = await svc.get_canvas_plans_overview()
+    assert initial["plans"] == [] and initial["expired"] == 2
+    assert [p["recent"] for p in initial["expired_plans"]] == [True, False]
+    assert initial["plan_checks"]["expired_renewable"] == 2 and initial["plan_checks"]["recent_expired"] == 1
+    assert initial["plan_checks"]["renew_target"] == "2027-12-31"
+    domain = next(d for d in (await svc.get_canvas_governance_overview())["domains"] if d["domain"] == "plans")
+    assert domain["note"].endswith("；另有已过期可续期 2 套")
+    assert domain["original"] == len(initial["gaps"])
+    single = await svc.act(action="renew", plan_id="a")
+    assert single["expired"] == 1 and [p["plan_id"] for p in single["expired_plans"]] == ["b"]
+    plan, = single["plans"]
+    assert plan["renewed"] and plan["roads"] == initial["expired_plans"][0]["roads"]
+    assert plan["steps"][0]["time"] == "00:00" and plan["monthly_kwh"] == 90
+    assert await svc.act(action="restore", plan_id="a") == initial
+    batch = await svc.act(action="renew", scope="all_expired")
+    assert batch["expired"] == 0 and batch["expired_plans"] == [] and batch["plan_checks"]["renewed"] == 2
+    assert all(p["end_date"] == "2027-12-31" and p["steps"] and p["monthly_kwh"] for p in batch["plans"])
+    svc.date = "2028-01-01"
+    expired_again = await svc.get_canvas_plans_overview()
+    assert expired_again["plans"] == [] and len(expired_again["expired_plans"]) == 2
+    svc.date = "2027-01-01"
+    assert await svc.act(action="restore", scope="renewals") == initial
+    for day, target in [("2031-11-30", "2031-12-31"), ("2031-12-01", "2032-12-31")]:
+        svc.date = day
+        assert (await svc.act(action="renew", plan_id="a"))["plans"][0]["end_date"] == target
+        await svc.act(action="restore", scope="renewals")
+
+
+def test_expired_query_keeps_renewed_in_active_steps_only() -> None:
+    sql = include_renewed(build_plans_overview_sql(), ["abc"])
+    assert "OR onoff_plan_id IN ('abc')" in sql.split("steps AS MATERIALIZED")[0]
+    assert "AS expired_list" in sql and "AS days_expired" in sql
+    assert "NOT EXISTS (SELECT 1 FROM enabled" in sql
+    assert "SELECT DISTINCT s.street_name" in sql
 
 
 @pytest.mark.asyncio

@@ -3995,6 +3995,40 @@ describe("Lighting asset shortcuts", () => {
     } finally { view.unmount(); }
   });
 
+  it("shows expired plans after New Year and returns to the timeline after single or confirmed batch renewal", async () => {
+    const expired = Array.from({ length: 26 }, (_, i) => ({
+      plan_id: String(i), name: "节能方案" + i, roads: ["覆盖路段" + i], end_date: "2026-12-31", days_expired: 1, recent: true,
+    }));
+    const initial = { sunset: "18:00", sunrise: "06:00", plans: [], gaps: [], expired: 26, expired_plans: expired,
+      plan_checks: { active: 0, expired_renewable: 26, recent_expired: 26, renew_target: "2027-12-31" } };
+    const renewed = expired.map(p => ({ ...p, renewed: true, end_date: "2027-12-31" }));
+    const act = vi.fn().mockResolvedValueOnce({ ...initial, plans: renewed.slice(-1), expired_plans: expired.slice(0, -1),
+      expired: 25, plan_checks: { ...initial.plan_checks, expired_renewable: 25, recent_expired: 25 } })
+      .mockResolvedValue({ ...initial, expired: 0, plans: renewed, expired_plans: [], plan_checks: { renewed: 26 } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    const view = render(<ToastProvider><CityPlansTimelinePanel load={vi.fn().mockResolvedValue(initial)} act={act}
+      onImport={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      expect(await screen.findByText("全城有 26 套已启用方案已过期（其中近 30 天内到期 26 套）")).toBeVisible();
+      expect(screen.queryByText("未来 7 天无到期方案")).toBeNull();
+      expect(screen.getByText("已过期可续期 (26)")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByText("已过期 1 天")).toHaveLength(26);
+      fireEvent.change(screen.getByLabelText("筛选节能方案或道路"), { target: { value: "覆盖路段25" } });
+      fireEvent.click(screen.getByText("一键续期"));
+      expect(act).toHaveBeenCalledWith({ action: "renew", plan_id: "25" });
+      expect(await screen.findByText("方案时间轴 (1)")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("节能方案25")).toBeVisible();
+      fireEvent.click(screen.getByText("已过期可续期 (25)"));
+      const batch = screen.getByText("一键续期已过期方案至 2027-12-31");
+      fireEvent.click(batch);
+      expect(act).toHaveBeenCalledTimes(1);
+      fireEvent.click(batch);
+      expect(act).toHaveBeenLastCalledWith({ action: "renew", scope: "all_expired" });
+      expect(await screen.findByText("方案时间轴 (26)")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByText(/已过期可续期/)).toBeNull();
+    } finally { confirm.mockRestore(); view.unmount(); }
+  });
+
   it("renews locally, resolves a conflicting command and limits road configuration to online controls", async () => {
     const plan = { plan_id: "test", name: "景观节能", end_date: "2026-12-31", conflicts: true,
       resolution_preview: "23:58 保留调光 50%", expiring: true };

@@ -221,6 +221,7 @@ def _assess(
     refresh: Row | None,
     last: datetime | None,
     *,
+    first: datetime | None = None,
     clear: Row | None = None,
     cleared: datetime | None = None,
     rated_w: float | None = None,
@@ -272,7 +273,19 @@ def _assess(
             f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
         )
     if trigger and (trigger.get("voltage_v") or 0) > 100 and trigger.get("active_w") == 0 and trigger.get("current_a") == 0:
+        if trigger.get("switch_on") == 0 or trigger.get("dimming") == 0:
+            return "有电关灯位", "触发附近有电压，但单控处于关灯位或调光 0%，请先核对是否命中半夜关灯或隔杆方案，再排查驱动与光源。"
         return "有电无流", "触发附近有电压、无电流和功率，请核对关灯指令、驱动与光源。"
+    if ((code == "htch006" or "异常亮灯" in name) and first and (first.hour >= 18 or first.hour < 6)
+            and trigger and _lit(trigger)):
+        sample = _time(trigger.get("cop_date"))
+        if sample and abs(sample - first) <= timedelta(minutes=10):
+            dim = trigger.get("dimming")
+            dim_note = f"，调光 {dim:g}%" if dim is not None else ""
+            return "夜间计划待核", (
+                f"触发时刻处于夜间亮灯时段，同臂实测开灯位正常带载（{trigger['active_w']:g}W{dim_note}），"
+                "请重点核对原系统控灯方案是否已过期或存在半夜关灯、隔杆计划偏差。"
+            )
     if "无电" in name and last and 6 <= last.hour < 8 and refresh and _lit(refresh):
         sample = _time(refresh["cop_date"])
         if sample and timedelta() <= last - sample <= timedelta(minutes=10):
@@ -495,7 +508,7 @@ def assemble_patrol(
         code = row.get("hitch_dic_id") or _CODES.get(name, "")
         rule, low_pf = _trigger_rule(code, str(lamp_type or ""), rated_w, params, trigger or {})
         tag, reason = _assess(
-            name, code, trigger, refresh, last, clear=clear, cleared=cleared, rated_w=rated_w,
+            name, code, trigger, refresh, last, first=first, clear=clear, cleared=cleared, rated_w=rated_w,
             threshold_a=threshold_a, low_pf=low_pf, non_current=non_current,
         )
         selected = trigger if first and start <= first <= end else refresh

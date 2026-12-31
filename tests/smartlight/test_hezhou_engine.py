@@ -498,6 +498,36 @@ def test_patrol_unresolved_safety_first_then_newest_in_each_group() -> None:
     assert [a["alarm_id"] for a in data["past_alarms"]] == ["past"]
 
 
+def test_midnight_patrol_off_position_and_night_schedule_evidence() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    arm = dict(alone_lamp_id="side")
+    first = datetime(2027, 1, 1)
+
+    def assess(name: str, *, hour: int = 0, seconds: int = 0, **readings: Any) -> dict[str, Any]:
+        stamp = first.replace(hour=hour)
+        alarm = dict(arm, alarm_id="one", hitch_name=name, occur_time=stamp, last_seen_time=stamp + timedelta(hours=8))
+        sample = dict(arm, cop_date=stamp + timedelta(seconds=seconds), voltage_v=227.5, current_a=0.4,
+                      active_w=89.18, switch_on=1, dimming=100, power_factor=0.98)
+        sample.update(readings)
+        return assemble_patrol({}, [arm], [alarm], [sample], stamp - timedelta(hours=1),
+                               stamp + timedelta(hours=9))["alarms"][0]
+
+    zero = dict(active_w=0, current_a=0)
+    assert assess("灯源异常灭灯", **zero, dimming=0)["tag"] == "有电关灯位"
+    assert assess("灯源异常灭灯", **zero, switch_on=0)["tag"] == "有电关灯位"
+    assert assess("灯源异常灭灯", **zero)["tag"] == "有电无流"
+    assert assess("灯杆漏电", **zero, dimming=0)["tag"] == "安全隐患"
+    name = "灯源异常亮灯"
+    event = assess(name)
+    assert event["tag"] == "夜间计划待核" and "89.18W" in event["reason"] and "调光 100%" in event["reason"]
+    assert assess(name, hour=18, seconds=600)["tag"] == "夜间计划待核"
+    assert assess(name, hour=5, seconds=-600, dimming=None)["tag"] == "夜间计划待核"
+    for hour, seconds in [(6, 0), (17, 0), (0, 601), (0, -601)]:
+        assert assess(name, hour=hour, seconds=seconds)["tag"] == "待现场复核"
+    assert assess(name, switch_on=0)["tag"] == "待现场复核"
+
+
 def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
     from nanobot.smartlight.pole_patrol import assemble_patrol
 

@@ -1954,6 +1954,7 @@ function planChecks(raw: unknown) {
   const p = asRecord(raw);
   return {
     expiring: asNum(p.expiring), renewed: asNum(p.renewed), native_expiring: asNum(p.native_expiring),
+    expired_renewable: asNum(p.expired_renewable), recent_expired: asNum(p.recent_expired), renew_target: asStr(p.renew_target),
     gaps: asNum(p.gaps), native_gaps: asNum(p.native_gaps), configured: asNum(p.configured),
     eligible: asNum(p.eligible), overrides: asNum(p.overrides),
   };
@@ -1961,7 +1962,7 @@ function planChecks(raw: unknown) {
 
 export type PlanRequest = {
   action: "renew" | "resolve_conflict" | "update_plan_steps" | "configure_road_plan" | "restore";
-  plan_id?: string; road?: string; scope?: "all_expiring" | "renewals" | "all" | "all_online_gaps";
+  plan_id?: string; road?: string; scope?: "all_expiring" | "all_expired" | "renewals" | "all" | "all_online_gaps";
   steps?: { time: string; brightness: number }[];
   template_key?: "three_stage" | "half_night" | "custom"; sync_dimming_rating?: boolean;
 };
@@ -1978,6 +1979,11 @@ export function normalizePlansOverview(raw: unknown) {
     total_lamps: asNum(data.total_lamps), covered_lamps: asNum(data.covered_lamps),
     as_of: asStr(data.as_of), potential_cny: asOptNum(data.potential_cny),
     potential_kwh: asNum(data.potential_kwh), checks: planChecks(data.plan_checks), tariff: asNum(data.tariff),
+    expired_plans: asArray(data.expired_plans).map(value => {
+      const p = asRecord(value);
+      return { plan_id: asStr(p.plan_id), name: asStr(p.name), end_date: asStr(p.end_date),
+        days_expired: asNum(p.days_expired), roads: strings(p.roads), recent: asBool(p.recent) };
+    }),
     plans: asArray(data.plans).map((value) => {
       const p = asRecord(value);
       const check = asRecord(p.verification);

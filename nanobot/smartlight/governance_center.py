@@ -114,7 +114,8 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
     add("bindings", lamps["original"], lamps["automatic"], lamps["original"]-lamps["unbound"],
         f"待指定带载回路 {lamps['manual']} 盏")
     add("plans", plan_done + len(renew) + clashes + len(city["gaps"]), len(renew)+len(conflicts)+len(gaps),
-        plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，空白道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条")
+        plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，空白道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条"
+        + (f"；另有已过期可续期 {len(city['expired_plans'])} 套" if city.get("expired_plans") else ""))
     power = data["power"]
     applied = sum(p["applied"] for p in power)
     add("power", len(power), len(power)-applied, applied, "按同臂三次稳态巡测折算，校准仅影响工作台参考值和节电估算")
