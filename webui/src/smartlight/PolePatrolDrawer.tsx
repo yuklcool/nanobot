@@ -131,7 +131,7 @@ const dots = {
   clear: "bg-emerald-500", reading: "bg-blue-500",
 };
 type TimelineEntry = {
-  at: string; armId: string | null; effect: string; title: string; reading: string;
+  at: string; armId: string | null; title: string; reading: string;
   tone: keyof typeof dots; priority: number; status?: string; alarm?: Alarm;
 };
 
@@ -141,21 +141,27 @@ function snapshotReading(snapshot: string | undefined, pf: boolean) {
   return factor || parts.filter(part => /[AW%]$/.test(part)).map(part => part.replace("调光 ", "")).join(" / ");
 }
 
-function patrolTimeline(data: PatrolData) {
-  // One time marker per second. Keep distinct alarms and arms individually selectable.
+function alarmArm(arms: Arm[], alarm: Alarm) {
+  if (alarm.alone_lamp_id) return arms.find(arm => arm.alone_lamp_id === alarm.alone_lamp_id);
+  const matches = arms.filter(arm => alarm.effect && arm.effect === alarm.effect);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+const visibleNodes = 4;
+
+function patrolTimeline(arm: Arm | undefined, alarms: Alarm[]) {
+  // Keep simultaneous events individually selectable under one time marker per arm.
   const groups = new Map<number, TimelineEntry[]>();
   function add(entry: TimelineEntry) {
-    const second = Math.floor(time(entry.at) / 1000);
-    if (!Number.isFinite(second)) return;
+    const stamp = time(entry.at);
+    const second = Number.isFinite(stamp) ? Math.floor(stamp / 1000) : Infinity;
     const rows = groups.get(second) ?? [];
-    if (!rows.some(r => r.armId === entry.armId && r.effect === entry.effect && r.title === entry.title)) {
-      rows.push(entry);
-      groups.set(second, rows);
-    }
+    rows.push(entry);
+    groups.set(second, rows);
   }
 
-  for (const a of [...data.alarms, ...data.past_alarms]) {
-    const base = { alarm: a, armId: a.alone_lamp_id, effect: a.effect };
+  for (const a of alarms) {
+    const base = { alarm: a, armId: arm?.alone_lamp_id ?? null };
     const safety = a.tag === "安全隐患";
     const warning = isNonCurrent(a) || lowTags.includes(a.tag);
     const historical = a.historical || !!a.cleared_at;
@@ -173,17 +179,18 @@ function patrolTimeline(data: PatrolData) {
         reading: snapshotReading(a.refresh_snapshot, pf), priority: 3 });
     }
   }
-  for (const arm of data.arms) {
+  if (arm) {
     const first = arm.points.find(isLit);
     const last = arm.points.at(-1);
-    function sample(p: PatrolPoint, title: string) {
+    const sample = (p: PatrolPoint, title: string) => {
       const reading = [p.dimming != null && p.dimming + "%", p.active_w != null && p.active_w + "W"]
         .filter(Boolean).join(" / ");
-      add({ at: p.cop_date, armId: arm.alone_lamp_id, effect: arm.effect, title, reading, tone: "reading", priority: 2 });
-    }
+      add({ at: p.cop_date, armId: arm.alone_lamp_id, title, reading, tone: "reading", priority: 2 });
+    };
     if (first) sample(first, "开灯记录");
-    if (last && ![...groups.values()].some(rows => rows.some(r => r.armId === arm.alone_lamp_id
-      && r.at.slice(0, 16) === last.cop_date.slice(0, 16)))) sample(last, "末次巡测");
+    if (last && ![...groups.values()].some(rows => rows[0].at.slice(0, 16) === last.cop_date.slice(0, 16))) {
+      sample(last, "末次巡测");
+    }
   }
   const ordered = [...groups.entries()].sort(([a], [b]) => a - b);
   const priority = (rows: TimelineEntry[]) => Math.min(...rows.map(r => r.priority));
@@ -191,16 +198,72 @@ function patrolTimeline(data: PatrolData) {
   const last = ordered.at(-1)?.[0];
   const keyTimes = new Set([...ordered].sort(([ta, a], [tb, b]) =>
     priority(a) - priority(b) || Number(tb === last) - Number(ta === last),
-  ).slice(0, 6).map(([second]) => second));
+  ).slice(0, visibleNodes).map(([second]) => second));
   return { ordered, keyTimes };
+}
+
+function ArmTimeline({ id, timeline, onEvent }: {
+  id: string | number; timeline: ReturnType<typeof patrolTimeline>; onEvent: (entry: TimelineEntry) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { ordered, keyTimes } = timeline;
+  return (
+    <div data-testid={"patrol-arm-timeline-" + id} className="border-t border-border/60 px-2.5 py-1.5">
+      {!ordered.length && <p className="text-[11px] text-muted-foreground">暂无可核验的时间节点</p>}
+      <ol className="space-y-0.5">
+        {ordered.map(([second, rows]) => (expanded || keyTimes.has(second)) && (
+          <li key={second} className="relative pl-3 before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-border">
+            {rows.map((entry, i) => <button key={i} type="button" onClick={() => onEvent(entry)}
+              className="relative flex w-full items-baseline gap-2 rounded px-1 py-1 text-left text-[11px] hover:bg-muted focus-visible:bg-muted sm:text-xs">
+              <span className={cn("absolute top-2.5 -left-3 size-2 rounded-full ring-2 ring-card", dots[entry.tone])} />
+              <span className="w-[11ch] shrink-0 font-mono whitespace-nowrap text-muted-foreground">
+                {i === 0 && (Number.isFinite(second)
+                  ? <time dateTime={entry.at.replace(" ", "T")} title={entry.at}>{entry.at.slice(5, 16)}</time>
+                  : "时间待核")}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className={cn("font-medium sm:min-w-28", entry.tone === "clear" && "text-emerald-700 dark:text-emerald-300")}>{entry.title}</span>
+                <span className="font-mono text-muted-foreground">{entry.reading}</span>
+                {entry.alarm?.report_first_at && entry.at === entry.alarm.first_at && (
+                  <span className="rounded bg-muted px-1 text-[11px] text-muted-foreground">
+                    挂账始于 {entry.alarm.report_first_at.slice(5, 10)}
+                  </span>
+                )}
+                {entry.status && <span className={cn("rounded px-1 font-medium sm:ml-auto sm:text-[11px]",
+                  entry.tone === "danger" ? "bg-destructive/10 text-destructive"
+                    : entry.tone === "history" ? "bg-muted text-muted-foreground"
+                    : "bg-orange-500/10 text-orange-800 dark:text-orange-300")}>{entry.status}</span>}
+              </span>
+            </button>)}
+          </li>
+        ))}
+      </ol>
+      {ordered.length > visibleNodes && <button type="button" className="mt-1 text-[11px] font-medium text-primary hover:underline"
+        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "收起" : "展开全部 " + ordered.length + " 个节点"}
+      </button>}
+    </div>
+  );
 }
 
 function VisualSummary({ data, armId, onArm, onEvent }: {
   data: PatrolData; armId?: string | null; onArm: (arm: Arm) => void; onEvent: (entry: TimelineEntry) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [showText, setShowText] = useState(false);
-  const { ordered, keyTimes } = useMemo(() => patrolTimeline(data), [data]);
+  const { timelines, unmatched } = useMemo(() => {
+    const grouped = new Map<Arm | undefined, Alarm[]>();
+    for (const alarm of [...data.alarms, ...data.past_alarms]) {
+      const arm = alarmArm(data.arms, alarm);
+      const alarms = grouped.get(arm) ?? [];
+      alarms.push(alarm);
+      grouped.set(arm, alarms);
+    }
+    const other = grouped.get(undefined);
+    return {
+      timelines: data.arms.map(arm => patrolTimeline(arm, grouped.get(arm) ?? [])),
+      unmatched: other && patrolTimeline(undefined, other),
+    };
+  }, [data]);
   const nonCurrent = data.alarms.filter(isNonCurrent).length;
   return (
     <section data-testid="patrol-visual-summary" className="space-y-2">
@@ -216,7 +279,7 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
           </span>}
         </span>
       </div>
-      <div className="space-y-1">
+      <div data-testid="patrol-event-timeline" className="space-y-2">
         {data.arms.map((arm, i) => {
           const lit = arm.points.filter(isLit).length;
           const total = arm.points.length;
@@ -224,66 +287,39 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
           for (const p of arm.points) {
             if (p.dimming != null && levels.at(-1) !== p.dimming) levels.push(p.dimming);
           }
-          return <button key={arm.alone_lamp_id || i} type="button" aria-pressed={armId === arm.alone_lamp_id}
-            onClick={() => onArm(arm)}
-            className="block w-full rounded-lg border border-border px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60 aria-pressed:border-primary/50 aria-pressed:bg-primary/5">
-            <span className="flex items-center gap-2">
-              <strong>{arm.effect} {arm.rated_w != null && arm.rated_w > 0 && arm.rated_w + "W"}</strong>
-              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
-                <span className={cn("block h-full rounded-full", lit === total ? "bg-emerald-500" : "bg-blue-500")}
-                  style={{ width: (total ? lit / total * 100 : 0) + "%" }} />
+          const id = arm.alone_lamp_id || i;
+          return <div key={id} className={cn("overflow-hidden rounded-lg border",
+            armId === arm.alone_lamp_id ? "border-primary/50 bg-primary/5" : "border-border")}>
+            <button type="button" aria-pressed={armId === arm.alone_lamp_id} onClick={() => onArm(arm)}
+              className="block w-full px-2.5 py-2 text-left hover:bg-muted/50">
+              <span className="flex items-center gap-2">
+                <strong>{arm.effect} {arm.rated_w != null && arm.rated_w > 0 && arm.rated_w + "W"}</strong>
+                <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                  <span className={cn("block h-full rounded-full", lit === total ? "bg-emerald-500" : "bg-blue-500")}
+                    style={{ width: (total ? lit / total * 100 : 0) + "%" }} />
+                </span>
+                <span className="text-[11px] font-medium">{total ? "亮灯 " + lit + " / 共 " + total + " 次巡测" : "暂无巡测"}</span>
               </span>
-              <span className="text-[11px] font-medium">{total ? "亮灯 " + lit + " / 共 " + total + " 次巡测" : "暂无巡测"}</span>
-            </span>
-            {levels.length > 0 && <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-              调光{levels.map((level, index) => <span key={index} className="inline-flex items-center gap-1">
-                {index > 0 && "→"}<span className="rounded bg-muted px-1.5 text-foreground">{levels.length === 1 && "恒定 "}{level}%</span>
-              </span>)}
-            </span>}
-          </button>;
+              {levels.length > 0 && <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                调光{levels.map((level, index) => <span key={index} className="inline-flex items-center gap-1">
+                  {index > 0 && "→"}<span className="rounded bg-muted px-1.5 text-foreground">{levels.length === 1 && "恒定 "}{level}%</span>
+                </span>)}
+              </span>}
+            </button>
+            <ArmTimeline id={id} timeline={timelines[i]} onEvent={onEvent} />
+          </div>;
         })}
+        {unmatched && <div className="rounded-lg border border-border">
+          <h4 className="px-2.5 py-2 font-semibold">其他未匹配灯臂事件</h4>
+          <ArmTimeline id="unmatched" timeline={unmatched} onEvent={onEvent} />
+        </div>}
       </div>
-      <div data-testid="patrol-event-timeline" className="rounded-lg border border-border px-2.5 py-2">
-        <div className="mb-1 flex items-center justify-between">
-          <h4 className="font-semibold">关键事件时间轴</h4>
-          {!!ordered.length && <span className="text-[11px] text-muted-foreground">点击节点查看曲线</span>}
-        </div>
-        {!ordered.length && <p className="text-muted-foreground">暂无可核验的时间节点</p>}
-        <ol className="space-y-0.5">
-          {ordered.map(([second, rows]) => (expanded || keyTimes.has(second)) && (
-            <li key={second} className="relative pl-3 before:absolute before:inset-y-0 before:left-1 before:w-px before:bg-border">
-              {rows.map((entry, i) => <button key={i} type="button" onClick={() => onEvent(entry)}
-                className="relative flex w-full items-baseline gap-2 rounded px-1 py-1 text-left text-[11px] hover:bg-muted focus-visible:bg-muted sm:text-xs">
-                <span className={cn("absolute top-2.5 -left-3 size-2 rounded-full ring-2 ring-card", dots[entry.tone])} />
-                <span className="w-[11ch] shrink-0 font-mono whitespace-nowrap text-muted-foreground">
-                  {i === 0 && <time dateTime={entry.at.replace(" ", "T")} title={entry.at}>{entry.at.slice(5, 16)}</time>}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  <span className="text-muted-foreground sm:min-w-14">[{entry.effect}]</span>
-                  <span className={cn("font-medium sm:min-w-28", entry.tone === "clear" && "text-emerald-700 dark:text-emerald-300")}>{entry.title}</span>
-                  <span className="font-mono text-muted-foreground">{entry.reading}</span>
-                  {entry.alarm?.report_first_at && entry.at === entry.alarm.first_at && (
-                    <span className="rounded bg-muted px-1 text-[11px] text-muted-foreground">
-                      挂账始于 {entry.alarm.report_first_at.slice(5, 10)}
-                    </span>
-                  )}
-                  {entry.status && <span className={cn("rounded px-1 font-medium sm:ml-auto sm:text-[11px]",
-                    entry.tone === "danger" ? "bg-destructive/10 text-destructive"
-                      : entry.tone === "history" ? "bg-muted text-muted-foreground"
-                      : "bg-orange-500/10 text-orange-800 dark:text-orange-300")}>{entry.status}</span>}
-                </span>
-              </button>)}
-            </li>
-          ))}
-        </ol>
-        <div className="flex items-center justify-between text-[11px] font-medium text-primary">
-          {ordered.length > 6 && <button type="button" className="mt-1 hover:underline" aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "展开全部 " + ordered.length + " 个节点"}</button>}
-          {data.verdict_text && <button type="button" aria-expanded={showText} className="mt-1 ml-auto hover:underline"
-            onClick={() => setShowText(!showText)}>{showText ? "收起文字版结论" : "查看文字版结论"}</button>}
-        </div>
-        {showText && <p className="mt-2 border-t pt-2 text-muted-foreground">{data.verdict_text}</p>}
+      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+        <span className="text-muted-foreground">点击灯臂或时间节点可联动下方曲线</span>
+        {data.verdict_text && <button type="button" aria-expanded={showText} className="ml-auto font-medium text-primary hover:underline"
+          onClick={() => setShowText(!showText)}>{showText ? "收起文字版结论" : "查看文字版结论"}</button>}
       </div>
+      {showText && <p className="border-t pt-2 text-muted-foreground">{data.verdict_text}</p>}
     </section>
   );
 }
@@ -297,7 +333,8 @@ function Verification({ data, target, archive, busy, repair }: {
     && (!target.effect || a.effect === target.effect));
   const initial = requested ?? (target.event ? undefined : data.alarms[0]);
   const [alarm, setAlarm] = useState(initial);
-  const [armId, setArmId] = useState(initial?.alone_lamp_id ?? data.arms[0]?.alone_lamp_id);
+  const [armId, setArmId] = useState(() =>
+    (initial ? alarmArm(data.arms, initial) : data.arms[0])?.alone_lamp_id);
   const [stamp, setStamp] = useState(initial?.nearest_point_ts);
   const [old, setOld] = useState(Boolean(initial?.trigger_points.some(p => p.cop_date === initial.nearest_point_ts)));
   const [onlyEvents, setOnlyEvents] = useState(false);
@@ -306,7 +343,7 @@ function Verification({ data, target, archive, busy, repair }: {
   const arm = data.arms.find(a => a.alone_lamp_id === armId);
   const points = old && alarm ? alarm.trigger_points : arm?.points ?? [];
   const cursor = points.findIndex(p => p.cop_date === stamp);
-  const related = events.filter(a => a.alone_lamp_id === armId);
+  const related = events.filter(a => alarmArm(data.arms, a) === arm);
   const archiveIds = data.alarms.flatMap(a => a.archivable && a.event_id ? [a.event_id] : []);
   const visible = onlyEvents ? points.filter(p => p.event_kind !== "normal") : points;
 
@@ -326,9 +363,10 @@ function Verification({ data, target, archive, busy, repair }: {
       : a.trigger_points.some(p => p.cop_date === a.nearest_point_ts);
     setAlarm(a);
     setOld(past);
-    setArmId(a.alone_lamp_id ?? "");
+    const matched = alarmArm(data.arms, a);
+    setArmId(matched?.alone_lamp_id);
     if (at) {
-      const samples = past ? a.trigger_points : data.arms.find(item => item.alone_lamp_id === a.alone_lamp_id)?.points;
+      const samples = past ? a.trigger_points : matched?.points;
       // Match the server's 30-minute radius, never substituting a refresh for an old trigger.
       const distance = (p: PatrolPoint) => Math.abs(time(p.cop_date) - time(at));
       const nearest = samples?.reduce<PatrolPoint | undefined>((best, p) => !best || distance(p) < distance(best) ? p : best, undefined);

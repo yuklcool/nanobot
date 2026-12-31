@@ -4145,8 +4145,12 @@ describe("Lighting asset shortcuts", () => {
       expect(cards[1]).toHaveTextContent("不足 1 天");
       const timeline = within(summary.getByTestId("patrol-event-timeline"));
       expect(timeline.getAllByRole("button", { name: /灯源异常灭灯触发/ })).toHaveLength(2);
-      const trigger = timeline.getByRole("button", { name: /12-15 18:08.*主道灯.*挂账始于 12-01/ });
-      expect(timeline.getByRole("button", { name: /12-31 04:00.*辅道灯.*挂账始于 12-07/ })).toBeVisible();
+      const mainLine = timeline.getByTestId("patrol-arm-timeline-main");
+      const sideLine = timeline.getByTestId("patrol-arm-timeline-side");
+      const trigger = within(mainLine).getByRole("button", { name: /12-15 18:08.*挂账始于 12-01/ });
+      expect(mainLine).not.toHaveTextContent("挂账始于 12-07");
+      expect(sideLine).not.toHaveTextContent("挂账始于 12-01");
+      expect(within(sideLine).getByRole("button", { name: /12-31 04:00.*挂账始于 12-07/ })).toBeVisible();
       fireEvent.click(trigger);
       expect(screen.getByTestId("patrol-cursor")).toHaveTextContent(point.cop_date);
     } finally { view.unmount(); }
@@ -4186,38 +4190,99 @@ describe("Lighting asset shortcuts", () => {
       const timeline = within(summary.getByTestId("patrol-event-timeline"));
       expect(summary.getByText(/优先现场排查/)).toHaveTextContent("灯杆漏电");
       expect(summary.getByText("亮灯 4 / 共 4 次巡测")).toBeVisible();
-      expect(timeline.getByRole("heading", { name: "关键事件时间轴" })).toBeVisible();
+      expect(summary.getByText("点击灯臂或时间节点可联动下方曲线")).toBeVisible();
+      const mainLine = timeline.getByTestId("patrol-arm-timeline-main");
+      const sideLine = timeline.getByTestId("patrol-arm-timeline-side");
+      expect(mainLine).toHaveTextContent("灯杆漏电触发");
+      expect(mainLine).not.toHaveTextContent("欠流报警");
+      expect(sideLine).toHaveTextContent("欠流报警触发");
+      expect(sideLine).not.toHaveTextContent("灯杆漏电");
+      for (const line of [mainLine, sideLine]) {
+        expect(line).not.toHaveTextContent(/主道灯|辅道灯/);
+        const times = within(line).getAllByRole("listitem").map(row => row.querySelector("time")!.dateTime);
+        expect(times).toHaveLength(4);
+        expect(times).toEqual([...times].sort());
+      }
       expect(summary.getByText("恒定 80%")).toBeVisible();
       const sideButton = summary.getByRole("button", { name: /辅道灯.*90W/ });
       expect(sideButton.textContent).toContain("80%→30%→50%→80%");
+      expect(sideButton.parentElement).toContainElement(sideLine);
+      expect(sideButton.parentElement).not.toContainElement(mainLine);
+      expect(summary.getByTestId("patrol-event-timeline").querySelector("button button")).toBeNull();
       expect(screen.queryByText(verdict)).toBeNull();
       expect(screen.queryByText(/触发现行欠流阈值/)).toBeNull();
       expect(screen.getByText(/04:00 电流回升/)).toBeVisible();
       fireEvent.click(summary.getByText("查看文字版结论"));
       expect(summary.getByText(verdict)).toBeVisible();
+      fireEvent.click(summary.getByText("收起文字版结论"));
+      expect(summary.queryByText(verdict)).toBeNull();
       fireEvent.click(sideButton);
       expect(sideButton).toHaveAttribute("aria-pressed", "true");
       const cursor = () => screen.getByTestId("patrol-cursor");
       expect(cursor()).toHaveTextContent("06:59:00");
-      expect(timeline.getAllByRole("listitem")).toHaveLength(6);
-      fireEvent.click(timeline.getByText(/展开全部 .* 个节点/));
-      const times = timeline.getAllByRole("listitem").map(row => row.querySelector("time")!.dateTime);
-      expect(times).toEqual([...times].sort());
-      expect(times.length).toBeGreaterThan(6);
-      fireEvent.click(timeline.getByRole("button", { name: /主道灯.*开灯/ }));
+      fireEvent.click(within(mainLine).getByRole("button", { name: /开灯记录/ }));
       expect(cursor()).toHaveTextContent("18:01:00");
-      fireEvent.click(timeline.getByRole("button", { name: /辅道灯.*欠流报警.*触发/ }));
+      expect(sideButton).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(within(sideLine).getByRole("button", { name: /欠流报警.*触发/ }));
+      expect(sideButton).toHaveAttribute("aria-pressed", "true");
       expect(cursor()).toHaveTextContent("22:01:02");
       expect(cursor()).toHaveTextContent("21.6W");
-      fireEvent.click(timeline.getByRole("button", { name: /辅道灯.*欠流报警.*自动消警/ }));
+      fireEvent.click(within(sideLine).getByRole("button", { name: /欠流报警.*自动消警/ }));
       expect(cursor()).toHaveTextContent("04:00:07");
-      fireEvent.click(timeline.getByRole("button", { name: /灯杆漏电.*刷新/ }));
+      fireEvent.click(within(mainLine).getByRole("button", { name: /灯杆漏电.*刷新/ }));
       expect(cursor()).toHaveTextContent("06:29:06");
       expect(sideButton).toHaveAttribute("aria-pressed", "false");
-      fireEvent.click(timeline.getByText("收起"));
-      expect(timeline.getAllByRole("listitem")).toHaveLength(6);
       fireEvent.click(screen.getByText("让小羲深度诊断此杆巡测"));
       expect(send).toHaveBeenCalledWith(expect.stringContaining(verdict));
+    } finally { view.unmount(); }
+  });
+
+  it("expands arm timelines independently and keeps ambiguous alarms off both curves", async () => {
+    const points = ["18:01", "20:10", "21:20", "22:30", "23:40"].map(at => ({
+      cop_date: "2026-12-30 " + at + ":00", switch_on: true, voltage_v: 230, active_w: 72, dimming: 80,
+    }));
+    const alarm = { alone_lamp_id: null, effect: "辅道灯", tag: "安全隐患", name: "灯杆漏电",
+      first_at: points[1].cop_date, last_at: points[3].cop_date, trigger_points: [], nearest_point_ts: points[1].cop_date };
+    const view = render(<ToastProvider><PolePatrolDrawer target={{ pole_code: "双臂路001" }}
+      onLoad={vi.fn().mockResolvedValue({
+        pole_code: "双臂路001", hours: 24, verdict_tone: "err", verdict_text: "请核实安全告警。",
+        arms: [{ alone_lamp_id: "main", effect: "主道灯", points },
+          { alone_lamp_id: "side", effect: "辅道灯", points: points.map(p => ({ ...p, active_w: 36 })) },
+          { alone_lamp_id: "extra", effect: "主道灯", points: [] }],
+        alarms: [{ ...alarm, alarm_id: "unique" }, { ...alarm, alarm_id: "exact", alone_lamp_id: "main", effect: "主道灯" },
+          { ...alarm, alarm_id: "ambiguous", effect: "主道灯", name: "进缆无电故障" }],
+        past_alarms: ["main", "side"].map(id => ({ ...alarm, alarm_id: id, alone_lamp_id: id, historical: true,
+          effect: id === "main" ? "主道灯" : "辅道灯", tag: "调光低流", name: "欠流报警",
+          first_at: points[2].cop_date, cleared_at: "2026-12-30 21:25:00" })),
+      })} onClose={vi.fn()} onArchive={vi.fn()} onRepair={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    try {
+      const timeline = within(await screen.findByTestId("patrol-event-timeline"));
+      const main = within(timeline.getByTestId("patrol-arm-timeline-main"));
+      const side = within(timeline.getByTestId("patrol-arm-timeline-side"));
+      expect(timeline.getByTestId("patrol-arm-timeline-extra")).toHaveTextContent("暂无可核验的时间节点");
+      expect(screen.getByTestId("patrol-cursor")).toHaveTextContent("36W");
+      for (const line of [main, side]) {
+        expect(line.getAllByRole("listitem")).toHaveLength(4);
+        expect(line.getByText("安全隐患")).toBeVisible();
+        expect(line.queryByText(/进缆无电/)).toBeNull();
+      }
+      fireEvent.click(main.getByText("展开全部 6 个节点"));
+      expect(main.getAllByRole("listitem")).toHaveLength(6);
+      expect(side.getAllByRole("listitem")).toHaveLength(4);
+      fireEvent.click(main.getByText("灯杆漏电刷新"));
+      expect(screen.getByTestId("patrol-cursor")).toHaveTextContent("72W");
+      fireEvent.click(side.getByText("展开全部 6 个节点"));
+      fireEvent.click(main.getByText("收起"));
+      expect(main.getAllByRole("listitem")).toHaveLength(4);
+      expect(side.getAllByRole("listitem")).toHaveLength(6);
+      fireEvent.click(side.getByText("灯杆漏电刷新"));
+      expect(screen.getByTestId("patrol-cursor")).toHaveTextContent(points[3].cop_date);
+      expect(screen.getByTestId("patrol-cursor")).toHaveTextContent("36W");
+      const other = within(timeline.getByTestId("patrol-arm-timeline-unmatched"));
+      expect(timeline.getByText("其他未匹配灯臂事件")).toBeVisible();
+      fireEvent.click(other.getByText("进缆无电故障触发"));
+      expect(screen.queryByTestId("patrol-cursor")).toBeNull();
+      expect(screen.getByText(/未匹配到对应采样/)).toBeVisible();
     } finally { view.unmount(); }
   });
 
