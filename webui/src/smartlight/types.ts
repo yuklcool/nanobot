@@ -466,7 +466,12 @@ export type DimmingCalibrationConfig = { band_key?: string } & (
   | { mode: "global"; threshold_a: number }
   | { mode: "pct" | "dim_floor" }
 );
+export type NoiseRuleCalibrationConfig = {
+  event_ids?: string[]; box_codes?: string[];
+  buffer_min?: 10 | 15 | 25; delay_min?: 10 | 15 | 20 | 25;
+};
 export type AlarmCalibration = {
+  rule_config?: NoiseRuleCalibrationConfig;
   dimming_config?: DimmingCalibrationConfig;
   action: "calibrate" | "restore";
   rule_key: AlarmRuleKey | NoiseGroupKey | "all" | "chronic_offline_ledger";
@@ -519,7 +524,29 @@ export interface DimmingAnalysis {
   }[];
 }
 
+interface NoiseBox {
+  rtu_code: string; cabinet_name: string; road: string; event_ids: string[];
+  resolved_count: number; alarm_count: number; applied: boolean;
+}
+export type NoiseCardAnalysis = { total_count: number; done_count: number } & (
+  | { kind: "ledger"; sub_2a_count: number; sub_2b_count: number; sub_2c_count: number;
+      wiring_count: number; done_2a: number; done_2b: number; done_2c: number }
+  | { kind: "switch_window"; presets: (10 | 15 | 25)[]; selected_buffer_min: 10 | 15 | 25;
+      boxes: (NoiseBox & { min_diff_min: number | null; max_diff_min: number | null;
+        window_label: string; evidence_summary: string; recommendation: string })[] }
+  | { kind: "lit_stale"; alarm_types: { name: string; count: number }[] }
+  | { kind: "early_shutoff"; boxes: (NoiseBox & { shutoff_time: string; plan_ref: string; early_min: number;
+      lamp_count: number; action_note: string;
+      batches?: { shutoff_time: string; plan_ref: string; early_min: number; count: number }[];
+      poles: { event_id: string; pole_code: string; title: string; evidence: string }[] })[] }
+  | { kind: "sunrise_daylit"; grey_zone_min: number | null; daylit_delay_min: number | null;
+      daylit_delay_enabled: boolean | null; presets: (10 | 15 | 20 | 25)[];
+      applied_delay_min: 10 | 15 | 20 | 25 | null; default_delay_min: 10 | 15 | 20 | 25;
+      preset_counts: { delay_min: number; can_count: number; over_count: number }[] }
+  | { kind: "orphan_ledger"; sub_7a_count: number; sub_7b_count: number; done_7a: number; done_7b: number }
+);
 export interface NoiseGroup {
+  card_analysis?: NoiseCardAnalysis;
   dimming_analysis?: DimmingAnalysis;
   group_key: NoiseGroupKey;
   rule_keys: AlarmRuleKey[];
@@ -585,6 +612,13 @@ export interface CanvasAlarmFunnel {
 }
 
 export interface CanvasAlarmCluster {
+  original_setting?: string; alarm_name?: string;
+  ledger_sub?: string; ledger_kind?: string; action_label?: string;
+  diff_min?: number; window_label?: string;
+  alarm_first_at?: string; lit_sample_at?: string; lit_v?: number; lit_w?: number; alarm_type?: string;
+  shutoff_time?: string; plan_ref?: string; early_min?: number;
+  after_off_min?: number; alarm_time?: string; off_ref?: string;
+  orphan_sub?: string; controller_code?: string; orphan_action_label?: string;
   resolved?: boolean;
   lamp_type_name?: string | null;
   rated_w?: number | null;
@@ -1543,6 +1577,17 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       rule_key: alarmRuleKey(rec.rule_key),
+      ...(kind === "plan_false" ? {
+        original_setting: asStr(rec.original_setting), alarm_name: asStr(rec.alarm_name),
+        ledger_sub: asStr(rec.ledger_sub), ledger_kind: asStr(rec.ledger_kind), action_label: asStr(rec.action_label),
+        diff_min: asOptNum(rec.diff_min), window_label: asStr(rec.window_label),
+        alarm_first_at: asStr(rec.alarm_first_at), lit_sample_at: asStr(rec.lit_sample_at),
+        lit_v: asOptNum(rec.lit_v), lit_w: asOptNum(rec.lit_w), alarm_type: asStr(rec.alarm_type),
+        shutoff_time: asStr(rec.shutoff_time), plan_ref: asStr(rec.plan_ref), early_min: asOptNum(rec.early_min),
+        after_off_min: asOptNum(rec.after_off_min), alarm_time: asStr(rec.alarm_time), off_ref: asStr(rec.off_ref),
+        orphan_sub: asStr(rec.orphan_sub), controller_code: asStr(rec.controller_code),
+        orphan_action_label: asStr(rec.orphan_action_label),
+      } : {}),
       ...(rec.rule_key === "under05" ? {
         lamp_type_name: asStr(rec.lamp_type_name) || null, band_key: asStr(rec.band_key) || null,
         rated_w: asOptNum(rec.rated_w) ?? null, threshold_a: asOptNum(rec.threshold_a) ?? null,
@@ -1588,6 +1633,8 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       const key = row.group_key;
       if (key !== "dimming" && key !== "ledger" && key !== "switch_window" && !singleNoiseRule(key)) return [];
       return [{
+        card_analysis: key !== "dimming" && asRecord(row.card_analysis).kind === key
+          ? row.card_analysis as NoiseCardAnalysis : undefined,
         dimming_analysis: key === "dimming" && hasDimmingAnalysis(row.dimming_analysis) ? row.dimming_analysis : undefined,
         group_key: key, rule_keys: asArray(row.rule_keys).map(alarmRuleKey).filter((k): k is AlarmRuleKey => !!k),
         can_count: asNum(row.can_count), applied_count: asNum(row.applied_count), pending_count: asNum(row.pending_count),

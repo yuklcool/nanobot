@@ -365,14 +365,15 @@ export function AlarmsFunnelView({
   }
 
   async function calibrate(
-    rule_key: AlarmCalibration["rule_key"], restore: boolean, dimming_config?: AlarmCalibration["dimming_config"],
+    rule_key: AlarmCalibration["rule_key"], restore: boolean,
+    config?: AlarmCalibration["dimming_config"] | AlarmCalibration["rule_config"],
   ) {
     if (busyKey || !onCalibrate) return false;
     setBusyKey(rule_key);
     const attempt = beginAttempt();
     try {
       await onCalibrate({ rule_key, action: restore ? "restore" : "calibrate",
-        ...(dimming_config && { dimming_config }),
+        ...(config && ("mode" in config ? { dimming_config: config } : { rule_config: config })),
         ...(rule_key === "all" && restore && { noise_only: true }),
       });
       if (restore) setMovedOnly(false);

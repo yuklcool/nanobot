@@ -494,27 +494,42 @@ class SmartLightOpsLedger:
         with self._lock:
             return {row[0] for row in self._conn.execute("SELECT rule_key FROM local_alarm_calibrations")}
 
+    def _alarm_configs(self) -> dict[str, dict[str, Any]]:
+        return {key: json.loads(raw) if raw else {} for key, raw in self._conn.execute(
+            "SELECT rule_key, config_json FROM local_alarm_calibrations"
+        )}
+
     def alarm_calibration_configs(self) -> dict[str, dict[str, Any]]:
         with self._lock:
-            return {key: json.loads(raw) if raw else {} for key, raw in self._conn.execute(
-                "SELECT rule_key, config_json FROM local_alarm_calibrations"
-            )}
+            return self._alarm_configs()
 
     def set_alarm_calibrations(
         self, keys: Iterable[str], *, restore: bool, config: dict[str, Any] | None = None,
     ) -> None:
-        with self._lock, self._conn:
-            if restore:
-                self._conn.executemany("DELETE FROM local_alarm_calibrations WHERE rule_key = ?", [(k,) for k in keys])
-            else:
-                # A group write commits both switches together. Only the lamp rule owns the selected mode.
-                raw = json.dumps(config, allow_nan=False) if config is not None else None
-                self._conn.executemany(
-                    "INSERT INTO local_alarm_calibrations (rule_key, calibrated_at, config_json) "
-                    "VALUES (?, CURRENT_TIMESTAMP, ?) ON CONFLICT(rule_key) DO UPDATE SET "
-                    "calibrated_at = CURRENT_TIMESTAMP, config_json = excluded.config_json",
-                    [(k, raw if k == "under05" else None) for k in keys],
-                )
+        changes: dict[str, dict[str, Any] | None] = {}
+        for key in keys:
+            value = config if key == "under05" else None
+            changes[key] = None if restore else (value or {})
+        self.update_alarm_configs(changes)
+
+    def update_alarm_configs(
+        self, changes: dict[str, dict[str, Any] | None], expected: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        """Commit both rules of a group together. None deletes a switch, {} enables the whole rule."""
+        with self._lock, self._conn as db:
+            db.execute("BEGIN IMMEDIATE")
+            if expected is not None and self._alarm_configs() != expected:
+                raise SmartLightConflictError("降噪设置已更新，请刷新后重试。")
+            for key, cfg in changes.items():
+                if cfg is None:
+                    db.execute("DELETE FROM local_alarm_calibrations WHERE rule_key = ?", (key,))
+                else:
+                    db.execute(
+                        "INSERT INTO local_alarm_calibrations (rule_key, calibrated_at, config_json) "
+                        "VALUES (?, CURRENT_TIMESTAMP, ?) ON CONFLICT(rule_key) DO UPDATE SET "
+                        "calibrated_at = CURRENT_TIMESTAMP, config_json = excluded.config_json",
+                        (key, json.dumps(cfg, allow_nan=False) if cfg else None),
+                    )
 
     def get_disposed_map(self, *, rehearsal: bool = True) -> dict[str, str]:
         mode = "rehearsal" if rehearsal else "live"

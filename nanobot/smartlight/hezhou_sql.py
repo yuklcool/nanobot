@@ -2268,6 +2268,7 @@ cabinet_alarms AS MATERIALIZED (
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
            a.hitch_intro, a.conduct_statue, p.cop_date AS patrol_at,
            (SELECT configured FROM rating_status WHERE rtu_id = a.rtu_id) AS timed_rating,
+           (SELECT sunrise_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = a.occur_date::date LIMIT 1) AS sunrise,
            (SELECT sunset_time::time FROM sl.b_sunrise_set WHERE sunrise_set_date = a.occur_date::date LIMIT 1) AS sunset,
            (p.cop_date BETWEEN NOW() - INTERVAL '2 hours' AND NOW()) IS TRUE AS relay_patrol_fresh,
            p.road_ids, p.road_isps, p.road_realy_ids, p.road_power_types, p.road_rating_isps,
@@ -2390,7 +2391,8 @@ lamp_items AS (
     LEFT JOIN dark_posts dark ON dark.lamp_post_id = lp.lamp_post_id
     LEFT JOIN sl.l_alonelamp rated ON rated.alone_lamp_id = head.alone_lamp_id
     LEFT JOIN sl.b_enum_item lt ON lt.enum_item_id = rated.lamp_type_id
-    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = rated.alone_lamp_id
+    LEFT JOIN lamp_readings lc ON lc.alone_lamp_id = CASE WHEN lp.lamp_post_id IS NULL
+         THEN COALESCE(head.alone_lamp_id, live.alone_lamp_id) ELSE head.alone_lamp_id END
 ),
 self_recovered_lamp AS (
     SELECT DISTINCT ON ({_RECOVERED_LAMP_KEY})

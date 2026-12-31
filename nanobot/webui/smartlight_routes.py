@@ -144,12 +144,26 @@ class DimmingCalibrationConfig(BaseModel):
         return self
 
 
+class NoiseRuleCalibrationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    event_ids: list[Annotated[str, Field(min_length=1, max_length=128)]] | None = Field(
+        default=None, min_length=1, max_length=500,
+    )
+    box_codes: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None, min_length=1, max_length=200,
+    )
+    buffer_min: Literal[10, 15, 25] | None = None
+    delay_min: Literal[10, 15, 20, 25] | None = None
+
+
 class CanvasAlarmsCalibrateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     action: Literal["calibrate", "restore"]
     noise_only: bool = False
     dimming_config: DimmingCalibrationConfig | None = None
+    rule_config: NoiseRuleCalibrationConfig | None = None
     rule_key: Literal["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit",
                       "contactor_timing", "early_shutoff", "sunrise_daylit", "orphan_ledger",
                       "chronic_offline_ledger", "dimming", "ledger", "switch_window", "all"]
@@ -158,6 +172,21 @@ class CanvasAlarmsCalibrateRequest(BaseModel):
     def _check_dimming(self) -> CanvasAlarmsCalibrateRequest:
         if self.dimming_config is not None and (self.action != "calibrate" or self.rule_key not in {"under05", "dimming"}):
             raise ValueError("只有处理单灯调光欠流时才能设置方案。")
+        cfg = self.rule_config
+        if cfg is not None:
+            if self.dimming_config is not None or not cfg.model_dump(exclude_none=True):
+                raise ValueError("请单独选择有效的治理设置。")
+            window = self.rule_key in {"switch_window", "contactor_timing", "timing"}
+            if cfg.buffer_min is not None and not window:
+                raise ValueError("仅开关灯时序支持设置缓冲。")
+            if cfg.delay_min is not None and self.rule_key != "sunrise_daylit":
+                raise ValueError("仅清晨异常亮灯支持设置延时。")
+            if cfg.box_codes is not None and not window and self.rule_key != "early_shutoff":
+                raise ValueError("此项不支持按箱处理。")
+            if cfg.event_ids is not None and self.rule_key not in {
+                "ledger", "empty_circuit", "overcurrent_mismatch", "lit_stale", "orphan_ledger",
+            }:
+                raise ValueError("此项不支持逐条处理。")
         return self
 
 

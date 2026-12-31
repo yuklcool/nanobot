@@ -248,7 +248,7 @@ def _workbook(data: Row) -> Row:
     for item in alarms["clusters"]:
         key = item.get("rule_key")
         if key in rules:
-            done = item["circuit_resolved"] or rules[key]["calibrated"]
+            done = item.get("resolved", item["circuit_resolved"] or rules[key]["calibrated"])
             alarm_rows.append([RULE_NAMES[key], "已核销" if done else "待核销", "周期" if item["periodic"] else "活跃",
                                item["road"], item["title"], item["evidence"]])
 

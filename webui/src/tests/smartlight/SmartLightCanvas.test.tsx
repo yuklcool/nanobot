@@ -4061,6 +4061,92 @@ describe("Lighting asset shortcuts", () => {
     }
   });
 
+  it("renders noise cards 2 to 7 and sends scoped operations with precise status", async () => {
+    const calibrate = vi.fn().mockResolvedValue(undefined);
+    const base = { rtu_code: "81", road: "南路", title: "南路灯具", kind: "plan_false", has_pole: true,
+      device_code: "南路09", evidence: "额定与实测比对", event_id: "PLAN-a" };
+    function panel(key: string, detail: object, samples: object[], done = 0) {
+      const groups = fixtureNoiseGroups(false, key, samples.length);
+      const rules = groups.find(g => g.group_key === key)!.rule_keys;
+      const data = normalizeAlarms({
+        funnel: { plan_total: samples.length, plan_calibrated: done },
+        plan_rules: rules.map(rule_key => ({ rule_key, calibrated: !!done })),
+        noise_groups: groups.map(g => g.group_key !== key ? g : { ...g, applied_count: done,
+          pending_count: samples.length - done, applied: done === samples.length,
+          card_analysis: { kind: key, total_count: samples.length, done_count: done, ...detail } }),
+        clusters: samples.map((row, i) => ({ ...base, rule_key: rules[0], resolved: i < done, ...row })),
+      });
+      return <ToastProvider><AlarmsFunnelView data={data} loading={false} filter="plan_false" onFilterChange={vi.fn()}
+        onDispose={vi.fn()} onCalibrate={calibrate} onExportRepairXlsx={vi.fn()} onPatrol={vi.fn()}
+        onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    }
+    const open = (key: string) => fireEvent.click(within(screen.getByTestId("noise-group-" + key)).getByText("查看能消哪些"));
+    const click = async (name: RegExp, rule_key: string, rule_config?: object, action = "calibrate") => {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+      expect(calibrate).toHaveBeenLastCalledWith({ rule_key, action, ...(rule_config && { rule_config }) });
+    };
+    const ledger = (n: number) => panel("ledger", { sub_2c_count: 2, wiring_count: 1 }, [
+      { ledger_sub: "2C", ledger_kind: "wiring", action_label: "标记已核查", recommendation: "不关闭电流保护" },
+      { event_id: "PLAN-b", ledger_sub: "2C", ledger_kind: "tune", action_label: "确认整定" },
+    ], n);
+    const view = render(ledger(0));
+    try {
+      open("ledger");
+      expect(screen.queryByTestId("noise-sub-2A")).toBeNull();
+      expect(screen.getByText(/不关闭电流保护/)).toBeVisible();
+      await click(/本组一键写入/, "ledger", { event_ids: ["PLAN-a", "PLAN-b"] });
+      await click(/标记已核查/, "ledger", { event_ids: ["PLAN-a"] });
+      view.rerender(ledger(1));
+      expect(screen.getByTestId("noise-group-ledger")).toHaveTextContent("已处理 1 条 / 剩余 1 条");
+      await click(/撤销此台/, "ledger", { event_ids: ["PLAN-a"] }, "restore");
+      fireEvent.click(screen.getByText("只看待处理"));
+      expect(screen.queryByTestId("alarm-cluster-PLAN-a")).toBeNull();
+      fireEvent.change(screen.getByLabelText("搜索本卡设备"), { target: { value: "不存在" } });
+      expect(screen.queryByTestId("alarm-cluster-PLAN-b")).toBeNull();
+      const box = { rtu_code: "81", cabinet_name: "南路箱", event_ids: ["PLAN-a"], alarm_count: 1,
+        resolved_count: 0, applied: false, road: "南路" };
+      view.rerender(panel("switch_window", { presets: [10, 15, 25], selected_buffer_min: 25,
+        boxes: [{ ...box, window_label: "清晨关灯", min_diff_min: 12, max_diff_min: 12 }] }, [{ diff_min: 12 }]));
+      open("switch_window");
+      fireEvent.click(screen.getByText("±10 分钟"));
+      expect(screen.getByRole("button", { name: /确认过滤/ })).toBeDisabled();
+      fireEvent.click(screen.getByText("±15 分钟"));
+      await click(/确认过滤/, "switch_window", { box_codes: ["81"], buffer_min: 15 });
+      await click(/一键处理窗口内全部/, "switch_window", { buffer_min: 15 });
+      view.rerender(panel("lit_stale", { alarm_types: [{ name: "灯源故障", count: 1 }] },
+        [{ alarm_type: "灯源故障", lit_v: 228, lit_w: 82 }]));
+      open("lit_stale");
+      expect(screen.getByText("0 阈值修改")).toBeVisible();
+      expect(screen.getByText(/228V/)).toHaveTextContent("82W");
+      await click(/核销此旧单/, "lit_stale", { event_ids: ["PLAN-a"] });
+      view.rerender(panel("early_shutoff", { boxes: [{ ...box, early_min: 38, lamp_count: 1, shutoff_time: "05:51" }] }, [{}]));
+      open("early_shutoff");
+      expect(screen.getByText(/提前 38 分钟/)).toBeVisible();
+      fireEvent.click(screen.getByText(/展开 1 盏灯杆/));
+      expect(screen.getByText("核验巡测")).toBeVisible();
+      await click(/确认此箱提前拉闸/, "early_shutoff", { box_codes: ["81"] });
+      const sun = (saved?: number) => panel("sunrise_daylit", {
+        presets: [10, 15, 20, 25], default_delay_min: 20, applied_delay_min: saved,
+        preset_counts: [10, 15, 20, 25].map(delay_min => ({ delay_min, can_count: Number(delay_min >= 15),
+          over_count: Number(delay_min < 15) })),
+      }, [{ after_off_min: 13 }], saved ? 1 : 0);
+      view.rerender(sun());
+      open("sunrise_daylit");
+      fireEvent.click(screen.getByRole("button", { name: "10 分钟" }));
+      expect(screen.getByText(/关灯后.*超窗留核查/)).toBeVisible();
+      await click(/按延时 10 分钟应用/, "sunrise_daylit", { delay_min: 10 });
+      view.rerender(sun(15));
+      await click(/撤销延时设置/, "sunrise_daylit", undefined, "restore");
+      view.rerender(panel("orphan_ledger", { sub_7b_count: 1 },
+        [{ orphan_sub: "7B", controller_code: "L050", orphan_action_label: "标为待补绑" }]));
+      open("orphan_ledger");
+      expect(screen.queryByTestId("noise-sub-7A")).toBeNull();
+      expect(screen.getByTestId("noise-sub-7B")).toHaveTextContent("切勿删除");
+      await click(/标为待补绑/, "orphan_ledger", { event_ids: ["PLAN-a"] });
+      expect(view.container).not.toHaveTextContent(/htch|orphan_ledger|empty_circuit/);
+    } finally { view.unmount(); }
+  });
+
   function dimmingFixture() {
     const groups = fixtureNoiseGroups(false, "dimming", 4);
     const box = { event_id: "PLAN-box", title: "沿江路2号箱 / 回路欠电流", rtu_code: "9082", road: "沿江路",

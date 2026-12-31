@@ -258,6 +258,55 @@ def validate_dimming_config(config: Row, analysis: Row, records: list[Row]) -> R
     return saved
 
 
+BUFFER_PRESETS = (10, 15, 25)
+DELAY_PRESETS = (10, 15, 20, 25)
+
+
+def rule_changes(
+    group: str, config: Row, restore: bool, current: dict[str, Row], records: list[Row],
+) -> dict[str, Row | None]:
+    """Validate the complete selection before modifying any of the underlying switches."""
+    keys = NOISE_GROUPS.get(group, (group,))
+    window = group == "switch_window" or group in NOISE_GROUPS["switch_window"]
+    cfg = {k: v for k, v in config.items() if v is not None}
+    if group == "sunrise_daylit" and set(cfg) == {"delay_min"} and cfg["delay_min"] in DELAY_PRESETS:
+        return {group: None if restore else cfg}
+    field = "box_codes" if window or group == "early_shutoff" else "event_ids"
+    if not window and group not in {"ledger", "empty_circuit", "overcurrent_mismatch", "early_shutoff",
+                                    "orphan_ledger", "lit_stale"}:
+        raise SmartLightError("该项目不支持此设置。")
+    if not cfg or set(cfg) - ({field, "buffer_min"} if window else {field}):
+        raise SmartLightError("请选择当前项目支持的配置。")
+    buffer = cfg.get("buffer_min")
+    if window and buffer is not None and buffer not in BUFFER_PRESETS:
+        raise SmartLightError("请选择有效的缓冲时间。")
+    if field not in cfg:
+        return {key: None if restore else {"buffer_min": buffer, "all_in_window": True} for key in keys}
+    chosen = set(cfg[field])
+    column = "rtu_code" if window or group == "early_shutoff" else "event_id"
+    valid = {key: {r[column] for r in records if r["rule_key"] == key and r.get(column)} for key in keys}
+    if not chosen or chosen.difference(*valid.values()):
+        raise SmartLightError("所选告警或配电箱已不在此项可处理清单，请刷新后核实。")
+    changes: dict[str, Row | None] = {}
+    for key in keys:
+        old = current.get(key)
+        selected = chosen & valid[key]
+        if not selected and (not window or old is None or buffer is None):
+            continue
+        if old is None and restore:
+            continue
+        all_selected = old is not None and (not old or old.get("all_in_window"))
+        minutes = buffer or (old or {}).get("buffer_min", 25)
+        if all_selected and not restore:
+            if window:
+                changes[key] = {"buffer_min": minutes, "all_in_window": True}
+            continue
+        ids = valid[key] if all_selected else set((old or {}).get(field, []))
+        ids = ids - selected if restore else ids | selected
+        changes[key] = ({field: sorted(ids), **({"buffer_min": minutes} if window else {})} if ids else None)
+    return changes
+
+
 def is_plan_record_resolved(
     record: Row, calibrated: set[str], calibration_configs: dict[str, Row], dimming_analysis: Row | None = None,
 ) -> bool:
@@ -266,9 +315,20 @@ def is_plan_record_resolved(
     key = record["rule_key"]
     if key not in calibrated:
         return False
-    cfg = calibration_configs.get("under05")
-    if key != "under05" or not cfg:
+    cfg = calibration_configs.get(key)
+    if not cfg:
         return True
+    if key in NOISE_GROUPS["switch_window"]:
+        diff = record.get("diff_min")
+        return bool(diff is not None and diff <= cfg["buffer_min"]
+                    and (cfg.get("all_in_window") or record["rtu_code"] in cfg.get("box_codes", [])))
+    if key == "sunrise_daylit":
+        delay = record.get("after_off_min")
+        return delay is not None and delay <= cfg["delay_min"]
+    if key == "early_shutoff":
+        return record["rtu_code"] in cfg["box_codes"]
+    if key != "under05":
+        return record["event_id"] in cfg["event_ids"]
     analysis = dimming_analysis or {}
     target = cfg.get("band_key") or analysis.get("primary_band_key")
     if not target or record.get("band_key") != target:
@@ -319,10 +379,76 @@ def _dimming_status(analysis: Row, hits: list[Row], calibrated: set[str], cfg: R
     }
 
 
+def _noise_boxes(hits: list[Row], early: bool, configs: dict[str, Row]) -> list[Row]:
+    grouped: dict[str, list[Row]] = {}
+    for row in hits:
+        grouped.setdefault(row["rtu_code"], []).append(row)
+    boxes: list[Row] = []
+    for code, rows in grouped.items():
+        first = rows[0]
+        done = sum(r["resolved"] for r in rows)
+        box: Row = {
+            "rtu_code": code, "cabinet_name": first.get("cabinet_name") or "配电箱",
+            "road": "、".join(dict.fromkeys(r["road"] for r in rows if r.get("road"))),
+            "alarm_count": len(rows), "resolved_count": done, "applied": done == len(rows),
+            "event_ids": [r["event_id"] for r in rows],
+        }
+        if early:
+            batches = Counter((r["shutoff_time"], r["plan_ref"], r["early_min"]) for r in rows)
+            box["batches"] = [{"shutoff_time": stamp, "plan_ref": ref, "early_min": minutes, "count": count}
+                              for (stamp, ref, minutes), count in batches.items()]
+            box.update(shutoff_time=first["shutoff_time"], plan_ref=first["plan_ref"], early_min=first["early_min"],
+                       lamp_count=len(rows), action_note=first["recommendation"],
+                       poles=[{"event_id": r["event_id"], "pole_code": r["device_code"],
+                               "title": r["title"], "evidence": r["evidence"]} for r in rows])
+        else:
+            diffs = [r["diff_min"] for r in rows if r.get("diff_min") is not None]
+            box.update(min_diff_min=min(diffs, default=None), max_diff_min=max(diffs, default=None),
+                       window_label="、".join(dict.fromkeys(r["window_label"] for r in rows)),
+                       evidence_summary=first["evidence"], recommendation=first["recommendation"],
+                       applied=any(r["resolved"] or code in configs.get(r["rule_key"], {}).get("box_codes", [])
+                                   for r in rows))
+        boxes.append(box)
+    return boxes
+
+
+def _card_analysis(group: str, hits: list[Row], configs: dict[str, Row], settings: Row) -> Row:
+    info: Row = {"kind": group, "total_count": len(hits), "done_count": sum(r["resolved"] for r in hits)}
+    if group in {"ledger", "orphan_ledger"}:
+        field, names = ("ledger_sub", ("2A", "2B", "2C")) if group == "ledger" else ("orphan_sub", ("7A", "7B"))
+        for code in names:
+            subset = [r for r in hits if r.get(field) == code]
+            info[f"sub_{code.lower()}_count"] = len(subset)
+            info[f"done_{code.lower()}"] = sum(r["resolved"] for r in subset)
+        if group == "ledger":
+            info["wiring_count"] = sum(r.get("ledger_kind") == "wiring" for r in hits)
+    elif group == "lit_stale":
+        counts = Counter(r.get("alarm_type") or r.get("alarm_name") for r in hits)
+        info["alarm_types"] = [{"name": name, "count": count} for name, count in counts.most_common()]
+    elif group in {"switch_window", "early_shutoff"}:
+        info["boxes"] = _noise_boxes(hits, group == "early_shutoff", configs)
+        if group == "switch_window":
+            info["presets"] = list(BUFFER_PRESETS)
+            info["selected_buffer_min"] = next((configs[k]["buffer_min"] for k in NOISE_GROUPS[group]
+                                                 if configs.get(k, {}).get("buffer_min")), 25)
+    elif group == "sunrise_daylit":
+        info.update({k: settings.get(k) for k in ("grey_zone_min", "daylit_delay_min", "daylit_delay_enabled")})
+        info["presets"] = list(DELAY_PRESETS)
+        info["applied_delay_min"] = configs.get(group, {}).get("delay_min")
+        counts_by_delay: list[Row] = []
+        for delay in DELAY_PRESETS:
+            count = sum(r["after_off_min"] <= delay for r in hits)
+            counts_by_delay.append({"delay_min": delay, "can_count": count, "over_count": len(hits)-count})
+        info["preset_counts"] = counts_by_delay
+        info["default_delay_min"] = next((p["delay_min"] for p in counts_by_delay
+                                          if hits and p["can_count"] * 5 >= len(hits) * 4), 25 if hits else 15)
+    return info
+
+
 def noise_groups(
     records: list[Row], clusters: list[Row], calibrated: set[str], *, undercurrent_params: Any = None,
     unrated_boxes: int | None = None, unrated_disabled: int | None = None,
-    calibration_configs: dict[str, Row] | None = None,
+    calibration_configs: dict[str, Row] | None = None, settings: Row | None = None,
 ) -> list[Row]:
     """Annotate response records once so all counts reflect the same per-event decisions."""
     configs = calibration_configs or {}
@@ -363,6 +489,9 @@ def noise_groups(
             _dimming_status(analysis, hits, calibrated, cfg)
             groups[-1]["dimming_analysis"] = analysis
             groups[-1]["applied"] = (done == len(hits) and done > 0) or (calibrated.issuperset(keys) and not cfg)
+        else:
+            groups[-1]["applied"] = done == len(hits) if hits else calibrated.issuperset(keys)
+            groups[-1]["card_analysis"] = _card_analysis(group, hits, configs, settings or {})
     return groups
 
 
@@ -383,9 +512,10 @@ def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple
     if key == "sunrise_daylit":
         return daylit_note, "核对回传时差，开启异常亮灯报警延时或放宽关灯灰色地带"
     if key == "orphan_ledger":
-        return "单控未关联有效灯杆", "现场核实后，已拆除的注销单控，仍在用的补绑灯杆"
+        return "单控未关联有效灯杆", ("待补绑，切勿删除，请核对灯杆归属" if row["orphan_sub"] == "7B"
+                              else "待注销，须现场确认已拆除，仍在用请补绑")
     if key == "contactor_timing":
-        return "关灯前仍在亮灯，接近关灯时报告失电", "校准箱内接触器与单灯时钟，关灯前后 25 分钟内结合亮灯证据复核"
+        return "关灯前仍在亮灯，接近关灯时报告失电", "校准箱内接触器与单灯时钟，按关灯时差与断电前亮灯证据复核"
     if key == "lit_stale":
         return "旧单未关闭", "仅在工作台核销已恢复的旧单"
     if key == "overcurrent_mismatch" and row.get("reference_w"):
@@ -397,14 +527,17 @@ def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple
             before += "未配置分时电流基准"
         return before, "按各调光时段的稳定电流补齐或修正基准，核对回路对应关系"
     if key == "timing":
-        return before, "核对开关时间，清晨 06:53 至 07:10 或日落前后 10 分钟复核瞬时欠流"
+        return before, "对照当地日出、日落和开关灯计划，复核瞬时欠流并校准时钟"
     if key == "empty_circuit":
+        if row.get("ledger_kind") == "wiring":
+            return before, "核查互感器采样与回路接线，不关闭电流保护"
         return before, "核对回路接线和挂灯归属，仅对连续两夜确认空载的备用回路清零额定并关闭电流报警"
-    return before, "按近 48 小时稳定带载电流复核额定值，核对线路容量后再调整"
+    return before, row.get("tune_note") or "按近 48 小时稳定带载电流复核额定值，核对线路容量后再调整"
 
 
 def noise_fix_rows(
     records: list[Row], node: str | None, dimming_config: Row | None = None, undercurrent_params: Any = None,
+    calibration_configs: dict[str, Row] | None = None,
 ) -> list[list[str]]:
     labels = {
         "dimming": "调光欠流", "ledger": "回路和灯具台账", "switch_window": "开关灯缓冲",
@@ -416,7 +549,28 @@ def noise_fix_rows(
     band = undercurrent_param_bands(undercurrent_params).get(cfg.get("band_key", ""), {})
     floors = _target_floors(records, band) if cfg.get("mode") == "dim_floor" else {}
 
+    configs = calibration_configs or {}
+    calibrated = set(configs)
+
     def recommendation(row: Row) -> str:
+        key = row["rule_key"]
+        if key not in NOISE_GROUPS["dimming"]:
+            status = "已处理" if is_plan_record_resolved(row, calibrated, configs) else "待处理"
+            selected = configs.get(key, {})
+            if key in NOISE_GROUPS["switch_window"]:
+                if row.get("diff_min") is not None:
+                    status += f"，偏差 {row['diff_min']:g} 分钟"
+                if selected:
+                    status += f"，缓冲 ±{selected['buffer_min']} 分钟"
+            elif key == "early_shutoff":
+                status += f"，{row['shutoff_time']} 拉闸，提前 {row['early_min']:g} 分钟"
+            elif key == "sunrise_daylit":
+                status += f"，关灯后 {row['after_off_min']:g} 分钟"
+                if selected:
+                    status += f"，延时 {selected['delay_min']} 分钟"
+            elif key == "orphan_ledger":
+                status += f"，单控 {row['controller_code']}"
+            return f"{status}。{row['recommendation']}"
         if not band or row["rule_key"] != "under05" or row.get("band_key") != band["band_key"]:
             return row["recommendation"]
         label = band["label"]
@@ -502,6 +656,8 @@ def _sunrise_daylit(row: Row, first: datetime, now: datetime) -> tuple[str, str]
     base = datetime.combine(last.date(), clock)
     if not base - timedelta(minutes=10) <= first <= last <= base + timedelta(minutes=25):
         return None
+    row.update(after_off_min=round(max(0, (last - base).total_seconds()) / 60, 1),
+               alarm_time=f"{last:%H:%M:%S}", off_ref=f"{label} {clock:%H:%M}")
     minutes = abs((first - base).total_seconds()) / 60
     return "sunrise_daylit", (
         f"{first:%m-%d %H:%M:%S} 报警，{last:%H:%M:%S} 末次刷新，距{label} {clock:%H:%M} 仅 {minutes:.1f} 分钟。"
@@ -520,25 +676,39 @@ def maintenance_eligible(row: Row, now: datetime | None, blocked: set[str]) -> b
                 and max(first, last) <= now - timedelta(days=7))
 
 
-def cut_window(row: Row, now: datetime) -> datetime | None:
+def _cut_reference(row: Row, now: datetime) -> tuple[datetime, datetime, str] | None:
     last = _stamp(row.get("last_seen_time"))
     if (not last or not row.get("alone_lamp_id") or row.get("hitch_dic_id") != "htch074"
             or not now - timedelta(hours=48) <= last <= now or not 4 <= last.hour < 9):
         return None
-    for field in ("planned_off", "alarm_sunrise"):
+    refs: list[tuple[datetime, str]] = []
+    for field, label in (("planned_off", "计划关灯"), ("alarm_sunrise", "日出")):
         raw = str(row.get(field) or "")
         if not re.fullmatch(r"[0-9]{1,2}:[0-5][0-9](:[0-5][0-9])?", raw):
             continue
         hour, minute, *seconds = map(int, raw.split(":"))
-        if 4 <= hour < 9 and abs(last-last.replace(hour=hour, minute=minute, second=seconds[0] if seconds else 0, microsecond=0)) <= timedelta(minutes=25):
-            return last
-    return None
+        if 4 <= hour < 9:
+            ref = last.replace(hour=hour, minute=minute, second=seconds[0] if seconds else 0, microsecond=0)
+            if abs(last - ref) <= timedelta(minutes=max(BUFFER_PRESETS)):
+                refs.append((ref, label))
+    if not refs:
+        return None
+    ref, label = min(refs, key=lambda pair: abs(last - pair[0]))
+    return last, ref, label
+
+
+def cut_window(row: Row, now: datetime) -> datetime | None:
+    match = _cut_reference(row, now)
+    return match[0] if match else None
 
 
 def _cut_buffer(row: Row, now: datetime) -> tuple[str, str] | None:
-    last = cut_window(row, now)
+    match = _cut_reference(row, now)
+    if not match:
+        return None
+    last, ref, label = match
     first = _stamp(row.get("occur_time"))
-    if (not last or not first or first > last or row.get("hitch_name") != "进缆无电故障" or row.get("dark_arm") is not False
+    if (not first or first > last or row.get("hitch_name") != "进缆无电故障" or row.get("dark_arm") is not False
             or row.get("safety_block") or row.get("later_dark")):
         return None
     samples = [p for p in row.get("cut_samples", []) if (at := _stamp(p.get("cop_date")))
@@ -558,7 +728,9 @@ def _cut_buffer(row: Row, now: datetime) -> tuple[str, str] | None:
                                   or (reading(row.get("active_power")) or 0) < 5
                                   or (reading(row.get("is_switch_on")) or 0) <= 0):
         return None
-    return "contactor_timing", (f"{last:%m-%d %H:%M:%S} 刷新，距关灯计划或日出不超过 25 分钟。"
+    diff = round(abs((last - ref).total_seconds()) / 60, 1)
+    row.update(diff_min=diff, window_label="清晨关灯前提前断电" if last < ref else "清晨关灯过渡断电")
+    return "contactor_timing", (f"{last:%m-%d %H:%M:%S} 刷新，距{label} {ref:%H:%M} 相差 {diff:g} 分钟。"
                                 f"同臂关灯前 {at:%H:%M:%S} 仍亮，{v:g}V / {w:g}W。建议核对接触器与单灯时钟。")
 
 
@@ -576,6 +748,7 @@ def _lit_stale(row: Row, first: datetime) -> tuple[str, str] | None:
         return None
     if kind in {"htch028", "htch045"} and row.get("is_online") != 1:
         return None
+    row.update(lit_sample_at=f"{at:%Y-%m-%d %H:%M:%S}", lit_v=v, lit_w=w)
     return "lit_stale", f"同臂 {at:%Y-%m-%d %H:%M:%S} 已亮灯，{v:g}V / {w:g}W。建议按亮灯证据核销旧告警。"
 
 
@@ -590,6 +763,15 @@ def _supply_hit(row: Row, first: datetime, now: datetime) -> tuple[str, str] | N
         return _lit_stale(row, max(first, last))
     if not now - timedelta(hours=48) <= last <= now or not time(5) <= last.time() < time(7, 30):
         return None
+    minute = last.replace(second=0, microsecond=0)
+    clocks = _off_times(row)
+    if not clocks:
+        return None
+    ref = datetime.combine(last.date(), clocks[-1][0])  # Prefer the actual plan over sunrise.
+    if ref <= minute:
+        return None
+    row.update(shutoff_time=f"{minute:%H:%M}", plan_ref=_off_reference(row),
+               early_min=round((ref - minute).total_seconds() / 60, 1))
     return "early_shutoff", row["batch_evidence"] + "请校准配电箱时钟，统一配电箱和单灯关灯计划。"
 
 
@@ -678,6 +860,8 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
         return None
     recent, prior = _series(row, first)
     notes: list[str] = []
+    wiring = False
+    adjustments: list[str] = []
     for part in re.split("[,，]", intro[len(name) + 1:-1]):
         match = re.fullmatch(r"\s*(\d+-[ABC]-\d+)\s*(?:\|\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?))?\s*", part)
         if not match:
@@ -691,6 +875,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
         if heads and kind != "htch068":
             if lit * 5 < 4 * heads or load.get("dark"):
                 return None
+            wiring = True
             notes.append(f"{address} 告警后 {lit}/{heads} 盏亮灯，请复核采样和回路对应关系")
             continue
         measurements = [_circuit_sample(s, address) for s in recent]
@@ -706,6 +891,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             if (min(amps) < rated * 1.3 or max(amps) > min(amps) * 1.15
                     or any(x and abs(x[1] - rated) > 0.01 for x in measurements)):
                 return None
+            adjustments.append(f"{address} 参考 {median(amps[:3]) * 1.12:.2f}A")
             notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，请按近 48 小时巡测整定")
         else:
             if load.get("declared_heads") or load.get("declared_poles") or any(amps):
@@ -714,7 +900,14 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             previous = [_circuit_sample(p, address) for p in prior]
             if len(previous) < 2 or any(not p or p[0] != 0 for p in previous):
                 return None
-            notes.append(f"{address} 未挂灯，近 3 次及前夜同期均为 0A，建议核对备用回路并屏蔽空载告警")
+            notes.append(f"{address} 未挂灯，近 3 次及前夜同期均为 0A")
+    if adjustments:
+        row["tune_note"] = "，".join(adjustments) + "（按近 3 次电流中位数留 12% 裕度），请先核实线路容量和调光时段"
+    if wiring:
+        # A mixed event must never offer to mute the entire circuit list.
+        row["ledger_kind"] = "wiring"
+    elif kind != "htch068":
+        notes.append("建议核对备用回路并屏蔽空载告警")
     return ("overcurrent_mismatch" if kind == "htch068" else "empty_circuit"), "。".join(notes) + "。"
 
 
@@ -749,13 +942,21 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
     if name not in {"相欠电流", "回路欠电流"}:
         return None
     clock = start.time()
+    sunset = None
     try:
         sunset = time.fromisoformat(str(row.get("sunset")))
         evening = abs(start - datetime.combine(start.date(), sunset)) <= timedelta(minutes=10)
     except ValueError:
         evening = False
-    transition = time(6, 53) <= clock < time(7, 11) or evening
-    if not transition and (name != "回路欠电流" or time(6, 53) <= clock < time(20)):
+    try:
+        sunrise = time.fromisoformat(str(row.get("sunrise")))
+    except ValueError:
+        sunrise = None
+    # Legacy snapshots without a sunrise column retain their prior partition only.
+    morning = (abs(start - datetime.combine(start.date(), sunrise)) <= timedelta(minutes=max(BUFFER_PRESETS))
+               if sunrise else "sunrise" not in row and time(6, 53) <= clock < time(7, 11))
+    transition = morning or evening
+    if not transition and (name != "回路欠电流" or (sunrise or time(6, 53)) <= clock < time(20)):
         return None
 
     # Reject the entire record if even one addressed circuit has contradictory evidence.
@@ -779,7 +980,12 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
             lit_majority = False
     _, detail = cabinet_description(row)
     if transition:
-        window = "日落前后10分钟" if evening else "清晨关灯窗口"
+        window = "日落开灯过渡欠流" if evening else "清晨关灯过渡欠流"
+        ref = sunset if evening else sunrise
+        row["window_label"] = window
+        if ref:
+            row["diff_min"] = round(abs((start - datetime.combine(start.date(), ref)).total_seconds()) / 60, 1)
+            window += f"（参考 {ref:%H:%M}）"
         return "timing", f"{detail}发生在{window}，请核对单灯与箱体开关时序。"
     if row.get("timed_rating") is False or lit_majority:
         reason = "该箱未配分时段额定电流" if row.get("timed_rating") is False else "各告警回路均有过半灯具在告警后带电亮灯"
@@ -830,12 +1036,26 @@ def separate_plan_alarms(
                   and (_stamp(c.get("occur_date")) or start) <= end]
         threshold = None
         band = "unmapped"
-        if kind == "htch006":
+        if kind == "htch006" and not (orphan and (row.get("orphan_controller") or row.get("lamp_post_code"))):
             hit = _sunrise_daylit(row, start, now) if active_lamps and not others and code else None
         elif orphan:
-            controller = row.get("orphan_controller")
-            label = f"单控编号 {controller}。" if controller else ""
-            hit = "orphan_ledger", f"{label}台账未查到对应灯杆，可能已拆除未注销或漏绑灯杆，请核实后注销或补绑。"
+            controller = row.get("orphan_controller") or row.get("lamp_post_code") or "编号待核"
+            sample = _stamp(row.get("sample_at"))
+            volts, watts = reading(row.get("voltage")), reading(row.get("active_power"))
+            recent = bool(sample and now - timedelta(days=7) <= sample <= now
+                          and ((volts or 0) > 80 or (watts or 0) > 1))
+            online = reading(row.get("is_online")) == 1
+            bind = online or recent or name in {"欠流报警", "灯源异常亮灯", "超欠压故障"}
+            row.update(controller_code=controller, orphan_sub="7B" if bind else "7A",
+                       orphan_action_label="标为待补绑" if bind else "标为待注销")
+            proof = "单控在线" if online else "近七天有带电巡测" if recent else "有电参报警" if bind else "未见近期在用证据"
+            if sample:
+                proof += f"，最近巡测 {sample:%Y-%m-%d %H:%M}"
+                if volts is not None:
+                    proof += f"，{volts:g}V"
+                if watts is not None:
+                    proof += f"，{watts:g}W"
+            hit = "orphan_ledger", f"单控编号 {controller}，{proof}。"
         elif any(c["hitch_name"] != "回路断路" for c in others):
             hit = None
         elif cabinet:
@@ -888,6 +1108,31 @@ def separate_plan_alarms(
             "alone_lamp_id": row.get("alone_lamp_id"), "rated_w": row.get("rated_w"),
             **({"reference_w": row["reference_w"]} if row.get("reference_w") else {}),
         })
+        record = matches[-1]
+        if key in NOISE_GROUPS["ledger"]:
+            if row.get("reference_w"):
+                sub, model, action = "2A", "power", f"写入 {row['reference_w']:g}W"
+            elif key == "overcurrent_mismatch":
+                sub, model, action = "2C", "tune", "确认整定"
+            elif row.get("ledger_kind") == "wiring":
+                sub, model, action = "2C", "wiring", "标记已核查"
+            else:
+                sub, model, action = "2B", "empty", "置 0A 屏蔽"
+            record.update(ledger_sub=sub, ledger_kind=model, action_label=action)
+        elif key in NOISE_GROUPS["switch_window"] or key == "early_shutoff":
+            record["cabinet_name"] = row.get("control_cabinet_name") or row.get("rtu_name")
+            if key == "early_shutoff":
+                record.update(shutoff_time=row["shutoff_time"], plan_ref=row["plan_ref"], early_min=row["early_min"])
+            else:
+                record.update(diff_min=row.get("diff_min"), window_label=row["window_label"])
+        elif key == "lit_stale":
+            record.update(alarm_first_at=f"{start:%Y-%m-%d %H:%M:%S}", alarm_type=name,
+                          lit_sample_at=row["lit_sample_at"], lit_v=row["lit_v"], lit_w=row["lit_w"])
+        elif key == "sunrise_daylit":
+            record.update(after_off_min=row["after_off_min"], alarm_time=row["alarm_time"], off_ref=row["off_ref"])
+        elif key == "orphan_ledger":
+            record.update(controller_code=row["controller_code"], orphan_sub=row["orphan_sub"],
+                          orphan_action_label=row["orphan_action_label"])
         if key == "under05":
             dim = reading(row.get("dimming_value"))
             matches[-1].update(

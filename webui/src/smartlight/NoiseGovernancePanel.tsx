@@ -2,10 +2,11 @@ import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
+import { NoiseCardDetails, NoiseSummary } from "./NoiseCardDetails";
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import type {
   CanvasAlarmCluster, CanvasAlarmsResponse, CanvasExportXlsxResponse, DimmingAnalysis, DimmingBand, DimmingCalibrationConfig,
-  NoiseGroup, NoiseGroupKey, SmartLightCanvasFocusTarget,
+  NoiseGroup, NoiseGroupKey, NoiseRuleCalibrationConfig, SmartLightCanvasFocusTarget,
 } from "./types";
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
@@ -259,7 +260,7 @@ function SampleComparison({ row, test }: { row: Detail; test: Comparison }) {
 }
 
 type ApplyCalibration = (
-  key: NoiseGroupKey | "all" | "under05" | "rating", restore: boolean, config?: DimmingCalibrationConfig,
+  key: NoiseGroupKey | "all" | "under05" | "rating", restore: boolean, config?: DimmingCalibrationConfig | NoiseRuleCalibrationConfig,
 ) => Promise<boolean>;
 
 function LampActions({ analysis, mode, choice, disabled, apply }: {
@@ -444,7 +445,11 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
   const receiptRef = useRef<HTMLParagraphElement>(null);
   const active = groups.find(g => g.group_key === selected);
   const dimming = active?.dimming_analysis;
-  const partial = dimming && !active?.applied && (dimming.applied_1a || dimming.applied_1b?.applied);
+  const card = active?.card_analysis;
+  const partial = !active?.applied && (dimming
+    ? dimming.applied_1a || dimming.applied_1b?.applied
+    : card && (active?.applied_count || active?.rule_keys.some(key =>
+      data.plan_rules?.some(rule => rule.rule_key === key && rule.calibrated))));
   const count = (field: "can_count" | "keep_count" | "applied_count" | "pending_count") => groups.reduce((total, g) => total + g[field], 0);
   const calibrated = new Set(data.plan_rules?.filter(r => r.calibrated).map(r => r.rule_key));
   const disabled = busy || !canApply;
@@ -502,7 +507,7 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
   return <section aria-label="配置与阈值降噪" className="space-y-3 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]">
     <header className="sl-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
       <div><h2 className="text-base font-bold">哪些报警能消掉，哪些还要修？</h2>
-        <p className="text-muted-foreground">只在工作台处理，不改现场参数。搜索只筛明细，{dimming ? "下载覆盖整项。" : "处理和下载覆盖整项。"}</p>
+        <p className="text-muted-foreground">只在工作台处理，不改现场参数。搜索只筛明细，{dimming ? "下载覆盖整项。" : "整项操作与下载覆盖全部明细。"}</p>
       </div>
       <div className={wrap}>
         {!groups.every(g => g.applied) && <Button size="sm" disabled={disabled} onClick={() => void process()}>一键按推荐全部处理</Button>}
@@ -525,11 +530,12 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
             <span className={cn("rounded px-2 py-0.5", key === "lit_stale" ? [green,"bg-emerald-500/15"]
               : key === "switch_window" || key === "early_shutoff" || key === "sunrise_daylit" ? "bg-primary/10 text-primary" : [orange,"bg-orange-500/15"])}>{item.tag}</span>
             <span className={g.applied ? green : orange}>{g.applied ? `已生效（消掉 ${g.applied_count} 条）`
+              : g.card_analysis && g.applied_count ? `已处理 ${g.applied_count} 条 / 剩余 ${g.pending_count} 条`
               : `可消除 ${g.pending_count} 条${g.applied_count ? " / 已处理 " + g.applied_count + " 条" : ""}`}</span>
           </div>
           <div><h3 className="text-sm font-bold">{item.title}</h3><p className="text-muted-foreground">{item.why}</p></div>
           <div className="space-y-1 rounded-lg border bg-background p-2.5">
-            {g.dimming_analysis ? <DimmingSummary analysis={g.dimming_analysis} pending={g.pending_count} /> : <>
+            {g.dimming_analysis ? <DimmingSummary analysis={g.dimming_analysis} pending={g.pending_count} /> : g.card_analysis ? <NoiseSummary data={g.card_analysis} /> : <>
               <p className="text-muted-foreground">{key === "lit_stale" ? "原状态" : "原设置"}：{beforeText(data, key)}</p>
               <p className={cn(green, "font-semibold")}>↓ 改为：{afterText(data, key)}</p>
             </>}
@@ -567,9 +573,15 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
         <p className="text-muted-foreground">{keep ? "以下报警仍留在⑤真故障待处置，不会随本项消除。"
           : `当前未解除 ${active.active_count} 条 / 周期复发 ${active.periodic_count} 条，含已处理明细。`}</p>
       </>}
-      {query && <p>搜索匹配 {matches.length} 条</p>}
-      {!keep && dimming
-        ? <DimmingReview key={dimming.primary_band_key + ":" + dimming.applied_1a?.summary}
+      {query && (!card || keep) && <p>搜索匹配 {matches.length} 条</p>}
+      {!keep && card && active ? <NoiseCardDetails key={card.kind} data={card} query={query}
+        rows={data.clusters.filter(r => r.kind === "plan_false" && r.rule_key && active.rule_keys.includes(r.rule_key))}
+        disabled={disabled} locate={locate} onPatrol={onPatrol}
+        change={(restore, config) => {
+          setReceipt("");
+          return config ? apply(active.group_key, restore, config) : apply(active.group_key, restore);
+        }} />
+        : !keep && dimming ? <DimmingReview key={dimming.primary_band_key + ":" + dimming.applied_1a?.summary}
             analysis={dimming} items={matches} query={query} disabled={disabled}
             apply={(key, restore, config) => {
               setReceipt("");
@@ -581,13 +593,19 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
         <div className={wrap}>
           {active.group_key !== "lit_stale" && <Button size="sm" variant="outline" disabled={busy || exporting || !download}
             onClick={() => void exportSheet(active.group_key)}>下载原系统修改清单</Button>}
-          {partial && dimming.applied_1a && dimming.applied_1a.mode !== "all" &&
+          {(card?.kind === "switch_window" || card?.kind === "early_shutoff") &&
+            <Button size="sm" variant="outline" disabled={busy || exporting || !download}
+              onClick={() => void exportSheet(active.group_key)}>下载配电箱校时清单</Button>}
+          {partial && dimming?.applied_1a && dimming.applied_1a.mode !== "all" &&
             <span className="text-muted-foreground">处理剩余项将替换 1A 的单独设置。</span>}
+          {card && !active.applied && (card.kind === "switch_window" || card.kind === "sunrise_daylit") &&
+            <span className="text-muted-foreground">整项处理覆盖所有档位，含试算超窗项。</span>}
           {partial && <Button size="sm" variant="outline" disabled={disabled}
             onClick={() => void process(active, true)}>撤销整项</Button>}
-          <Button size="sm" className="h-auto whitespace-normal" disabled={disabled} variant={active.applied ? "outline" : "default"}
-            onClick={() => void process(active)}>{dimming
-              ? active.applied ? "撤销整项处理" : partial ? `一键处理剩余项（${active.pending_count} 条）` : "确认整项处理"
+          <Button size="sm" className={cn("h-auto whitespace-normal", card && "py-2")} disabled={disabled} variant={active.applied ? "outline" : "default"}
+            onClick={() => void process(active)}>{dimming || card
+              ? active.applied ? "撤销整项处理" : partial ? `一键处理剩余项（${active.pending_count} 条）`
+                : card?.kind === "lit_stale" ? "一键核销剩余" : card?.kind === "early_shutoff" ? "确认全部箱体" : "确认整项处理"
               : active.applied ? "撤销此项处理" :
               `确认处理（消除 ${active.pending_count} 条，保留 ${active.keep_count} 条真故障）`}</Button>
         </div>

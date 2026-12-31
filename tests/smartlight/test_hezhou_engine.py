@@ -580,6 +580,132 @@ def test_patrol_missing_readings_and_historical_switches() -> None:
     assert history["past_alarms"][0]["nearest_point_ts"] == first["occur_time"]
 
 
+def _noise_card_sql(req: httpx.Request) -> httpx.Response:
+    body = json.loads(req.content)
+    lamp = dict(rtu_code="8091", street_name="滨河路", has_pole=True, lamp_post_code="滨河路051",
+                rtu_name="滨河路北箱", occur_time="2026-12-29 19:15:00", dark_arm=False, voltage=227,
+                active_power=198, lamp_isp=0.91, sample_at="2026-12-30 06:15:00", is_switch_on=1)
+    over = dict(lamp, alarm_id="watts", hitch_dic_id="htch002", hitch_name="过流报警", rated_w=100,
+                alone_lamp_id="arm", lamp_effect_name="主道灯")
+    cabinet = dict(rtu_code="8095", control_cabinet_name="环城路南箱", street_name="环城路",
+                   occur_date="2026-12-29 21:10:00", hitch_dic_id="htch017", hitch_name="回路断路")
+    hours = ["29 06:05", "29 06:15", "30 05:50", "30 06:05", "30 06:15"]
+    if body["request_id"] == "alarm-patrol":
+        phases = [dict(rtu_id=owner, cop_date=f"2026-12-{hour}:00", road_realy_ids="2", road_ids="3",
+                       road_power_types="B", road_isps=amps, road_rating_isps="6", u_b=228)
+                  for owner, amps in [("empty", "0"), ("over", "11")] for hour in hours]
+        result = dict(phases=phases, heads=[dict(over, cop_date=f"2026-12-{hour}:00", dimming=100) for hour in hours])
+    elif body["request_id"] == "alarm-cut":
+        result = dict(samples=[dict(alone_lamp_id="cut", cop_date="2026-12-30 06:09:00",
+                                    voltage=229, active_power=71, is_switch_on=1)])
+    else:
+        cut = dict(lamp, hitch_dic_id="htch074", hitch_name="进缆无电故障", alarm_sunrise="06:33")
+        stale = dict(lamp, origin_tbl="report", hitch_dic_id="htch019", hitch_name="灯源故障", alone_lamp_id="stale")
+        orphan = dict(rtu_code="8094", has_pole=False, hitch_dic_id="htch028", hitch_name="不在线",
+                      occur_time="2026-12-26 19:00:00", street_name="新桥路")
+        lamps = [over, dict(stale, alarm_id="old"), dict(stale, alarm_id="old2", lamp_post_code="滨河路052",
+                 hitch_dic_id="htch007", hitch_name="灯源异常灭灯"),
+                 dict(cut, alarm_id="cut", alone_lamp_id="cut", lamp_post_code="滨河路060", last_seen_time="2026-12-30 06:12:00"),
+                 dict(orphan, alarm_id="lost", orphan_controller="C431"),
+                 dict(orphan, alarm_id="bind", orphan_controller="C432", is_online=1),
+                 dict(orphan, alarm_id="sample", orphan_controller="C433", sample_at="2026-12-29 18:20:00", voltage=220),
+                 dict(orphan, alarm_id="report", orphan_controller="C434", hitch_name="欠流报警", hitch_dic_id="htch003"),
+                 dict(orphan, alarm_id="danger", hitch_name="灯杆漏电", hitch_dic_id="htch050")]
+        lamps.extend(dict(cut, alarm_id=f"batch{i}", lamp_post_code=f"滨河路0{i}", planned_off="06:25",
+                          last_seen_time="2026-12-30 05:47:24") for i in range(5))
+        lamps.extend(dict(lamp, alarm_id=f"light{i}", lamp_post_code=f"滨河路1{i}", hitch_dic_id="htch006",
+                          hitch_name="灯源异常亮灯", alarm_sunrise="06:30", occur_time=f"2026-12-30 06:{30+i}:00",
+                          last_seen_time=f"2026-12-30 06:{30+i}:00") for i in [6, 12, 15, 18, 23])
+        cabinets = [dict(cabinet, alarm_id="empty", rtu_id="empty", hitch_intro="回路断路(2-B-3)"),
+                    dict(cabinet, alarm_id="wire", hitch_intro="回路断路(1-C-2)"),
+                    dict(cabinet, alarm_id="over", rtu_id="over", rtu_code="8096", control_cabinet_name="环城路北箱",
+                         hitch_dic_id="htch068",
+                         hitch_name="回路过电流", hitch_intro="回路过电流(2-B-3|11/6)")]
+        cabinets.extend(dict(cabinet, alarm_id=key, rtu_code=code, control_cabinet_name=name,
+                             hitch_dic_id="htch057", hitch_name="相欠电流", hitch_intro="相欠电流(A|3/10)",
+                             sunrise="06:34", sunset="18:45", occur_date=f"2026-12-{stamp}:00")
+                        for key, code, name, stamp in [("dawn", "8092", "环城路西箱", "30 06:20"),
+                                                       ("dusk", "8093", "环城路东箱", "29 18:52")])
+        result = dict(snapshot_at="2026-12-30 10:00:00", night_start="2026-12-29 18:45:00", night_end="2026-12-30 06:30:00",
+                      lamps=lamps, cabinets=cabinets, observations=[], recovered=[], recovered_cabinets=[],
+                      grey_zone_min=3, daylit_delay_cfg={"delay_time": 6, "delay_time_enable": "0"},
+                      underload=[dict(alarm_id=key, address=addr, heads=n, lit=n, lost=False) for key, addr, n in
+                                 [("wire", "1-C-2", 8), ("over", "2-B-3", 6), ("empty", "2-B-3", 0)]])
+    return httpx.Response(200, json={"ok": True, "rows": [result]})
+
+
+async def test_noise_cards_independent_actions(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from nanobot.webui.smartlight_routes import _dispatch_validated
+
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(_noise_card_sql))
+    data = await svc.get_canvas_alarms()
+    events = {r["event_id"]: r for r in data["clusters"]}
+    assert [events["PLAN-" + k]["ledger_sub"] for k in ("watts", "empty", "over", "wire")] == ["2A", "2B", "2C", "2C"]
+    assert events["PLAN-wire"]["ledger_kind"] == "wiring" and "屏蔽" not in events["PLAN-wire"]["recommendation"]
+    assert events["PLAN-old"]["lit_v"] == 227
+    assert events["PLAN-dawn"]["diff_min"] == 14 and events["PLAN-cut"]["diff_min"] == 21
+    groups = data["noise_groups"]
+    assert groups[1]["card_analysis"]["wiring_count"] == 1
+    assert groups[4]["card_analysis"]["boxes"][0]["early_min"] == 38
+    assert groups[5]["card_analysis"]["default_delay_min"] == 20
+    assert groups[6]["card_analysis"]["sub_7b_count"] == 3
+    assert groups[6]["keep_items"][0]["event_id"] == "LAMP-danger"
+    rpc = "smartlight.canvas.alarms_calibrate"
+
+    async def change(key: str, count: int, undo: bool = False, **config: Any) -> None:
+        payload: dict[str, Any] = {"rule_key": key, "action": "restore" if undo else "calibrate"}
+        if config:
+            payload["rule_config"] = config
+        result = await _dispatch_validated(svc, rpc, payload)
+        f = result["funnel"]
+        assert f["raw_total"] - f["non_dispatch"] - f["clustered_lamp_alarms"] - f["plan_total"] == f["actionable_events"] == 1
+        assert f["plan_calibrated"] + result["category_counts"]["plan_false"] == f["plan_total"]
+        assert sum(g["applied_count"] for g in result["noise_groups"]) == f["plan_calibrated"]
+        group = next(g for g in result["noise_groups"] if g["group_key"] == key)
+        assert group["applied_count"] == count
+        assert group["applied"] == (group["pending_count"] == 0)
+
+    for bad in [{"event_ids": []}, {"box_codes": []}, {"delay_min": 10}, {"buffer_min": 10}]:
+        with pytest.raises(ValidationError):
+            await change("ledger", 0, **bad)
+    with pytest.raises(SmartLightError):
+        await change("orphan_ledger", 0, event_ids=["PLAN-danger"])
+    with pytest.raises(ValidationError):
+        await _dispatch_validated(svc, rpc, {"action": "calibrate", "rule_key": "ledger",
+                                           "dimming_config": {"mode": "pct"}, "rule_config": {"event_ids": ["PLAN-wire"]}})
+    await change("ledger", 1, event_ids=["PLAN-wire"])
+    await change("ledger", 3, event_ids=["PLAN-over", "PLAN-watts"])
+    await change("ledger", 4)
+    await change("ledger", 3, True, event_ids=["PLAN-wire"])
+    await change("ledger", 1, True, event_ids=["PLAN-over", "PLAN-empty"])
+    for minutes, count in [(10, 1), (15, 2), (25, 3)]:
+        await change("switch_window", count, buffer_min=minutes)
+    await change("switch_window", 2, True, box_codes=["8092"])
+    assert svc.ledger.alarm_calibration_configs()["timing"] == {"buffer_min": 25, "box_codes": ["8093"]}
+    await change("switch_window", 1, True, box_codes=["8091"])
+    await change("switch_window", 2, box_codes=["8092"], buffer_min=15)
+    await change("lit_stale", 1, event_ids=["PLAN-old"])
+    await change("lit_stale", 0, True, event_ids=["PLAN-old"])
+    await change("early_shutoff", 5, box_codes=["8091"])
+    await change("early_shutoff", 0, True, box_codes=["8091"])
+    for minutes, count in [(10, 1), (15, 3), (20, 4), (25, 5), (10, 1)]:
+        await change("sunrise_daylit", count, delay_min=minutes)
+    await change("orphan_ledger", 1, event_ids=["PLAN-bind"])
+    file = await svc.export_canvas_xlsx(kind="noise_fix_sheet")
+    rows = str(list(openpyxl.load_workbook(io.BytesIO(base64.b64decode(file["base64"]))).worksheets[0].values))
+    assert all(term in rows for term in ["已处理", "待处理", "待补绑", "提前 38 分钟", "延时 10 分钟", "±15 分钟"])
+    await change("orphan_ledger", 0, True, event_ids=["PLAN-bind"])
+    await change("orphan_ledger", 4)
+    await change("orphan_ledger", 3, True, event_ids=["PLAN-lost"])
+    assert "orphan_ledger" in svc.ledger.alarm_calibrations()
+    await change("orphan_ledger", 0, True)
+    await change("sunrise_daylit", 0, True)
+    assert not svc.ledger.get_disposed_map()
+    svc.ledger.close()
+
+
 async def test_alarm_dawn_batches_daylit_and_orphan_actions(tmp_path: Path) -> None:
     from nanobot.webui.smartlight_routes import _dispatch_validated
 
@@ -670,6 +796,19 @@ def test_dawn_gates_require_valid_clocks_and_both_timestamps() -> None:
                                     loads={}, archived=set(), outages={}, matches=hits)
         assert len(kept) + len(hits) == len(rows)
         assert {r["event_id"] for r in hits} == (set() if periodic else {"PLAN-inclusive", "PLAN-one-clock"})
+
+
+def test_switch_window_uses_same_early_clock_for_patrol_and_offset() -> None:
+    from nanobot.smartlight.alarm_triage import separate_plan_alarms
+
+    row = dict(alarm_id="early", lamp_post_code="北路1", has_pole=True, rtu_code="01", alone_lamp_id="a",
+               hitch_dic_id="htch074", hitch_name="进缆无电故障", planned_off="4:43", alarm_sunrise="05:15",
+               occur_time="2026-06-20 04:35:30", last_seen_time="2026-06-20 04:35:30", dark_arm=False,
+               cut_samples=[dict(cop_date="2026-06-20 04:30:00", voltage=226, active_power=43, is_switch_on=1)])
+    hits: list[dict[str, Any]] = []
+    separate_plan_alarms([row], cabinet=False, periodic=False, snapshot_at="2026-06-20 06:00",
+                         loads={}, archived=set(), outages={}, matches=hits)
+    assert hits[0]["diff_min"] == 7.5 and "计划关灯 04:43" in hits[0]["evidence"]
 
 
 def test_early_shutoff_excludes_safety_conflicts_and_respects_patrol_priority() -> None:
