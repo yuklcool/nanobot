@@ -726,12 +726,127 @@ def test_noise_groups_keep_only_matching_actionable_roots() -> None:
     assert groups[0]["applied_count"] == groups[0]["pending_count"] == 1
 
 
+def test_dimming_bands_read_only_configured_values() -> None:
+    from nanobot.smartlight.electrical import resolve_undercurrent_band, undercurrent_param_bands
+
+    params = {
+        "htch003-ledHid-2-lampPower": "120", "htch003-ledHid-1-current": "0.18",
+        "htch003-ledHid-1-current-pct": "36", "htch003-ledHid-2-current": "0",
+        "htch003-sodium-1-lampPower": 250, "htch003-sodium-2-minLampPower": 400,
+        "htch003-sodium-2-maxLampPower": 250, "htch003-sodium-2-current": "0.4",
+        "htch003-sodium-3-current-pct": 45, "htch003-cosmoPolis-current": "0.07",
+        "htch003-other-current-pct": 28, "htch002-other-current": 1,
+    }
+    bands = undercurrent_param_bands(json.dumps(params))
+    assert bands["ledHid-1"]["label"] == "LED ≤120W"
+    assert bands["ledHid-1"]["reserve_pct"] == 36
+    assert bands["ledHid-2"]["threshold_a"] is None and bands["ledHid-2"]["reserve_pct"] is None
+    assert bands["sodium-2"]["label"] == "钠灯 250~400W"
+    assert bands["sodium-3"]["reserve_pct"] == 45
+    assert bands["cosmoPolis"]["threshold_a"] == 0.07
+    assert bands["other"]["threshold_a"] is None and bands["other"]["reserve_pct"] == 28
+    for kind, watts, key in [
+        ("LED", 120, "ledHid-1"), ("HID", 121, "ledHid-2"), ("高压钠灯", 250, "sodium-1"),
+        ("钠灯", 400, "sodium-2"), ("钠灯", 401, "sodium-3"), ("白钠灯", 121, "cosmoPolis"),
+        ("节能灯", 25, "other"), ("", 81, "unmapped"), ("LED", None, "unmapped"),
+    ]:
+        assert resolve_undercurrent_band(kind, watts, params) == key
+    assert resolve_undercurrent_band("LED", 65, {}) == "unmapped"
+    assert undercurrent_param_bands({})["ledHid-1"]["label"] == "LED 档位 1"
+    assert "lc.dimming_value" in build_alarm_snapshot_sql().split("self_recovered_lamp AS (")[1]
+
+
+def test_dimming_analysis_missing_band_keeps_samples_without_inventing_settings() -> None:
+    from nanobot.smartlight.alarm_triage import build_dimming_analysis, separate_plan_alarms
+    from nanobot.smartlight.electrical import undercurrent_rule_note
+
+    params = {"htch003-ledHid-1-current": 0.22, "htch003-other-current-pct": 38}
+    lamp = dict(hitch_name="欠流报警", rtu_code="test", lamp_type_name="LED灯", rated_w=81,
+                occur_time="2026-12-30 22:00:00", sample_at="2026-12-30 22:05:00",
+                voltage=224, active_power=27, lamp_isp=0.14, is_switch_on=100)
+    hits: list[dict[str, Any]] = []
+    rows = [dict(lamp, alarm_id=str(i), dimming_value=dim) for i, dim in enumerate([-1, 0, 100, 101])]
+    assert not separate_plan_alarms(rows, cabinet=False, periodic=False, snapshot_at="2026-12-30 23:00:00",
+                                     loads={}, archived=set(), outages={}, matches=hits, undercurrent_params=params)
+    assert [hit["dimming_pct"] for hit in hits] == [None, 0, 100, None]
+    assert all(hit["threshold_a"] is None and hit["band_key"] == "unmapped" for hit in hits)
+    assert all("下限" not in hit["original_setting"] and "现行欠流阈值" not in hit["evidence"] for hit in hits)
+    assert undercurrent_rule_note(params) == "现行参数：LED 档位 1 为 0.22A。"
+    result = build_dimming_analysis(hits, params, 2, 3)
+    assert result["unrated_active_boxes"] == 0 and result["threshold_simulation"] is None
+    assert result["single_lamp_count"] == result["bands"][-1]["hit_count"] == len(rows)
+
+
+def test_dimming_analysis_cross_city_sodium_and_unknowns() -> None:
+    from nanobot.smartlight.alarm_triage import build_dimming_analysis
+
+    params = {"htch003-ledHid-1-lampPower": 120, "htch003-sodium-1-lampPower": 250,
+              "htch003-sodium-3-lampPower": 400, "htch003-sodium-2-current": 0.4}
+    lamps = [dict(rule_key="under05", lamp_type_name="高压钠灯", rated_w=w, measured_a=0.33)
+             for w in [400, 400, 250, 315, 315, 315, 275, 280, 310, 320, 350, None]]
+    lamps.append(dict(rule_key="under05", lamp_type_name="", rated_w=250))
+    analysis = build_dimming_analysis(lamps, params, 8, 3)
+    assert analysis["single_lamp_count"] == 13 and analysis["unrated_active_boxes"] == 5
+    bands = {b["band_key"]: b for b in analysis["bands"]}
+    assert sum(b["hit_count"] for b in bands.values()) == 13 and bands["unmapped"]["hit_count"] == 2
+    assert bands["unmapped"]["wattage_buckets"][-1]["label"] == "瓦数待核"
+    assert bands["other"]["threshold_a"] is None and bands["other"]["reserve_pct"] is None
+    assert bands["ledHid-1"]["label"] == "LED ≤120W"
+    assert analysis["primary_band_key"] == "sodium-2" and bands["sodium-2"]["is_primary"]
+    assert analysis["primary_top2_wattages"] == ["315W", "400W"]
+    assert analysis["primary_top2_share_pct"] == 50
+    assert bands["sodium-2"]["wattage_buckets"][-1] == dict(label="310~350W", watts=None, count=3, is_range=True)
+    assert analysis["wattage_filters"][-1]["key"] == "other"
+    assert sum(v["count"] for v in analysis["wattage_filters"]) == 13
+    assert not analysis["pct_mode"]["configured"] and not analysis["pct_mode"]["examples"]
+    assert [r["threshold_a"] for r in analysis["threshold_simulation"]["candidates"]] == [0.4, 0.32, 0.25, 0.2, 0.15]
+    missing = build_dimming_analysis(lamps, {}, 9)
+    assert missing["primary_band_key"] == "unmapped" and missing["threshold_simulation"] is None
+    assert missing["unrated_active_boxes"] is None
+    assert not any(b["threshold_a"] or b["reserve_pct"] for b in missing["bands"])
+    assert build_dimming_analysis([], params)["primary_band_key"] is None
+
+
+@pytest.mark.parametrize(("threshold", "options"), [
+    (0.15, [0.15, 0.12, 0.1, 0.08, 0.06]), (0.2, [0.2, 0.16, 0.12, 0.1, 0.08]),
+    (0.4, [0.4, 0.32, 0.25, 0.2, 0.15]),
+])
+def test_dimming_simulation_rebound_never_counts_at_current_threshold(threshold: float, options: list[float]) -> None:
+    from nanobot.smartlight.alarm_triage import build_dimming_analysis
+
+    params = {"htch003-ledHid-1-lampPower": 130, "htch003-ledHid-1-current": threshold,
+              "htch003-ledHid-1-current-pct": 36}
+    lamps = [dict(rule_key="under05", lamp_type_name="LED", rated_w=w, measured_a=a)
+             for w, a in [(55, options[1]), (55, threshold), (77, 0.45), (44, 0.43)]]
+    result = build_dimming_analysis(lamps, params)
+    sim = result["threshold_simulation"]
+    rows = sim["candidates"]
+    assert [r["threshold_a"] for r in rows] == options
+    assert sim["direct_low_count"] == 2 and sim["default_candidate_a"] == options[2]
+    assert rows[0]["estimated_cleared"] == rows[0]["direct_cleared"] == 0
+    assert rows[1]["direct_cleared"] == 1
+    assert rows[1]["estimated_cleared"] == 1 + int(77 / 440 > options[1]) + int(44 / 440 > options[1])
+    for row in rows:
+        assert row["estimated_cleared"] + row["estimated_remain"] == 4
+        assert row["direct_cleared"] + row["direct_remain"] == 2
+    for key in ("estimated_cleared", "direct_cleared"):
+        assert [r[key] for r in rows] == sorted(r[key] for r in rows)
+    example = result["pct_mode"]["examples"][0]
+    assert example["watts"] == 55 and example["pct_limit_a"] == 0.09 and example["safe_at_dim50"]
+    floor = result["dim_floor_mode"]["items"][0]
+    assert floor["watts"] == 55 and floor["count"] == 2
+    assert floor["min_dimming_pct"] == min(100, round(threshold * 400))
+    assert not floor["above_threshold"]  # Equal to the threshold or capped at full output.
+    assert len(set(options)) == len(options)
+
+
 async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Path) -> None:
     from pydantic import ValidationError
 
     from nanobot.webui.smartlight_routes import _dispatch_validated
 
     lamp = dict(alarm_id="lamp", hitch_name="欠流报警", rtu_code="07740084", lamp_post_code="桃源路001",
+                lamp_type_name="LED灯",
                 rated_w=90, voltage=225, active_power=78, lamp_isp=0.39, is_switch_on=100, dimming_value=60,
                 occur_time="2026-12-28 23:00:00", sample_at="2026-12-29 06:00:00")
     box = dict(alarm_id="box", hitch_name="回路欠电流", rtu_code="07740084", timed_rating=False,
@@ -771,6 +886,15 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
     assert [(g["can_count"], g["active_count"], g["periodic_count"], g["keep_count"]) for g in groups] == [
         (3, 2, 1, 1), (0, 0, 0, 0), (1, 0, 1, 0),
     ] + [(0, 0, 0, 0)] * 4
+    analysis = groups[0]["dimming_analysis"]
+    assert analysis["single_lamp_count"] == 2 and analysis["cabinet_rating_count"] == 1
+    assert analysis["unrated_active_boxes"] == 125
+    assert "23.75A" in analysis["cabinet_items"][0]["original_setting"]
+    assert analysis["threshold_simulation"]["direct_low_count"] == 0
+    assert analysis["threshold_simulation"]["candidates"][0]["estimated_cleared"] == 0
+    sample = next(c for c in planned["clusters"] if c["event_id"] == "PLAN-y")
+    assert sample["band_key"] == "ledHid-1" and sample["threshold_a"] == 0.17
+    assert [sample[k] for k in ("measured_a", "measured_w", "measured_v", "dimming_pct")] == [0.39, 78, 225, 60]
     assert groups[0]["keep_items"][0]["event_id"] == "LAMP-dark"
     assert groups[0]["keep_items"][0]["pole_code"] == "真灭灯"
     assert sum(g["pending_count"] for g in groups) == f["plan_total"]

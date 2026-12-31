@@ -14,6 +14,7 @@ import { ToastProvider } from "../../components/ui/toast";
 import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
+import { NoiseGovernancePanel } from "../../smartlight/NoiseGovernancePanel";
 import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
 import { PolePatrolDrawer } from "../../smartlight/PolePatrolDrawer";
 import { BriefingView } from "../../smartlight/BriefingView";
@@ -4060,6 +4061,98 @@ describe("Lighting asset shortcuts", () => {
     }
   });
 
+  it("renders live dimming analysis, compares candidates and filters lamp and cabinet samples", () => {
+    const groups = fixtureNoiseGroups(false, "dimming", 4);
+    const box = { event_id: "PLAN-box", title: "沿江路2号箱 / 回路欠电流", rtu_code: "9082", road: "沿江路",
+      original_setting: "第2支路B相第1回路 告警时8.1A，基准12.2A。", recommendation: "按调光时段复核基准。",
+      evidence: "夜间仍有负载。", periodic: false };
+    const analysis = {
+      single_lamp_count: 3, cabinet_rating_count: 1, unrated_boxes: 9, unrated_disabled: 2, unrated_active_boxes: 7,
+      bands: [
+        { band_key: "ledHid-1", label: "LED ≤130W", family: "ledHid", threshold_a: 0.18, reserve_pct: 36,
+          hit_count: 2, share_pct: 66.7, is_primary: true, wattage_buckets: [{ label: "55W", watts: 55, count: 2 }] },
+        { band_key: "sodium-1", label: "钠灯 ≤280W", family: "sodium", threshold_a: null, reserve_pct: null,
+          hit_count: 1, share_pct: 33.3, is_primary: false, wattage_buckets: [{ label: "210W", watts: 210, count: 1 }] },
+        ...["白钠灯", "其他灯种"].map(label => ({ band_key: label, label, threshold_a: null, reserve_pct: null,
+          hit_count: 0, share_pct: 0, is_primary: false, wattage_buckets: [] })),
+      ],
+      primary_band_key: "ledHid-1", primary_top2_wattages: ["55W"], primary_top2_share_pct: 100,
+      wattage_filters: [{ key: "55", label: "55W", count: 2 }, { key: "210", label: "210W", count: 1 }],
+      threshold_simulation: { direct_low_count: 1, default_candidate_a: 0.12, basis_note: "1 条实测低流直接比对。",
+        candidates: [
+          { threshold_a: 0.18, estimated_cleared: 0, estimated_remain: 2, direct_cleared: 0, direct_remain: 1,
+            safety_level: "current", safety_label: "现行设置", safety_note: "保持下限。" },
+          { threshold_a: 0.12, estimated_cleared: 2, estimated_remain: 0, direct_cleared: 1, direct_remain: 0,
+            safety_level: "recommended", safety_label: "推荐试算", safety_note: "核查部分损坏。" },
+        ] },
+      pct_mode: { configured: true, reserve_pct: 36, examples: [
+        { watts: 55, count: 2, pct_limit_a: 0.09, dim50_a: 0.13, safe_at_dim50: true }] },
+      dim_floor_mode: { covered_count: 2, items: [
+        { watts: 55, count: 2, min_dimming_pct: 75, current_a: 0.1875, above_threshold: true }] },
+      cabinet_items: [box],
+    };
+    const data = normalizeAlarms({
+      noise_groups: [{ ...groups[0], dimming_analysis: analysis }, ...groups.slice(1)],
+      clusters: [...[0.13, 0.24, 0.39].map((measured_a, i) => ({
+        kind: "plan_false", event_id: "PLAN-" + i, rule_key: "under05", band_key: i === 2 ? "sodium-1" : "ledHid-1",
+        title: "沿江路00" + i, rated_w: i === 2 ? 210 : 55, measured_a, measured_w: 28, measured_v: 224,
+        threshold_a: i === 2 ? null : 0.18, dimming_pct: 52, periodic: i === 1,
+      })), { ...box, kind: "plan_false", rule_key: "rating" }],
+    });
+    const locate = vi.fn();
+    const panel = () => <ToastProvider><NoiseGovernancePanel data={data} keyword="" canApply busy={false}
+      apply={vi.fn()} locate={locate} /></ToastProvider>;
+    const view = render(panel());
+    try {
+      const group = screen.getByTestId("noise-group-dimming");
+      expect(group).toHaveTextContent("单灯公共参数（3 条）");
+      expect(group).toHaveTextContent("配电箱分时基准（1 条）");
+      fireEvent.click(within(group).getByText("查看能消哪些"));
+      const table = within(screen.getByTestId("dimming-param-table"));
+      expect(table.getAllByRole("columnheader")).toHaveLength(5);
+      expect(table.getByText("主因").closest("tr")).toHaveTextContent("LED ≤130W");
+      const sodium = within(table.getByText("钠灯 ≤280W").closest("tr")!);
+      expect(sodium.getByText("未配置")).toBeVisible();
+      expect(sodium.getByText("-")).toBeVisible();
+      expect(table.getAllByRole("row")).toHaveLength(4);
+      expect(screen.getByTestId("dimming-estimate")).toHaveTextContent("预计可消除2 条");
+      const first = screen.getByTestId("alarm-cluster-PLAN-0");
+      expect(first).toHaveTextContent("实测 0.13A > 0.12A 可消");
+      expect(first).toHaveTextContent("末次调光 52%");
+      expect(screen.getByTestId("alarm-cluster-PLAN-1")).toHaveTextContent("末次已回升");
+      expect(screen.getByTestId("alarm-cluster-PLAN-2")).not.toHaveTextContent("0.12A");
+      fireEvent.click(screen.getByRole("button", { name: /0.18A.*现行/ }));
+      expect(screen.getByTestId("dimming-estimate")).toHaveTextContent("预计可消除0 条");
+      expect(first).toHaveTextContent("实测 0.13A ≤ 0.18A 仍留核查");
+      fireEvent.click(screen.getByRole("tab", { name: /方式 B/ }));
+      expect(screen.getByText(/下限 0.09A/)).toBeVisible();
+      fireEvent.click(screen.getByRole("tab", { name: /方式 C/ }));
+      expect(screen.getByText(/最低调光 75%/)).toBeVisible();
+      fireEvent.click(screen.getByRole("tab", { name: /方式 A/ }));
+      const cabinets = screen.getByTestId("dimming-cabinets");
+      expect(cabinets).toHaveTextContent("7 座");
+      expect(cabinets).toHaveTextContent("告警时8.1A，基准12.2A");
+      fireEvent.click(within(cabinets).getByText("定位"));
+      expect(locate).toHaveBeenCalledWith(expect.objectContaining({ cabinet_code: "9082", scope_mode: "cabinet" }));
+      const filters = within(screen.getByTestId("dimming-filters"));
+      fireEvent.click(filters.getByRole("button", { name: /55W/ }));
+      expect(screen.queryByTestId("alarm-cluster-PLAN-2")).toBeNull();
+      expect(screen.getByTestId("alarm-cluster-PLAN-1")).toBeVisible();
+      fireEvent.click(filters.getByRole("button", { name: /1B 配电箱/ }));
+      expect(screen.queryByTestId("alarm-cluster-PLAN-1")).toBeNull();
+      expect(screen.getByTestId("alarm-cluster-PLAN-box")).toBeVisible();
+      fireEvent.click(screen.getByText(/消不掉，留在真故障的明细/));
+      expect(screen.queryByTestId("dimming-param-table")).toBeNull();
+      expect(screen.getByTestId("alarm-cluster-LAMP-K")).toBeVisible();
+      data.noise_groups![0].dimming_analysis!.pct_mode = { configured: false, reserve_pct: null, examples: [] };
+      view.rerender(panel());
+      fireEvent.click(screen.getByText(/改完能消除的明细/));
+      fireEvent.click(screen.getByRole("tab", { name: /方式 B/ }));
+      expect(screen.getByText(/当前城市未配置百分比参数/)).toBeVisible();
+      expect(view.container).not.toHaveTextContent(/htch|under05|lamp_isp|ledHid|sodium/);
+    } finally { view.unmount(); }
+  });
+
   it("renders dynamic undercurrent thresholds and historical auto-clear snapshots without hardcoded 0.5A", async () => {
     const data = normalizeAlarms({
       funnel: { raw_total: 10, non_dispatch: 0, clustered_lamp_alarms: 0, plan_total: 1,
@@ -4100,6 +4193,9 @@ describe("Lighting asset shortcuts", () => {
     );
     expect(screen.getByTestId("noise-group-dimming")).toHaveTextContent("LED ≤100W 为 0.15A、>100W 为 0.2A");
     expect(screen.getByTestId("noise-group-dimming").textContent).not.toContain("0.5A");
+    fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
+    expect(screen.queryByTestId("dimming-param-table")).toBeNull();
+    expect(screen.getByTestId("alarm-cluster-PLAN-611")).toBeVisible();
     funnelView.unmount();
 
     const patrolView = render(

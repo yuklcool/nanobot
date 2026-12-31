@@ -284,7 +284,8 @@ def parse_alarm_params(raw: Any) -> dict[str, float]:
 
 
 def parse_undercurrent_params(raw: Any) -> dict[str, float]:
-    return {key: value for key, value in parse_alarm_params(raw).items() if value > 0}
+    return {key: value for key, value in parse_alarm_params(raw).items()
+            if key.startswith("htch003-") and (value <= 100 if key.endswith("-current-pct") else value > 0)}
 
 
 def lamp_family(name: Any) -> str:
@@ -305,10 +306,9 @@ def _sodium_upper(prefix: str, params: dict[str, float]) -> float | None:
     ) if prefix + suffix in params), default=None)
 
 
-def configured_current(
+def _configured_band(
     code: str, family: str, watts: float | None, params: dict[str, float],
-) -> float | None:
-    """Select the configured absolute current band, never a percentage or a guessed wattage."""
+) -> str | None:
     prefix = f"{code}-{family}"
     if family in {"ledHid", "sodium"}:
         split = params.get(prefix + "-1-lampPower")
@@ -322,8 +322,47 @@ def configured_current(
             if upper is None or upper <= split:
                 return None
             band = 2 if watts <= upper else 3
-        prefix += f"-{band}"
-    return params.get(prefix + "-current") or None
+        return f"{family}-{band}"
+    return family or None
+
+
+def configured_current(
+    code: str, family: str, watts: float | None, params: dict[str, float],
+) -> float | None:
+    """Select the configured absolute current band, never a percentage or a guessed wattage."""
+    key = _configured_band(code, family, watts, params)
+    return (params.get(f"{code}-{key}-current") or None) if key else None
+
+
+def resolve_undercurrent_band(lamp_type_name: Any, rated_w: Any, raw_params: Any) -> str:
+    watts = reading(rated_w)
+    if watts is None or watts <= 0:
+        return "unmapped"
+    params = parse_undercurrent_params(raw_params)
+    return _configured_band("htch003", lamp_family(lamp_type_name), watts, params) or "unmapped"
+
+
+def undercurrent_param_bands(raw_params: Any) -> dict[str, dict[str, Any]]:
+    """Expose missing settings explicitly, independently of the legacy threshold fallback."""
+    params = parse_undercurrent_params(raw_params)
+    split = params.get("htch003-ledHid-1-lampPower") or params.get("htch003-ledHid-2-lampPower")
+    low = params.get("htch003-sodium-1-lampPower")
+    high = _sodium_upper("htch003-sodium", params)
+    if low and high and high <= low:
+        high = None
+    labels = {
+        "ledHid-1": f"LED ≤{split:g}W" if split else "LED 档位 1",
+        "ledHid-2": f"LED >{split:g}W" if split else "LED 档位 2",
+        "sodium-1": f"钠灯 ≤{low:g}W" if low else "钠灯 档位 1",
+        "sodium-2": f"钠灯 {low:g}~{high:g}W" if low and high else "钠灯 档位 2",
+        "sodium-3": f"钠灯 >{high:g}W" if high else "钠灯 档位 3",
+        "cosmoPolis": "白钠灯", "other": "其他灯种",
+    }
+    return {key: {
+        "band_key": key, "label": label, "family": key.split("-")[0],
+        "threshold_a": params.get(f"htch003-{key}-current"),
+        "reserve_pct": params.get(f"htch003-{key}-current-pct"),
+    } for key, label in labels.items()}
 
 
 def undercurrent_threshold(
@@ -355,11 +394,15 @@ def undercurrent_rule_note(params: dict[str, float] | None = None) -> str:
     """Summarize live configured undercurrent parameters without internal table names."""
     if not params:
         return ""
-    split_w = params.get("htch003-ledHid-1-lampPower", params.get("htch003-ledHid-2-lampPower", 100.0))
-    low_a = params.get("htch003-ledHid-1-current", 0.15)
-    high_a = params.get("htch003-ledHid-2-current", 0.2)
-    other_a = params.get("htch003-other-current", 0.2)
-    return f"现行参数：LED ≤{split_w:g}W 为 {low_a:g}A、>{split_w:g}W 为 {high_a:g}A，其他灯种 {other_a:g}A。"
+    notes: list[str] = []
+    for band in undercurrent_param_bands(params).values():
+        if band["threshold_a"] is None:
+            continue
+        label = band["label"]
+        if label.startswith("LED >") and notes and notes[-1].startswith("LED ≤"):
+            label = label.removeprefix("LED ")
+        notes.append(f"{label} 为 {band['threshold_a']:g}A")
+    return "现行参数：" + "、".join(notes) + "。" if notes else ""
 
 
 def parse_elecparam_point(raw: Any, stamp: datetime | None) -> dict[str, Any] | None:

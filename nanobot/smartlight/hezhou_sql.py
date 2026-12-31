@@ -2410,7 +2410,8 @@ self_recovered_lamp AS (
            lp.lamp_post_id IS NOT NULL AS has_pole,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
            lt.enum_item_name AS lamp_type_name,
-           al.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
+           al.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp,
+           lc.is_switch_on, lc.dimming_value
     FROM sl.l_hitch_alarm la
     LEFT JOIN sl.l_alonelamp al ON al.alone_lamp_id = la.alone_lamp_id AND al.lamp_post_id = la.lamp_post_id
     LEFT JOIN sl.b_enum_item lt ON lt.enum_item_id = al.lamp_type_id

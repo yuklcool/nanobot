@@ -1,9 +1,12 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import type { PatrolTarget } from "./PolePatrolDrawer";
-import type { CanvasAlarmsResponse, CanvasExportXlsxResponse, NoiseGroup, NoiseGroupKey, SmartLightCanvasFocusTarget } from "./types";
+import type {
+  CanvasAlarmCluster, CanvasAlarmsResponse, CanvasExportXlsxResponse, DimmingAnalysis, DimmingBand,
+  NoiseGroup, NoiseGroupKey, SmartLightCanvasFocusTarget,
+} from "./types";
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const green = "text-emerald-800 dark:text-emerald-300";
@@ -86,12 +89,244 @@ function afterText(data: CanvasAlarmsResponse, key: NoiseGroupKey) {
     : "按各时段实际负载核对配电箱电流基准。");
 }
 
-type Detail = NoiseGroup["keep_items"][number] & { keep: boolean; status: string };
-function Details({ items, onPatrol, locate }: {
+const amps = (v: number | null) => v == null ? "未配置" : (Number.isInteger(v * 100) ? v.toFixed(2) : String(v)) + "A";
+const percent = (v: number | null) => v == null ? "-" : v + "%";
+const primaryBand = (analysis: DimmingAnalysis) => analysis.bands.find(b => b.band_key === analysis.primary_band_key);
+const option = "rounded-full border bg-card px-2.5 py-1 font-medium hover:border-primary/60 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary";
+const tiles = "grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))]";
+
+function DimmingSummary({ analysis }: { analysis: DimmingAnalysis }) {
+  const band = primaryBand(analysis);
+  return <>
+    <p className="font-semibold">单灯公共参数（{analysis.single_lamp_count} 条） / 配电箱分时基准（{analysis.cabinet_rating_count} 条）</p>
+    <p className="text-muted-foreground">原设置：{band
+      ? `主因：${band.label}，现行下限${amps(band.threshold_a)}（占 ${band.share_pct}%）`
+      : "暂无单灯欠流命中"}</p>
+    <p className={cn(green, "font-medium")}>{band?.threshold_a != null
+      ? "主因档共用 1 处公共参数，先试算再修改。" : "先核对灯种、功率和欠流下限。"}配电箱按时段核对基准。</p>
+  </>;
+}
+
+function ParameterTable({ bands }: { bands: DimmingBand[] }) {
+  const idle = bands.filter(b => !b.hit_count);
+  return <div className="overflow-x-auto rounded-lg border">
+    <table data-testid="dimming-param-table" className="w-full min-w-[44rem] text-left">
+      <thead className="bg-muted text-muted-foreground">
+        <tr>{["全城公共参数档位", "现行固定阈值", "预留百分比值", "本档命中条数", "主要灯具瓦数分布"]
+          .map(label => <th key={label} className="whitespace-nowrap px-3 py-2 font-medium">{label}</th>)}</tr>
+      </thead>
+      <tbody>
+        {bands.filter(b => b.hit_count > 0).map(b => <tr key={b.band_key} className={cn("border-t", b.is_primary && "bg-primary/5")}>
+          <th scope="row" className="whitespace-nowrap px-3 py-2 font-semibold">
+            <span>{b.label}</span>{b.is_primary && <span className="ml-2 rounded bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">主因</span>}
+          </th>
+          <td className="whitespace-nowrap px-3 font-mono">{amps(b.threshold_a)}</td>
+          <td className="px-3">{percent(b.reserve_pct)}</td>
+          <td className="whitespace-nowrap px-3"><strong>{b.hit_count} 条</strong> <span className="text-muted-foreground">({b.share_pct}%)</span></td>
+          <td className="min-w-44 px-3 py-2"><div className="flex flex-wrap gap-x-3 gap-y-1">
+            {b.wattage_buckets.map(bucket => <span key={bucket.label} className="whitespace-nowrap">
+              {bucket.label} <span className="text-muted-foreground">({bucket.count})</span>
+            </span>)}
+          </div></td>
+        </tr>)}
+        {!!idle.length && <tr className="border-t text-muted-foreground">
+          <td colSpan={5} className="px-3 py-2">
+            <details><summary className="cursor-pointer font-medium">其余 {idle.length} 档未命中，查看固定阈值和预留比例</summary>
+              <div className="mt-1 grid grid-cols-2 gap-x-5 gap-y-1">
+                {idle.map(b => <div key={b.band_key} className="flex justify-between gap-2">
+                  <span>{b.label}</span><span>{amps(b.threshold_a)} / {percent(b.reserve_pct)}</span>
+                </div>)}
+              </div>
+            </details>
+          </td>
+        </tr>}
+      </tbody>
+    </table>
+  </div>;
+}
+
+type Candidate = NonNullable<DimmingAnalysis["threshold_simulation"]>["candidates"][number];
+const modes = ["方式 A：改 1 个全局阈值", "方式 B：启用百分比模式", "方式 C：提高小瓦数最低调光"];
+
+function Strategies({ analysis, mode, setMode, choice, select }: {
+  analysis: DimmingAnalysis; mode: number; setMode: (index: number) => void;
+  choice?: Candidate; select: (value: number) => void;
+}) {
+  const id = useId();
+  const band = primaryBand(analysis);
+  const { threshold_simulation: simulation, pct_mode: pct, dim_floor_mode: floor } = analysis;
+  return <div className="space-y-3">
+    <div role="tablist" aria-label="治理方式" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+      {modes.map((title, i) => <button key={title} type="button" role="tab" id={id + i} aria-selected={mode === i}
+        aria-controls={id} tabIndex={mode === i ? 0 : -1} onClick={() => setMode(i)}
+        onKeyDown={event => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const next = (i + (event.key === "ArrowRight" ? 1 : -1) + modes.length) % modes.length;
+          setMode(next);
+          document.getElementById(id + next)?.focus();
+        }}
+        className="flex-1 basis-48 rounded-md px-2 py-1.5 font-semibold text-muted-foreground hover:text-foreground aria-selected:bg-card aria-selected:text-primary aria-selected:shadow-sm">
+        {title}
+      </button>)}
+    </div>
+    <div role="tabpanel" id={id} aria-labelledby={id + mode} className="space-y-2">
+      {mode === 0 && (simulation && choice && band ? <>
+        <div className={wrap}>
+          <strong>{band.label} 欠流下限</strong>
+          {simulation.candidates.map(c => <button type="button" key={c.threshold_a} aria-pressed={c === choice}
+            className={option} onClick={() => select(c.threshold_a)}>
+            {amps(c.threshold_a)}{c.safety_level === "current" ? "（现行）" : c.safety_level === "recommended" ? "（推荐）"
+              : c.safety_level === "risk" ? "（偏低）" : ""}
+          </button>)}
+        </div>
+        <div className={tiles} data-testid="dimming-estimate">
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+            <span>预计可消除</span><strong className={cn("my-1 block text-lg", green)}>{choice.estimated_cleared} 条</strong>
+            其中实测低流 {choice.direct_cleared} 条
+          </div>
+          <div className="rounded-lg border bg-background p-3">
+            <span>仍保留核查</span><strong className="my-1 block text-lg">{choice.estimated_remain} 条</strong>
+            其中实测低流 {choice.direct_remain} 条
+          </div>
+          <div className="rounded-lg border bg-background p-3">
+            <span>防漏报评估</span><strong className={cn("my-1 block text-sm", choice.safety_level === "risk" ? red : orange)}>{choice.safety_label}</strong>
+            {choice.safety_note}
+          </div>
+        </div>
+        <p className="text-muted-foreground">仅试算主因档。{simulation.basis_note}</p>
+        <p className="rounded-md bg-primary/5 px-3 py-2 font-medium text-primary">
+          原系统：单灯告警参数 / 欠流阈值 / {band.label}，{choice.safety_level === "current" ? "维持 " + amps(band.threshold_a)
+            : "由 " + amps(band.threshold_a) + " 改为 " + amps(choice.threshold_a)}。试算不修改现场参数。
+        </p>
+      </> : <p>主因档缺少可核实的固定阈值，暂不试算。</p>)}
+      {mode === 1 && (pct.configured ? <>
+        <p>{band?.label} 预留比例为 <strong>{percent(pct.reserve_pct)}</strong>。按额定瓦数和 220V 折算下限，启用前请确认原系统支持百分比模式。</p>
+        <div className={tiles}>{pct.examples.map(row => <div key={row.watts} className="space-y-1 rounded-lg border bg-background p-3">
+          <strong>{row.watts}W（{row.count} 条）</strong>
+          <p className="text-sm font-semibold text-primary">下限 {amps(row.pct_limit_a)}</p>
+          <p className={row.safe_at_dim50 ? green : orange}>调光 50% 约 {amps(row.dim50_a)}，{row.safe_at_dim50 ? "高于下限" : "仍需核查"}</p>
+        </div>)}</div>
+      </> : <p>当前城市未配置百分比参数，需先在原系统补齐。</p>)}
+      {mode === 2 && (floor.items.length ? <>
+        <p>保持主因档下限 {amps(band?.threshold_a ?? null)}，按 220V 折算调光 50% 时可能触发欠流的灯具，共 {floor.covered_count} 条。</p>
+        <div className={tiles}>{floor.items.map(row => <div key={row.watts} className="space-y-1 rounded-lg border bg-background p-3">
+          <strong>{row.watts}W（{row.count} 条）</strong>
+          <p className="text-sm font-semibold text-primary">最低调光 {row.min_dimming_pct}%</p>
+          <p className={row.above_threshold ? green : orange}>预计 {amps(row.current_a)}，{row.above_threshold
+            ? "高于下限" : row.min_dimming_pct === 100 ? "满亮仍需核查" : "仍触及下限，请再提高一档"}</p>
+        </div>)}</div>
+      </> : <p>{band?.threshold_a == null ? "缺少固定阈值，暂不能推算最低调光。" : "主因档未发现需要提高最低调光的已知瓦数。"}</p>)}
+    </div>
+  </div>;
+}
+
+type Detail = NoiseGroup["keep_items"][number] & Pick<CanvasAlarmCluster,
+  "rule_key" | "rated_w" | "band_key" | "measured_a" | "threshold_a" | "dimming_pct"> & { keep: boolean; status: string };
+type DetailProps = {
   items: Detail[];
   onPatrol?: (target: PatrolTarget) => void;
   locate: (target: SmartLightCanvasFocusTarget) => void;
-}) {
+};
+type Comparison = { band: string | null; candidate: Candidate };
+
+function SampleComparison({ row, test }: { row: Detail; test: Comparison }) {
+  if (row.rule_key !== "under05") return null;
+  const { measured_a: measured, threshold_a: limit, rated_w: watts } = row;
+  const candidate = test.candidate.threshold_a;
+  let result = "其他档位，本次试算不调整";
+  let clears = false;
+  if (row.band_key === test.band && limit != null) {
+    if (measured == null) {
+      result = "末次电流缺测，需复核";
+    } else if (measured <= limit) {
+      clears = measured > candidate;
+      result = `实测 ${amps(measured)} ${clears ? ">" : "≤"} ${amps(candidate)} ${clears ? "可消" : "仍留核查"}`;
+    } else if (watts && watts > 0) {
+      const estimate = Math.min(measured, watts * 0.5 / 220);
+      clears = candidate < limit && estimate > candidate;
+      result = `末次已回升，按 50% 调光估算约 ${amps(Number(estimate.toFixed(4)))}，${clears ? "预计可消" : "仍留核查"}`;
+    } else {
+      result = "末次已回升，瓦数待核，按现行下限估算";
+    }
+  }
+  return <p className={cn("font-medium", clears ? green : orange)}>方式 A 试算：{result}</p>;
+}
+
+function DimmingReview({ analysis, items, query, locate, onPatrol }: DetailProps & { analysis: DimmingAnalysis; query: string }) {
+  const [mode, setMode] = useState(0);
+  const [selected, select] = useState<number>();
+  const [filter, setFilter] = useState("all");
+  const main = primaryBand(analysis);
+  const simulation = analysis.threshold_simulation;
+  const choice = simulation?.candidates.find(c => c.threshold_a === selected)
+    ?? simulation?.candidates.find(c => c.threshold_a === simulation.default_candidate_a);
+  const filters = analysis.wattage_filters;
+  const visible = items.filter(row => {
+    if (filter === "all") return true;
+    if (filter === "cabinet") return row.rule_key === "rating";
+    if (row.rule_key !== "under05") return false;
+    const watt = filters.find(f => f.key !== "other" && Number(f.key) === row.rated_w);
+    return (watt?.key ?? "other") === filter;
+  });
+  const chips = [
+    { key: "all", label: "全部", count: analysis.single_lamp_count + analysis.cabinet_rating_count },
+    ...(analysis.cabinet_rating_count ? [{ key: "cabinet", label: "1B 配电箱回路", count: analysis.cabinet_rating_count }] : []),
+    ...filters,
+  ];
+  return <>
+    <section className="min-w-0 space-y-3 rounded-xl border border-primary/25 p-3">
+      <header className="space-y-1">
+        <div className={wrap}>
+          <span className="rounded bg-primary/10 px-2 py-0.5 font-semibold text-primary">全城公共参数</span>
+          <span className="text-muted-foreground">单灯告警参数 / 欠流阈值</span>
+        </div>
+        <h4 className="text-sm font-bold">1A 单灯半夜调光欠流（{analysis.single_lamp_count} 条）</h4>
+        {main && <p>主因档为 <strong className="text-primary">{main.label}</strong>，占单灯命中的 {main.share_pct}%
+          {!!analysis.primary_top2_wattages.length && `，其中 ${analysis.primary_top2_wattages.join("/")} 占该档 ${analysis.primary_top2_share_pct}%`}。
+          {main.threshold_a == null ? "请先核对档位和下限。" : "同档共用一个阈值，无需逐灯修改。"}</p>}
+      </header>
+      <p className="text-[11px] text-muted-foreground sm:hidden">左右滑动表格查看各档命中条数和瓦数分布</p>
+      <ParameterTable bands={analysis.bands} />
+      {!!main && <Strategies analysis={analysis} mode={mode} setMode={setMode} choice={choice} select={select} />}
+    </section>
+    <section data-testid="dimming-cabinets" className="space-y-2 rounded-xl border p-3">
+      <div className={wrap}>
+        <span className="rounded bg-orange-500/10 px-2 py-0.5 font-semibold text-orange-800 dark:text-orange-300">逐箱核对</span>
+        <span className="text-muted-foreground">配电箱回路 / 分时段额定电流</span>
+      </div>
+      <h4 className="text-sm font-bold">1B 配电箱调光后回路欠流（{analysis.cabinet_rating_count} 条）</h4>
+      <p>全城在用配电箱中，{analysis.unrated_active_boxes == null ? "未配分时基准的数量待核实" :
+        `有 ${analysis.unrated_active_boxes} 座未配分时基准`}。请按调光时段分别核对回路负载。</p>
+      {analysis.cabinet_items.map(box => <article key={box.event_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-2.5">
+        <div className="min-w-0 flex-1 basis-72 space-y-1">
+          <div className={wrap}><strong>{box.title}</strong>
+            {box.road && !box.title.includes(box.road) && <span>{box.road}</span>}
+            {box.rtu_code && !box.title.includes(box.rtu_code) && <span>箱号 {box.rtu_code}</span>}
+            <span className="text-muted-foreground">{box.periodic ? "周期复发" : "当前未解除"}</span>
+          </div>
+          <p>{box.original_setting || box.evidence}</p>
+          <p className={green}>{box.recommendation}</p>
+        </div>
+        <Button size="sm" variant="outline" disabled={!box.rtu_code}
+          onClick={() => locate({ cabinet_code: box.rtu_code, scope_mode: "cabinet", ...(box.road ? { road: box.road } : {}) })}>定位</Button>
+      </article>)}
+    </section>
+    <div className="space-y-2">
+      <h4 className="font-semibold">抽检明细（{visible.length} 条）</h4>
+      <p className="text-muted-foreground">试算只对比原系统参数。下方确认按钮按工作台核验结果处理整项，不会写入试算值。</p>
+      <div data-testid="dimming-filters" className={wrap}>
+        {chips.map(chip => <button type="button" className={option} key={chip.key}
+          aria-pressed={filter === chip.key} onClick={() => setFilter(chip.key)}>{chip.label} ({chip.count})</button>)}
+      </div>
+      {query && <p className="text-muted-foreground">搜索和筛选只影响抽检列表，参数表与试算仍按全城命中统计。</p>}
+    </div>
+    <Details key={filter + query} items={visible} onPatrol={onPatrol} locate={locate}
+      comparison={mode === 0 && choice ? { band: analysis.primary_band_key, candidate: choice } : undefined} />
+  </>;
+}
+
+function Details({ items, onPatrol, locate, comparison }: DetailProps & { comparison?: Comparison }) {
   const [limit, setLimit] = useState(pageSize);
   if (!items.length) return <p className="py-3 text-muted-foreground">没有符合条件的明细。</p>;
   return <div className="space-y-2">
@@ -103,11 +338,14 @@ function Details({ items, onPatrol, locate }: {
         <div className="min-w-0 flex-1 basis-80 space-y-1">
           <div className={wrap}><strong className="text-sm">{row.title}</strong>
             <span className="rounded border bg-card px-1.5">{row.status}</span>
+            {row.dimming_pct != null && <span>末次调光 {row.dimming_pct}%</span>}
             {row.road && !row.title.includes(row.road) && <span>{row.road}</span>}
             {box && !row.title.includes(box) && <span>箱号 {box}</span>}
           </div>
+          {comparison && <SampleComparison row={row} test={comparison} />}
           <p data-testid={"alarm-body-" + row.event_id} className="text-muted-foreground">核验依据：{row.evidence || "暂无完整巡测记录"}</p>
-          <p className={cn("font-medium", row.keep ? red : green)}>{row.reason}</p>
+          {(!comparison || row.rule_key !== "under05") &&
+            <p className={cn("font-medium", row.keep ? red : green)}>{row.reason}</p>}
         </div>
         <div className={wrap}>
           {row.pole_code && onPatrol && <Button size="sm" variant="outline"
@@ -184,7 +422,8 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
       if (r.kind !== "plan_false" || !r.rule_key || (active && !active.rule_keys.includes(r.rule_key))) continue;
       const done = calibrated.has(r.rule_key) || r.circuit_resolved;
       details.push({ ...r, keep: false, pole_code: r.has_pole ? r.device_code : "",
-        status: (r.periodic ? "周期复发" : "当前未解除") + (done ? " / 已处理" : " / 可消除"),
+        status: (r.periodic ? "周期复发" : "当前未解除") + (active?.dimming_analysis
+          ? (done ? " / 工作台已处理" : " / 工作台可处理") : (done ? " / 已处理" : " / 可消除")),
         reason: r.recommendation || "核验通过，按推荐在工作台消除。" });
     }
   }
@@ -227,8 +466,10 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
           </div>
           <div><h3 className="text-sm font-bold">{item.title}</h3><p className="text-muted-foreground">{item.why}</p></div>
           <div className="space-y-1 rounded-lg border bg-background p-2.5">
-            <p className="text-muted-foreground">{key === "lit_stale" ? "原状态" : "原设置"}：{beforeText(data, key)}</p>
-            <p className={cn(green, "font-semibold")}>↓ 改为：{afterText(data, key)}</p>
+            {g.dimming_analysis ? <DimmingSummary analysis={g.dimming_analysis} /> : <>
+              <p className="text-muted-foreground">{key === "lit_stale" ? "原状态" : "原设置"}：{beforeText(data, key)}</p>
+              <p className={cn(green, "font-semibold")}>↓ 改为：{afterText(data, key)}</p>
+            </>}
           </div>
           <div className={cn(wrap,"mt-auto font-medium")}>
             <span className={cn(green,"rounded-md bg-emerald-500/10 px-2 py-1")}>能消除 {g.can_count} 条</span>
@@ -264,7 +505,10 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
           : `当前未解除 ${active.active_count} 条 / 周期复发 ${active.periodic_count} 条，含已处理明细。`}</p>
       </>}
       {query && <p>搜索匹配 {matches.length} 条</p>}
-      <Details key={selected + String(keep) + query} items={matches} onPatrol={onPatrol} locate={locate} />
+      {!keep && active?.dimming_analysis
+        ? <DimmingReview key={data.snapshot_id} analysis={active.dimming_analysis} items={matches} query={query}
+            onPatrol={onPatrol} locate={locate} />
+        : <Details key={selected + String(keep) + query} items={matches} onPatrol={onPatrol} locate={locate} />}
       {active && <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
         <p className="min-w-0 flex-1 basis-56 text-muted-foreground"><b>明晚还会不会再报？</b>{copy[active.group_key].next}</p>
         <div className={wrap}>

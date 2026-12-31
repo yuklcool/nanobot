@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 from statistics import median
 from typing import Any
 
 from nanobot.smartlight.alarm_evidence import cabinet_description
-from nanobot.smartlight.electrical import parse_undercurrent_params, reading, undercurrent_threshold
+from nanobot.smartlight.electrical import (
+    parse_undercurrent_params,
+    reading,
+    resolve_undercurrent_band,
+    undercurrent_param_bands,
+    undercurrent_threshold,
+)
 from nanobot.smartlight.errors import SmartLightError
 
 RULES = (
@@ -47,7 +55,145 @@ _KEEP_REASON = {
 }
 
 
-def noise_groups(records: list[Row], clusters: list[Row], calibrated: set[str]) -> list[Row]:
+def _watts(row: Row) -> float | None:
+    watts = reading(row.get("rated_w"))
+    return watts if watts and watts > 0 else None
+
+
+def _rank_watts(rows: list[Row]) -> list[tuple[float, int]]:
+    counts = Counter(w for row in rows if (w := _watts(row)) is not None)
+    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+
+
+def _wattage_buckets(ranked: list[tuple[float, int]], total: int) -> list[Row]:
+    buckets: list[Row] = [{"label": f"{w:g}W", "watts": w, "count": count} for w, count in ranked[:4]]
+    rest = ranked[4:]
+    if rest:
+        low, high = min(rest)[0], max(rest)[0]
+        buckets.append({
+            "label": f"{low:g}~{high:g}W" if high != low else f"{low:g}W",
+            "watts": None, "is_range": True, "count": sum(n for _, n in rest),
+        })
+    missing = total - sum(n for _, n in ranked)
+    if missing:
+        buckets.append({"label": "瓦数待核", "watts": None, "count": missing})
+    return buckets
+
+
+def _threshold_candidates(threshold: float) -> list[float]:
+    # Snap alternative settings to a 1/2/5 engineering scale relative to this city's lower limit.
+    unit = 10 ** math.floor(math.log10(threshold / 8))
+    step = min((unit * n for n in (1, 2, 5, 10)), key=lambda v: abs(v - threshold / 8))
+    values = [threshold, float(f"{threshold * 0.8:.2g}")]
+    for ratio in (0.625, 0.5, 0.4):
+        target = threshold * ratio
+        rounded = float(f"{round(target / step) * step:.6g}")
+        values.append(rounded if 0 < rounded < values[-1] else float(f"{target:.2g}"))
+    return values
+
+
+def _threshold_simulation(rows: list[Row], threshold: float, ranked: list[tuple[float, int]]) -> Row:
+    direct: list[float] = []
+    estimates: list[float] = []
+    missing = 0
+    for row in rows:
+        amps, watts = reading(row.get("measured_a")), _watts(row)
+        if amps is not None and amps <= threshold:
+            direct.append(amps)
+        elif amps is not None and watts:
+            estimates.append(min(amps, watts * 0.5 / 220))
+        else:
+            missing += 1
+    basis = f"{len(direct)} 条实测低流直接比对，{len(estimates)} 条末次电流已回升，按额定瓦数、220V 和 50% 调光估算。"
+    if missing:
+        basis += f"{missing} 条数据不全，按现行下限估算。"
+    levels = [("current", "现行设置"), ("conservative", "小幅放宽"), ("recommended", "推荐试算"),
+              ("caution", "谨慎下调"), ("risk", "漏报风险高")]
+    candidates: list[Row] = []
+    for cand, (level, label) in zip(_threshold_candidates(threshold), levels, strict=True):
+        cleared = sum(amp > cand for amp in direct)
+        estimated = cleared + (sum(amp > cand for amp in estimates) + missing if cand < threshold else 0)
+        note = "保持原下限，按原告警数量核对。" if level == "current" else "下限越低，越可能漏报部分灯头损坏。"
+        if ranked:
+            watts = ranked[0][0]
+            ref = watts * 0.5 / 220
+            comparison = "仍在欠流范围" if ref <= cand else "高于欠流下限"
+            note += f"{watts:g}W 半亮约 {ref:.3g}A，{comparison}。"
+        candidates.append({
+            "threshold_a": cand, "estimated_cleared": estimated, "estimated_remain": len(rows) - estimated,
+            "direct_cleared": cleared, "direct_remain": len(direct) - cleared,
+            "safety_level": level, "safety_label": label, "safety_note": note,
+        })
+    return {
+        "direct_low_count": len(direct), "candidates": candidates, "basis_note": basis,
+        "default_candidate_a": next(c["threshold_a"] for c in candidates if c["safety_level"] == "recommended"),
+    }
+
+
+def build_dimming_analysis(
+    records: list[Row], undercurrent_params: Any, unrated_boxes: int | None = None, unrated_disabled: int | None = None,
+) -> Row:
+    """A single immutable snapshot supplies the distribution, estimates and cabinet comparison."""
+    bands = undercurrent_param_bands(undercurrent_params)
+    lamps = [r for r in records if r["rule_key"] == "under05"]
+    cabinets = [{k: r.get(k) for k in ("event_id", "title", "rtu_code", "road", "original_setting",
+                                        "recommendation", "evidence", "periodic")}
+                for r in records if r["rule_key"] == "rating"]
+    grouped: dict[str, list[Row]] = {}
+    for row in lamps:
+        key = row.get("band_key") or resolve_undercurrent_band(
+            row.get("lamp_type_name"), row.get("rated_w"), undercurrent_params,
+        )
+        grouped.setdefault(key if key in bands else "unmapped", []).append(row)
+    if "unmapped" in grouped:
+        bands["unmapped"] = {"band_key": "unmapped", "label": "待核档位", "family": "unmapped",
+                             "threshold_a": None, "reserve_pct": None}
+    primary = max(bands, key=lambda k: len(grouped.get(k, []))) if lamps else None
+    for key, band in bands.items():
+        rows = grouped.get(key, [])
+        band.update(hit_count=len(rows), share_pct=round(len(rows) * 100 / len(lamps), 1) if lamps else 0,
+                    is_primary=key == primary, wattage_buckets=_wattage_buckets(_rank_watts(rows), len(rows)))
+
+    filters: list[Row] = [{"key": f"{w:g}", "label": f"{w:g}W", "count": n} for w, n in _rank_watts(lamps)[:5]]
+    other = len(lamps) - sum(item["count"] for item in filters)
+    if other:
+        filters.append({"key": "other", "label": "其他瓦数或待核", "count": other})
+
+    main = grouped[primary] if primary else []
+    ranked = _rank_watts(main)
+    threshold = bands[primary]["threshold_a"] if primary else None
+    pct = bands[primary]["reserve_pct"] if primary else None
+    examples: list[Row] = []
+    floors: list[Row] = []
+    for watts, count in ranked:
+        half = watts * 0.5 / 220
+        if pct is not None and len(examples) < 4:
+            limit = round(watts / 220 * pct / 100, 2)
+            examples.append({"watts": watts, "count": count, "pct_limit_a": limit,
+                             "dim50_a": round(half, 2), "safe_at_dim50": round(half, 2) > limit})
+        if threshold and half <= threshold and len(floors) < 4:
+            floor = min(100, math.ceil(threshold * 220 * 20 / watts) * 5)
+            amps = watts * floor / 100 / 220
+            floors.append({"watts": watts, "count": count, "min_dimming_pct": floor,
+                           "current_a": round(amps, 4), "above_threshold": amps > threshold})
+    return {
+        "single_lamp_count": len(lamps), "cabinet_rating_count": len(cabinets), "cabinet_items": cabinets,
+        "unrated_boxes": unrated_boxes, "unrated_disabled": unrated_disabled,
+        "unrated_active_boxes": max(0, unrated_boxes - unrated_disabled)
+        if unrated_boxes is not None and unrated_disabled is not None else None,
+        "bands": list(bands.values()), "primary_band_key": primary, "wattage_filters": filters,
+        "primary_top2_wattages": [f"{w:g}W" for w, _ in ranked[:2]],
+        "primary_top2_share_pct": round(sum(n for _, n in ranked[:2]) * 100 / len(main), 1) if main else None,
+        "threshold_simulation": _threshold_simulation(main, threshold, ranked) if main and threshold else None,
+        "pct_mode": {"configured": pct is not None, "reserve_pct": pct, "examples": examples},
+        "dim_floor_mode": {"items": floors, "covered_count": sum(row["count"] for row in floors)},
+    }
+
+
+def noise_groups(
+    records: list[Row], clusters: list[Row], calibrated: set[str], *, undercurrent_params: Any = None,
+    unrated_boxes: int | None = None, unrated_disabled: int | None = None,
+) -> list[Row]:
     """Classify only actionable roots, never their linked lamps or words in the evidence."""
     retained: dict[str, list[Row]] = {group: [] for group in NOISE_GROUPS}
     for c in clusters:
@@ -71,17 +217,20 @@ def noise_groups(records: list[Row], clusters: list[Row], calibrated: set[str]) 
             "active_count": len(hits) - periodic, "periodic_count": periodic,
             "keep_count": len(retained[group]), "keep_items": retained[group],
         })
+        if group == "dimming":
+            groups[-1]["dimming_analysis"] = build_dimming_analysis(
+                hits, undercurrent_params, unrated_boxes, unrated_disabled,
+            )
     return groups
 
 
-def _fix(row: Row, key: str, params: dict[str, float], daylit_note: str) -> tuple[str, str]:
+def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple[str, str]:
     """Keep observed settings separate from recommendations that need field confirmation."""
     if key == "under05":
         watts = reading(row.get("rated_w"))
         before = f"额定 {watts:g}W" if watts and watts > 0 else "额定功率待核"
         action = "按实际调光档位复核单灯欠流下限，保留灭灯报警"
-        if params:
-            threshold = undercurrent_threshold(row.get("lamp_type_name"), watts, params)
+        if threshold is not None:
             before += f"，欠流下限 {threshold:g}A"
             dim = reading(row.get("dimming_value"))
             if dim and 0 < dim < 100:
@@ -405,13 +554,14 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
 
 
 def _lamp(
-    row: Row, start: datetime, now: datetime, params: dict[str, float] | None = None,
+    row: Row, start: datetime, now: datetime, params: dict[str, float], configured: float | None,
 ) -> tuple[str, str] | None:
     sample = _stamp(row.get("sample_at"))
     volts = reading(row.get("voltage"))
     watts = reading(row.get("active_power"))
     amps = reading(row.get("lamp_isp"))
     rated = reading(row.get("rated_w"))
+    # Preserve the existing admission test. Only a verified band may supply a displayed limit.
     threshold = undercurrent_threshold(row.get("lamp_type_name"), rated, params)
     # Low nameplate power alone cannot prove that a lamp was on.
     if (not sample or not start <= sample <= now or not volts or not 180 <= volts <= 255
@@ -420,11 +570,10 @@ def _lamp(
         return None
     label = f"额定 {rated:g}W，" if rated and rated > 0 else ""
     age = "记录已超过36小时，请复核新巡测。" if now - sample > timedelta(hours=36) else ""
-    state = (
-        f"触发现行欠流阈值 {threshold:g}A 且正常带载。"
-        if amps <= threshold
-        else f"已回升高于现行欠流阈值 {threshold:g}A 且正常带载。"
-    )
+    state = "巡测正常带载，欠流档位或下限待核。"
+    if configured is not None:
+        comparison = "触发" if amps <= configured else "已回升高于"
+        state = f"{comparison}现行欠流阈值 {configured:g}A 且正常带载。"
     return "under05", (
         f"{label}末次巡测 {sample:%Y-%m-%d %H:%M:%S}，{volts:g}V、{watts:g}W、{amps:g}A，{state}{age}"
     )
@@ -514,6 +663,8 @@ def separate_plan_alarms(
         end = max(start, _stamp(row.get("last_seen_time") or row.get("last_date")) or start) if periodic else now
         others = [c for c in outages.get(code, []) if c["alarm_id"] != aid
                   and (_stamp(c.get("occur_date")) or start) <= end]
+        threshold = None
+        band = "unmapped"
         if kind == "htch006":
             hit = _sunrise_daylit(row, start, now) if active_lamps and not others and code else None
         elif orphan:
@@ -539,7 +690,9 @@ def separate_plan_alarms(
             hit = _steady_lamp(row, start)
         elif (not others and name == "欠流报警" and row.get("hitch_dic_id") in {None, "htch003"}
               and (not periodic or start.hour >= 17 or start.hour < 8)):
-            hit = _lamp(row, start, now, params)
+            band = resolve_undercurrent_band(row.get("lamp_type_name"), row.get("rated_w"), params)
+            threshold = params.get(f"htch003-{band}-current") if band != "unmapped" else None
+            hit = _lamp(row, start, now, params, threshold)
         else:
             hit = None
         if not hit:
@@ -558,7 +711,7 @@ def separate_plan_alarms(
             device = pole or "无台账单控"
         title = f"{device}（{code}） / {name}" if code else f"{device} / {name}"
         has_pole = bool(pole) and not orphan
-        before, change = _fix(row, key, params, daylit_note)
+        before, change = _fix(row, key, threshold, daylit_note)
         matches.append({
             "alarm_name": name, "original_setting": before, "recommendation": change,
             "event_id": f"PLAN-{aid}", "kind": "plan_false", "rule_key": key, "periodic": periodic,
@@ -570,6 +723,14 @@ def separate_plan_alarms(
             "alone_lamp_id": row.get("alone_lamp_id"), "rated_w": row.get("rated_w"),
             **({"reference_w": row["reference_w"]} if row.get("reference_w") else {}),
         })
+        if key == "under05":
+            dim = reading(row.get("dimming_value"))
+            matches[-1].update(
+                lamp_type_name=row.get("lamp_type_name"), measured_a=reading(row.get("lamp_isp")),
+                measured_w=reading(row.get("active_power")), measured_v=reading(row.get("voltage")),
+                dimming_pct=dim if dim is not None and 0 <= dim <= 100 else None,
+                band_key=band, threshold_a=threshold,
+            )
     return remaining
 
 

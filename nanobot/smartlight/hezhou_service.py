@@ -4186,7 +4186,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "snapshot_id": snap["snapshot_id"],
             "funnel": {**snap["funnel"], "plan_calibrated": resolved, "category_counts": counts},
             "plan_rules": rules,
-            "noise_groups": noise_groups(records, all_clusters, calibrated),
+            "noise_groups": noise_groups(
+                records, all_clusters, calibrated, undercurrent_params=snap.get("undercurrent_params"),
+                unrated_boxes=snap["funnel"].get("unrated_boxes"), unrated_disabled=snap["funnel"].get("unrated_disabled"),
+            ),
             "category_counts": counts,
             "clusters": visible_clusters,
             "offline_ledger": snap["offline_ledger"],

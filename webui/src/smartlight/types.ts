@@ -467,7 +467,49 @@ export type AlarmCalibration = {
   rule_key: AlarmRuleKey | NoiseGroupKey | "all" | "chronic_offline_ledger";
   noise_only?: boolean;
 };
+export interface DimmingBand {
+  band_key: string; label: string; family: string;
+  threshold_a: number | null; reserve_pct: number | null;
+  hit_count: number; share_pct: number; is_primary: boolean;
+  wattage_buckets: { label: string; watts: number | null; count: number; is_range?: boolean }[];
+}
+
+export interface DimmingAnalysis {
+  single_lamp_count: number;
+  cabinet_rating_count: number;
+  unrated_boxes: number | null;
+  unrated_disabled: number | null;
+  unrated_active_boxes: number | null;
+  bands: DimmingBand[];
+  primary_band_key: string | null;
+  primary_top2_wattages: string[];
+  primary_top2_share_pct: number | null;
+  wattage_filters: { key: string; label: string; count: number }[];
+  threshold_simulation: {
+    direct_low_count: number; default_candidate_a: number; basis_note: string;
+    candidates: {
+      threshold_a: number; estimated_cleared: number; estimated_remain: number;
+      direct_cleared: number; direct_remain: number;
+      safety_level: "current" | "conservative" | "recommended" | "caution" | "risk";
+      safety_label: string; safety_note: string;
+    }[];
+  } | null;
+  pct_mode: {
+    configured: boolean; reserve_pct: number | null;
+    examples: { watts: number; count: number; pct_limit_a: number; dim50_a: number; safe_at_dim50: boolean }[];
+  };
+  dim_floor_mode: {
+    covered_count: number;
+    items: { watts: number; count: number; min_dimming_pct: number; current_a: number; above_threshold: boolean }[];
+  };
+  cabinet_items: {
+    event_id: string; title: string; rtu_code: string; road: string; original_setting: string;
+    recommendation: string; evidence: string; periodic: boolean;
+  }[];
+}
+
 export interface NoiseGroup {
+  dimming_analysis?: DimmingAnalysis;
   group_key: NoiseGroupKey;
   rule_keys: AlarmRuleKey[];
   can_count: number;
@@ -532,6 +574,14 @@ export interface CanvasAlarmFunnel {
 }
 
 export interface CanvasAlarmCluster {
+  lamp_type_name?: string | null;
+  rated_w?: number | null;
+  measured_a?: number | null;
+  measured_w?: number | null;
+  measured_v?: number | null;
+  dimming_pct?: number | null;
+  band_key?: string | null;
+  threshold_a?: number | null;
   has_pole?: boolean;
   lng?: number;
   lat?: number;
@@ -1457,6 +1507,15 @@ function normalizeRawBreakdown(raw: unknown, total: number): RawAlarmBreakdown |
   return { lamp_total: lampTotal, cabinet_total: cabinetTotal, lamp_types: lamps, cabinet_types: cabinets };
 }
 
+function hasDimmingAnalysis(value: unknown): value is DimmingAnalysis {
+  const row = asRecord(value);
+  return Array.isArray(row.bands) && row.bands.every(band => Array.isArray(asRecord(band).wattage_buckets))
+    && Array.isArray(row.wattage_filters) && Array.isArray(row.primary_top2_wattages)
+    && Array.isArray(row.cabinet_items) && Array.isArray(asRecord(row.pct_mode).examples)
+    && Array.isArray(asRecord(row.dim_floor_mode).items)
+    && (!row.threshold_simulation || Array.isArray(asRecord(row.threshold_simulation).candidates));
+}
+
 export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
   const data = asRecord(raw);
   const funnel = asRecord(data.funnel);
@@ -1472,6 +1531,12 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
       rule_key: alarmRuleKey(rec.rule_key),
+      ...(rec.rule_key === "under05" ? {
+        lamp_type_name: asStr(rec.lamp_type_name) || null, band_key: asStr(rec.band_key) || null,
+        rated_w: asOptNum(rec.rated_w) ?? null, threshold_a: asOptNum(rec.threshold_a) ?? null,
+        measured_a: asOptNum(rec.measured_a) ?? null, measured_w: asOptNum(rec.measured_w) ?? null,
+        measured_v: asOptNum(rec.measured_v) ?? null, dimming_pct: asOptNum(rec.dimming_pct) ?? null,
+      } : {}),
       recommendation: asStr(rec.recommendation),
       nature: kind === "cabinet" || rec.nature === "urgent" ? "urgent" : rec.nature === "communication" ? "communication" : "hardware",
       periodic: asBool(rec.periodic),
@@ -1510,6 +1575,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       const key = row.group_key;
       if (key !== "dimming" && key !== "ledger" && key !== "switch_window" && !singleNoiseRule(key)) return [];
       return [{
+        dimming_analysis: key === "dimming" && hasDimmingAnalysis(row.dimming_analysis) ? row.dimming_analysis : undefined,
         group_key: key, rule_keys: asArray(row.rule_keys).map(alarmRuleKey).filter((k): k is AlarmRuleKey => !!k),
         can_count: asNum(row.can_count), applied_count: asNum(row.applied_count), pending_count: asNum(row.pending_count),
         active_count: asNum(row.active_count), periodic_count: asNum(row.periodic_count), applied: asBool(row.applied),
