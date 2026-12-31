@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
@@ -18,47 +18,47 @@ const pageSize = 30;
 
 const copy = {
   dimming: {
-    tag: "改阈值配置", title: "1. 半夜调光引起的欠流误报",
+    short: "1. 半夜调光欠流", tag: "改阈值配置", title: "1. 半夜调光引起的欠流误报",
     why: "灯调暗后电流会变小，按满亮标准判断容易误报。",
     after: "按灯具瓦数和调光亮度核对欠流下限。",
     next: "原系统仍可能按满亮标准报警。下载清单，按实际调光档位核对并调整。",
   },
   ledger: {
-    tag: "改台账配置", title: "2. 空回路和灯具瓦数写错引起的误报",
+    short: "2. 空回路与瓦数台账", tag: "改台账配置", title: "2. 空回路和灯具瓦数写错引起的误报",
     why: "备用回路没挂灯却开着报警，一控多灯也可能只记了一盏灯的瓦数。",
     before: "空回路、接线对应关系或额定值与巡测不符。",
     after: "只屏蔽确认空载的备用回路，核对接线并按稳定负载校正额定值。",
     next: "台账没改仍可能再报。修改前要核对实际接线、灯头数和线路容量。",
   },
   switch_window: {
-    tag: "设缓冲时间", title: "3. 开关灯前后几分钟的瞬时误报",
+    short: "3. 开关灯前后瞬时", tag: "设缓冲时间", title: "3. 开关灯前后几分钟的瞬时误报",
     why: "箱里先拉闸，单灯晚几分钟才关，就可能报进缆无电或欠流。",
     before: "开关灯交接时的短暂失电或欠流也记为报警。",
     after: "关灯前后 25 分钟核对断电前亮灯记录，早晚开关灯时复核短时欠流。",
     next: "工作台会持续核验。原系统时钟未对齐仍可能再报，请按清单核对开关时间。",
   },
   lit_stale: {
-    tag: "核销旧单（不改配置）", title: "4. 灯已经恢复亮灯，把旧报警单关掉",
+    short: "4. 已复亮旧单关单", tag: "核销旧单（不改配置）", title: "4. 灯已经恢复亮灯，把旧报警单关掉",
     why: "最近一夜巡测确认这盏灯已正常亮起，旧报警单还挂着。",
     before: "灯已恢复，旧单仍未关闭。",
     after: "只在工作台核销已确认恢复的旧单，不改报警阈值。",
     next: "以后再发生故障仍会报警。没有恢复亮灯证据的故障继续留给维修人员。",
   },
   early_shutoff: {
-    tag: "校时与计划同步", title: "5. 配电箱提前拉闸导致的连片进缆无电",
+    short: "5. 配电箱提前拉闸", tag: "校时与计划同步", title: "5. 配电箱提前拉闸导致的连片进缆无电",
     why: "清晨同箱多盏灯在同一分钟报失电，可能是箱内时钟或关灯计划不一致。",
     before: "配电箱和单灯的关灯时间可能有偏差。",
     after: "核准箱内时钟，统一关灯时间。夜间连片失电仍要排查。",
     next: "只在工作台处理，原系统仍可能再报。请按清单核对各箱时钟和关灯计划。",
   },
   sunrise_daylit: {
-    tag: "开延时与灰色地带", title: "6. 清晨关灯后几分钟的异常亮灯误报",
+    short: "6. 清晨异常亮灯", tag: "开延时与灰色地带", title: "6. 清晨关灯后几分钟的异常亮灯误报",
     why: "关灯状态传回得慢，系统可能把这几分钟算作白天亮灯。",
     after: "按实际回传时差开启亮灯报警延时，或放宽关灯前后的灰色地带。",
     next: "原系统未调整仍可能再报。超出关灯窗口的白天常亮故障继续保留。",
   },
   orphan_ledger: {
-    tag: "清理设备台账", title: "7. 无灯杆归属或已拆除单控的孤儿告警",
+    short: "7. 无归属孤儿单控", tag: "清理设备台账", title: "7. 无灯杆归属或已拆除单控的孤儿告警",
     why: "单控找不到对应灯杆，可能是拆除后未注销，也可能仍在用但漏绑。",
     before: "台账未查到对应灯杆。",
     after: "核实后注销已拆除的单控，仍在用的补绑灯杆。漏电、过流等安全告警不消除。",
@@ -425,9 +425,72 @@ function Details({ items, onPatrol, locate, comparison }: DetailProps & { compar
   </div>;
 }
 
-export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, download, locate, onPatrol }: {
+function NoiseRail({ groups, active, done, total, hits, select }: {
+  groups: NoiseGroup[];
+  active: NoiseGroupKey;
+  done: number;
+  total: number;
+  hits: Map<NoiseGroupKey, number> | null;
+  select: (key: NoiseGroupKey) => void;
+}) {
+  const rail = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = rail.current;
+    const item = nav?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!nav || !item || nav.scrollWidth <= nav.clientWidth) return;
+    const offset = item.offsetLeft - nav.scrollLeft;
+    if (offset < 0 || offset + item.offsetWidth > nav.clientWidth) {
+      nav.scrollTo?.({ left: item.offsetLeft - (nav.clientWidth - item.offsetWidth) / 2 });
+    }
+  }, [active]);
+
+  // One navigation for both the full viewport and a narrow split-screen canvas.
+  return <aside className="min-w-0 [@container(min-width:1024px)]:overflow-hidden [@container(min-width:1024px)]:rounded-xl [@container(min-width:1024px)]:border [@container(min-width:1024px)]:bg-card">
+    <header className="hidden items-center justify-between border-b bg-muted/50 px-3 py-2.5 [@container(min-width:1024px)]:flex">
+      <h3 className="font-bold">{groups.length} 类降噪治理清单</h3>
+      <span className="text-muted-foreground">已处理 {done} / {total}</span>
+    </header>
+    <nav className="relative flex gap-1.5 overflow-x-auto pb-1 motion-safe:scroll-smooth [@container(min-width:1024px)]:block [@container(min-width:1024px)]:divide-y [@container(min-width:1024px)]:pb-0"
+      aria-label="降噪类别导航" ref={rail}>
+      {groups.map(g => {
+        const key = g.group_key;
+        const selected = key === active;
+        const finished = g.can_count > 0 && !g.pending_count;
+        const state = finished ? `已消 ${g.applied_count}` : g.applied_count
+          ? `已处理 ${g.applied_count}/${g.can_count}` : `${g.can_count} 条`;
+        return <button type="button" key={key} data-testid={"noise-group-" + key} aria-pressed={selected}
+          onClick={() => select(key)}
+          className={cn("block shrink-0 px-3 py-2 text-left transition-colors focus-visible:outline-offset-[-3px]",
+            "[@container(max-width:1023.99px)]:rounded-full [@container(max-width:1023.99px)]:border",
+            "[@container(min-width:1024px)]:w-full [@container(min-width:1024px)]:border-l-[3px] [@container(min-width:1024px)]:py-2.5",
+            selected ? "border-primary bg-primary/10 text-primary" : "bg-card hover:bg-muted [@container(min-width:1024px)]:border-l-transparent",
+            !selected && !g.can_count && !hits?.get(key) && "opacity-[0.65]")}>
+          <span className="flex items-center justify-between gap-2 whitespace-nowrap font-semibold">
+            <span>{copy[key].short}</span>
+            <span className={cn("rounded px-1.5 text-[11px]", hits ? "bg-primary/10 text-primary" :
+              finished ? [green, "bg-emerald-500/10"] : g.applied_count ? "bg-primary/10 text-primary"
+                : g.can_count ? [orange, "bg-orange-500/10"] : "text-muted-foreground")}>
+              {hits ? `匹配 ${hits.get(key)}` : state}
+            </span>
+          </span>
+          <span className="mt-1 hidden justify-between gap-2 text-muted-foreground [@container(min-width:1024px)]:flex">
+            <span>{copy[key].tag}</span><span>留真故障 {g.keep_count}</span>
+          </span>
+          {!!g.applied_count && g.can_count > 0 &&
+            <span className="mt-1.5 hidden h-1 overflow-hidden rounded-full bg-muted [@container(min-width:1024px)]:block">
+              <span className="block h-full rounded-full bg-emerald-500" style={{ width: g.applied_count / g.can_count * 100 + "%" }} />
+            </span>}
+        </button>;
+      })}
+    </nav>
+    <p className="hidden border-t bg-muted/40 px-3 py-2 text-muted-foreground [@container(min-width:1024px)]:block">只在工作台处理，不改现场参数。</p>
+  </aside>;
+}
+
+export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, canApply, apply, download, locate, onPatrol }: {
   data: CanvasAlarmsResponse;
   keyword: string;
+  onKeywordChange: (value: string) => void;
   busy: boolean;
   canApply: boolean;
   apply: ApplyCalibration;
@@ -436,28 +499,25 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
   onPatrol?: (target: PatrolTarget) => void;
 }) {
   const groups = data.noise_groups ?? [];
-  const [selected, setSelected] = useState<NoiseGroupKey>();
+  const [selected, setSelected] = useState(() => (groups.find(g => g.pending_count > 0)
+    ?? groups.find(g => g.can_count > 0) ?? groups[0])?.group_key);
   const [keep, setKeep] = useState(false);
   const [receipt, setReceipt] = useState("");
   const [exporting, setExporting] = useState(false);
   const begin = useToastAttempt("noise-fix");
   const detailRef = useRef<HTMLElement>(null);
-  const receiptRef = useRef<HTMLParagraphElement>(null);
   const active = groups.find(g => g.group_key === selected);
-  const dimming = active?.dimming_analysis;
-  const card = active?.card_analysis;
-  const partial = !active?.applied && (dimming
+  if (!active) return null;
+  const dimming = active.dimming_analysis;
+  const card = active.card_analysis;
+  const partial = !active.applied && (dimming
     ? dimming.applied_1a || dimming.applied_1b?.applied
-    : card && (active?.applied_count || active?.rule_keys.some(key =>
+    : card && (active.applied_count || active.rule_keys.some(key =>
       data.plan_rules?.some(rule => rule.rule_key === key && rule.calibrated))));
   const count = (field: "can_count" | "keep_count" | "applied_count" | "pending_count") => groups.reduce((total, g) => total + g[field], 0);
   const calibrated = new Set(data.plan_rules?.filter(r => r.calibrated).map(r => r.rule_key));
   const disabled = busy || !canApply;
   const query = keyword.trim().toLowerCase();
-  const showReceipt = (message: string) => {
-    setReceipt(message);
-    requestAnimationFrame(() => receiptRef.current?.scrollIntoView?.({ block: "nearest" }));
-  };
 
   async function process(group?: NoiseGroup, restore = !!group?.applied) {
     const key = group?.group_key ?? "all";
@@ -465,7 +525,7 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
     const label = group ? copy[group.group_key].title.slice(3) : `全部 ${groups.length} 项`;
     const pending = group?.pending_count ?? count("pending_count");
     const retained = group?.keep_count ?? count("keep_count");
-    showReceipt(restore
+    setReceipt(restore
       ? `已撤销「${label}」的处理，单独整定的回路和通信维保专账不受影响。`
       : `已按推荐处理「${label}」。本次消除 ${pending} 条误报，保留 ${retained} 条真故障。现场参数未变。`);
   }
@@ -478,138 +538,148 @@ export function NoiseGovernancePanel({ data, keyword, busy, canApply, apply, dow
       const file = await download(key);
       if (!attempt.current()) return;
       triggerBase64XlsxDownload(file);
-      showReceipt(`已下载《${file.filename}》，共 ${file.row_count} 行，请在原系统核对后修改。`);
+      setReceipt(`已下载《${file.filename}》，共 ${file.row_count} 行，请在原系统核对后修改。`);
     } catch {
       attempt.show?.({ tone: "error", message: "清单未能导出，请刷新告警后重试。" });
     } finally { setExporting(false); }
   }
 
-  const details: Detail[] = [];
-  if (active ? !keep : query) {
-    for (const r of data.clusters) {
-      if (r.kind !== "plan_false" || !r.rule_key || (active && !active.rule_keys.includes(r.rule_key))) continue;
-      const done = r.resolved ?? (calibrated.has(r.rule_key) || r.circuit_resolved);
-      details.push({ ...r, keep: false, pole_code: r.has_pole ? r.device_code : "",
-        status: (r.periodic ? "周期复发" : "当前未解除") + (active?.dimming_analysis
-          ? (done ? " / 已处理" : dimming?.applied_1a && r.rule_key === "under05" ? " / 仍留核查" : " / 可消除") : (done ? " / 已处理" : " / 可消除")),
-        reason: r.recommendation || "核验通过，按推荐在工作台消除。" });
-    }
+  const words = query.split(/\s+/);
+  const matches = (r: Detail & Partial<CanvasAlarmCluster>) =>
+    !query || words.every(word => [r.title, r.road, r.pole_code, r.device_code, r.rtu_code, r.evidence, r.reason,
+      r.original_setting, r.recommendation, r.controller_code, r.alarm_name, r.status, !r.keep && !r.resolved ? "待处理" : ""]
+      .some(value => value?.toLowerCase().includes(word)));
+  const rows = data.clusters.filter(r => r.kind === "plan_false" && r.rule_key);
+  function detail(r: CanvasAlarmCluster, g: NoiseGroup) {
+    const done = r.resolved ?? ((!!r.rule_key && calibrated.has(r.rule_key)) || r.circuit_resolved);
+    const state = done ? "已处理" : g.dimming_analysis?.applied_1a && r.rule_key === "under05" ? "仍留核查" : "可消除";
+    return { ...r, resolved: done, keep: false, pole_code: r.has_pole ? r.device_code : "",
+      status: (r.periodic ? "周期复发" : "当前未解除") + " / " + state,
+      reason: r.recommendation || "核验通过，按推荐在工作台消除。" };
   }
-  if (active ? keep : query) {
-    for (const g of active ? [active] : groups) {
-      for (const r of g.keep_items) details.push({ ...r, keep: true, status: "真故障待处置" });
+  const hits = query ? new Map<NoiseGroupKey, number>() : null;
+  const current: CanvasAlarmCluster[] = [];
+  const canItems: Detail[] = [];
+  const keepItems: Detail[] = [];
+  for (const group of hits ? groups : [active]) {
+    let matched = 0;
+    for (const row of rows) {
+      if (!row.rule_key || !group.rule_keys.includes(row.rule_key)) continue;
+      if (group === active) current.push(row);
+      const candidate = detail(row, group);
+      if (!matches(candidate)) continue;
+      if (group === active) canItems.push(candidate);
+      matched++;
     }
+    for (const row of group.keep_items) {
+      const retained = { ...row, keep: true, status: "真故障待处置" };
+      if (!matches(retained)) continue;
+      if (group === active) keepItems.push(retained);
+      matched++;
+    }
+    hits?.set(group.group_key, matched);
   }
-  const matches = query ? details.filter(r => query.split(/\s+/).every(word =>
-    [r.title, r.road, r.pole_code, r.device_code, r.rtu_code, r.evidence, r.reason, r.status]
-      .some(text => text?.toLowerCase().includes(word)))) : details;
-
-  return <section aria-label="配置与阈值降噪" className="space-y-3 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]">
-    <header className="sl-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
-      <div><h2 className="text-base font-bold">哪些报警能消掉，哪些还要修？</h2>
-        <p className="text-muted-foreground">只在工作台处理，不改现场参数。搜索只筛明细，{dimming ? "下载覆盖整项。" : "整项操作与下载覆盖全部明细。"}</p>
+  const item = copy[active.group_key];
+  const total = count("can_count");
+  const done = count("applied_count");
+  const empty = !active.can_count;
+  const exportLabel = active.group_key === "switch_window" || active.group_key === "early_shutoff"
+    ? "下载配电箱校时清单" : "下载原系统修改清单";
+  const applyLabel = active.applied ? "撤销整项处理" : partial ? `一键处理剩余项（${active.pending_count} 条）`
+    : active.group_key === "lit_stale" ? "一键核销剩余" : active.group_key === "early_shutoff" ? "确认全部箱体" : "确认整项处理";
+  const compact = "h-8 px-2.5 text-xs";
+  return <section aria-label="配置与阈值降噪" className="min-w-0 space-y-2.5 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]">
+    <header className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+        <h2 className="text-sm font-bold">配置与阈值降噪</h2>
+        <span>可安全消除：<b className={green}>{total} 条</b>（已处理 {done} 条）</span>
+        <span className="text-muted-foreground">保留维修：<b className={red}>{count("keep_count")} 条</b></span>
       </div>
-      <div className={wrap}>
-        {!groups.every(g => g.applied) && <Button size="sm" disabled={disabled} onClick={() => void process()}>一键按推荐全部处理</Button>}
-        {!!calibrated.size && <Button size="sm" variant="outline" disabled={disabled} onClick={() => void process(undefined, true)}>全部恢复原状</Button>}
+      <div className="flex min-w-0 flex-1 basis-96 flex-wrap items-center justify-end gap-1.5">
+        <input type="search" aria-label="搜索告警" placeholder="搜道路、箱号、杆号或告警"
+          className="h-8 min-w-0 flex-1 basis-36 rounded-lg border bg-background px-2.5 sm:max-w-56"
+          value={keyword} onChange={event => onKeywordChange(event.target.value)} />
+        {!!calibrated.size && <Button size="sm" className={compact} variant="outline" disabled={disabled}
+          onClick={() => void process(undefined, true)}>全部恢复原状</Button>}
+        {!groups.every(g => g.applied) && <Button size="sm" variant="outline"
+          className={cn(compact, "border-primary/40 font-semibold text-primary hover:bg-primary/5")}
+          disabled={disabled} onClick={() => void process()}>一键按推荐全部处理</Button>}
       </div>
     </header>
-    <div className="sl-card flex flex-wrap gap-x-6 gap-y-1 rounded-xl px-4 py-3">
-      <span>可安全消除的误报：<b className={green}>{count("can_count")} 条</b>（已处理 {count("applied_count")} 条）</span>
-      <span>验算后仍异常、必须保留维修：<b className={red}>{count("keep_count")} 条</b>（不会被误消）</span>
-    </div>
-    <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,max(46%,21rem)),1fr))]">
-      {groups.map(g => {
-        const key = g.group_key;
-        const item = copy[key];
-        const open = key === selected;
-        return <article key={key} data-testid={"noise-group-" + key}
-          className={cn("flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4",
-            open && "border-primary ring-1 ring-primary", g.applied && "border-emerald-500/50 bg-emerald-500/5")}>
-          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-            <span className={cn("rounded px-2 py-0.5", key === "lit_stale" ? [green,"bg-emerald-500/15"]
-              : key === "switch_window" || key === "early_shutoff" || key === "sunrise_daylit" ? "bg-primary/10 text-primary" : [orange,"bg-orange-500/15"])}>{item.tag}</span>
-            <span className={g.applied ? green : orange}>{g.applied ? `已生效（消掉 ${g.applied_count} 条）`
-              : g.card_analysis && g.applied_count ? `已处理 ${g.applied_count} 条 / 剩余 ${g.pending_count} 条`
-              : `可消除 ${g.pending_count} 条${g.applied_count ? " / 已处理 " + g.applied_count + " 条" : ""}`}</span>
+    <div className="grid min-w-0 grid-cols-1 items-start gap-2 [@container(min-width:1024px)]:grid-cols-[310px_minmax(0,1fr)] [@container(min-width:1024px)]:gap-3">
+      <NoiseRail groups={groups} active={active.group_key} done={done} total={total} hits={hits}
+        select={key => {
+          setSelected(key);
+          setKeep(false);
+          setReceipt("");
+        }} />
+      <section ref={detailRef} data-testid="noise-workspace" aria-label="降噪处置明细"
+        className="sl-card min-w-0 space-y-3 rounded-xl p-3 sm:p-4">
+        <header className="space-y-1.5 border-b pb-2.5">
+          <div className={cn(wrap, "justify-between")}>
+            <div className={cn(wrap, "gap-y-1")}>
+              <span className="rounded-md bg-primary/10 px-2 py-0.5 font-semibold text-primary">{item.tag}</span>
+              <h3 className="text-sm font-bold">{item.title}</h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="noise-actions">
+              {!empty && active.group_key !== "lit_stale" &&
+                <Button size="sm" variant="outline" className={compact} disabled={busy || exporting || !download}
+                  onClick={() => void exportSheet(active.group_key)}>{exportLabel}</Button>}
+              {partial && <Button size="sm" variant="outline" className={compact} disabled={disabled}
+                onClick={() => void process(active, true)}>撤销整项</Button>}
+              {(!empty || active.applied) &&
+                <Button size="sm" variant={active.applied ? "outline" : "default"} className={compact}
+                  disabled={disabled} onClick={() => void process(active)}>{applyLabel}</Button>}
+            </div>
           </div>
-          <div><h3 className="text-sm font-bold">{item.title}</h3><p className="text-muted-foreground">{item.why}</p></div>
-          <div className="space-y-1 rounded-lg border bg-background p-2.5">
-            {g.dimming_analysis ? <DimmingSummary analysis={g.dimming_analysis} pending={g.pending_count} /> : g.card_analysis ? <NoiseSummary data={g.card_analysis} /> : <>
-              <p className="text-muted-foreground">{key === "lit_stale" ? "原状态" : "原设置"}：{beforeText(data, key)}</p>
-              <p className={cn(green, "font-semibold")}>↓ 改为：{afterText(data, key)}</p>
+          <div className="space-y-0.5">
+            {dimming ? <DimmingSummary analysis={dimming} pending={active.pending_count} /> : card ? <NoiseSummary data={card} /> : <>
+              <p className="text-muted-foreground">{active.group_key === "lit_stale" ? "原状态" : "原设置"}：{beforeText(data, active.group_key)}</p>
+              <p className={cn(green, "font-semibold")}>↓ 改为：{afterText(data, active.group_key)}</p>
             </>}
           </div>
-          <div className={cn(wrap,"mt-auto font-medium")}>
-            <span className={cn(green,"rounded-md bg-emerald-500/10 px-2 py-1")}>能消除 {g.can_count} 条</span>
-            <span className={cn(red,"rounded-md bg-red-500/10 px-2 py-1")}>消不掉 {g.keep_count} 条（留真故障）</span>
-          </div>
-          <div className={cn(wrap,"justify-between border-t pt-2")}>
-            <Button size="sm" variant="outline" aria-expanded={open} onClick={() => {
-              setSelected(key); setKeep(false);
-              requestAnimationFrame(() => detailRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" }));
-            }}>{open ? "正在查看明细" : "查看能消哪些"}</Button>
-            <Button size="sm" variant={g.applied ? "outline" : "default"} disabled={disabled}
-              onClick={() => void process(g)}>{g.applied ? "撤销此项" : g.dimming_analysis ? "处理整项" : "确认按此处理"}</Button>
-          </div>
-        </article>;
-      })}
-    </div>
-    {receipt && <p ref={receiptRef} className={cn(green, "rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3")} aria-live="polite">{receipt}</p>}
-    {(active || query) && <section ref={detailRef} className="space-y-3 rounded-xl border-2 border-primary bg-card p-3">
-      <div className={cn(wrap, "justify-between")}>
-        <h3 className="text-sm font-bold">{active ? copy[active.group_key].title : `全部 ${groups.length} 项搜索结果`}</h3>
-        {active && <Button size="sm" variant="outline" onClick={() => setSelected(undefined)}>收起明细</Button>}
-      </div>
-      {active && <>
-        <div className={wrap}>
-          <button type="button" aria-pressed={!keep} onClick={() => setKeep(false)}
-            className="rounded-full border px-3 py-1 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-500/10">
-            改完能消除的明细（共 {active.can_count} 条）</button>
-          <button type="button" aria-pressed={keep} onClick={() => setKeep(true)}
-            className="rounded-full border px-3 py-1 aria-pressed:border-red-500 aria-pressed:bg-red-500/10">
-            消不掉，留在真故障的明细（共 {active.keep_count} 条）</button>
-        </div>
-        <p className="text-muted-foreground">{keep ? "以下报警仍留在⑤真故障待处置，不会随本项消除。"
-          : `当前未解除 ${active.active_count} 条 / 周期复发 ${active.periodic_count} 条，含已处理明细。`}</p>
-      </>}
-      {query && (!card || keep) && <p>搜索匹配 {matches.length} 条</p>}
-      {!keep && card && active ? <NoiseCardDetails key={card.kind} data={card} query={query}
-        rows={data.clusters.filter(r => r.kind === "plan_false" && r.rule_key && active.rule_keys.includes(r.rule_key))}
-        disabled={disabled} locate={locate} onPatrol={onPatrol}
-        change={(restore, config) => {
-          setReceipt("");
-          return config ? apply(active.group_key, restore, config) : apply(active.group_key, restore);
-        }} />
-        : !keep && dimming ? <DimmingReview key={dimming.primary_band_key + ":" + dimming.applied_1a?.summary}
-            analysis={dimming} items={matches} query={query} disabled={disabled}
-            apply={(key, restore, config) => {
-              setReceipt("");
-              return config ? apply(key, restore, config) : apply(key, restore);
-            }} onPatrol={onPatrol} locate={locate} />
-        : <Details key={selected + String(keep) + query} items={matches} onPatrol={onPatrol} locate={locate} />}
-      {active && <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-        <p className="min-w-0 flex-1 basis-56 text-muted-foreground"><b>明晚还会不会再报？</b>{copy[active.group_key].next}</p>
-        <div className={wrap}>
-          {active.group_key !== "lit_stale" && <Button size="sm" variant="outline" disabled={busy || exporting || !download}
-            onClick={() => void exportSheet(active.group_key)}>下载原系统修改清单</Button>}
-          {(card?.kind === "switch_window" || card?.kind === "early_shutoff") &&
-            <Button size="sm" variant="outline" disabled={busy || exporting || !download}
-              onClick={() => void exportSheet(active.group_key)}>下载配电箱校时清单</Button>}
           {partial && dimming?.applied_1a && dimming.applied_1a.mode !== "all" &&
-            <span className="text-muted-foreground">处理剩余项将替换 1A 的单独设置。</span>}
-          {card && !active.applied && (card.kind === "switch_window" || card.kind === "sunrise_daylit") &&
-            <span className="text-muted-foreground">整项处理覆盖所有档位，含试算超窗项。</span>}
-          {partial && <Button size="sm" variant="outline" disabled={disabled}
-            onClick={() => void process(active, true)}>撤销整项</Button>}
-          <Button size="sm" className={cn("h-auto whitespace-normal", card && "py-2")} disabled={disabled} variant={active.applied ? "outline" : "default"}
-            onClick={() => void process(active)}>{dimming || card
-              ? active.applied ? "撤销整项处理" : partial ? `一键处理剩余项（${active.pending_count} 条）`
-                : card?.kind === "lit_stale" ? "一键核销剩余" : card?.kind === "early_shutoff" ? "确认全部箱体" : "确认整项处理"
-              : active.applied ? "撤销此项处理" :
-              `确认处理（消除 ${active.pending_count} 条，保留 ${active.keep_count} 条真故障）`}</Button>
+            <p className={orange}>处理剩余项将替换 1A 的单独设置。</p>}
+          {!empty && !active.applied && (card?.kind === "switch_window" || card?.kind === "sunrise_daylit") &&
+            <p className={orange}>整项处理覆盖所有档位，含试算超窗项。</p>}
+        </header>
+        {receipt && <p className={cn(green, "rounded-lg bg-emerald-500/10 px-3 py-2")} aria-live="polite">{receipt}</p>}
+        <div className="space-y-1.5">
+          <div className={wrap} role="group" aria-label="明细类型">
+            <button type="button" aria-pressed={!keep} onClick={() => setKeep(false)}
+              className="rounded-full border px-3 py-1 font-semibold aria-pressed:border-emerald-600 aria-pressed:bg-emerald-500/10">
+              可消除明细（已处理 {active.applied_count} / 共 {active.can_count} 条）</button>
+            <button type="button" aria-pressed={keep} onClick={() => setKeep(true)}
+              className="rounded-full border px-3 py-1 font-semibold aria-pressed:border-red-500 aria-pressed:bg-red-500/10">
+              消不掉，留真故障（共 {active.keep_count} 条）</button>
+          </div>
+          {!empty && <p className="text-muted-foreground">{keep ? "以下报警仍留在⑤真故障待处置，不会随本项消除。"
+            : `当前未解除 ${active.active_count} 条 / 周期复发 ${active.periodic_count} 条，含已处理明细。`}</p>}
+          {query && <p className="text-primary">可消除匹配 {canItems.length} 条，留真故障匹配 {keepItems.length} 条。搜索只筛明细，整项操作与下载覆盖本类全部记录。</p>}
         </div>
-      </footer>}
-    </section>}
+        {!keep && empty ? <div className="space-y-1 rounded-lg border border-dashed bg-muted/30 p-5 text-center">
+          <p className={cn(green, "font-semibold")}>本类当前无待消除误报</p>
+          <p className="text-muted-foreground">可切换至「消不掉，留真故障」查看保留维修的记录。</p>
+        </div> : !keep && card ? <NoiseCardDetails key={card.kind} data={card} rows={current}
+          matchingIds={query ? new Set(canItems.map(r => r.event_id)) : undefined}
+          disabled={disabled} locate={locate} onPatrol={onPatrol}
+          change={(restore, config) => {
+            setReceipt("");
+            return config ? apply(active.group_key, restore, config) : apply(active.group_key, restore);
+          }} />
+          : !keep && dimming ? <DimmingReview key={dimming.primary_band_key + ":" + dimming.applied_1a?.summary}
+              analysis={dimming} items={canItems} query={query} disabled={disabled}
+              apply={(key, restore, config) => {
+                setReceipt("");
+                return config ? apply(key, restore, config) : apply(key, restore);
+              }} onPatrol={onPatrol} locate={locate} />
+          : <Details key={selected + String(keep) + query} items={keep ? keepItems : canItems} onPatrol={onPatrol} locate={locate} />}
+        <footer className={cn(wrap, "justify-between border-t pt-2.5")}>
+          <p className="min-w-0 flex-1 basis-60 text-muted-foreground">{item.why}<b>明晚还会不会再报？</b>{item.next}</p>
+          <Button size="sm" variant="outline" className={compact}
+            onClick={() => detailRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })}>返回本类操作</Button>
+        </footer>
+      </section>
+    </div>
   </section>;
 }

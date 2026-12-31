@@ -3146,7 +3146,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(await screen.findByTestId("smartlight-tab-alarms"));
       expect(within(await screen.findByTestId("alarm-cluster-LAMP-AL001")).getByText("核验巡测")).toBeEnabled();
       fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
-      fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
+      fireEvent.click(screen.getByTestId("noise-group-dimming"));
       expect(within(screen.getByTestId("alarm-cluster-PLAN-B")).queryByText("核验巡测")).toBeNull();
       fireEvent.click(within(screen.getByTestId("alarm-cluster-PLAN-A")).getByText("核验巡测"));
       expect(await screen.findByTestId("patrol-cursor")).toHaveTextContent("00:10:14");
@@ -3179,6 +3179,56 @@ describe("Lighting asset shortcuts", () => {
       expect(socket.sent).toContainEqual(expect.objectContaining({ action: "smartlight.canvas.alarms_dispose",
         payload: { local_pole: "测试路003", event_ids: ["PLAN-A"] } }));
     } finally { close(); }
+  });
+
+  it("switches between the compact noise workspace and all nine repair filters without losing the maintenance ledger", () => {
+    const data = normalizeAlarms({
+      funnel: { raw_total: 2, plan_total: 1, isolated_faults: 1, actionable_events: 1,
+        maintenance_eligible: 1, maintenance_count: 0, maintenance_enabled: false },
+      noise_groups: fixtureNoiseGroups(false, "ledger", 1),
+      clusters: [{ kind: "plan_false", rule_key: "empty_circuit", event_id: "PLAN-C", title: "南路空回路" },
+        { kind: "lamp", event_id: "LAMP-K", title: "建设路088 / 欠流报警" }],
+    });
+    const change = vi.fn();
+    const panel = (filter: "plan_false" | "all" | "disposed" | "recovered") =>
+      <ToastProvider><AlarmsFunnelView data={data} loading={false} filter={filter} onFilterChange={change}
+        onDispose={vi.fn()} onCalibrate={vi.fn()} onExportRepairXlsx={vi.fn()}
+        onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    const view = render(panel("plan_false"));
+    expect(screen.getByTestId("smartlight-view-alarms")).toHaveClass("pb-20");
+    expect(screen.getByTestId("alarms-funnel-cards").parentElement).toHaveTextContent("全城核算");
+    expect(screen.queryAllByTestId(/^alarm-filter-/)).toHaveLength(0);
+    expect(screen.queryByText("通信维保专账")).toBeNull();
+    expect(screen.getByTestId("noise-group-ledger")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("alarm-cluster-PLAN-C")).toBeVisible();
+    const empty = screen.getByTestId("noise-group-dimming");
+    expect(empty).toHaveClass("opacity-[0.65]");
+    const search = screen.getByLabelText("搜索告警");
+    fireEvent.change(search, { target: { value: "建设路" } });
+    expect(screen.queryByTestId("alarm-cluster-PLAN-C")).toBeNull();
+    expect(empty).toHaveTextContent("匹配 1");
+    fireEvent.click(empty);
+    expect(empty).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("本类当前无待消除误报")).toBeVisible();
+    expect(screen.getByTestId("noise-actions")).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole("button", { name: /消不掉，留真故障/ }));
+    expect(screen.getByTestId("alarm-body-LAMP-K")).toBeVisible();
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByText("⑤ 真故障待处置"));
+    expect(change).toHaveBeenCalledWith("all");
+    for (const filter of ["all", "recovered", "disposed"] as const) {
+      view.rerender(panel(filter));
+      expect(screen.getByText("通信维保专账")).toBeVisible();
+      expect(screen.getAllByTestId(/^alarm-filter-/).map(el => el.dataset.testid)).toEqual(
+        ["all", "urgent", "hardware", "communication", "cabinet", "lamp", "plan_false", "recovered", "disposed"]
+          .map(id => "alarm-filter-" + id));
+      expect(screen.getByLabelText("搜索告警")).toBeVisible();
+      expect(screen.queryByTestId("noise-workspace")).toBeNull();
+      if (filter === "all") expect(screen.getByText("本页全选")).toBeVisible();
+    }
+    fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
+    expect(change).toHaveBeenLastCalledWith("plan_false");
+    view.unmount();
   });
 
   it("separates communication, box and electrical calls and explicitly opts into maintenance", async () => {
@@ -3232,9 +3282,10 @@ describe("Lighting asset shortcuts", () => {
       onExportNoiseXlsx={download} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
     const card = within(screen.getByTestId("noise-group-" + key));
     expect(card.getByText(label)).toBeVisible();
-    expect(card.getAllByRole("button")).toHaveLength(2);
-    expect(screen.getByTestId("noise-group-sunrise_daylit")).toHaveTextContent("灰色地带 0 分钟，异常亮灯延时 8 分钟（未启用）");
-    fireEvent.click(card.getByText("查看能消哪些"));
+    expect(within(screen.getByTestId("noise-actions")).getAllByRole("button")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("noise-group-sunrise_daylit"));
+    expect(screen.getByTestId("noise-workspace")).toHaveTextContent("灰色地带 0 分钟，异常亮灯延时 8 分钟（未启用）");
+    fireEvent.click(screen.getByTestId("noise-group-" + key));
     expect(screen.getByTestId("alarm-body-PLAN-D")).toHaveTextContent(evidence);
     if (orphan) {
       expect(screen.getByText("无关联设备")).toBeDisabled();
@@ -3243,12 +3294,12 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.getByText("定位")).toBeEnabled();
       expect(screen.getByText("核验巡测")).toBeEnabled();
     }
-    fireEvent.click(screen.getByText("消不掉，留在真故障的明细（共 1 条）"));
+    fireEvent.click(screen.getByText("消不掉，留真故障（共 1 条）"));
     expect(screen.getByTestId("alarm-body-LAMP-R")).toHaveTextContent(risk);
-    fireEvent.click(screen.getByText("下载原系统修改清单"));
+    fireEvent.click(screen.getByText(key === "early_shutoff" ? "下载配电箱校时清单" : "下载原系统修改清单"));
     expect(download).toHaveBeenCalledWith(key);
     expect(await screen.findByText(/已下载《清单/)).toBeVisible();
-    fireEvent.click(card.getByText("确认按此处理"));
+    fireEvent.click(screen.getByText(key === "early_shutoff" ? "确认全部箱体" : "确认整项处理"));
     await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ action: "calibrate", rule_key: key }));
     expect(await screen.findByText(/本次消除 1 条误报，保留 1 条真故障/)).toBeVisible();
   });
@@ -3274,13 +3325,15 @@ describe("Lighting asset shortcuts", () => {
     const view = render(renderPanel(false));
     expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
     expect(screen.getAllByTestId(/^noise-group-/)).toHaveLength(7);
-    expect(screen.getByTestId("noise-group-sunrise_daylit")).toHaveTextContent("灰色地带待核实，异常亮灯延时待核实");
-    expect(screen.getAllByText("确认按此处理")).toHaveLength(7);
+    expect(screen.getByText("确认整项处理")).toBeVisible();
+    fireEvent.click(screen.getByTestId("noise-group-sunrise_daylit"));
+    expect(screen.getByTestId("noise-workspace")).toHaveTextContent("灰色地带待核实，异常亮灯延时待核实");
+    expect(within(screen.getByLabelText("降噪类别导航")).getAllByRole("button")).toHaveLength(7);
     expect(screen.queryByText("全部恢复原状")).toBeNull();
-    fireEvent.click(within(screen.getByTestId("noise-group-lit_stale")).getByText("查看能消哪些"));
+    fireEvent.click(screen.getByTestId("noise-group-lit_stale"));
     expect(screen.queryByText("下载原系统修改清单")).toBeNull();
-    fireEvent.click(screen.getByText("收起明细"));
-    fireEvent.click(within(screen.getByTestId("noise-group-ledger")).getByText("查看能消哪些"));
+    expect(screen.getByText("本类当前无待消除误报")).toBeVisible();
+    fireEvent.click(screen.getByTestId("noise-group-ledger"));
     expect(screen.getByText(/推荐参考功率 360W/)).toBeVisible();
     fireEvent.click(screen.getByText("核验巡测"));
     expect(verify).toHaveBeenCalledWith({ pole_code: "城西路三G001", event: "PLAN-O" });
@@ -3288,11 +3341,15 @@ describe("Lighting asset shortcuts", () => {
     await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "calibrate" }));
     view.rerender(renderPanel(true));
     expect(screen.getByText(/150 - 90 - 3 - 20 = 37/)).toBeVisible();
-    expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(0)");
+    expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("待治理 0 / 已校准");
     expect(screen.getByText("当前未解除 / 已处理")).toBeVisible();
-    expect(screen.getAllByText("撤销此项")).toHaveLength(7);
+    expect(screen.getByText("撤销整项处理")).toBeVisible();
     expect(await screen.findByText(/已按推荐处理「全部 7 项」/)).toBeVisible();
     expect(screen.getByTestId("alarm-cluster-PLAN-O")).toBeVisible();
+    for (const entry of screen.getAllByTestId(/^noise-group-/)) {
+      fireEvent.click(entry);
+      expect(screen.getByText("撤销整项处理")).toBeVisible();
+    }
     fireEvent.click(screen.getByText("全部恢复原状"));
     await waitFor(() => expect(calibrate).toHaveBeenCalledWith({ rule_key: "all", action: "restore", noise_only: true }));
     view.unmount();
@@ -3315,9 +3372,9 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(await screen.findByTestId("alarm-filter-plan_false"));
       const alarmView = screen.getByTestId("smartlight-view-alarms");
       const scroll = alarmView.closest<HTMLElement>(".smartlight-canvas-scroll")!;
-      const group = within(await screen.findByTestId("noise-group-dimming"));
-      fireEvent.click(group.getByText("查看能消哪些"));
-      const retained = screen.getByText("消不掉，留在真故障的明细（共 1 条）");
+      const group = await screen.findByTestId("noise-group-dimming");
+      fireEvent.click(group);
+      const retained = screen.getByText("消不掉，留真故障（共 1 条）");
       fireEvent.click(retained);
       fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "建设路" } });
       const requests = () => socket.sent.filter(frame => frame.action === "smartlight.canvas.alarms").length;
@@ -3339,8 +3396,8 @@ describe("Lighting asset shortcuts", () => {
         await act(async () => { await new Promise(requestAnimationFrame); });
         expect(scroll.scrollTop).toBe(732);
         expect(screen.getByTestId("smartlight-view-alarms")).toBe(alarmView);
-        expect(screen.getByTestId("alarm-filter-plan_false")).toHaveAttribute("aria-pressed", "true");
-        expect(group.getByText("正在查看明细")).toBeVisible();
+        expect(screen.getByText("④ 配置与阈值降噪").closest("button")).toHaveAttribute("aria-pressed", "true");
+        expect(group).toHaveAttribute("aria-pressed", "true");
         expect(retained).toHaveAttribute("aria-pressed", "true");
         expect(screen.getByLabelText("搜索告警")).toHaveValue("建设路");
         expect(screen.getByTestId("alarm-body-LAMP-K")).toBeVisible();
@@ -3360,24 +3417,24 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
       expect(screen.getByTestId("alarms-funnel-cards").children).toHaveLength(5);
       fireEvent.click(screen.getByText("④ 配置与阈值降噪"));
-      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)");
-      const dimming = within(screen.getByTestId("noise-group-dimming"));
+      expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("待治理 2 / 已校准 0");
+      const dimming = within(screen.getByTestId("noise-workspace"));
       expect(dimming.getByText(/127 座配电箱/)).toHaveTextContent("含停用 2 座");
       expect(dimming.getByText(/给在用的 125 座配电箱/)).toBeVisible();
-      expect(dimming.getByText("消不掉 1 条（留真故障）")).toBeVisible();
+      expect(dimming.getByText("消不掉，留真故障（共 1 条）")).toBeVisible();
       expect(screen.queryByText("本页全选")).toBeNull();
       const search = screen.getByLabelText("搜索告警");
       fireEvent.change(search, { target: { value: "测试路" } });
       expect(screen.queryByTestId("alarm-cluster-PLAN-B")).toBeNull();
       expect(screen.getByTestId("alarm-body-PLAN-A")).toHaveTextContent("实测 33W");
       fireEvent.change(search, { target: { value: "" } });
-      fireEvent.click(dimming.getByText("查看能消哪些"));
+      fireEvent.click(screen.getByTestId("noise-group-dimming"));
       expect(screen.getByText(/周期复发 1 条/)).toBeVisible();
-      fireEvent.click(screen.getByText("消不掉，留在真故障的明细（共 1 条）"));
+      fireEvent.click(screen.getByText("消不掉，留真故障（共 1 条）"));
       expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
       expect(screen.getByTestId("alarm-body-LAMP-K")).toHaveTextContent("带电但实测功率为零");
       expect(screen.getByText("未通过亮灯核验，保留维修")).toBeVisible();
-      fireEvent.click(screen.getByText("改完能消除的明细（共 2 条）"));
+      fireEvent.click(screen.getByText("可消除明细（已处理 0 / 共 2 条）"));
       expect(screen.queryByTestId("alarm-cluster-LAMP-K")).toBeNull();
       vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:noise");
       vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
@@ -3386,21 +3443,21 @@ describe("Lighting asset shortcuts", () => {
       await waitFor(() => expect(download).toHaveBeenCalledOnce());
       expect(socket.sent.find(r => r.action === "smartlight.canvas.export_xlsx")?.payload)
         .toEqual({ kind: "noise_fix_sheet", node: "dimming", snapshot_id: "f".repeat(32) });
-      fireEvent.click(screen.getByText("确认处理（消除 2 条，保留 1 条真故障）"));
-      await dimming.findByText("撤销此项");
+      fireEvent.click(screen.getByText("确认整项处理"));
+      await dimming.findByText("撤销整项处理");
       expect(await screen.findByText(/已按推荐处理/)).toHaveTextContent("本次消除 2 条误报，保留 1 条真故障");
-      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(0)");
+      expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("待治理 0 / 已校准");
       expect(screen.getByTestId("smartlight-alarms-badge")).toHaveTextContent("166");
       expect(screen.getByTestId("alarm-locate-PLAN-A")).toBeEnabled();
       expect(screen.getByText("周期复发 / 已处理")).toBeVisible();
-      fireEvent.click(dimming.getByText("撤销此项"));
-      await waitFor(() => expect(screen.getByTestId("alarm-filter-plan_false")).toHaveTextContent("(2)"));
+      fireEvent.click(dimming.getByText("撤销整项处理"));
+      await waitFor(() => expect(screen.getByTestId("alarms-funnel-cards")).toHaveTextContent("待治理 2 / 已校准 0"));
       expect(socket.sent.filter((r) => r.action === "smartlight.canvas.alarms_calibrate").map((r) => r.payload))
         .toEqual([{ action: "calibrate", rule_key: "dimming" }, { action: "restore", rule_key: "dimming" }]);
       fireEvent.click(screen.getByText("⑤ 真故障待处置"));
       expect(screen.queryByTestId("alarm-cluster-PLAN-A")).toBeNull();
       fireEvent.click(screen.getByTestId("alarm-filter-plan_false"));
-      fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
+      fireEvent.click(screen.getByTestId("noise-group-dimming"));
       fireEvent.click(screen.getByTestId("alarm-locate-PLAN-B"));
       await waitFor(() => expect(socket.sent.find((r) => r.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
@@ -4080,7 +4137,7 @@ describe("Lighting asset shortcuts", () => {
         onDispose={vi.fn()} onCalibrate={calibrate} onExportRepairXlsx={vi.fn()} onPatrol={vi.fn()}
         onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
     }
-    const open = (key: string) => fireEvent.click(within(screen.getByTestId("noise-group-" + key)).getByText("查看能消哪些"));
+    const open = (key: string) => fireEvent.click(screen.getByTestId("noise-group-" + key));
     const click = async (name: RegExp, rule_key: string, rule_config?: object, action = "calibrate") => {
       await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
       expect(calibrate).toHaveBeenLastCalledWith({ rule_key, action, ...(rule_config && { rule_config }) });
@@ -4097,17 +4154,21 @@ describe("Lighting asset shortcuts", () => {
       await click(/本组一键写入/, "ledger", { event_ids: ["PLAN-a", "PLAN-b"] });
       await click(/标记已核查/, "ledger", { event_ids: ["PLAN-a"] });
       view.rerender(ledger(1));
-      expect(screen.getByTestId("noise-group-ledger")).toHaveTextContent("已处理 1 条 / 剩余 1 条");
+      expect(screen.getByTestId("noise-group-ledger")).toHaveTextContent("已处理 1/2");
+      expect(screen.getByTestId("noise-sub-2C")).toHaveTextContent("已处理 1 条 / 剩余 1 条");
       await click(/撤销此台/, "ledger", { event_ids: ["PLAN-a"] }, "restore");
       fireEvent.click(screen.getByText("只看待处理"));
       expect(screen.queryByTestId("alarm-cluster-PLAN-a")).toBeNull();
-      fireEvent.change(screen.getByLabelText("搜索本卡设备"), { target: { value: "不存在" } });
+      fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "不存在" } });
       expect(screen.queryByTestId("alarm-cluster-PLAN-b")).toBeNull();
+      fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "" } });
       const box = { rtu_code: "81", cabinet_name: "南路箱", event_ids: ["PLAN-a"], alarm_count: 1,
         resolved_count: 0, applied: false, road: "南路" };
       view.rerender(panel("switch_window", { presets: [10, 15, 25], selected_buffer_min: 25,
         boxes: [{ ...box, window_label: "清晨关灯", min_diff_min: 12, max_diff_min: 12 }] }, [{ diff_min: 12 }]));
       open("switch_window");
+      expect(screen.getAllByText(/下载.*清单/)).toHaveLength(1);
+      expect(screen.getByText("下载配电箱校时清单")).toBeVisible();
       fireEvent.click(screen.getByText("±10 分钟"));
       expect(screen.getByRole("button", { name: /确认过滤/ })).toBeDisabled();
       fireEvent.click(screen.getByText("±15 分钟"));
@@ -4121,6 +4182,7 @@ describe("Lighting asset shortcuts", () => {
       await click(/核销此旧单/, "lit_stale", { event_ids: ["PLAN-a"] });
       view.rerender(panel("early_shutoff", { boxes: [{ ...box, early_min: 38, lamp_count: 1, shutoff_time: "05:51" }] }, [{}]));
       open("early_shutoff");
+      expect(screen.getAllByText(/下载.*清单/)).toHaveLength(1);
       expect(screen.getByText(/提前 38 分钟/)).toBeVisible();
       fireEvent.click(screen.getByText(/展开 1 盏灯杆/));
       expect(screen.getByText("核验巡测")).toBeVisible();
@@ -4216,7 +4278,7 @@ describe("Lighting asset shortcuts", () => {
     const cfg = { action: "calibrate", rule_key: "under05" };
     const band_key = "ledHid-1";
     try {
-      fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
+      fireEvent.click(screen.getByTestId("noise-group-dimming"));
       expect(screen.getByText("确认整项处理")).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: /0.18A.*现行/ }));
       expect(within(screen.getByTestId("dimming-1a-actions")).getByRole("button")).toBeDisabled();
@@ -4249,14 +4311,14 @@ describe("Lighting asset shortcuts", () => {
   it("renders live dimming analysis, compares candidates and filters lamp and cabinet samples", () => {
     const data = normalizeAlarms(dimmingFixture());
     const locate = vi.fn();
-    const panel = () => <ToastProvider><NoiseGovernancePanel data={data} keyword="" canApply busy={false}
+    const panel = () => <ToastProvider><NoiseGovernancePanel data={data} keyword="" onKeywordChange={vi.fn()} canApply busy={false}
       apply={vi.fn()} locate={locate} /></ToastProvider>;
     const view = render(panel());
     try {
-      const group = screen.getByTestId("noise-group-dimming");
+      const group = screen.getByTestId("noise-workspace");
       expect(group).toHaveTextContent("单灯公共参数（3 条）");
       expect(group).toHaveTextContent("配电箱分时基准（1 条）");
-      fireEvent.click(within(group).getByText("查看能消哪些"));
+      fireEvent.click(screen.getByTestId("noise-group-dimming"));
       const table = within(screen.getByTestId("dimming-param-table"));
       expect(table.getAllByRole("columnheader")).toHaveLength(5);
       expect(table.getByText("主因").closest("tr")).toHaveTextContent("LED ≤130W");
@@ -4290,12 +4352,12 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(filters.getByRole("button", { name: /1B 配电箱/ }));
       expect(screen.queryByTestId("alarm-cluster-PLAN-1")).toBeNull();
       expect(screen.getByTestId("alarm-cluster-PLAN-box")).toBeVisible();
-      fireEvent.click(screen.getByText(/消不掉，留在真故障的明细/));
+      fireEvent.click(screen.getByText(/消不掉，留真故障/));
       expect(screen.queryByTestId("dimming-param-table")).toBeNull();
       expect(screen.getByTestId("alarm-cluster-LAMP-K")).toBeVisible();
       data.noise_groups![0].dimming_analysis!.pct_mode = { configured: false, reserve_pct: null, estimated_cleared: 0, estimated_remain: 2, examples: [] };
       view.rerender(panel());
-      fireEvent.click(screen.getByText(/改完能消除的明细/));
+      fireEvent.click(screen.getByText(/可消除明细/));
       fireEvent.click(screen.getByRole("tab", { name: /方式 B/ }));
       expect(screen.getByText(/当前城市未配置百分比参数/)).toBeVisible();
       expect(view.container).not.toHaveTextContent(/htch|under05|lamp_isp|ledHid|sodium/);
@@ -4340,9 +4402,9 @@ describe("Lighting asset shortcuts", () => {
         />
       </ToastProvider>,
     );
-    expect(screen.getByTestId("noise-group-dimming")).toHaveTextContent("LED ≤100W 为 0.15A、>100W 为 0.2A");
-    expect(screen.getByTestId("noise-group-dimming").textContent).not.toContain("0.5A");
-    fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
+    expect(screen.getByTestId("noise-workspace")).toHaveTextContent("LED ≤100W 为 0.15A、>100W 为 0.2A");
+    expect(screen.getByTestId("noise-workspace").textContent).not.toContain("0.5A");
+    fireEvent.click(screen.getByTestId("noise-group-dimming"));
     expect(screen.queryByTestId("dimming-param-table")).toBeNull();
     expect(screen.getByTestId("alarm-cluster-PLAN-611")).toBeVisible();
     funnelView.unmount();
@@ -4696,7 +4758,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(await screen.findByText("← 返回告警台继续分析"));
       expect(screen.getByTestId("alarm-cluster-PLAN-A")).toHaveTextContent("已校准");
       expect(screen.queryByTestId("alarm-cluster-PLAN-B")).toBeNull();
-      expect(screen.getByTestId("alarm-filter-plan_false")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("④ 配置与阈值降噪").closest("button")).toHaveAttribute("aria-pressed", "true");
     } finally {
       close();
     }

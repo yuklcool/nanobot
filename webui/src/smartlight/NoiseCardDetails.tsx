@@ -68,7 +68,7 @@ export function NoiseSummary({ data: a }: { data: NoiseCardAnalysis }) {
 type Props = {
   data: NoiseCardAnalysis;
   rows: Row[];
-  query: string;
+  matchingIds?: Set<string>;
   disabled: boolean;
   change: (restore: boolean, config?: NoiseRuleCalibrationConfig) => Promise<boolean>;
   locate: (target: SmartLightCanvasFocusTarget) => void;
@@ -81,15 +81,12 @@ function Progress({ done, total }: { done: number; total: number }) {
   </span>;
 }
 
-export function NoiseCardDetails({ data, rows, query, disabled, change, locate, onPatrol }: Props) {
-  const [search, setSearch] = useState("");
+export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, locate, onPatrol }: Props) {
   const [pending, setPending] = useState(false);
   const [buffer, setBuffer] = useState(data.kind === "switch_window" ? data.selected_buffer_min : 25);
   const [delay, setDelay] = useState(data.kind === "sunrise_daylit" ? data.applied_delay_min ?? data.default_delay_min : 15);
   const [limit, setLimit] = useState(30);
-  const words = (query + " " + search).trim().toLowerCase().split(/\s+/);
-  const matches = (r: Row) => words.every(word => [r.title, r.road, r.rtu_code, r.evidence, r.controller_code,
-    r.original_setting, r.recommendation, r.resolved ? "已处理" : "待处理"].some(v => v?.toLowerCase().includes(word)));
+  const matches = (r: Row) => !matchingIds || matchingIds.has(r.event_id);
   const visible = rows.filter(matches);
   const byId = new Map(rows.map(r => [r.event_id, r]));
   const more = visible.length > limit && <Button variant="outline" size="sm" onClick={() => setLimit(limit + 30)}>
@@ -127,9 +124,7 @@ export function NoiseCardDetails({ data, rows, query, disabled, change, locate, 
     const ledger = data.kind === "ledger";
     return <>
       <div className={wrap}>
-        <input type="search" aria-label="搜索本卡设备" placeholder="搜索设备、路名、箱号或实测依据"
-          className="h-9 min-w-0 flex-1 basis-56 rounded-lg border bg-background px-3" value={search}
-          onChange={e => setSearch(e.target.value)} />
+        <span className="text-muted-foreground">按组操作覆盖本组全部设备</span>
         <label className={wrap}><input type="checkbox" checked={pending} onChange={e => setPending(e.target.checked)} />只看待处理</label>
       </div>
       {subdivisions.map(([code, label, hint]) => {
