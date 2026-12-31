@@ -130,14 +130,35 @@ class CanvasAlarmsRequest(CanvasBriefingRequest):
     filter: Literal["all", "cabinet", "lamp", "recovered", "plan_false"] | None = None
 
 
+class DimmingCalibrationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    mode: Literal["global", "pct", "dim_floor"]
+    band_key: str | None = Field(default=None, min_length=1, max_length=40)
+    threshold_a: float | None = Field(default=None, gt=0, le=50)
+
+    @model_validator(mode="after")
+    def _check_threshold(self) -> DimmingCalibrationConfig:
+        if self.mode == "global" and self.threshold_a is None:
+            raise ValueError("请选择欠流下限。")
+        return self
+
+
 class CanvasAlarmsCalibrateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     action: Literal["calibrate", "restore"]
     noise_only: bool = False
+    dimming_config: DimmingCalibrationConfig | None = None
     rule_key: Literal["under05", "rating", "timing", "lit_stale", "overcurrent_mismatch", "empty_circuit",
                       "contactor_timing", "early_shutoff", "sunrise_daylit", "orphan_ledger",
                       "chronic_offline_ledger", "dimming", "ledger", "switch_window", "all"]
+
+    @model_validator(mode="after")
+    def _check_dimming(self) -> CanvasAlarmsCalibrateRequest:
+        if self.dimming_config is not None and (self.action != "calibrate" or self.rule_key not in {"under05", "dimming"}):
+            raise ValueError("只有处理单灯调光欠流时才能设置方案。")
+        return self
 
 
 class CanvasAlarmsDisposeRequest(BaseModel):

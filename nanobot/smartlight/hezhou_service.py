@@ -20,11 +20,13 @@ from nanobot.smartlight.alarm_triage import (
     NOISE_GROUPS,
     OFFLINE_RULE,
     RULES,
+    build_dimming_analysis,
     cut_window,
     maintenance_eligible,
     noise_fix_rows,
     noise_groups,
     separate_plan_alarms,
+    validate_dimming_config,
 )
 from nanobot.smartlight.circuit_governance import configured_alarms
 from nanobot.smartlight.client import SmartWebClient
@@ -4149,8 +4151,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if not snap or snap["snapshot_id"] != snapshot_id:
             snap = await self._load_full_alarms_snapshot()
         all_clusters = cast(list[dict[str, Any]], snap["all_clusters"])
-        records = cast(list[dict[str, Any]], snap["plan_records"])
-        calibrated = self._ledger.alarm_calibrations()
+        # Resolution belongs to this response, never mutate the shared raw snapshot.
+        records = [dict(row) for row in snap["plan_records"]]
+        configs = self._ledger.alarm_calibration_configs()
+        calibrated = set(configs)
+        groups = noise_groups(
+            records, all_clusters, calibrated, undercurrent_params=snap.get("undercurrent_params"),
+            unrated_boxes=snap["funnel"].get("unrated_boxes"), unrated_disabled=snap["funnel"].get("unrated_disabled"),
+            calibration_configs=configs,
+        )
         rules: list[dict[str, Any]] = []
         uc_note = undercurrent_rule_note(cast(dict[str, float] | None, snap.get("undercurrent_params")))
         for key in RULES:
@@ -4164,7 +4173,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if key == "under05" and uc_note:
                 rule_entry["threshold_note"] = uc_note
             rules.append(rule_entry)
-        resolved = sum(row["rule_key"] in calibrated or bool(row.get("circuit_resolved")) for row in records)
+        resolved = sum(row["resolved"] for row in records)
         counts = {**snap["category_counts"], "plan_false": len(records) - resolved}
         if filter in {"cabinet", "lamp", "recovered"}:
             visible_clusters = [c for c in all_clusters if c["kind"] == filter and not c["disposed"]]
@@ -4178,7 +4187,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if cached and cached[2]["snapshot_id"] == snap["snapshot_id"]:
             self._dispatch_sheets[snap["snapshot_id"]] = (cached[0], cached[1], {
                 "funnel": snap["funnel"], "all_clusters": all_clusters, "repair_details": snap["repair_details"],
-                "offline_ledger": snap["offline_ledger"], "plan_records": records,
+                "offline_ledger": snap["offline_ledger"], "plan_records": snap["plan_records"],
+                "undercurrent_params": snap.get("undercurrent_params"),
             })
             while len(self._dispatch_sheets) > 4:
                 self._dispatch_sheets.pop(next(iter(self._dispatch_sheets)))
@@ -4186,22 +4196,28 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "snapshot_id": snap["snapshot_id"],
             "funnel": {**snap["funnel"], "plan_calibrated": resolved, "category_counts": counts},
             "plan_rules": rules,
-            "noise_groups": noise_groups(
-                records, all_clusters, calibrated, undercurrent_params=snap.get("undercurrent_params"),
-                unrated_boxes=snap["funnel"].get("unrated_boxes"), unrated_disabled=snap["funnel"].get("unrated_disabled"),
-            ),
+            "noise_groups": groups,
             "category_counts": counts,
             "clusters": visible_clusters,
             "offline_ledger": snap["offline_ledger"],
         }
 
-    async def calibrate_canvas_alarms(self, *, action: str, rule_key: str, noise_only: bool = False) -> dict[str, Any]:
+    async def calibrate_canvas_alarms(
+        self, *, action: str, rule_key: str, noise_only: bool = False, dimming_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if action not in {"calibrate", "restore"} or rule_key not in (*RULES, *NOISE_GROUPS, OFFLINE_RULE, "all"):
             raise SmartLightError("请选择有效的校准操作和成因。")
         # Only the local review state changes. Never dispose upstream alerts or adjust live thresholds.
         keys = (*RULES, OFFLINE_RULE) if action == "restore" and not noise_only else RULES
         selected = keys if rule_key == "all" else NOISE_GROUPS.get(rule_key, (rule_key,))
-        self._ledger.set_alarm_calibrations(selected, restore=action == "restore")
+        if dimming_config is not None:
+            if action != "calibrate" or rule_key not in {"under05", "dimming"}:
+                raise SmartLightError("只有处理单灯调光欠流时才能设置方案。")
+            snap = self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot()
+            records = snap["plan_records"]
+            analysis = build_dimming_analysis(records, snap.get("undercurrent_params"))
+            dimming_config = validate_dimming_config(dimming_config, analysis, records)
+        self._ledger.set_alarm_calibrations(selected, restore=action == "restore", config=dimming_config)
         if OFFLINE_RULE in selected:
             self._circuits_changed()
         recent = self._recent_alarm_snapshot()
@@ -4631,7 +4647,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     filename=f"贺州照明原系统参数修改清单_{today_str}.xlsx", sheet_title="原系统参数修改清单",
                     columns=["修改项目", "道路", "配电箱终端号", "灯杆号", "设备及灯臂", "告警类型", "告警状态",
                              "原设置或台账", "推荐修改内容", "实测依据"],
-                    rows=noise_fix_rows(snapshot["plan_records"], node),
+                    rows=noise_fix_rows(
+                        snapshot["plan_records"], node, self._ledger.alarm_calibration_configs().get("under05"),
+                        snapshot.get("undercurrent_params"),
+                    ),
                 )
             clusters = cast(list[dict[str, Any]], snapshot["all_clusters"])
             details = snapshot["repair_details"]

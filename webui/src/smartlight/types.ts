@@ -462,7 +462,12 @@ export type CanvasAlarmFilter = "all" | "cabinet" | "lamp" | "recovered" | "disp
 type SingleNoiseRule = "lit_stale" | "early_shutoff" | "sunrise_daylit" | "orphan_ledger";
 export type AlarmRuleKey = "under05" | "rating" | "timing" | "overcurrent_mismatch" | "empty_circuit" | "contactor_timing" | SingleNoiseRule;
 export type NoiseGroupKey = "dimming" | "ledger" | "switch_window" | SingleNoiseRule;
+export type DimmingCalibrationConfig = { band_key?: string } & (
+  | { mode: "global"; threshold_a: number }
+  | { mode: "pct" | "dim_floor" }
+);
 export type AlarmCalibration = {
+  dimming_config?: DimmingCalibrationConfig;
   action: "calibrate" | "restore";
   rule_key: AlarmRuleKey | NoiseGroupKey | "all" | "chronic_offline_ledger";
   noise_only?: boolean;
@@ -475,6 +480,12 @@ export interface DimmingBand {
 }
 
 export interface DimmingAnalysis {
+  applied_1a?: {
+    mode: DimmingCalibrationConfig["mode"] | "all"; band_key: string | null; band_label: string | null;
+    threshold_a: number | null; reserve_pct: number | null; summary: string;
+    resolved_count: number; remaining_count: number;
+  } | null;
+  applied_1b?: { applied: boolean; resolved_count: number; remaining_count: number };
   single_lamp_count: number;
   cabinet_rating_count: number;
   unrated_boxes: number | null;
@@ -495,11 +506,11 @@ export interface DimmingAnalysis {
     }[];
   } | null;
   pct_mode: {
-    configured: boolean; reserve_pct: number | null;
+    configured: boolean; reserve_pct: number | null; estimated_cleared: number; estimated_remain: number;
     examples: { watts: number; count: number; pct_limit_a: number; dim50_a: number; safe_at_dim50: boolean }[];
   };
   dim_floor_mode: {
-    covered_count: number;
+    covered_count: number; clearable_count: number;
     items: { watts: number; count: number; min_dimming_pct: number; current_a: number; above_threshold: boolean }[];
   };
   cabinet_items: {
@@ -574,6 +585,7 @@ export interface CanvasAlarmFunnel {
 }
 
 export interface CanvasAlarmCluster {
+  resolved?: boolean;
   lamp_type_name?: string | null;
   rated_w?: number | null;
   measured_a?: number | null;
@@ -1540,6 +1552,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       recommendation: asStr(rec.recommendation),
       nature: kind === "cabinet" || rec.nature === "urgent" ? "urgent" : rec.nature === "communication" ? "communication" : "hardware",
       periodic: asBool(rec.periodic),
+      resolved: typeof rec.resolved === "boolean" ? rec.resolved : undefined,
       circuit_resolved: asBool(rec.circuit_resolved),
       kind,
       severity,

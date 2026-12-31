@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS local_alarm_calibrations (
         'under05', 'rating', 'timing', 'lit_stale', 'overcurrent_mismatch', 'empty_circuit',
         'contactor_timing', 'chronic_offline_ledger', 'early_shutoff', 'sunrise_daylit', 'orphan_ledger'
     )),
-    calibrated_at TEXT NOT NULL
+    calibrated_at TEXT NOT NULL,
+    config_json TEXT
 );
 """
 
@@ -202,11 +203,14 @@ class SmartLightOpsLedger:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='local_alarm_calibrations'").fetchone()
                 migrate = old and "orphan_ledger" not in old[0]
+                columns = {row[1] for row in db.execute("PRAGMA table_info(local_alarm_calibrations)")}
+                if old and "config_json" not in columns:
+                    db.execute("ALTER TABLE local_alarm_calibrations ADD COLUMN config_json TEXT")
                 if migrate:
                     db.execute("ALTER TABLE local_alarm_calibrations RENAME TO previous_calibrations")
                 db.execute(_CALIBRATIONS)
                 if migrate:
-                    db.execute("INSERT INTO local_alarm_calibrations SELECT rule_key, calibrated_at FROM previous_calibrations")
+                    db.execute("INSERT INTO local_alarm_calibrations SELECT rule_key, calibrated_at, config_json FROM previous_calibrations")
                     db.execute("DROP TABLE previous_calibrations")
             if self._db_path is not None:
                 self._merge_legacy_root_ledger_locked(self._db_path)
@@ -490,14 +494,26 @@ class SmartLightOpsLedger:
         with self._lock:
             return {row[0] for row in self._conn.execute("SELECT rule_key FROM local_alarm_calibrations")}
 
-    def set_alarm_calibrations(self, keys: Iterable[str], *, restore: bool) -> None:
+    def alarm_calibration_configs(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {key: json.loads(raw) if raw else {} for key, raw in self._conn.execute(
+                "SELECT rule_key, config_json FROM local_alarm_calibrations"
+            )}
+
+    def set_alarm_calibrations(
+        self, keys: Iterable[str], *, restore: bool, config: dict[str, Any] | None = None,
+    ) -> None:
         with self._lock, self._conn:
             if restore:
                 self._conn.executemany("DELETE FROM local_alarm_calibrations WHERE rule_key = ?", [(k,) for k in keys])
             else:
+                # A group write commits both switches together. Only the lamp rule owns the selected mode.
+                raw = json.dumps(config, allow_nan=False) if config is not None else None
                 self._conn.executemany(
-                    "INSERT OR IGNORE INTO local_alarm_calibrations (rule_key, calibrated_at) VALUES (?, CURRENT_TIMESTAMP)",
-                    [(k,) for k in keys],
+                    "INSERT INTO local_alarm_calibrations (rule_key, calibrated_at, config_json) "
+                    "VALUES (?, CURRENT_TIMESTAMP, ?) ON CONFLICT(rule_key) DO UPDATE SET "
+                    "calibrated_at = CURRENT_TIMESTAMP, config_json = excluded.config_json",
+                    [(k, raw if k == "under05" else None) for k in keys],
                 )
 
     def get_disposed_map(self, *, rehearsal: bool = True) -> dict[str, str]:

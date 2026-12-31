@@ -364,12 +364,15 @@ export function AlarmsFunnelView({
     }
   }
 
-  async function calibrate(rule_key: AlarmCalibration["rule_key"], restore: boolean) {
+  async function calibrate(
+    rule_key: AlarmCalibration["rule_key"], restore: boolean, dimming_config?: AlarmCalibration["dimming_config"],
+  ) {
     if (busyKey || !onCalibrate) return false;
     setBusyKey(rule_key);
     const attempt = beginAttempt();
     try {
       await onCalibrate({ rule_key, action: restore ? "restore" : "calibrate",
+        ...(dimming_config && { dimming_config }),
         ...(rule_key === "all" && restore && { noise_only: true }),
       });
       if (restore) setMovedOnly(false);
@@ -723,7 +726,7 @@ export function AlarmsFunnelView({
                               {ruleTitles[cluster.rule_key]}
                             </span>
                             <span>{cluster.periodic ? "周期记录（非当前）" : "当前活跃"}</span>
-                            {(cluster.circuit_resolved || calibrated.has(cluster.rule_key)) &&
+                            {(cluster.resolved ?? (cluster.circuit_resolved || calibrated.has(cluster.rule_key))) &&
                               <span className="text-emerald-700 dark:text-emerald-300">已校准</span>}
                           </>
                         ) : <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>}

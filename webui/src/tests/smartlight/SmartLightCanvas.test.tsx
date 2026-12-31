@@ -4061,7 +4061,7 @@ describe("Lighting asset shortcuts", () => {
     }
   });
 
-  it("renders live dimming analysis, compares candidates and filters lamp and cabinet samples", () => {
+  function dimmingFixture() {
     const groups = fixtureNoiseGroups(false, "dimming", 4);
     const box = { event_id: "PLAN-box", title: "沿江路2号箱 / 回路欠电流", rtu_code: "9082", road: "沿江路",
       original_setting: "第2支路B相第1回路 告警时8.1A，基准12.2A。", recommendation: "按调光时段复核基准。",
@@ -4085,20 +4085,83 @@ describe("Lighting asset shortcuts", () => {
           { threshold_a: 0.12, estimated_cleared: 2, estimated_remain: 0, direct_cleared: 1, direct_remain: 0,
             safety_level: "recommended", safety_label: "推荐试算", safety_note: "核查部分损坏。" },
         ] },
-      pct_mode: { configured: true, reserve_pct: 36, examples: [
+      pct_mode: { configured: true, reserve_pct: 36, estimated_cleared: 2, estimated_remain: 0, examples: [
         { watts: 55, count: 2, pct_limit_a: 0.09, dim50_a: 0.13, safe_at_dim50: true }] },
-      dim_floor_mode: { covered_count: 2, items: [
+      dim_floor_mode: { covered_count: 2, clearable_count: 2, items: [
         { watts: 55, count: 2, min_dimming_pct: 75, current_a: 0.1875, above_threshold: true }] },
       cabinet_items: [box],
     };
-    const data = normalizeAlarms({
-      noise_groups: [{ ...groups[0], dimming_analysis: analysis }, ...groups.slice(1)],
+    return {
+      funnel: { raw_total: 4, plan_total: 4, actionable_events: 0 },
+      noise_groups: [{ ...groups[0], dimming_analysis: analysis }, ...groups.slice(1)] as const,
       clusters: [...[0.13, 0.24, 0.39].map((measured_a, i) => ({
         kind: "plan_false", event_id: "PLAN-" + i, rule_key: "under05", band_key: i === 2 ? "sodium-1" : "ledHid-1",
         title: "沿江路00" + i, rated_w: i === 2 ? 210 : 55, measured_a, measured_w: 28, measured_v: 224,
         threshold_a: i === 2 ? null : 0.18, dimming_pct: 52, periodic: i === 1,
       })), { ...box, kind: "plan_false", rule_key: "rating" }],
-    });
+    };
+  }
+
+  it("applies dimming analysis modes and restores each section without changing the other", async () => {
+    const fixture = dimmingFixture();
+    const calibrate = vi.fn().mockResolvedValue(undefined);
+    const renderPanel = (mode = "", box = false) => {
+      const count = (mode ? 2 : 0) + Number(box);
+      const group = fixture.noise_groups[0];
+      const analysis = { ...group.dimming_analysis,
+        applied_1a: mode ? { mode, band_key: "ledHid-1", threshold_a: mode === "global" ? 0.12 : null,
+          summary: mode === "global" ? "方式 A：LED ≤130W 改至 0.12A" : "方式 B：LED ≤130W 百分比 36%",
+          resolved_count: 2, remaining_count: 1 } : null,
+        applied_1b: { applied: box, resolved_count: Number(box), remaining_count: Number(!box) } };
+      const data = normalizeAlarms({ ...fixture, snapshot_id: mode + String(box),
+        plan_rules: [{ rule_key: "under05", calibrated: !!mode }, { rule_key: "rating", calibrated: box }],
+        clusters: fixture.clusters.map((r, i) => ({ ...r, resolved: i < 2 ? !!mode : i === 3 && box })),
+        noise_groups: [{ ...group, applied_count: count, pending_count: 4 - count, dimming_analysis: analysis },
+          ...fixture.noise_groups.slice(1)] });
+      return <ToastProvider><AlarmsFunnelView data={data} loading={false} filter="plan_false" onFilterChange={vi.fn()}
+        onDispose={vi.fn()} onCalibrate={calibrate} onExportRepairXlsx={vi.fn()}
+        onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    };
+    const view = render(renderPanel());
+    const click = async (name: RegExp, payload: object) => {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+      expect(calibrate).toHaveBeenLastCalledWith(payload);
+    };
+    const cfg = { action: "calibrate", rule_key: "under05" };
+    const band_key = "ledHid-1";
+    try {
+      fireEvent.click(within(screen.getByTestId("noise-group-dimming")).getByText("查看能消哪些"));
+      expect(screen.getByText("确认整项处理")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: /0.18A.*现行/ }));
+      expect(within(screen.getByTestId("dimming-1a-actions")).getByRole("button")).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: /0.12A.*推荐/ }));
+      await click(/按 0.12A 应用 1A/, { ...cfg, dimming_config: { mode: "global", band_key, threshold_a: 0.12 } });
+      view.rerender(renderPanel("global"));
+      expect(screen.getByText(/已生效：方式 A.*已消 2 条/)).toBeVisible();
+      expect(screen.getByText("当前选择已生效，无需重复应用")).toBeDisabled();
+      expect(screen.getByText(/其他档位 1 条不受影响/)).toBeVisible();
+      expect(screen.getByTestId("alarm-cluster-PLAN-0")).toHaveTextContent("已处理");
+      expect(screen.getByTestId("alarm-cluster-PLAN-2")).toHaveTextContent("仍留核查");
+      expect(screen.getByText("一键处理剩余项（2 条）")).toBeVisible();
+      expect(screen.getByText("撤销整项")).toBeVisible();
+      await click(/单独处理 1B/, { action: "calibrate", rule_key: "rating" });
+      view.rerender(renderPanel("global", true));
+      expect(screen.getByTestId("dimming-1b-actions")).toHaveTextContent("已处理 1B");
+      await click(/撤销 1B 处理/, { action: "restore", rule_key: "rating" });
+      fireEvent.click(screen.getByRole("tab", { name: /方式 B/ }));
+      await click(/按百分比 36% 应用 1A/, { ...cfg, dimming_config: { mode: "pct", band_key } });
+      view.rerender(renderPanel("pct"));
+      expect(screen.getByRole("tab", { name: /方式 B/ })).toHaveAttribute("aria-selected", "true");
+      fireEvent.click(screen.getByRole("tab", { name: /方式 C/ }));
+      await click(/按提高最低调光应用 1A/, { ...cfg, dimming_config: { mode: "dim_floor", band_key } });
+      await click(/撤销 1A 设置/, { action: "restore", rule_key: "under05" });
+      await click(/一键处理剩余项/, { action: "calibrate", rule_key: "dimming" });
+      await click(/撤销整项/, { action: "restore", rule_key: "dimming" });
+    } finally { view.unmount(); }
+  });
+
+  it("renders live dimming analysis, compares candidates and filters lamp and cabinet samples", () => {
+    const data = normalizeAlarms(dimmingFixture());
     const locate = vi.fn();
     const panel = () => <ToastProvider><NoiseGovernancePanel data={data} keyword="" canApply busy={false}
       apply={vi.fn()} locate={locate} /></ToastProvider>;
@@ -4144,7 +4207,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByText(/消不掉，留在真故障的明细/));
       expect(screen.queryByTestId("dimming-param-table")).toBeNull();
       expect(screen.getByTestId("alarm-cluster-LAMP-K")).toBeVisible();
-      data.noise_groups![0].dimming_analysis!.pct_mode = { configured: false, reserve_pct: null, examples: [] };
+      data.noise_groups![0].dimming_analysis!.pct_mode = { configured: false, reserve_pct: null, estimated_cleared: 0, estimated_remain: 2, examples: [] };
       view.rerender(panel());
       fireEvent.click(screen.getByText(/改完能消除的明细/));
       fireEvent.click(screen.getByRole("tab", { name: /方式 B/ }));

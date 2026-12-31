@@ -92,16 +92,48 @@ def _threshold_candidates(threshold: float) -> list[float]:
     return values
 
 
-def _threshold_simulation(rows: list[Row], threshold: float, ranked: list[tuple[float, int]]) -> Row:
+def _effective_current(row: Row, limit: float | None) -> float | None:
+    amps, watts = reading(row.get("measured_a")), _watts(row)
+    if amps is None:
+        return None
+    if limit is not None and amps <= limit:
+        return amps
+    return min(amps, watts * 0.5 / 220) if watts else None
+
+
+def _pct_clears(row: Row, reserve: float | None, limit: float | None) -> bool:
+    watts = _watts(row)
+    amps = _effective_current(row, limit)
+    return (watts is not None and reserve is not None and amps is not None
+            and amps > round(watts / 220 * reserve / 100, 2))
+
+
+def _floor_mode(ranked: list[tuple[float, int]], threshold: float | None) -> Row:
+    items: list[Row] = []
+    for watts, count in ranked:
+        if threshold and watts * 0.5 / 220 <= threshold:
+            floor = min(100, (math.floor(threshold * 220 * 20 / watts + 1e-9) + 1) * 5)
+            amps = watts * floor / 100 / 220
+            items.append({"watts": watts, "count": count, "min_dimming_pct": floor,
+                          "current_a": round(amps, 4), "above_threshold": amps > threshold})
+            if len(items) == 4:
+                break
+    return {"items": items, "covered_count": sum(r["count"] for r in items),
+            "clearable_count": sum(r["count"] for r in items if r["above_threshold"])}
+
+
+def _threshold_simulation(
+    rows: list[Row], threshold: float, ranked: list[tuple[float, int]], saved: float | None = None,
+) -> Row:
     direct: list[float] = []
     estimates: list[float] = []
     missing = 0
     for row in rows:
-        amps, watts = reading(row.get("measured_a")), _watts(row)
+        amps = reading(row.get("measured_a"))
         if amps is not None and amps <= threshold:
             direct.append(amps)
-        elif amps is not None and watts:
-            estimates.append(min(amps, watts * 0.5 / 220))
+        elif (estimate := _effective_current(row, threshold)) is not None:
+            estimates.append(estimate)
         else:
             missing += 1
     basis = f"{len(direct)} 条实测低流直接比对，{len(estimates)} 条末次电流已回升，按额定瓦数、220V 和 50% 调光估算。"
@@ -110,7 +142,12 @@ def _threshold_simulation(rows: list[Row], threshold: float, ranked: list[tuple[
     levels = [("current", "现行设置"), ("conservative", "小幅放宽"), ("recommended", "推荐试算"),
               ("caution", "谨慎下调"), ("risk", "漏报风险高")]
     candidates: list[Row] = []
-    for cand, (level, label) in zip(_threshold_candidates(threshold), levels, strict=True):
+    options = _threshold_candidates(threshold)
+    if saved and 0 < saved < threshold and saved not in options:
+        index = sum(c > saved for c in options)
+        options.insert(index, saved)
+        levels.insert(index, ("risk" if index >= 4 else "caution", "已保存设置"))
+    for cand, (level, label) in zip(options, levels, strict=True):
         cleared = sum(amp > cand for amp in direct)
         estimated = cleared + (sum(amp > cand for amp in estimates) + missing if cand < threshold else 0)
         note = "保持原下限，按原告警数量核对。" if level == "current" else "下限越低，越可能漏报部分灯头损坏。"
@@ -132,6 +169,7 @@ def _threshold_simulation(rows: list[Row], threshold: float, ranked: list[tuple[
 
 def build_dimming_analysis(
     records: list[Row], undercurrent_params: Any, unrated_boxes: int | None = None, unrated_disabled: int | None = None,
+    *, config: Row | None = None,
 ) -> Row:
     """A single immutable snapshot supplies the distribution, estimates and cabinet comparison."""
     bands = undercurrent_param_bands(undercurrent_params)
@@ -162,20 +200,16 @@ def build_dimming_analysis(
     main = grouped[primary] if primary else []
     ranked = _rank_watts(main)
     threshold = bands[primary]["threshold_a"] if primary else None
+    saved = config.get("threshold_a") if config and config.get("band_key") == primary else None
     pct = bands[primary]["reserve_pct"] if primary else None
     examples: list[Row] = []
-    floors: list[Row] = []
-    for watts, count in ranked:
+    pct_cleared = sum(_pct_clears(row, pct, threshold) for row in main)
+    for watts, count in ranked[:4]:
         half = watts * 0.5 / 220
-        if pct is not None and len(examples) < 4:
+        if pct is not None:
             limit = round(watts / 220 * pct / 100, 2)
             examples.append({"watts": watts, "count": count, "pct_limit_a": limit,
                              "dim50_a": round(half, 2), "safe_at_dim50": round(half, 2) > limit})
-        if threshold and half <= threshold and len(floors) < 4:
-            floor = min(100, math.ceil(threshold * 220 * 20 / watts) * 5)
-            amps = watts * floor / 100 / 220
-            floors.append({"watts": watts, "count": count, "min_dimming_pct": floor,
-                           "current_a": round(amps, 4), "above_threshold": amps > threshold})
     return {
         "single_lamp_count": len(lamps), "cabinet_rating_count": len(cabinets), "cabinet_items": cabinets,
         "unrated_boxes": unrated_boxes, "unrated_disabled": unrated_disabled,
@@ -184,17 +218,115 @@ def build_dimming_analysis(
         "bands": list(bands.values()), "primary_band_key": primary, "wattage_filters": filters,
         "primary_top2_wattages": [f"{w:g}W" for w, _ in ranked[:2]],
         "primary_top2_share_pct": round(sum(n for _, n in ranked[:2]) * 100 / len(main), 1) if main else None,
-        "threshold_simulation": _threshold_simulation(main, threshold, ranked) if main and threshold else None,
-        "pct_mode": {"configured": pct is not None, "reserve_pct": pct, "examples": examples},
-        "dim_floor_mode": {"items": floors, "covered_count": sum(row["count"] for row in floors)},
+        "threshold_simulation": _threshold_simulation(main, threshold, ranked, saved) if main and threshold else None,
+        "pct_mode": {"configured": pct is not None, "reserve_pct": pct, "examples": examples,
+                     "estimated_cleared": pct_cleared, "estimated_remain": len(main) - pct_cleared},
+        "dim_floor_mode": _floor_mode(ranked, threshold),
+    }
+
+
+def _target_band(analysis: Row, key: str | None) -> Row:
+    return next((band for band in analysis.get("bands", []) if band["band_key"] == key), Row())
+
+
+def _target_floors(records: list[Row], band: Row) -> Row:
+    rows = [r for r in records if r["rule_key"] == "under05" and r.get("band_key") == band.get("band_key")]
+    return _floor_mode(_rank_watts(rows), band.get("threshold_a"))
+
+
+def validate_dimming_config(config: Row, analysis: Row, records: list[Row]) -> Row:
+    key = config.get("band_key") or analysis["primary_band_key"]
+    band = _target_band(analysis, key)
+    if not band.get("hit_count") or key == "unmapped":
+        raise SmartLightError("当前档位没有可核实的命中记录，请刷新后重选。")
+    mode = config.get("mode")
+    # Pin the actual band so a different leading band tomorrow cannot inherit this setting.
+    saved: Row = {"mode": mode, "band_key": key}
+    if mode == "global":
+        cand = reading(config.get("threshold_a"))
+        if not band["threshold_a"] or not cand or not 0 < cand <= 50 or cand >= band["threshold_a"]:
+            raise SmartLightError("请选择低于现行下限的阈值后再应用。")
+        saved["threshold_a"] = cand
+    elif mode == "pct":
+        if band["reserve_pct"] is None:
+            raise SmartLightError("当前城市主因档未配置预留百分比，暂不能启用百分比模式。")
+    elif mode == "dim_floor":
+        if not _target_floors(records, band)["clearable_count"]:
+            raise SmartLightError("当前没有可通过提高最低调光消除的灯具瓦数。")
+    else:
+        raise SmartLightError("请选择有效的单灯欠流处理方式。")
+    return saved
+
+
+def is_plan_record_resolved(
+    record: Row, calibrated: set[str], calibration_configs: dict[str, Row], dimming_analysis: Row | None = None,
+) -> bool:
+    if record.get("circuit_resolved"):
+        return True
+    key = record["rule_key"]
+    if key not in calibrated:
+        return False
+    cfg = calibration_configs.get("under05")
+    if key != "under05" or not cfg:
+        return True
+    analysis = dimming_analysis or {}
+    target = cfg.get("band_key") or analysis.get("primary_band_key")
+    if not target or record.get("band_key") != target:
+        return False
+    if cfg["mode"] == "global":
+        limit, cand = reading(record.get("threshold_a")), reading(cfg.get("threshold_a"))
+        if limit is None or cand is None or cand >= limit:
+            return False
+        eff = _effective_current(record, limit)
+        return eff is None or eff > cand
+    if cfg["mode"] == "pct":
+        band = _target_band(analysis, target)
+        return _pct_clears(record, band.get("reserve_pct"), reading(record.get("threshold_a", band.get("threshold_a"))))
+    if cfg["mode"] == "dim_floor":
+        watts = _watts(record)
+        return any(item["above_threshold"] and item["watts"] == watts
+                   for item in analysis.get("dim_floor_mode", {}).get("items", []))
+    return False
+
+
+def _amps(value: float) -> str:
+    return (f"{value:.2f}" if round(value, 2) == value else str(value)) + "A"
+
+
+def _dimming_status(analysis: Row, hits: list[Row], calibrated: set[str], cfg: Row) -> None:
+    count = sum(r["resolved"] for r in hits if r["rule_key"] == "rating")
+    analysis["applied_1b"] = {"applied": "rating" in calibrated, "resolved_count": count,
+                              "remaining_count": analysis["cabinet_rating_count"] - count}
+    analysis["applied_1a"] = None
+    if "under05" not in calibrated:
+        return
+    mode = cfg.get("mode", "all")
+    band = _target_band(analysis, cfg.get("band_key") or analysis["primary_band_key"]) if cfg else {}
+    label = band.get("label")
+    pct = band.get("reserve_pct")
+    summary = "工作台整项已核销"
+    if mode == "global":
+        summary = f"方式 A：{label} 改至 {_amps(cfg['threshold_a'])}"
+    elif mode == "pct":
+        summary = f"方式 B：{label} 百分比 " + (f"{pct:g}%" if pct is not None else "未配置")
+    elif mode == "dim_floor":
+        summary = f"方式 C：{label} 提高小瓦数最低调光"
+    count = sum(r["resolved"] for r in hits if r["rule_key"] == "under05")
+    analysis["applied_1a"] = {
+        "mode": mode, "band_key": band.get("band_key"), "band_label": label,
+        "threshold_a": cfg.get("threshold_a"), "reserve_pct": pct, "summary": summary,
+        "resolved_count": count, "remaining_count": analysis["single_lamp_count"] - count,
     }
 
 
 def noise_groups(
     records: list[Row], clusters: list[Row], calibrated: set[str], *, undercurrent_params: Any = None,
     unrated_boxes: int | None = None, unrated_disabled: int | None = None,
+    calibration_configs: dict[str, Row] | None = None,
 ) -> list[Row]:
-    """Classify only actionable roots, never their linked lamps or words in the evidence."""
+    """Annotate response records once so all counts reflect the same per-event decisions."""
+    configs = calibration_configs or {}
+    cfg = configs.get("under05", {})
     retained: dict[str, list[Row]] = {group: [] for group in NOISE_GROUPS}
     for c in clusters:
         if c["kind"] not in ("lamp", "cabinet") or c.get("disposed") or c.get("recovered"):
@@ -209,7 +341,17 @@ def noise_groups(
     groups: list[Row] = []
     for group, keys in NOISE_GROUPS.items():
         hits = [r for r in records if r["rule_key"] in keys]
-        done = sum(r["rule_key"] in calibrated or bool(r.get("circuit_resolved")) for r in hits)
+        analysis = None
+        target = None
+        if group == "dimming":
+            analysis = build_dimming_analysis(hits, undercurrent_params, unrated_boxes, unrated_disabled, config=cfg)
+            target = analysis
+            if cfg.get("mode") == "dim_floor" and cfg.get("band_key") and cfg["band_key"] != analysis["primary_band_key"]:
+                floors = _target_floors(hits, _target_band(analysis, cfg["band_key"]))
+                target = {**analysis, "dim_floor_mode": floors}
+        for row in hits:
+            row["resolved"] = is_plan_record_resolved(row, calibrated, configs, target)
+        done = sum(r["resolved"] for r in hits)
         periodic = sum(bool(r["periodic"]) for r in hits)
         groups.append({
             "group_key": group, "rule_keys": list(keys), "can_count": len(hits),
@@ -217,10 +359,10 @@ def noise_groups(
             "active_count": len(hits) - periodic, "periodic_count": periodic,
             "keep_count": len(retained[group]), "keep_items": retained[group],
         })
-        if group == "dimming":
-            groups[-1]["dimming_analysis"] = build_dimming_analysis(
-                hits, undercurrent_params, unrated_boxes, unrated_disabled,
-            )
+        if analysis is not None:
+            _dimming_status(analysis, hits, calibrated, cfg)
+            groups[-1]["dimming_analysis"] = analysis
+            groups[-1]["applied"] = (done == len(hits) and done > 0) or (calibrated.issuperset(keys) and not cfg)
     return groups
 
 
@@ -261,17 +403,40 @@ def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple
     return before, "按近 48 小时稳定带载电流复核额定值，核对线路容量后再调整"
 
 
-def noise_fix_rows(records: list[Row], node: str | None) -> list[list[str]]:
+def noise_fix_rows(
+    records: list[Row], node: str | None, dimming_config: Row | None = None, undercurrent_params: Any = None,
+) -> list[list[str]]:
     labels = {
         "dimming": "调光欠流", "ledger": "回路和灯具台账", "switch_window": "开关灯缓冲",
         "early_shutoff": "校时与计划同步", "sunrise_daylit": "异常亮灯延时与灰色地带", "orphan_ledger": "清理设备台账",
     }
     if node is not None and node not in labels:
         raise SmartLightError("请选择需要修改原系统配置的项目。")
+    cfg = dimming_config or {}
+    band = undercurrent_param_bands(undercurrent_params).get(cfg.get("band_key", ""), {})
+    floors = _target_floors(records, band) if cfg.get("mode") == "dim_floor" else {}
+
+    def recommendation(row: Row) -> str:
+        if not band or row["rule_key"] != "under05" or row.get("band_key") != band["band_key"]:
+            return row["recommendation"]
+        label = band["label"]
+        if cfg["mode"] == "global":
+            limit = band["threshold_a"]
+            if limit and cfg["threshold_a"] < limit:
+                return f"原系统单灯欠流下限：{label} 由 {_amps(limit)} 改为 {_amps(cfg['threshold_a'])}"
+            return f"{label} 现行下限已变化，请复核工作台目标 {_amps(cfg['threshold_a'])}"
+        if cfg["mode"] == "pct":
+            pct = band["reserve_pct"]
+            return f"{label} 启用百分比模式，按额定电流的 {pct:g}% 设置" if pct is not None else "请先核实预留百分比"
+        for item in floors["items"]:
+            if item["above_threshold"] and item["watts"] == _watts(row):
+                return f"{label} 提高最低调光至 {item['min_dimming_pct']}%，保持欠流下限"
+        return "提高最低调光未覆盖该瓦数，请另行核查"
+
     return [
         [label, r["road"], r["rtu_code"], r["device_code"] if r["has_pole"] else "",
          r["title"].rsplit(" / ", 1)[0], r["alarm_name"], "周期复发" if r["periodic"] else "当前未解除",
-         r["original_setting"], r["recommendation"], r["evidence"]]
+         r["original_setting"], recommendation(r), r["evidence"]]
         for group, label in labels.items() if node is None or group == node
         for r in records if r["rule_key"] in NOISE_GROUPS[group]
     ]

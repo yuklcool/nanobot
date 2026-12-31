@@ -835,9 +835,116 @@ def test_dimming_simulation_rebound_never_counts_at_current_threshold(threshold:
     assert example["watts"] == 55 and example["pct_limit_a"] == 0.09 and example["safe_at_dim50"]
     floor = result["dim_floor_mode"]["items"][0]
     assert floor["watts"] == 55 and floor["count"] == 2
-    assert floor["min_dimming_pct"] == min(100, round(threshold * 400))
-    assert not floor["above_threshold"]  # Equal to the threshold or capped at full output.
+    assert floor["min_dimming_pct"] == min(100, round(threshold * 400) + 5)
+    assert floor["above_threshold"] == (threshold < 55 / 220)
     assert len(set(options)) == len(options)
+
+
+def test_dimming_migration_and_snapshot(tmp_path: Path) -> None:
+    import sqlite3
+
+    from nanobot.smartlight.ops_ledger import LEDGER_FILENAME, SmartLightOpsLedger
+
+    with sqlite3.connect(tmp_path / LEDGER_FILENAME) as db:
+        db.execute("CREATE TABLE local_alarm_calibrations (rule_key TEXT PRIMARY KEY CHECK(rule_key IN "
+                   "('under05','rating','orphan_ledger')),calibrated_at TEXT NOT NULL)")
+        db.execute("INSERT INTO local_alarm_calibrations VALUES ('rating','2026-12-29 12:00:00')")
+    ledger = SmartLightOpsLedger(tmp_path)
+    assert ledger.alarm_calibration_configs() == {"rating": {}}
+    before = ledger.config_snapshot()
+    assert before["local_alarm_calibrations"][0]["calibrated_at"] == "2026-12-29 12:00:00"
+    cfg = {"mode": "global", "threshold_a": 0.1}
+    ledger.set_alarm_calibrations(["under05"], restore=False, config=cfg)
+    after = ledger.config_snapshot()
+    ledger.commit_configs(after, before)
+    assert ledger.alarm_calibrations() == {"rating"}
+    ledger.commit_configs(before, after)
+    ledger.close()
+    ledger = SmartLightOpsLedger(tmp_path)
+    assert ledger.alarm_calibration_configs() == {"rating": {}, "under05": cfg}
+    ledger.close()
+
+
+async def test_dimming_granular_calibrations(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from nanobot.webui.smartlight_routes import _dispatch_validated
+
+    lamp = dict(hitch_name="欠流报警", rtu_code="8071", lamp_type_name="LED", voltage=225, active_power=24,
+                is_switch_on=100, occur_time="2026-12-28 23:00:00", sample_at="2026-12-29 06:00:00")
+    box = dict(alarm_id="box", hitch_name="回路欠电流", rtu_code="8071", timed_rating=False,
+               hitch_intro="回路欠电流(4-B-11|23.75/30.30)", occur_date="2026-12-28 23:00:02")
+    params = {"htch003-ledHid-1-lampPower": 100, "htch003-ledHid-1-current": 0.15,
+              "htch003-ledHid-1-current-pct": 30, "htch003-ledHid-2-current": 0.25}
+    data = {"snapshot_at": "2026-12-29 08:00:00", "undercurrent_params": params,
+            "cabinets": [box], "recovered_cabinets": [], "recovered": [], "underload": [], "observations": [],
+            "lamps": [dict(lamp, alarm_id=str(i), lamp_post_code=f"甲路{i}", rated_w=w, lamp_isp=a)
+                      for i, (w, a) in enumerate([(60, .11), (60, .1), (60, .08), (60, .23),
+                                                   (90, .14), (30, .07), (180, .19)])]}
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+    ))
+    rpc = "smartlight.canvas.alarms_calibrate"
+    cfg = {"mode": "global", "threshold_a": .1, "band_key": "ledHid-1"}
+
+    async def change(key: str, expected: set[str], config: dict[str, Any] | None = None, *, undo: bool = False) -> dict:
+        payload: dict[str, Any] = {"action": "restore" if undo else "calibrate", "rule_key": key}
+        if config is not None:
+            payload["dimming_config"] = config
+        result = await _dispatch_validated(svc, rpc, payload)
+        assert {c["event_id"][5:] for c in result["clusters"] if c["resolved"]} == expected
+        group = result["noise_groups"][0]
+        assert group["applied_count"] == result["funnel"]["plan_calibrated"] == len(expected)
+        assert group["pending_count"] == result["category_counts"]["plan_false"] == 8 - len(expected)
+        assert group["applied"] == (len(expected) == 8)
+        assert result["funnel"]["plan_total"] == group["can_count"] == 8
+        return group["dimming_analysis"]
+
+    for payload in [
+        {"action": "restore", "rule_key": "under05", "dimming_config": cfg},
+        {"action": "calibrate", "rule_key": "rating", "dimming_config": cfg},
+        *[{"action": "calibrate", "rule_key": "under05", "dimming_config": bad}
+          for bad in [{"mode": "global"}, dict(cfg, threshold_a=float("nan")), dict(cfg, extra=True)]],
+    ]:
+        with pytest.raises(ValidationError):
+            await _dispatch_validated(svc, rpc, payload)
+    for bad in [dict(cfg, threshold_a=.15), dict(cfg, threshold_a=.2), {"mode": "pct", "band_key": "ledHid-2"},
+                {"mode": "dim_floor", "band_key": "ledHid-2"}]:
+        with pytest.raises(SmartLightError):
+            await change("under05", set(), bad)
+    assert not svc.ledger.alarm_calibrations()
+    analysis = await change("under05", {"3", "4"}, dict(cfg, threshold_a=.12))
+    assert analysis["applied_1a"]["remaining_count"] == 5
+    assert not analysis["applied_1b"]["applied"]
+    floor = analysis["dim_floor_mode"]["items"][0]
+    assert floor["watts"] == 60 and floor["min_dimming_pct"] == 60 and floor["above_threshold"]
+    selected = {"0", "3", "4"}
+    custom = await change("under05", selected, dict(cfg, threshold_a=.105))
+    assert .105 in [c["threshold_a"] for c in custom["threshold_simulation"]["candidates"]]
+    analysis = await change("under05", selected, cfg)
+    assert analysis["applied_1a"]["resolved_count"] == 3
+    assert analysis["applied_1a"]["threshold_a"] == .1
+    file = await svc.export_canvas_xlsx(kind="noise_fix_sheet", node="dimming")
+    rows = list(openpyxl.load_workbook(io.BytesIO(base64.b64decode(file["base64"]))).worksheets[0].values)
+    assert sum("由 0.15A 改为 0.10A" in r[-2] for r in rows[1:]) == 6
+    await change("rating", selected | {"box"})
+    await change("rating", selected, undo=True)
+    assert svc.ledger.alarm_calibration_configs() == {"under05": cfg}
+    analysis = await change("under05", {"0", "1", "3", "4", "5"}, {"mode": "pct"})
+    assert analysis["pct_mode"]["estimated_cleared"] == 5 and analysis["pct_mode"]["estimated_remain"] == 1
+    assert analysis["applied_1a"]["mode"] == "pct" and analysis["applied_1a"]["reserve_pct"] == 30
+    analysis = await change("under05", {"0", "1", "2", "3"}, {"mode": "dim_floor"})
+    assert analysis["dim_floor_mode"]["clearable_count"] == 4
+    analysis = await change("dimming", selected | {"box"}, cfg)
+    assert svc.ledger.alarm_calibration_configs() == {"under05": cfg, "rating": {}}
+    analysis = await change("under05", {"box"}, undo=True)
+    assert analysis["applied_1a"] is None and analysis["applied_1b"]["applied"]
+    await change("under05", selected | {"box"}, cfg)
+    analysis = await change("dimming", {"box", *map(str, range(7))})
+    assert analysis["applied_1a"]["mode"] == "all"
+    assert svc.ledger.alarm_calibration_configs() == {"under05": {}, "rating": {}}
+    await change("dimming", set(), undo=True)
+    svc.ledger.close()
 
 
 async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Path) -> None:
