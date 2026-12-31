@@ -1222,6 +1222,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
         expect(drawer.getByTestId("drawer-tab-" + page)).toHaveAttribute("aria-pressed", "true");
         expect(root.querySelectorAll(".overflow-y-auto")).toHaveLength(1);
         expect(root.querySelector(".overflow-y-auto .overflow-y-auto")).toBeNull();
+        expect(root.querySelector(".overscroll-contain")).toBeNull();
       };
       checkPage("poles");
       expect(drawer.queryByTestId("drawer-pinned-inspector")).toBeNull();
@@ -1244,6 +1245,10 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       fireEvent.click(drawer.getByTestId("drawer-cabinet-row-07740084"));
       checkPage("detail");
       expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("桃源路1#配电箱");
+      expect(drawer.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("A相");
+      expect(drawer.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("B相");
+      expect(drawer.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("C相");
+      expect(drawer.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("进出线电流");
       expect(drawer.getByText("历史电流与用电曲线").closest(".overflow-y-auto")).toBeNull();
       fireEvent.click(drawer.getByText("下一个 ›"));
       expect(drawer.getByTestId("drawer-pinned-inspector")).toHaveTextContent("潇贺大道2#配电箱");

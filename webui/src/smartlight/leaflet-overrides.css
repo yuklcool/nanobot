@@ -136,18 +136,28 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 }
 
 .sl-drawer-pane-height {
-  height: 620px;
+  height: 540px;
 }
 
 @container canvas (min-width: 860px) {
   .sl-workbench-grid {
     grid-template-columns: minmax(0, 2fr) minmax(340px, 1fr);
+    align-items: stretch;
   }
   .sl-workbench-full-col {
     grid-column: 1 / -1;
   }
   .sl-map-pane-height {
     height: 620px;
+  }
+  .sl-workbench-drawer-col {
+    position: relative;
+    min-height: 620px;
+  }
+  .sl-workbench-drawer-col > .sl-drawer-pane-height {
+    position: absolute;
+    inset: 0;
+    height: 100%;
   }
 }
 

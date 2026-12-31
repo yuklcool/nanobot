@@ -380,7 +380,7 @@ export function SpatialAssetDrawer({
 
       {/* Scrollable Asset Directory Body */}
       <div key={activeTab} ref={listRef} onScroll={ev => { listScroll.current[activeTab] = ev.currentTarget.scrollTop; }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+        className="min-h-0 flex-1 overflow-y-auto p-2">
         {activeTab === "cabinets" ? (
           filteredCabinets.length === 0 ? (
             <HonestZeroMatchState
@@ -551,7 +551,7 @@ export function SpatialAssetDrawer({
                 onClick={() => step(delta)}>{delta < 0 ? "‹ 上一个" : "下一个 ›"}</button>)}
             </div>
           </div>
-          <div key={pole?.pole_code ?? cabinet?.rtu_code} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
+          <div key={pole?.pole_code ?? cabinet?.rtu_code} className="min-h-0 flex-1 overflow-y-auto p-2.5">
             {cabinet ? (
               <PinnedCabinetInspector cabinet={cabinet} poles={coveragePoles} activeRoadName={activeRoadName}
                 scopeMode={scopeMode} onSwitchToCabinetScope={() => onSwitchToCabinetScope(cabinet)} />
@@ -682,69 +682,333 @@ function PinnedCabinetInspector({
             }
           : { text: totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy, cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
 
+  const phaseRows = useMemo(() => {
+    const wiringPhases = cabinet.wiring?.phases ?? [];
+    const defaults = [
+      { key: "A", label: "A相", dot: "bg-amber-500", v: cabinet.u_a, i: cabinet.i_a },
+      { key: "B", label: "B相", dot: "bg-emerald-500", v: cabinet.u_b, i: cabinet.i_b },
+      { key: "C", label: "C相", dot: "bg-rose-500", v: cabinet.u_c, i: cabinet.i_c },
+    ];
+    return defaults.map((def, idx) => {
+      const matched =
+        wiringPhases.find((p) => p.name.toUpperCase().startsWith(def.key))
+        ?? wiringPhases[idx];
+      return {
+        key: def.key,
+        label: def.label,
+        dot: def.dot,
+        voltage: matched?.voltage_v ?? def.v,
+        current: matched?.current_a ?? def.i,
+        pf: matched?.power_factor,
+      };
+    });
+  }, [cabinet.i_a, cabinet.i_b, cabinet.i_c, cabinet.u_a, cabinet.u_b, cabinet.u_c, cabinet.wiring?.phases]);
+
+  const relaySummary = useMemo(() => {
+    const relays = cabinet.wiring?.relays ?? [];
+    if (relays.length === 0) return null;
+    let totalCircuits = 0;
+    let alarmItems = 0;
+    const rows = relays.map((relay) => {
+      const circuitCount = relay.circuits.length;
+      const circuitAlarms = relay.circuits.filter((c) => c.alarm).length;
+      totalCircuits += circuitCount;
+      if (relay.alarm) alarmItems += 1;
+      alarmItems += circuitAlarms;
+      return {
+        relay,
+        circuitCount,
+        circuitAlarms,
+      };
+    });
+    return { relays: rows, totalCircuits, alarmItems };
+  }, [cabinet.wiring?.relays]);
+
+  const poleBreakdown = useMemo(() => {
+    if (typeof totalPoles !== "number" || totalPoles <= 0) return null;
+    const sb = cabinet.street_breakdown ?? [];
+    if (sb.length > 0) {
+      const unlit = sb.reduce((sum, item) => sum + item.unlit, 0);
+      const litAlarm = sb.reduce((sum, item) => sum + item.lit_alarm, 0);
+      const unmonitored = sb.reduce((sum, item) => sum + item.unmonitored, 0);
+      const lit = sb.reduce((sum, item) => sum + item.lit, 0);
+      return { normal: lit, unlit, litAlarm, unmonitored };
+    }
+    if (
+      cabinet.unlit_poles !== undefined
+      || cabinet.lit_alarm_poles !== undefined
+      || cabinet.unmonitored_poles !== undefined
+    ) {
+      const unlit = cabinet.unlit_poles ?? 0;
+      const litAlarm = cabinet.lit_alarm_poles ?? 0;
+      const unmonitored = cabinet.unmonitored_poles ?? 0;
+      const normal = Math.max(0, totalPoles - unlit - litAlarm - unmonitored);
+      return { normal, unlit, litAlarm, unmonitored };
+    }
+    return null;
+  }, [cabinet.lit_alarm_poles, cabinet.street_breakdown, cabinet.unlit_poles, cabinet.unmonitored_poles, totalPoles]);
+
+  const balanceLabel =
+    cabinet.wiring && cabinet.wiring.status !== "非实时"
+      ? balanceText(cabinet.wiring.status, cabinet.wiring.imbalance_pct)
+      : "";
+  const balanceAlert = Boolean(
+    cabinet.wiring && (
+      cabinet.wiring.status.includes("不平衡")
+      || cabinet.wiring.status.includes("缺相")
+      || cabinet.wiring.status.includes("进线为零")
+    ),
+  );
+
   return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="break-words text-sm font-bold text-foreground">{cabinet.name}</span>
-        <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
-          {statusBadge.text}
-        </span>
-      </div>
-      <div className="font-mono text-[11px] text-muted-foreground">
-        箱号 {cabinet.cabinet_code} | 终端号 {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
-      </div>
-
-      <div className="space-y-0.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-[11px] tabular-nums">
-        <p>{cabinet.status === "offline" || cabinet.status === "disabled" ? "历史巡测 " : "巡测 "}{cabinet.cop_date || "暂无"}</p>
-        {cabinet.status !== "disabled" && <>
-        <p>{currentText(cabinet.total_current_a, cabinet.wiring?.outgoing_a)}</p>
-        <p>A/B/C 相 {[cabinet.u_a, cabinet.u_b, cabinet.u_c].map((v) => v?.toFixed(1) ?? "暂无").join(" / ")} V</p>
-        <p>相电流 {[cabinet.i_a, cabinet.i_b, cabinet.i_c].map((v) => v?.toFixed(2) ?? "暂无").join(" / ")} A</p>
-        </>}
-        {cabinet.wiring && cabinet.wiring.status !== "非实时" &&
-          <p>{balanceText(cabinet.wiring.status, cabinet.wiring.imbalance_pct)}</p>}
+    <div className="space-y-2">
+      <div className="space-y-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="break-words text-sm font-bold text-foreground">{cabinet.name}</span>
+          <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
+            {statusBadge.text}
+          </span>
+        </div>
+        <div className="font-mono text-[11px] text-muted-foreground">
+          箱号 {cabinet.cabinet_code} | 终端号 {cabinet.rtu_code} | 登记:{cabinet.registered_road || cabinet.road || "城区"}
+        </div>
       </div>
 
-      {typeof totalPoles === "number" ? (
-        <div className="space-y-1 text-[11px]">
-          {totalPoles === 0 ? (
-            <div className="font-mono text-muted-foreground">
-              0 杆（台账未挂载单灯控制器灯杆）
+      {/* Structured Electrical Telemetry Card */}
+      <div
+        data-testid="cabinet-inspector-telemetry"
+        className="space-y-2 rounded-lg border border-border/70 bg-background p-2.5 text-[11px] tabular-nums"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="text-muted-foreground">
+            {cabinet.status === "offline" || cabinet.status === "disabled" ? "历史巡测 " : "巡测 "}
+            <span className="font-mono text-foreground">{cabinet.cop_date || "暂无"}</span>
+          </span>
+          {balanceLabel ? (
+            <span
+              className={cn(
+                "rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                balanceAlert
+                  ? "bg-orange-500/15 text-orange-800 dark:text-orange-200"
+                  : "bg-muted text-muted-foreground",
+              )}
+            >
+              {balanceLabel}
+            </span>
+          ) : null}
+        </div>
+
+        {cabinet.status !== "disabled" ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-1 rounded-md bg-muted/55 px-2 py-1.5">
+              <span className="text-muted-foreground">进出线电流</span>
+              <span className="font-mono font-semibold text-foreground">
+                {currentText(cabinet.total_current_a, cabinet.wiring?.outgoing_a)}
+              </span>
             </div>
-          ) : isCrossStreetMismatch ? (
-            <div className="rounded border border-orange-500/40 bg-orange-500/10 px-2 py-1 text-foreground">
-              <div>
-                本路({activeRoadName || "当前路"})供电 <strong>{roadPoles}</strong> 杆(异常{roadFaults}) | 全箱跨街总辖{" "}
-                <strong>{totalPoles}</strong> 杆(异常{totalFaults})
-              </div>
-              {cabinet.street_breakdown && cabinet.street_breakdown.length > 0 ? (
-                <div className="mt-0.5 text-[10.5px] text-muted-foreground">
-                  跨街分布:{" "}
-                  {cabinet.street_breakdown
-                    .map((b) => `${b.road} ${b.poles}杆${b.fault_poles > 0 ? `(异${b.fault_poles})` : ""}`)
-                    .join(" / ")}
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {phaseRows.map((phase) => (
+                <div
+                  key={phase.key}
+                  className="rounded-md border border-border/60 bg-card px-1.5 py-1.5 text-center"
+                >
+                  <div className="flex items-center justify-center gap-1 text-[10.5px] text-muted-foreground">
+                    <span className={cn("inline-block h-1.5 w-1.5 rounded-full", phase.dot)} aria-hidden />
+                    <span>{phase.label}</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-foreground">
+                    {phase.voltage !== undefined ? `${phase.voltage.toFixed(1)} V` : "暂无"}
+                  </div>
+                  <div className="font-mono text-[10.5px] text-muted-foreground">
+                    {phase.current !== undefined ? `${phase.current.toFixed(2)} A` : "暂无"}
+                  </div>
+                  {phase.pf !== undefined ? (
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      PF {phase.pf.toFixed(2)}
+                    </div>
+                  ) : null}
                 </div>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      {/* Relay & Circuit Compact Overview (when wiring data is available) */}
+      {cabinet.status !== "disabled" && relaySummary ? (
+        <div
+          data-testid="cabinet-inspector-relays"
+          className="space-y-1.5 rounded-lg border border-border/70 bg-background p-2.5 text-[11px] tabular-nums"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="font-semibold text-foreground">支路与回路运行</span>
+            <span className="font-mono text-[10.5px] text-muted-foreground">
+              {relaySummary.relays.length} 支路 / {relaySummary.totalCircuits} 回路
+              {relaySummary.alarmItems > 0 ? (
+                <span className="ml-1 font-semibold text-destructive">异常 {relaySummary.alarmItems}</span>
               ) : null}
-              <button
-                type="button"
-                data-testid="inspector-switch-cabinet-scope"
-                onClick={onSwitchToCabinetScope}
-                className="mt-1 inline-flex items-center gap-1 font-semibold text-primary hover:underline"
-              >
-                <span>查看全箱 {totalPoles} 杆明细与9层根因 -&gt;</span>
-              </button>
-            </div>
-          ) : (
-            <div className="font-mono text-foreground">
-              下辖单灯杆: 共 {totalPoles} 杆（异常 {totalFaults} 杆）
-              {cabinet.street_breakdown && cabinet.street_breakdown.length > 1
-                ? ` | 跨 ${cabinet.street_breakdown.map((b) => `${b.road}${b.poles}杆`).join("/")}`
-                : ""}
-            </div>
-          )}
+            </span>
+          </div>
+          <div className="space-y-1">
+            {relaySummary.relays.map(({ relay, circuitCount, circuitAlarms }) => {
+              const closed = relay.enabled && (relay.protected_24h || relay.state.includes("合"));
+              const stateText = !relay.enabled
+                ? "停用"
+                : relay.protected_24h
+                  ? "24h常通"
+                  : relay.state || "未知";
+              return (
+                <div
+                  key={relay.relay_no}
+                  className="flex flex-wrap items-center justify-between gap-1 rounded-md border border-border/50 bg-card px-2 py-1"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-medium text-foreground">支路 {relay.relay_no}</span>
+                    <span
+                      className={cn(
+                        "rounded px-1 py-0.2 text-[10px] font-medium",
+                        relay.alarm
+                          ? "bg-destructive/15 text-destructive"
+                          : closed
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {stateText}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+                    <span>{circuitCount} 回路</span>
+                    {relay.current_a !== undefined ? <span>{relay.current_a.toFixed(2)}A</span> : null}
+                    {relay.leak_ma !== undefined && relay.leak_ma > 0 ? (
+                      <span className="text-orange-700 dark:text-orange-300">漏电 {relay.leak_ma.toFixed(0)}mA</span>
+                    ) : null}
+                    {relay.alarm || circuitAlarms > 0 ? (
+                      <span className="rounded bg-destructive/15 px-1 font-sans text-[10px] font-medium text-destructive">
+                        {relay.alarm ? (relay.alarm_labels?.[0] || "支路告警") : `回路告警 ${circuitAlarms}`}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
+      {/* Downstream Poles & Cross-Street Scope Card */}
+      {typeof totalPoles === "number" ? (
+        totalPoles === 0 ? (
+          <div className="rounded-lg border border-border/70 bg-background px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
+            0 杆（台账未挂载单灯控制器灯杆）
+          </div>
+        ) : (
+          <div
+            data-testid="cabinet-inspector-downstream"
+            className="space-y-2 rounded-lg border border-border/70 bg-background p-2.5 text-[11px] tabular-nums"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="font-semibold text-foreground">
+                全箱下辖单灯 <span className="font-mono">{totalPoles}</span> 杆
+              </span>
+              <span
+                className={cn(
+                  "rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                  totalFaults > 0
+                    ? "bg-orange-500/15 text-orange-800 dark:text-orange-200"
+                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                )}
+              >
+                {totalFaults > 0 ? `异常 ${totalFaults} 杆` : "全部正常"}
+              </span>
+            </div>
+
+            {poleBreakdown ? (
+              <dl className="grid grid-cols-4 divide-x rounded-md bg-muted/55 py-1.5 text-center">
+                <div>
+                  <dt className="text-[10px] text-muted-foreground">正常记录</dt>
+                  <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">{poleBreakdown.normal}</dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-muted-foreground">未亮待核</dt>
+                  <dd className={cn("font-mono font-semibold", poleBreakdown.unlit > 0 ? "text-destructive" : "text-foreground")}>
+                    {poleBreakdown.unlit}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-muted-foreground">带病亮灯</dt>
+                  <dd className={cn("font-mono font-semibold", poleBreakdown.litAlarm > 0 ? "text-orange-700 dark:text-orange-300" : "text-foreground")}>
+                    {poleBreakdown.litAlarm}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-muted-foreground">待回传</dt>
+                  <dd className="font-mono font-semibold text-muted-foreground">{poleBreakdown.unmonitored}</dd>
+                </div>
+              </dl>
+            ) : null}
+
+            {isCrossStreetMismatch ? (
+              <div className="space-y-1.5 rounded-md border border-orange-500/35 bg-orange-500/10 p-2 text-foreground">
+                <div className="leading-4">
+                  本路({activeRoadName || "当前路"})供电 <strong>{roadPoles}</strong> 杆(异常{roadFaults}) | 全箱跨街总辖{" "}
+                  <strong>{totalPoles}</strong> 杆(异常{totalFaults})
+                </div>
+                {cabinet.street_breakdown && cabinet.street_breakdown.length > 0 ? (
+                  <div className="space-y-1">
+                    {cabinet.street_breakdown.map((b) => (
+                      <div
+                        key={b.road}
+                        className="flex items-center justify-between gap-1 rounded bg-background/80 px-2 py-0.5 text-[10.5px]"
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {b.road}
+                          {b.road === activeRoadName ? (
+                            <span className="ml-1 rounded bg-primary/15 px-1 text-[9.5px] text-primary">当前路</span>
+                          ) : null}
+                        </span>
+                        <span className="shrink-0 font-mono text-muted-foreground">
+                          {b.poles}杆
+                          {b.fault_poles > 0 ? (
+                            <span className="ml-1 font-semibold text-destructive">异{b.fault_poles}</span>
+                          ) : null}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="inspector-switch-cabinet-scope"
+                  onClick={onSwitchToCabinetScope}
+                  className="inline-flex w-full items-center justify-center rounded-md border border-primary/35 bg-background px-2 py-1 text-center font-semibold text-primary hover:bg-primary/10"
+                >
+                  <span>查看全箱 {totalPoles} 杆明细与9层根因 -&gt;</span>
+                </button>
+              </div>
+            ) : cabinet.street_breakdown && cabinet.street_breakdown.length > 1 ? (
+              <div className="space-y-1">
+                <div className="text-[10.5px] text-muted-foreground">跨街供电分布</div>
+                {cabinet.street_breakdown.map((b) => (
+                  <div
+                    key={b.road}
+                    className="flex items-center justify-between gap-1 rounded border border-border/50 bg-card px-2 py-0.5 text-[10.5px]"
+                  >
+                    <span className="truncate text-foreground">{b.road}</span>
+                    <span className="shrink-0 font-mono text-muted-foreground">
+                      {b.poles}杆
+                      {b.fault_poles > 0 ? (
+                        <span className="ml-1 font-semibold text-destructive">异{b.fault_poles}</span>
+                      ) : null}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )
+      ) : null}
     </div>
   );
 }
