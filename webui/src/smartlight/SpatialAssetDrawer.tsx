@@ -10,6 +10,7 @@ import {
   extractPoleOrder,
   hasValidCoord,
   isPoleFaultStatus,
+  isUndercurrentOnlyPole,
   isUnmonitoredPole,
   poleBelongsToCabinet,
   poleStatusLabel,
@@ -32,10 +33,10 @@ export type SelectedSpatialEntity =
 
 function poleSeverityRank(pole: CanvasPoleNode): number {
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return 0;
-  if (pole.status === "lit_alarm" || pole.status === "alarm") return 1;
-  if (isUnmonitoredPole(pole)) return 2;
-  if (!hasValidCoord(pole.lng, pole.lat)) return 3;
-  return 4;
+  if (pole.status === "lit_alarm" || pole.status === "alarm") return isUndercurrentOnlyPole(pole) ? 2 : 1;
+  if (isUnmonitoredPole(pole)) return 3;
+  if (!hasValidCoord(pole.lng, pole.lat)) return 4;
+  return 5;
 }
 
 function poleDotColorClass(pole: CanvasPoleNode): string {
@@ -75,6 +76,9 @@ export function SpatialAssetDrawer({
   poles,
   coveragePoles = poles,
   matchedPoles,
+  undercurrentOnlyCount,
+  hideUndercurrent,
+  setHideUndercurrent,
   statusFilter,
   setStatusFilter,
   roadFilter,
@@ -102,6 +106,9 @@ export function SpatialAssetDrawer({
   coordinates?: CoordinateActions;
   coveragePoles?: readonly CanvasPoleNode[];
   matchedPoles: readonly CanvasPoleNode[];
+  undercurrentOnlyCount: number;
+  hideUndercurrent: boolean;
+  setHideUndercurrent: (hide: boolean) => void;
   statusFilter: PoleStatusFilter;
   setStatusFilter: (status: PoleStatusFilter) => void;
   roadFilter: string;
@@ -132,7 +139,7 @@ export function SpatialAssetDrawer({
   useLayoutEffect(() => {
     listScroll.current = { poles: 0, cabinets: 0 };
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [filterQuery, roadFilter, statusFilter, activeRoadName, scopeMode]);
+  }, [filterQuery, roadFilter, statusFilter, hideUndercurrent, activeRoadName, scopeMode]);
   const [faultFirstSort, setFaultFirstSort] = useState<boolean>(true);
   const [poleRenderLimit, setPoleRenderLimit] = useState<number>(80);
 
@@ -150,7 +157,7 @@ export function SpatialAssetDrawer({
 
   useEffect(() => {
     setPoleRenderLimit(80);
-  }, [filterQuery, roadFilter, statusFilter, poles]);
+  }, [filterQuery, roadFilter, statusFilter, hideUndercurrent, poles]);
 
   const poleCounts = useMemo(() => {
     let fault = 0;
@@ -330,6 +337,19 @@ export function SpatialAssetDrawer({
                 <button type="button" className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
                   disabled={coordinates.busy} onClick={coordinates.open}>坐标一键补齐</button>}
             </div>
+            {undercurrentOnlyCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] tabular-nums">
+                <span className="text-muted-foreground">
+                  {hideUndercurrent ? "已隐藏" : "含"}纯调光欠流 {undercurrentOnlyCount} 杆
+                </span>
+                <button type="button" data-testid="toggle-hide-undercurrent" aria-pressed={hideUndercurrent}
+                  onClick={() => setHideUndercurrent(!hideUndercurrent)}
+                  className={cn("rounded-full px-2 py-1 font-medium transition-colors",
+                    hideUndercurrent ? "bg-primary text-primary-foreground" : "bg-primary/10 text-primary hover:bg-primary/20")}>
+                  {hideUndercurrent ? "恢复显示" : "隐藏纯调光欠流"}（{undercurrentOnlyCount} 杆）
+                </button>
+              </div>
+            )}
             {streetBuckets.length >= 2 ? (
               <div
                 data-testid="pole-street-filters"
@@ -472,6 +492,8 @@ export function SpatialAssetDrawer({
               })}
             </div>
           )
+        ) : filteredPoles.length === 0 && hideUndercurrent && undercurrentOnlyCount > 0 ? (
+          <p className="py-6 text-center text-muted-foreground">当前匹配的灯杆均为纯调光欠流，点击上方恢复显示。</p>
         ) : filteredPoles.length === 0 ? (
           <HonestZeroMatchState
             query={filterQuery}
@@ -500,7 +522,14 @@ export function SpatialAssetDrawer({
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", poleDotColorClass(pole))} />
-                    <span className="truncate font-medium text-foreground" title={pole.pole_code}>{pole.pole_code}</span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-1">
+                      <span className="truncate font-medium text-foreground" title={pole.pole_code}>{pole.pole_code}</span>
+                      {isUndercurrentOnlyPole(pole) && (
+                        <span className="rounded bg-primary/10 px-1 text-[10px] text-primary">
+                          仅调光欠流
+                        </span>
+                      )}
+                    </span>
                     {streetBuckets.length >= 2 && pole.road ? (
                       <span className="max-w-16 truncate rounded bg-muted px-1 text-[10px] text-muted-foreground">
                         {pole.road}

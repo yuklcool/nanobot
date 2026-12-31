@@ -1349,6 +1349,46 @@ def test_upgrade_local_alarm_calibrations_preserves_active_switches(tmp_path: Pa
         assert db.execute("SELECT calibrated_at FROM local_alarm_calibrations WHERE rule_key='rating'").fetchone()[0] == "2026-12-28 10:00:00"
 
 
+async def test_dimming_clock_drift_and_cabinet_safety_reasons(tmp_path: Path) -> None:
+    lamp = dict(hitch_name="欠流报警", hitch_dic_id="htch003", occur_time="2026-12-28 22:50:00",
+                sample_at="2026-12-28 22:55:00", voltage=230, active_power=24, lamp_isp=0.11, is_switch_on=1)
+    cases = {
+        "fast": {"sample_at": "2026-12-28 22:58:00"},
+        "edge": {"occur_time": "2026-12-28 23:05:00", "sample_at": "2026-12-28 23:05:00"},
+        "before": {"sample_at": "2026-12-28 22:45:00"},
+        "future": {"sample_at": "2026-12-28 23:05:01"},
+        "early": {"sample_at": "2026-12-28 22:44:59"},
+        "late": {"occur_time": "2026-12-28 23:05:01", "sample_at": "2026-12-28 23:05:00"},
+    }
+    boxes = {"over": "回路过电流", "comm": "通信失败", "open": "回路断路", "leak": "支路漏电报警", "low": "欠压报警"}
+    data = {
+        "snapshot_at": "2026-12-28 22:55:00",
+        "observations": [], "recovered": [], "recovered_cabinets": [], "underload": [],
+        "lamps": [dict(lamp | cases.get(key, {}), rtu_code=key, lamp_post_code=key, alarm_id=key)
+                  for key in [*cases, *boxes]],
+        "cabinets": [dict(rtu_code=key, alarm_id=f"box-{key}", hitch_name=name, occur_date="2026-12-28 22:40:00")
+                     for key, name in boxes.items()],
+    }
+    service = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})
+    ))
+    result = await service.get_canvas_alarms(filter="plan_false")
+    assert {c["event_id"] for c in result["clusters"] if c["rule_key"] == "under05"} == {
+        "PLAN-fast", "PLAN-edge", "PLAN-before", "PLAN-over", "PLAN-comm", "PLAN-open",
+    }
+    dimming = next(g for g in result["noise_groups"] if g["group_key"] == "dimming")
+    kept = {c["rtu_code"]: c["reason"] for c in dimming["keep_items"]}
+    assert set(kept) == {"leak", "low", "future", "early", "late"}
+    for key in ("leak", "low"):
+        assert boxes[key] in kept[key] and "红线拦截" in kept[key]
+    assert "红线拦截" not in kept["early"]
+    funnel = result["funnel"]
+    assert funnel["actionable_events"] == funnel["raw_total"] - funnel["non_dispatch"] - (
+        funnel["clustered_lamp_alarms"] + funnel["plan_total"]
+    ) == 10
+    service.ledger.close()
+
+
 async def test_alarm_triage_time_and_electrical_safety_guards() -> None:
     box = dict(hitch_name="回路欠电流", rtu_code="07740084", timed_rating=False,
                hitch_intro="回路欠电流(4-B-11| 23.75/30.30)", sunset="17:55:00")
@@ -1360,7 +1400,7 @@ async def test_alarm_triage_time_and_electrical_safety_guards() -> None:
                 sample_at="2026-12-28 23:10:00", voltage=220, active_power=50, lamp_isp=0.25, is_switch_on=100)
     unsafe = [{"hitch_name": n} for n in ["过流报警", "疑似漏电", "灯源故障", "通信失败", "进缆无电故障"]]
     unsafe += [dict(rated_w=30, active_power=0), dict(voltage=0), dict(lamp_isp=0.5), dict(is_switch_on=0),
-               dict(sample_at="2026-12-28 22:59:59"), dict(active_power=None)]
+               dict(sample_at="2026-12-28 22:54:59"), dict(active_power=None)]
     data = {
         "snapshot_at": "2026-12-29 00:00:00",
         "observations": [], "recovered": [], "recovered_cabinets": [],
@@ -4362,6 +4402,28 @@ async def test_dimmed_power_and_confirmed_scheduled_off_are_not_arm_faults() -> 
                                       clock=lambda: datetime(2026, 12, 29, 23, 30))
     result = await service.query_poles(only_abnormal=True)
     assert [r["灯杆编号"] for r in result.records] == ["满亮偏低", "非计划", "硬件告警", "硬件告警"]
+
+
+def test_chain_zero_current_and_lit_undercurrent_breakdown() -> None:
+    service = HezhouSmartLightService(_hezhou_config())
+    lamp = dict(status="lit_alarm", alarm_names=["欠流报警"], arms=[], cabinet_code="A")
+    poles = [lamp] * 4 + [dict(lamp, sub_status="partial_arm_dark"), dict(lamp, alarm_names=[]),
+                          dict(lamp, alarm_names=["欠流报警", "灯杆漏电"]), dict(lamp, status="unlit")]
+    cab = dict(rtu_code="A", status="online", cop_date="2026-12-28 23:00:00", total_current_a=0, total_poles=8)
+
+    def chain(*boxes: dict[str, Any]) -> dict[str, Any]:
+        return service._build_9_layer_causal_chain(
+            road_name="测试路", cabinets=list(boxes), poles=poles, causal_rows=[], is_daytime_cut=False,
+        )
+
+    result = chain(cab)
+    assert result["undercurrent_only_poles"] == 4
+    assert "4 杆仅报调光欠流且实际亮灯，其余 4 杆" in result["verdict_detail"]
+    assert "箱体电流采样为 0A" in result["verdict_detail"] and "互感器" in result["verdict_detail"]
+    for changes in (dict(total_current_a=None), dict(cop_date=""), dict(status="offline"), dict(total_current_a=1),
+                    dict(total_poles=14), dict(street_breakdown=[dict(lit=1, lit_alarm=3, poles=8)])):
+        assert "箱体电流采样为 0A" not in chain(cab | changes)["verdict_detail"]
+    assert "箱体电流采样为 0A" not in chain(dict(cab, total_current_a=2), dict(cab, rtu_code="B"))["verdict_detail"]
 
 
 def test_chain_counts_wired_equipment_not_inferred_outages_or_unbound_lamps() -> None:

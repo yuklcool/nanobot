@@ -462,7 +462,7 @@ def noise_groups(
             retained[group].append({
                 **{k: c.get(k) or "" for k in ("event_id", "title", "device_code", "rtu_code", "road", "evidence")},
                 "pole_code": c["device_code"] if c["kind"] == "lamp" and c.get("has_pole") else "",
-                "reason": _KEEP_REASON[group],
+                "reason": c.get("noise_keep_reason") or _KEEP_REASON[group],
             })
     groups: list[Row] = []
     for group, keys in NOISE_GROUPS.items():
@@ -609,6 +609,10 @@ _STALE = {
     "htch075": "超欠压故障", "htch028": "不在线", "htch045": "不在线（连续）",
 }
 _BLOCKED = {"htch052", "htch047", "htch049", "htch050"}
+_UNDERCURRENT_CAB_BLOCK_WORDS = (
+    "漏电", "触电", "接地", "停电", "断电", "无电", "失电", "欠压", "过压", "缺相", "短路", "跳闸",
+)
+_CLOCK_LEAD = timedelta(minutes=10)
 
 
 def _off_times(row: Row) -> list[tuple[time, str]]:
@@ -922,7 +926,8 @@ def _lamp(
     # Preserve the existing admission test. Only a verified band may supply a displayed limit.
     threshold = undercurrent_threshold(row.get("lamp_type_name"), rated, params)
     # Low nameplate power alone cannot prove that a lamp was on.
-    if (not sample or not start <= sample <= now or not volts or not 180 <= volts <= 255
+    if (not sample or not start - timedelta(minutes=5) <= sample <= now + _CLOCK_LEAD
+            or not volts or not 180 <= volts <= 255
             or not amps or not (0 < amps <= threshold or 0 < amps < 0.5) or not watts or watts <= 5
             or (reading(row.get("is_switch_on")) or 0) <= 0):
         return None
@@ -996,6 +1001,7 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
 def separate_plan_alarms(
     rows: list[Row], *, cabinet: bool, periodic: bool, snapshot_at: Any, loads: dict[str, list[Row]],
     archived: set[str], outages: dict[str, list[Row]], matches: list[Row],
+    cabinet_alarms: dict[str, list[Row]] | None = None,
     undercurrent_params: Any = None, daylit_note: str = "",
 ) -> list[Row]:
     """Partition before correlation so independent fault counts exclude threshold matches."""
@@ -1011,7 +1017,7 @@ def separate_plan_alarms(
         name = str(row.get("hitch_name") or "单灯故障")
         kind = row.get("hitch_dic_id")
         orphan = active_lamps and row.get("has_pole") is False
-        if (not now or not start or start > now or row.get("disabled") or row.get("bucket") == "disabled"
+        if (not now or not start or start > now + _CLOCK_LEAD or row.get("disabled") or row.get("bucket") == "disabled"
                 or aid in archived or (active_lamps and f"LAMP-{aid}" in archived)
                 or (periodic and (f"REC-{aid}" in archived or now - start > timedelta(hours=36)))):
             remaining.append(row)
@@ -1056,6 +1062,25 @@ def separate_plan_alarms(
                 if watts is not None:
                     proof += f"，{watts:g}W"
             hit = "orphan_ledger", f"单控编号 {controller}，{proof}。"
+        elif (not cabinet and name == "欠流报警" and kind in {None, "htch003"}
+              and (not periodic or start.hour >= 17 or start.hour < 8)):
+            # A circuit alarm alone cannot contradict a powered lamp. Check safety across the whole box.
+            box_events = (cabinet_alarms if cabinet_alarms is not None else outages).get(code, [])
+            risks = sorted({
+                str(c.get("hitch_name") or "安全告警") for c in box_events
+                if (not periodic or (_stamp(c.get("occur_date")) or start) <= end)
+                and (c.get("hitch_dic_id") in _BLOCKED
+                     or any(word in str(c.get("hitch_name")) for word in _UNDERCURRENT_CAB_BLOCK_WORDS))
+            })
+            if risks:
+                row["noise_keep_reason"] = (
+                    f"同箱存在配电箱安全或供电告警（{'、'.join(risks)}），红线拦截不自动降噪，请先排查箱体风险。"
+                )
+                hit = None
+            else:
+                band = resolve_undercurrent_band(row.get("lamp_type_name"), row.get("rated_w"), params)
+                threshold = params.get(f"htch003-{band}-current") if band != "unmapped" else None
+                hit = _lamp(row, start, now, params, threshold)
         elif any(c["hitch_name"] != "回路断路" for c in others):
             hit = None
         elif cabinet:
@@ -1073,11 +1098,6 @@ def separate_plan_alarms(
             hit = _lit_stale(row, start)
         elif not periodic and name == "过流报警":
             hit = _steady_lamp(row, start)
-        elif (not others and name == "欠流报警" and row.get("hitch_dic_id") in {None, "htch003"}
-              and (not periodic or start.hour >= 17 or start.hour < 8)):
-            band = resolve_undercurrent_band(row.get("lamp_type_name"), row.get("rated_w"), params)
-            threshold = params.get(f"htch003-{band}-current") if band != "unmapped" else None
-            hit = _lamp(row, start, now, params, threshold)
         else:
             hit = None
         if not hit:

@@ -14,6 +14,7 @@ import { SpatialAssetDrawer, type DrawerTab, type PoleStatusFilter, type Selecte
 import {
   hasValidCoord,
   isPoleFaultStatus,
+  isUndercurrentOnlyPole,
   isUnmonitoredPole,
   poleBelongsToCabinet,
   type GisBasemapLayer,
@@ -130,9 +131,11 @@ export function TopologySpatialView({
     return () => window.clearTimeout(timeout);
   }, [drawerFilter]);
   const [statusFilter, setStatusFilter] = useState<PoleStatusFilter>("all");
+  const [hideUndercurrent, setHideUndercurrent] = useState(false);
   const [roadFilter, setRoadFilter] = useState("all");
   const resetFilters = useCallback(() => {
     setStatusFilter("all");
+    setHideUndercurrent(false);
     setRoadFilter("all");
     setDrawerFilter("");
   }, []);
@@ -610,7 +613,7 @@ export function TopologySpatialView({
     return allPoles.filter((p) => poleBelongsToCabinet(p, activeCabinet) && codes.has(p.pole_code));
   }, [activeCabinet, allPoles, circuit, filtered, relay]);
 
-  const visiblePoles = useMemo(() => {
+  const matchedPoles = useMemo(() => {
     const normalizedQuery = drawerFilter.trim().toLowerCase();
     if (!normalizedQuery && roadFilter === "all" && statusFilter === "all") return wiredPoles;
     return wiredPoles.filter((p) => {
@@ -637,6 +640,14 @@ export function TopologySpatialView({
       return true;
     });
   }, [drawerFilter, roadFilter, statusFilter, wiredPoles]);
+
+  const undercurrentOnlyCount = useMemo(() => {
+    if (statusFilter !== "all" && statusFilter !== "fault" && statusFilter !== "lit_alarm") return 0;
+    return matchedPoles.filter(isUndercurrentOnlyPole).length;
+  }, [matchedPoles, statusFilter]);
+  const visiblePoles = useMemo(() => hideUndercurrent && undercurrentOnlyCount > 0
+    ? matchedPoles.filter((pole) => !isUndercurrentOnlyPole(pole))
+    : matchedPoles, [hideUndercurrent, matchedPoles, undercurrentOnlyCount]);
 
   const wiringRoadScope = useMemo(() => {
     if (scopeMode !== "road" || singlePole || !activeRoadName || !activeCabinet) return undefined;
@@ -877,7 +888,7 @@ export function TopologySpatialView({
             isActive={isActive}
             showCables={showCables}
             includeAllCabinetsInFit={!activeRoadName && scopeMode !== "cabinet"}
-            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + statusFilter + ":" + roadFilter + ":" + fitFilter}
+            fitTriggerKey={fitTriggerKey + ":" + wiringKey + ":" + statusFilter + ":" + roadFilter + ":" + fitFilter + ":" + hideUndercurrent}
             wiringFocused={filtered}
             faultOnly={statusFilter === "fault"}
             onFaultOnlyChange={(next) => { setStatusFilter(next ? "fault" : "all"); setDrawerTab("poles"); }}
@@ -908,6 +919,9 @@ export function TopologySpatialView({
             cabinets={allCabinets}
             poles={wiredPoles}
             matchedPoles={visiblePoles}
+            undercurrentOnlyCount={undercurrentOnlyCount}
+            hideUndercurrent={hideUndercurrent}
+            setHideUndercurrent={setHideUndercurrent}
             statusFilter={statusFilter}
             setStatusFilter={setStatusFilter}
             roadFilter={roadFilter}

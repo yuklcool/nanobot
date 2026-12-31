@@ -1211,6 +1211,45 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     };
   }
 
+  it("ranks safety faults ahead of pure undercurrent and hides only pure undercurrent on the map and list", () => {
+    const data = makeCorridorTopology(6);
+    const [dark, dim, leak, partial, unknown, normal] = data.poles;
+    for (const pole of [dim, leak, partial, unknown]) {
+      pole.status = "lit_alarm";
+      pole.alarm_names = ["欠流报警"];
+    }
+    leak.alarm_names = ["欠流报警", "灯杆漏电"];
+    partial.sub_status = "partial_arm_dark";
+    unknown.alarm_names = [];
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    const rows = () => screen.getAllByTestId(/^drawer-pole-row-/).map((row) => row.dataset.testid);
+    const ids = (...poles: typeof data.poles) => poles.map((pole) => "drawer-pole-row-" + pole.pole_code);
+    expect(rows()).toEqual(ids(dark, leak, partial, unknown, dim, normal));
+    expect(screen.getAllByText("仅调光欠流")).toHaveLength(1);
+    const toggle = () => screen.getByTestId("toggle-hide-undercurrent");
+    expect(toggle()).toHaveTextContent("隐藏纯调光欠流（1 杆）");
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+    expect(rows()).toEqual(ids(dark, leak, partial, unknown, normal));
+    expect(screen.queryByTestId("map-pole-" + dim.pole_code)).toBeNull();
+    expect(screen.getByTestId("map-pole-" + leak.pole_code)).toBeInTheDocument();
+    expect(screen.getByTestId("pole-filter-lit_alarm")).toHaveTextContent("带病亮灯 4");
+    fireEvent.click(screen.getByTestId("pole-filter-fault"));
+    expect(rows()).toEqual(ids(dark, leak, partial, unknown));
+    fireEvent.click(screen.getByTestId("pole-filter-unlit"));
+    expect(rows()).toEqual(ids(dark));
+    fireEvent.click(screen.getByTestId("pole-filter-normal"));
+    expect(rows()).toEqual(ids(normal));
+    fireEvent.click(screen.getByTestId("pole-filter-lit_alarm"));
+    expect(rows()).toEqual(ids(leak, partial, unknown));
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(rows()).toEqual(ids(leak, partial, unknown, dim));
+    expect(screen.getByTestId("map-pole-" + dim.pole_code)).toBeInTheDocument();
+  });
+
   it("uses one full-height page and steps through the filtered poles and cabinets", () => {
     const data = makeCorridorTopology(4);
     const query = vi.fn();

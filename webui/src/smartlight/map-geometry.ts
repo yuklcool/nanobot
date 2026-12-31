@@ -173,6 +173,12 @@ export function isPoleFaultStatus(status: CanvasPoleStatus): boolean {
   return status === "unlit" || status === "lit_alarm" || status === "alarm";
 }
 
+export function isUndercurrentOnlyPole(pole: CanvasPoleNode): boolean {
+  const names = pole.alarm_names;
+  return pole.status === "lit_alarm" && pole.sub_status !== "partial_arm_dark"
+    && !!names?.length && names.every((name) => name === "欠流报警");
+}
+
 export function uncertainPoleReading(subStatus?: string): boolean {
   return subStatus === "box_offline" || subStatus === "upstream_deenergized"
     || subStatus === "invalid_reading" || subStatus === "off_with_power";

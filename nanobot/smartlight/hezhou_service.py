@@ -1920,7 +1920,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         disposed_raw = extract_disposed_raw_alarm_ids(disposed_map)
         archived = disposed_raw | set(disposed_map)
         outages: dict[str, list[dict[str, Any]]] = {}
+        cabinet_alarms: dict[str, list[dict[str, Any]]] = {}
         for box in cabinets:
+            if box.get("rtu_code"):
+                cabinet_alarms.setdefault(str(box["rtu_code"]).strip(), []).append(box)
             if box.get("rtu_code") and box.get("hitch_name") in {"电源停电", "回路断路", "缺相"}:
                 outages.setdefault(str(box["rtu_code"]), []).append(box)
         loads: dict[str, list[dict[str, Any]]] = {}
@@ -1944,7 +1947,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         def separate(rows: list[dict[str, Any]], *, cabinet: bool, periodic: bool) -> list[dict[str, Any]]:
             return separate_plan_alarms(
                 rows, cabinet=cabinet, periodic=periodic, snapshot_at=result.get("snapshot_at"),
-                archived=archived, outages=outages, loads=loads, matches=matches,
+                archived=archived, outages=outages, cabinet_alarms=cabinet_alarms, loads=loads, matches=matches,
                 undercurrent_params=uc_params, daylit_note=daylit_note,
             )
 
@@ -2145,6 +2148,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "severity": sev_item,
                     "alarm_name": hname,
                     **({"noise_keep": it["noise_keep"]} if it.get("noise_keep") else {}),
+                    **({"noise_keep_reason": it["noise_keep_reason"]} if it.get("noise_keep_reason") else {}),
                     "title": f"{device} / {hname}",
                     "road": road_display,
                     "focus_road": valid_road,
@@ -3174,9 +3178,16 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         # Count poles, faulted poles & unlit poles per cabinet ON THIS CURRENT POLE SLICE (fixing D-05 false attribution!).
         faults_by_cab: dict[str, int] = {}
         unlit_by_cab: dict[str, int] = {}
+        lit_by_cab: dict[str, int] = {}
+        undercurrent_only_poles = 0
         for p in poles:
+            if (p["status"] == "lit_alarm" and p.get("sub_status") != "partial_arm_dark"
+                    and p.get("alarm_names") and all(name == "欠流报警" for name in p["alarm_names"])):
+                undercurrent_only_poles += 1
             ck = str(p.get("cabinet_code") or "")
             if ck:
+                if p["status"] in {"lit", "lit_alarm"}:
+                    lit_by_cab[ck] = lit_by_cab.get(ck, 0) + 1
                 if p.get("status") == "unlit":
                     unlit_by_cab[ck] = unlit_by_cab.get(ck, 0) + 1
                 if p.get("is_fault", p.get("status") in {"unlit", "lit_alarm", "alarm"}):
@@ -3445,6 +3456,29 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             issues = [f"{n} 杆{label}" for n, label in ((invalid, "巡测无效"), (conflict, "关灯位有功率")) if n]
             verdict_detail += "其中" + "、".join(issues) + "，暂不能确认亮灭。"
 
+        if undercurrent_only_poles and undercurrent_only_poles * 2 >= fault_poles:
+            verdict_detail += (f"其中 {undercurrent_only_poles} 杆仅报调光欠流且实际亮灯，"
+                               f"其余 {fault_poles - undercurrent_only_poles} 杆为灭灯或硬件/安全异常。")
+
+        # Compare like scopes: a single road or search hit may show only part of a cabinet's load.
+        zero_current_boxes: list[str] = []
+        for cab in cabinets:
+            if (cab["status"] in {"offline", "disabled"} or not cab.get("cop_date")
+                    or reading(cab.get("total_current_a")) != 0):
+                continue
+            code = str(cab.get("rtu_code") or cab.get("cabinet_code") or "")
+            streets: list[dict[str, Any]] = cab.get("street_breakdown") or []
+            total = _to_int(cab.get("total_poles"))
+            lit_count = lit_by_cab.get(code, 0)
+            if streets and not is_daytime_cut:
+                lit_count = sum(_to_int(s.get("lit")) + _to_int(s.get("lit_alarm")) for s in streets)
+            if total > 0 and lit_count * 2 > total:
+                zero_current_boxes.append(str(cab.get("cabinet_code") or code))
+        if zero_current_boxes:
+            if len(cabinets) > 1:
+                verdict_detail += "、".join(zero_current_boxes) + " 号箱："
+            verdict_detail += "箱体电流采样为 0A 但下游多数灯杆实测亮灯，请优先核对互感器采样与支路开关反馈。"
+
         box_count = len(cabinets)
         codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)
         box_list = " / ".join(codes) if box_count <= 5 else " / ".join(codes[:4]) + " 等"
@@ -3593,6 +3627,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "fault_poles": fault_poles,
             "unlit_poles": unlit_only,
             "lit_alarm_poles": lit_alarm_only,
+            "undercurrent_only_poles": undercurrent_only_poles,
             "unmonitored_poles": unmonitored_poles,
             "nodes": nodes if cabinets or poles else [],
         }
