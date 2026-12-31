@@ -5114,8 +5114,8 @@ def test_power_requires_stable_electrical_samples_and_unambiguous_standard() -> 
     query = power_sql(datetime(2026, 12, 29, 18), datetime(2026, 12, 30, 2))
     assert "TIMESTAMP '2026-12-29 18:00:00'" in query and "htch050" in query
     samples = query.split("samples AS MATERIALIZED (")[1].split("), evidence AS")[0]
-    assert "h.alone_lamp_id IN (SELECT alone_lamp_id FROM heads)" in samples
-    assert "FROM sl.l_alonelamp" not in samples
+    assert "h.alone_lamp_id IN (SELECT alone_lamp_id FROM sl.l_alonelamp)" in samples
+    assert "FROM heads" not in samples
 
 
 def test_cross_street_road_scope_aligns_causal_chain_equipment_and_pole_lamps() -> None:

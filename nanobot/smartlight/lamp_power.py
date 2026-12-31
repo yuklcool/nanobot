@@ -39,7 +39,8 @@ heads AS MATERIALIZED (
     FROM sl.l_his_coplog h
     WHERE (h.cop_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{early}'
         OR h.cop_date BETWEEN TIMESTAMP '{recent}' AND TIMESTAMP '{end}')
-      AND h.alone_lamp_id IN (SELECT alone_lamp_id FROM heads)
+      -- Keep sl.l_alonelamp (indexed table) here rather than the materialized heads CTE so PostgreSQL uses the partition index.
+      AND h.alone_lamp_id IN (SELECT alone_lamp_id FROM sl.l_alonelamp)
       AND (h.dimming_value >= 50 OR h.voltage NOT BETWEEN 195 AND 255 OR h.active_power < 5
            OR h.dimming_value IS NULL OR h.dimming_value < 0 OR h.is_switch_on = 0)
 ), evidence AS (
