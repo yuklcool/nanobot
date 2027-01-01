@@ -82,6 +82,24 @@ function meterIssue(item: CanvasEnergyAnomalyRow) {
     || item.status_code === "INVALID_METER_READING";
 }
 
+function meterReading(item: CanvasEnergyAnomalyRow) {
+  const isMissingUpload = item.flag === "missing_upload" || item.status_code === "MISSING_METER_UPLOAD";
+  const invalid = item.status_code === "INVALID_METER_READING";
+  const disabled = item.status_code === "DISABLED";
+  const noReading = isMissingUpload || invalid || item.has_target_reading === false;
+  const comparable = !noReading && !disabled && item.prior_days !== 0 && item.comparable !== false;
+  let label = item.status_label;
+  if (invalid) label = "电表读数异常，需现场核实";
+  else if (isMissingUpload) label = "未抄表，需补抄";
+  else if (!label) {
+    if (disabled) label = "停用，不参与核查";
+    else if (item.status_code === "ZERO_METER_READING") label = "回传零电量";
+    else if (!comparable) label = "暂不比较";
+    else label = item.flag === "drop" ? "电量骤降" : item.flag === "spike" ? "电量激增" : "正常";
+  }
+  return { isMissingUpload, invalid, disabled, noReading, comparable, label };
+}
+
 function FilterPills<T extends string>({ label, testId, options, value, onChange }: {
   label: string;
   testId?: string;
@@ -280,6 +298,19 @@ export function EnergyAuditView({
     meter_issue: matchingEnergyRows.filter(meterIssue),
   }), [matchingEnergyRows]);
   const filteredEnergyRows = energyGroups[energyFilter];
+  function exportEnergy() {
+    triggerCsvDownload("配电箱日用电异常清单.csv", [
+      ["终端编号", "配电箱名称", "所属道路", "抄表日期", "前7天日均(kWh)", "最新日电量(kWh)", "变化率(%)", "状态说明"],
+      ...filteredEnergyRows.map(item => {
+        const { noReading, comparable, label } = meterReading(item);
+        return [
+          item.rtu_code, item.name, item.road, item.target_date, item.prior_days === 0 ? undefined : item.prev_avg_kwh,
+          noReading ? undefined : item.latest_kwh, comparable ? item.delta_pct : undefined, label,
+        ];
+      }),
+    ]);
+  }
+
   const visibleRateRows = showAllRows ? filteredRateRows : filteredRateRows.slice(0, 10);
   const visibleEnergyRows = showAllRows ? filteredEnergyRows : filteredEnergyRows.slice(0, 10);
 
@@ -376,11 +407,19 @@ export function EnergyAuditView({
 
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {chartMode === "energy" ? (
-              <FilterPills label="电表状态筛选" testId="energy-filter-group" value={energyFilter} onChange={setEnergyFilter}
-                options={[
-                  ["all", "全部", energyGroups.all.length], ["abnormal", "仅看异常与未抄表", energyGroups.abnormal.length],
-                  ["swing", "剧烈波动 ≥50%", energyGroups.swing.length], ["meter_issue", "未抄表与读数异常", energyGroups.meter_issue.length],
-                ]} />
+              <>
+                <FilterPills label="电表状态筛选" testId="energy-filter-group" value={energyFilter} onChange={setEnergyFilter}
+                  options={[
+                    ["all", "全部", energyGroups.all.length], ["abnormal", "仅看异常与未抄表", energyGroups.abnormal.length],
+                    ["swing", "剧烈波动 ≥50%", energyGroups.swing.length], ["meter_issue", "未抄表与读数异常", energyGroups.meter_issue.length],
+                  ]} />
+                {filteredEnergyRows.length > 0 && (
+                  <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+                    data-testid="audit-export-energy-csv" onClick={exportEnergy}>
+                    <Download className="size-3.5" aria-hidden />导出当前筛选 CSV
+                  </Button>
+                )}
+              </>
             ) : (
               <>
                 <FilterPills label="道路亮灯状态筛选" value={rateFilter} onChange={setRateFilter}
@@ -511,13 +550,9 @@ export function EnergyAuditView({
           <div className="space-y-2 pt-1">
             <p className="text-xs text-muted-foreground">停用箱不参与。前 7 天中用电大于零不足 4 天或日均低于 5 kWh 时，不计算变化率。</p>
             {visibleEnergyRows.map((item) => {
-              const isMissingUpload = item.flag === "missing_upload" || item.status_code === "MISSING_METER_UPLOAD";
-              const invalid = item.status_code === "INVALID_METER_READING";
+              const { isMissingUpload, invalid, disabled, noReading, comparable, label } = meterReading(item);
               const isDrop = item.flag === "drop";
               const isSpike = item.flag === "spike";
-              const disabled = item.status_code === "DISABLED";
-              const noReading = isMissingUpload || invalid || item.has_target_reading === false;
-              const comparable = !noReading && !disabled && item.comparable !== false;
               const prevWidth = Math.min(100, (item.prev_avg_kwh / maxKwh) * 100);
               const currWidth = noReading ? 0 : Math.min(100, (item.latest_kwh / maxKwh) * 100);
               const prior = item.prior_days === 0 ? "没有历史用电记录" : `前 7 日均值 ${item.prev_avg_kwh} kWh`;
@@ -568,9 +603,7 @@ export function EnergyAuditView({
                                 : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
                       >
-                        {invalid ? "电表读数异常，需现场核实" : isMissingUpload
-                          ? "未抄表，需补抄"
-                          : !comparable ? item.status_label || "暂不比较"
+                        {!comparable ? label
                           : item.delta_pct > 0
                             ? `+${item.delta_pct.toFixed(1)}%`
                             : `${item.delta_pct.toFixed(1)}%`}

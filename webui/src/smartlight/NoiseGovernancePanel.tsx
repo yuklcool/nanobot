@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { NoiseCardDetails, NoiseSummary } from "./NoiseCardDetails";
@@ -589,6 +590,17 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
   const begin = useToastAttempt("noise-fix");
   const detailRef = useRef<HTMLElement>(null);
   const active = groups.find(g => g.group_key === selected);
+  const count = (field: "can_count" | "keep_count" | "applied_count" | "pending_count") => groups.reduce((total, g) => total + g[field], 0);
+  const total = count("can_count");
+  const done = count("applied_count");
+  const keepTotal = count("keep_count");
+  const cleared = eveningCleared(groups.find(g => g.group_key === "dimming")?.dimming_analysis?.cycle_context);
+  const { copied, copy: copySummary } = useCopyFeedback([
+    `【告警误报筛选汇总】可安全消除 ${total} 条（已处理 ${done} 条），保留真故障 ${keepTotal} 条：`,
+    ...groups.filter(g => g.can_count || g.keep_count).map(g =>
+      `${copy[g.group_key].short}：可消 ${g.can_count} 条 / 留真故障 ${g.keep_count} 条`),
+    ...(cleared ? [`晚间满亮后自动消警 ${cleared} 盏，未计入上述条数。`] : []),
+  ].join("\n"));
   if (!active) return null;
   const dimming = active.dimming_analysis;
   const card = active.card_analysis;
@@ -596,7 +608,6 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
     ? dimming.applied_1a || dimming.applied_1b?.applied
     : card && (active.applied_count || active.rule_keys.some(key =>
       data.plan_rules?.some(rule => rule.rule_key === key && rule.calibrated))));
-  const count = (field: "can_count" | "keep_count" | "applied_count" | "pending_count") => groups.reduce((total, g) => total + g[field], 0);
   const calibrated = new Set(data.plan_rules?.filter(r => r.calibrated).map(r => r.rule_key));
   const disabled = busy || !canApply;
   const query = keyword.trim().toLowerCase();
@@ -673,8 +684,6 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
     ? [...hits].filter(([key, n]) => key !== active.group_key && n > 0) : [];
   const otherTotal = otherHits.reduce((sum, [, n]) => sum + n, 0);
   const item = copy[active.group_key];
-  const total = count("can_count");
-  const done = count("applied_count");
   const empty = !active.can_count;
   const exportLabel = active.group_key === "switch_window" || active.group_key === "early_shutoff"
     ? "下载配电箱校时清单" : "下载原系统修改清单";
@@ -686,12 +695,14 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
         <h2 className="text-sm font-bold">疑似误报筛选</h2>
         <span>可安全消除：<b className={green}>{total} 条</b>（已处理 {done} 条）</span>
-        <span className="text-muted-foreground">保留维修：<b className={red}>{count("keep_count")} 条</b></span>
+        <span className="text-muted-foreground">保留维修：<b className={red}>{keepTotal} 条</b></span>
       </div>
       <div className="flex min-w-0 flex-1 basis-96 flex-wrap items-center justify-end gap-1.5">
         <input type="search" aria-label="搜索告警" placeholder="搜道路、箱号、杆号或告警"
           className="h-8 min-w-0 flex-1 basis-36 rounded-lg border bg-background px-2.5 sm:max-w-56"
           value={keyword} onChange={event => onKeywordChange(event.target.value)} />
+        <Button type="button" size="sm" variant="outline" className={compact} data-testid="noise-copy-summary"
+          onClick={copySummary}>{copied ? "已复制" : "复制汇总"}</Button>
         {!!calibrated.size && <Button size="sm" className={compact} variant="outline" disabled={disabled}
           onClick={() => void process(undefined, true)}>全部恢复原状</Button>}
         {!groups.every(g => g.applied) && <Button size="sm" variant="outline"

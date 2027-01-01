@@ -3462,6 +3462,35 @@ describe("SmartLight shift operations", () => {
     expect(screen.getByTestId("energy-row-ok")).toBeVisible();
   });
 
+  it("exports the full filtered energy list with measured zeroes and no fictitious readouts", async () => {
+    const base = { name: "南,箱", road: "东路", target_date: "2027-01-02", prev_avg_kwh: 12, latest_kwh: 0 };
+    const data = normalizeAudit({ energy_anomalies: [
+      { ...base, rtu_code: "A", status_code: "MISSING_METER_UPLOAD" },
+      { ...base, rtu_code: "B", status_code: "INVALID_METER_READING", prior_days: 0 },
+      { ...base, rtu_code: "C", status_code: "ZERO_METER_READING", comparable: false },
+      { ...base, rtu_code: "D", flag: "normal" },
+      { ...base, rtu_code: "E", flag: "drop", road: "西路" },
+      ...Array.from({ length: 9 }, (_, i) => ({ ...base, rtu_code: "R" + i, latest_kwh: 21, flag: "spike",
+        delta_pct: 75, status_label: "电量激增（≥50%）" })),
+    ] });
+    render(<ToastProvider><EnergyAuditView data={data} chartMode="energy" loading={false}
+      selectedHealthNode={null} onSelectChartMode={vi.fn()} onSelectHealthNode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    fireEvent.change(screen.getByTestId("audit-search-input"), { target: { value: "东路" } });
+    fireEvent.click(screen.getByText("仅看异常与未抄表 (12)"));
+    expect(screen.queryByTestId("energy-row-R8")).toBeNull();
+    const rows = await downloadCsv(screen.getByTestId("audit-export-energy-csv"), "配电箱日用电异常清单.csv");
+    expect(rows).toEqual([
+      "终端编号,配电箱名称,所属道路,抄表日期,前7天日均(kWh),最新日电量(kWh),变化率(%),状态说明",
+      'A,"南,箱",东路,2027-01-02,12,,,未抄表，需补抄',
+      'B,"南,箱",东路,2027-01-02,,,,电表读数异常，需现场核实',
+      'C,"南,箱",东路,2027-01-02,12,0,,回传零电量',
+      ...Array.from({ length: 9 }, (_, i) => 'R' + i + ',"南,箱",东路,2027-01-02,12,21,75,电量激增（≥50%）'),
+    ]);
+    fireEvent.change(screen.getByTestId("audit-search-input"), { target: { value: "北路" } });
+    expect(screen.queryByTestId("audit-export-energy-csv")).toBeNull();
+  });
+
   it("keeps invalid readings in meter issues without presenting them as measured zeroes", () => {
     const data = normalizeAudit({ energy_anomalies: [
       { rtu_code: "invalid", status_code: "INVALID_METER_READING", flag: "normal" },
@@ -5065,6 +5094,65 @@ describe("Lighting asset shortcuts", () => {
     } finally { view.unmount(); }
   });
 
+  it("checks small registered loads against their rating and respects dimmed and idle references", () => {
+    const cabinet = normalizeTopology({ cabinets: [{ rtu_code: "A", wiring: { phases: [], relays: [
+      { relay_no: "1", state: "合闸", circuits: [
+        { circuit_no: "1", current_a: 0.31, rated_a: 0.2, pole_codes: ["A1"] },
+        { circuit_no: "2", current_a: 4, rated_a: 10, dimmed_a: 4, pole_codes: ["A2"] },
+        { circuit_no: "3", current_a: 0.31, rated_a: 0, pole_codes: [] },
+        { circuit_no: "4", current_a: 0, peak_a: 2, pole_codes: [] },
+      ] },
+    ] } }] }).cabinets[0]!;
+    render(<CabinetWiringDiagram cabinet={cabinet} selection={null} loading={false} onSelect={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("wiring-abnormal-only"));
+    expect(screen.getByText("回路 1")).toBeVisible();
+    expect(screen.queryByText("回路 2")).toBeNull();
+    expect(screen.queryByText("回路 3")).toBeNull();
+    expect(screen.getByText("回路 4")).toBeVisible();
+  });
+
+  it("filters abnormal circuits using full branch totals, keeps idle folding and resets between cabinets", () => {
+    const circuit = (no: string, current_a: number, rated_a = current_a) =>
+      ({ circuit_no: no, current_a, rated_a, pole_codes: [no] });
+    const healthy = { relay_no: "1", state: "分闸", current_a: 0, circuits: [circuit("11", 0, 10)] };
+    function diagram(code: string, normal = false) {
+      const cabinet = normalizeTopology({ cabinets: [{ rtu_code: code, wiring: { phases: [], relays: normal ? [healthy] : [
+        healthy,
+        { relay_no: "2", state: "合闸", current_a: 26, circuits: [
+          circuit("21", 8), { ...circuit("22", 1), alarm: true }, { ...circuit("23", 2), pole_codes: [] },
+          circuit("24", 12, 8), circuit("25", 3, 10), { ...circuit("26", 0), pole_codes: [] },
+        ] },
+        { relay_no: "3", state: "分闸", current_a: 1, circuits: [circuit("31", 1)] },
+        { relay_no: "4", state: "合闸", current_a: 5, circuits: [circuit("41", 3)] },
+      ] } }] }).cabinets[0]!;
+      return <CabinetWiringDiagram cabinet={cabinet} selection={null} loading={false} onSelect={vi.fn()} />;
+    }
+    const view = render(diagram("A"));
+    const toggle = screen.getByTestId("wiring-abnormal-only");
+    expect(toggle).toHaveTextContent("只看异常回路（6）");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("支路 1")).toBeNull();
+    expect(screen.queryByText("回路 21")).toBeNull();
+    expect(screen.queryByText("回路 26")).toBeNull();
+    for (const no of ["22", "23", "24", "25", "31", "41"]) expect(screen.getByText("回路 " + no)).toBeVisible();
+    expect(screen.getAllByText(/读数不符/)).toHaveLength(1);
+    fireEvent.click(toggle);
+    expect(screen.getByText("回路 21")).toBeVisible();
+    fireEvent.click(screen.getByText("展开其余 1 条 0 杆空载回路"));
+    fireEvent.click(toggle);
+    expect(screen.queryByText("回路 26")).toBeNull();
+    fireEvent.click(screen.getByTestId("wiring-alarm-only"));
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("回路 24")).toBeNull();
+    fireEvent.click(toggle);
+    view.rerender(diagram("B"));
+    expect(screen.getByTestId("wiring-abnormal-only")).toHaveAttribute("aria-pressed", "false");
+    view.rerender(diagram("B", true));
+    expect(screen.queryByTestId("wiring-abnormal-only")).toBeNull();
+  });
+
   it("focuses alarming relays and individual circuits without changing totals or carrying focus to another cabinet", () => {
     const circuit = (no: string, alarm = false) => ({ circuit_no: no, pole_codes: [no], alarm, current_a: 1 });
     function diagram(code: string, alarm = true) {
@@ -5765,6 +5853,36 @@ describe("Lighting asset shortcuts", () => {
       })), { ...box, kind: "plan_false", rule_key: "rating" }],
     };
   }
+
+  it("copies the noise summary including retained-only groups and separate evening clearances", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const fixture = dimmingFixture();
+    const first = fixture.noise_groups[0];
+    const panel = (phase: string) => {
+      const data = normalizeAlarms({ ...fixture, noise_groups: [
+        { ...first, applied_count: 2, pending_count: 2, dimming_analysis: { ...first.dimming_analysis,
+          cycle_context: { phase, evening_cleared_arms: 31 } } },
+        { ...fixture.noise_groups[1], keep_count: 3 }, ...fixture.noise_groups.slice(2),
+      ] });
+      return <ToastProvider><NoiseGovernancePanel data={data} keyword="东路" onKeywordChange={vi.fn()}
+        apply={vi.fn()} locate={vi.fn()} canApply busy={false} /></ToastProvider>;
+    };
+    const view = render(panel("evening_full"));
+    const button = screen.getByTestId("noise-copy-summary");
+    expect(button).toHaveTextContent("复制汇总");
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent("已复制"));
+    const lines = [
+      "【告警误报筛选汇总】可安全消除 4 条（已处理 2 条），保留真故障 4 条：",
+      "1. 半夜调光欠流：可消 4 条 / 留真故障 1 条",
+      "2. 空回路与瓦数台账：可消 0 条 / 留真故障 3 条",
+    ];
+    expect(write).toHaveBeenCalledWith([...lines, "晚间满亮后自动消警 31 盏，未计入上述条数。"].join("\n"));
+    view.rerender(panel("daytime"));
+    expect(button).toHaveTextContent("复制汇总");
+    fireEvent.click(button);
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith(lines.join("\n")));
+  });
 
   it("shows the dimming cycle without adding evening clearances to live or empty counts", () => {
     const fixture = dimmingFixture();

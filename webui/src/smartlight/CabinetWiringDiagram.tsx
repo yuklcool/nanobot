@@ -1,12 +1,36 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { balanceText, currentText, type CabinetWiring, type CanvasCabinetNode, type WiringRelay } from "./types";
+import { balanceText, currentText, type CabinetWiring, type CanvasCabinetNode, type WiringCircuit, type WiringRelay } from "./types";
 
 const PHASE_COLOR = { A: "#d59b12", B: "#059669", C: "#e05260" } as const;
 
 function value(n: number | undefined, unit: string, digits = 2) {
   return n === undefined ? "暂无" : n.toFixed(digits) + unit;
+}
+
+function ratingWarning(c: WiringCircuit) {
+  const current = c.current_a;
+  const rated = c.rated_a;
+  if (current == null || current <= 0 || rated == null || rated < 0) return "";
+  if (!c.pole_count && !c.lamp_count && current <= 0.35) return "";
+  if (rated === 0) return "有负载，额定电流为零";
+  if (current > rated) return "实测超过额定电流";
+  // A dimmed load may legitimately be well below the full-power reference.
+  const reference = c.dimmed_a && c.dimmed_a > 0 ? Math.min(rated, c.dimmed_a) : rated;
+  return current < reference * 0.65 ? "实测电流偏低，偏差超过 35%" : "";
+}
+
+function checkRelay(r: WiringRelay) {
+  // Compare the complete physical branch before filtering the displayed cards.
+  const mismatch = r.state === "分闸" && (r.current_a ?? 0) > 0;
+  const measured = r.circuits.length > 0 && r.circuits.every(c => c.current_a !== undefined);
+  const sum = r.circuits.reduce((total, c) => total + (c.current_a ?? 0), 0);
+  const inconsistent = measured && r.current_a !== undefined && Math.abs(sum - r.current_a) > 0.005;
+  const abnormal = r.circuits.filter(c => mismatch || inconsistent || c.alarm || c.alarm_labels?.length
+    || (!c.pole_count && Math.max(c.current_a ?? 0, c.peak_a ?? 0) > 0.35) || ratingWarning(c));
+  const branchOnly = !abnormal.length && (r.alarm || !!r.alarm_labels?.length || mismatch);
+  return { relay: r, sum, mismatch, inconsistent, abnormal, branchOnly };
 }
 
 function Contactor({ relay }: { relay: WiringRelay }) {
@@ -103,14 +127,19 @@ export function CabinetWiringDiagram({
   onSwitchToCabinetScope?: (selection?: WiringSelection | null) => void;
 }) {
   const [expanded, setExpanded] = useState("");
-  const [alarmOnly, setAlarmOnly] = useState(false);
+  const [filter, setFilter] = useState<"all" | "alarm" | "abnormal">("all");
   const wiring = cabinet.wiring;
-  const alarmRelays = wiring?.relays.filter(r => r.alarm || r.circuits.some(c => c.alarm)) ?? [];
+  const checks = wiring?.relays.map(checkRelay) ?? [];
+  const alarmRelays = checks.filter(({ relay }) => relay.alarm || relay.circuits.some(c => c.alarm));
+  const abnormalRelays = checks.filter(row => row.abnormal.length || row.branchOnly);
+  const abnormalCount = abnormalRelays.reduce((n, row) => n + (row.abnormal.length || 1), 0);
   const hasAlarms = alarmRelays.length > 0;
-  useEffect(() => { setAlarmOnly(false); }, [cabinet.rtu_code, hasAlarms]);
+  const alarmOnly = filter === "alarm" && hasAlarms;
+  const abnormalOnly = filter === "abnormal" && abnormalCount > 0;
+  const unavailable = filter !== "all" && !alarmOnly && !abnormalOnly;
+  useEffect(() => { setFilter("all"); }, [cabinet.rtu_code, unavailable]);
   if (!wiring) return null;
-  const focused = alarmOnly && hasAlarms;
-  const relays = focused ? alarmRelays : wiring.relays;
+  const relays = abnormalOnly ? abnormalRelays : alarmOnly ? alarmRelays : checks;
   const protectedRelayCount = wiring.relays.filter(r => r.protected_24h).length;
   const code = cabinet.cabinet_code || cabinet.rtu_code;
   const name = cabinet.name.startsWith(code) ? cabinet.name : code + " " + cabinet.name;
@@ -140,7 +169,7 @@ export function CabinetWiringDiagram({
     : `其他路段 ${otherWiredCount} 杆`;
   const fullBoxPoles = Math.max(cabinet.total_poles ?? 0, allWiredCodes.size);
 
-  const folded = new Set(relays.flatMap(r => focused && !r.alarm ? [] : r.circuits.filter(c =>
+  const folded = new Set(relays.flatMap(({ relay: r }) => abnormalOnly || (alarmOnly && !r.alarm) ? [] : r.circuits.filter(c =>
     !c.pole_count && !c.lamp_count && !c.alarm && !c.alarm_labels?.length
     && c.current_a != null && c.current_a >= 0 && c.current_a <= 0.35 && (c.peak_a ?? 0) <= 0.35
     && !(selection?.relay === r.relay_no && (!selection.circuit ||
@@ -202,9 +231,15 @@ export function CabinetWiringDiagram({
       <div className="flex flex-wrap items-center gap-2">
         {configure && <Button size="sm" data-testid="circuit-open" onClick={configure} disabled={loading}>管理回路与未绑定灯杆</Button>}
         {hasAlarms && <Button type="button" size="sm" variant="outline" data-testid="wiring-alarm-only"
-          aria-pressed={alarmOnly} onClick={() => setAlarmOnly(!alarmOnly)}
+          aria-pressed={alarmOnly} onClick={() => setFilter(alarmOnly ? "all" : "alarm")}
           className="h-auto max-w-full whitespace-normal py-1.5 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-blue-800 dark:aria-pressed:text-blue-200">
           仅看告警支路/回路 ({alarmRelays.length} 支路)
+        </Button>}
+        {abnormalCount > 0 && <Button type="button" size="sm" variant="outline" data-testid="wiring-abnormal-only"
+          aria-pressed={abnormalOnly} onClick={() => setFilter(abnormalOnly ? "all" : "abnormal")}
+          title="支路异常未定位到具体回路时，该支路计为一项"
+          className="h-auto py-1.5 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary">
+          只看异常回路（{abnormalCount}）
         </Button>}
         {folded.size > 0 && <Button size="sm" variant="outline" aria-expanded={showAll}
           onClick={() => setExpanded(showAll ? "" : cabinet.rtu_code)}>
@@ -234,7 +269,7 @@ export function CabinetWiringDiagram({
       </div>
       {wiring.relays.length === 0 && <p className="text-muted-foreground">暂无支路接线记录</p>}
       <div className={cn(!singleRelayHorizontal && "grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))]")}>
-        {relays.map((r) => {
+        {relays.map(({ relay: r, sum, mismatch, inconsistent, abnormal }) => {
           const isSelected = selection?.relay === r.relay_no;
           const containsPole = (codes: string[]) => !!selectedPole && codes.includes(selectedPole);
           const hasPoles = r.circuits.some((c) => c.pole_count > 0);
@@ -244,12 +279,8 @@ export function CabinetWiringDiagram({
             : relayWiredCodes.size;
           const relayOtherOnly = isCrossStreetRoadView && relayRoadPoles === 0 && relayWiredCodes.size > 0;
           const connected = r.circuits.some((c) => containsPole(c.pole_codes));
-          const mismatch = r.state === "分闸" && (r.current_a ?? 0) > 0;
-          const measured = r.circuits.every((c) => c.current_a !== undefined) && r.circuits.length > 0;
-          const sum = r.circuits.reduce((total, c) => total + (c.current_a ?? 0), 0);
-          const inconsistent = measured && r.current_a !== undefined && Math.abs(sum - r.current_a) > 0.005;
           const key = { cabinet: cabinet.rtu_code, relay: r.relay_no };
-          const visible = focused && !r.alarm ? r.circuits.filter(c => c.alarm)
+          const visible = abnormalOnly ? abnormal : alarmOnly && !r.alarm ? r.circuits.filter(c => c.alarm)
             : showAll ? r.circuits : r.circuits.filter(c => !folded.has(c));
           const relayButton = (
             <button
@@ -303,6 +334,7 @@ export function CabinetWiringDiagram({
           const renderCircuitCard = (c: (typeof visible)[number], index: number) => {
             const pressed = isSelected && selection?.circuit === c.circuit_no && selection.phase === c.phase;
             const linked = containsPole(c.pole_codes);
+            const deviation = ratingWarning(c);
             const roadPoles = isCrossStreetRoadView && roadScope
               ? c.pole_codes.filter((pcode) => roadScope.roadPoleCodes.has(pcode)).length
               : c.pole_count;
@@ -364,6 +396,7 @@ export function CabinetWiringDiagram({
                   {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未绑定灯杆</span>}
                   {!c.pole_count && (c.current_a ?? 0) <= 0.35 && (c.peak_a ?? 0) > 0.35 &&
                     <span className="block text-orange-700 dark:text-orange-300">未绑定灯杆，48 小时峰值 {value(c.peak_a, "A")}</span>}
+                  {deviation && <span className="block text-orange-700 dark:text-orange-300">{deviation}</span>}
                   {c.mode && <span className="block text-emerald-700 dark:text-emerald-400" title={c.basis}>
                     {c.mode === "mute_empty" ? "空回路已免告警" : "额定电流已校准"}（原额定 {value(c.original_a, "A")}）
                     {c.dimmed_a !== undefined && " 调光参考 " + value(c.dimmed_a, "A")}
@@ -393,7 +426,7 @@ export function CabinetWiringDiagram({
                       灯杆在其他路段，点击查看全箱 →
                     </span>
                   )}
-                  {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
+                  {(c.alarm || !!c.alarm_labels?.length) && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (
                     <span key={label} className="mt-1 block break-words text-[11px] font-semibold leading-5 text-destructive">
                       {label.split(/(?<= \/ )/).map((part) => (
                         <span key={part} className="inline-block max-w-full whitespace-pre-wrap">{part}</span>
