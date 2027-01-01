@@ -940,9 +940,9 @@ export function SmartLightCanvasPane({
           </div>
         </div>
 
-        <div className="sl-header-actions flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5 text-[11px]">
+        <div className="sl-header-actions ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-[11px]">
           <button type="button" onClick={() => setDirectory("search")} aria-keyshortcuts="Control+k Meta+k"
-            className="inline-flex h-8 min-w-[148px] flex-1 max-w-[220px] items-center gap-1.5 rounded-full border border-border bg-muted/55 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground">
+            className="inline-flex h-8 min-w-[148px] max-w-[220px] flex-auto items-center gap-1.5 rounded-full border border-border bg-muted/55 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground">
             <Search className="size-3.5 shrink-0 text-primary" aria-hidden />
             <span className="flex-1 truncate text-left">搜路/箱/杆/告警</span>
             <kbd className="hidden shrink-0 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">Ctrl+K</kbd>

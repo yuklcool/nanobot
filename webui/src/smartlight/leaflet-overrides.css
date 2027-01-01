@@ -198,6 +198,7 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
     gap: 0.375rem;
   }
   .sl-header .sl-header-actions {
+    margin-left: 0;
     width: 100%;
     justify-content: flex-start;
   }
