@@ -1047,7 +1047,10 @@ streets AS (
                WHERE la.lamp_post_id = p.lamp_post_id
                  AND la.alarm_state = 1 {la_alarm_filter}
            ) AS non_current_alarms,
-           p.sub_status,
+           p.sub_status, p.active_hw_alarms AS alarm_count, p.max_cop_date::text AS last_report_at,
+           CASE WHEN p.sub_status = 'controller_offline' THEN ARRAY(
+               SELECT a.alone_lamp_id FROM sl.l_alonelamp a WHERE a.lamp_post_id = p.lamp_post_id
+           ) END AS alone_lamp_ids,
            p.has_coplog, p.has_coplog AND (p.is_daytime_cut OR NOT p.fresh_tonight) AS historical_reading
     FROM poles p LEFT JOIN sl.b_street s ON s.street_id = p.street_id
     JOIN sl.l_lamppost lp ON lp.lamp_post_id=p.lamp_post_id
@@ -1060,7 +1063,7 @@ streets AS (
 WITH {targets} {build_pole_classified_cte_sql(disposed, scoped=bool(query), replay=replay)},
 poles AS MATERIALIZED (
     SELECT pc.control_cabinet_id, pc.street_id, pc.pole_status
-           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code, pc.has_coplog, pc.sub_status, pc.fresh_tonight, pc.is_daytime_cut" if query else ""}
+           {", pc.lamp_post_id, pc.active_alarm_names, pc.lamp_post_code, pc.has_coplog, pc.sub_status, pc.fresh_tonight, pc.is_daytime_cut, pc.active_hw_alarms, pc.max_cop_date" if query else ""}
     FROM pole_classified pc
 ), coverage AS (
     SELECT p.control_cabinet_id, COUNT(*) AS downstream_poles,
@@ -1090,6 +1093,7 @@ poles AS MATERIALIZED (
 ){matches}
 SELECT (SELECT JSON_AGG(cabinets) FROM cabinets) AS cabinets
        {", (SELECT JSON_AGG(streets) FROM streets) AS streets, (SELECT JSON_AGG(matched) FROM matched) AS poles" if query else ""}
+       {", is_daytime_cut, sunset_ts::text AS starts, (CASE WHEN is_daytime_cut THEN sunrise_ts ELSE stamp END)::text AS ends FROM sun_window" if query else ""}
 """
 
 
@@ -1836,6 +1840,13 @@ LIMIT 300;
 # ======================================================================
 
 
+def _controller_response_sql(lamp: str, clock: str) -> str:
+    """A daytime power cut clears the online flag even after a valid night response."""
+    return f"""(NULLIF({lamp}.alone_lamp_control_id,'') IS NOT NULL
+             AND lc.cop_date BETWEEN {clock} - INTERVAL '48 hours' AND {clock}
+             AND (lc.is_online = 1 OR lc.voltage > 0 OR lc.active_power > 0)) IS TRUE"""
+
+
 def build_q3_1_target_effects_sql(*, target_type: str, target: str, watts: str = "al.lamp_power") -> str:
     code = sql_quote(target.strip())
     if target_type == "pole":
@@ -1858,9 +1869,7 @@ target_lamps AS (
            al.lamp_effect_id,
            COALESCE(eff.lamp_effect_name, '未分类') AS lamp_effect_name,
            COALESCE({watts}, 0)::float8 AS lamp_power,
-           (NULLIF(al.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
-             AND lc.cop_date BETWEEN (NOW() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '2 hours'
-                                 AND (NOW() AT TIME ZONE 'Asia/Shanghai')) AS recent_online,
+           {_controller_response_sql("al", "(NOW() AT TIME ZONE 'Asia/Shanghai')")} AS recent_online,
            COALESCE(lc.is_switch_on, 0) AS is_switch_on,
            COALESCE(lc.active_power, 0)::float8 AS active_power
     FROM sl.l_lamppost lp
@@ -2094,8 +2103,7 @@ WITH {_PLAN_CTES}, local_time AS (
 ), inventory AS (
     SELECT p.street_id, p.road, p.street_side_id AS side, p.number, a.lamp_effect_id AS effect_id,
            e.lamp_effect_name AS effect, ARRAY_AGG(DISTINCT p.pole) AS poles, COUNT(*) AS lamps,
-           (NULLIF(a.alone_lamp_control_id,'') IS NOT NULL AND lc.is_online=1
-             AND lc.cop_date BETWEEN stamp - INTERVAL '2 hours' AND stamp) IS TRUE AS online,
+           {_controller_response_sql("a", "stamp")} AS online,
            ARRAY_AGG(DISTINCT NULLIF(a.alone_lamp_control_id,'')) AS controllers,
            SUM({watts})::float8 AS watts, BOOL_AND(COALESCE(a.lamp_power,0) > 0) AS rated,
            JSON_AGG(JSON_BUILD_ARRAY(

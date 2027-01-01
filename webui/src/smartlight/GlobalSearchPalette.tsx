@@ -3,11 +3,22 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
-import { cabinetGroup, cabinetLabels, cabinetReadings, normalizeSearch, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
+import { cabinetGroup, cabinetLabels, cabinetReadings, normalizeSearch, type CanvasPoleStatus, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
 import { poleStatusLabel } from "./map-geometry";
+import { cabinetIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind, type PoleVisualKind } from "./map-icons";
 
 const searchHint = "输入道路、箱号、灯杆号或告警类型";
 const searchExamples = "（如 0085、漏电、过流）";
+
+const poleTone: Record<PoleVisualKind, string> = {
+  lit: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300",
+  lit_alarm: "bg-orange-500/15 text-orange-800 dark:text-orange-300",
+  unlit: "bg-destructive/10 text-destructive",
+  controller_offline: "bg-slate-700 text-white",
+  night_interrupted: "bg-sky-500/15 text-sky-800 dark:text-sky-200",
+  daytime_off: "bg-blue-500/10 text-blue-800 dark:text-blue-300",
+  unmonitored: "bg-muted text-muted-foreground",
+};
 
 interface Hit {
   group: string;
@@ -16,6 +27,8 @@ interface Hit {
   focus: SmartLightCanvasFocusTarget;
   code?: string;
   poleCode?: string;
+  icon?: string;
+  badge?: { label: string; tone: string };
 }
 
 function hits(raw: unknown): Hit[] {
@@ -27,6 +40,7 @@ function hits(raw: unknown): Hit[] {
     })),
     ...data.cabinets.map((c) => ({
       group: "配电箱", title: c.cabinet_code + " " + c.name, code: c.rtu_code,
+      icon: cabinetIconSvg(resolveCabinetVisualKind(cabinetGroup(c)), 16),
       focus: { cabinet_code: c.rtu_code, scope_mode: "cabinet" as const },
       detail: [
         [c.rtu_code, cabinetLabels[cabinetGroup(c)] + (c.status === "downstream_warn" ? " " + c.downstream_faults + " 杆" : ""),
@@ -34,14 +48,21 @@ function hits(raw: unknown): Hit[] {
         ...cabinetReadings(c), c.cop_date && "巡测 " + c.cop_date,
       ].filter(Boolean).join("\n"),
     })),
-    ...data.poles.map((p) => ({
-      group: "灯杆", title: p.pole_code, poleCode: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
-      detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code, p.status === "lit" || p.status === "lit_alarm"
-        || p.status === "unlit" || p.status === "unmonitored" || p.status === "daytime_off"
-        ? poleStatusLabel({ ...p, status: p.status }) : "未知",
-      p.coord_source === "interpolated" ? "推算补录坐标" : p.coord_source === "map_picked" ? "人工选点坐标"
-        : !p.coord_source && "无坐标", p.alarms, p.non_current_alarms && "非当前未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
-    })),
+    ...data.poles.map((p) => {
+      const pole = { ...p, status: p.status as CanvasPoleStatus };
+      const kind = resolvePoleVisualKind(pole);
+      const label = poleStatusLabel(pole);
+      return {
+        group: "灯杆", title: p.pole_code, poleCode: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
+        badge: Object.hasOwn(poleTone, kind) ? {
+          label: label === "正常点亮" ? "正常亮灯" : label.replace("无远传/待回传", "无远传 / 待回传"),
+          tone: poleTone[kind],
+        } : { label: "未知", tone: poleTone.unmonitored },
+        detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code,
+          p.coord_source === "interpolated" ? "推算补录坐标" : p.coord_source === "map_picked" ? "人工选点坐标"
+            : !p.coord_source && "无坐标", p.alarms, p.non_current_alarms && "非当前未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
+      };
+    }),
     ...data.alarms.map((a) => {
       const isPlan = a.kind === "plan_false";
       const isRec = !isPlan && (a.kind === "recovered" || a.recovered);
@@ -148,7 +169,11 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
                 className={cn("flex flex-wrap items-center gap-1 rounded-lg px-2 hover:bg-muted", i === index && "bg-primary/10 ring-1 ring-inset ring-primary/30")}>
                 <button type="button" aria-current={i === index} onClick={() => choose(item)}
                   className="min-w-0 flex-1 basis-44 break-words py-2 text-left">
-                  <strong className="block">{item.title}</strong>
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {item.icon && <span className="shrink-0" dangerouslySetInnerHTML={{ __html: item.icon }} />}
+                    <strong className="min-w-0">{item.title}</strong>
+                    {item.badge && <span className={cn("rounded-full px-2 py-0.5 font-medium", item.badge.tone)}>{item.badge.label}</span>}
+                  </span>
                   <span className="mt-0.5 block whitespace-pre-line leading-5 text-muted-foreground">{item.detail}</span>
                 </button>
                 {item.code && <div className="flex gap-1 py-1">

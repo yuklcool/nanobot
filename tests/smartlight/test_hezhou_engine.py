@@ -54,6 +54,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_alarm_snapshot_sql,
     build_directory_sql,
     build_night_interrupted_recovery_sql,
+    build_plans_overview_sql,
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
     build_q3_1_target_effects_sql,
@@ -3848,6 +3849,9 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
         for i in range(1, 132)
     ]
 
+    for reading in all_131_energy[:6]:
+        reading["energy_anomaly_type"] = "INVALID_METER_READING"
+
     def sql_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         sql = str(body["sql"])
@@ -3973,6 +3977,9 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     # 4) Alarm badge invariance across Briefing & all Tab 4 filters (excluding 20 SELF_RECOVERED items!)
     briefing = await svc.get_canvas_briefing()
     assert briefing["scale"]["expiring_plans"] == 13
+    insight = next(i for i in briefing["insights"] if i["id"] == "insight-subhealth-audit")
+    assert insight["ask_prompt"].startswith("帮我梳理全城")
+    assert "3 台待补抄、6 台读数待核" in insight["detail"]
     alm_all = await svc.get_canvas_alarms(filter="all")
     alm_cab = await svc.get_canvas_alarms(filter="cabinet")
     alm_lamp = await svc.get_canvas_alarms(filter="lamp")
@@ -4944,6 +4951,55 @@ async def test_same_second_history_is_not_live_or_an_outage() -> None:
     assert any(r["功率(W)"] == 0 and r["开关状态"] == "关" for r in result.records)
 
 
+@pytest.mark.parametrize("day", [False, True])
+async def test_search_recovers_only_offline_hits_with_lit_evidence(day: bool) -> None:
+    calls: list[str] = []
+    start = "2026-12-31 17:58:00"
+    end = "2027-01-01 07:16:00" if day else "2027-01-01 02:00:00"
+    pole = dict(road="测试路", status="unlit", sub_status="controller_offline", lng=111.6, lat=24.4,
+                last_report_at="2027-01-01 01:00:00", alarm_count=0)
+    hits = [dict(pole, pole_code="A", alone_lamp_ids=["a", "b"]),
+            dict(pole, pole_code="B", alone_lamp_ids=["c"], alarm_count=1),
+            dict(pole, pole_code="C", alone_lamp_ids=["d"]),
+            dict(pole, pole_code="D", sub_status="no_voltage", alone_lamp_ids=["e"])]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        key, sql = body["request_id"], body["sql"]
+        calls.append(key)
+        if key == "search-assets":
+            assert "AS alone_lamp_ids" in sql and "AS last_report_at" in sql
+            rows = [dict(poles=hits, is_daytime_cut=day, starts=start, ends=end)]
+        elif key == "search-alarms":
+            rows = [_alarm_data()]
+        else:
+            assert key == "topology-night-interrupted"
+            assert start in sql and end in sql and "IN ('a', 'b', 'c', 'd')" in sql
+            if calls.count(key) > 1:
+                return httpx.Response(503)
+            rows = [dict(alone_lamp_id=arm, valid_at="2026-12-31 21:20:00", voltage_v=230, current_a=1)
+                    for arm in ("b", "c")]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(handler))
+    for _ in range(2):
+        poles = (await svc.get_canvas_global_search(query="测试"))["poles"]
+        assert [(p["status"], p["sub_status"]) for p in poles] == [
+            ("daytime_off" if day else "lit", "night_interrupted"), ("lit_alarm", "night_interrupted"),
+            ("unlit", "controller_offline"), ("unlit", "no_voltage"),
+        ]
+        assert all("alone_lamp_ids" not in p for p in poles)
+    assert calls.count("topology-night-interrupted") == 1
+    hits[0]["last_report_at"] = "2027-01-01 01:30:00"
+    degraded = await svc.get_canvas_global_search(query="测试")
+    assert calls.count("topology-night-interrupted") == 2
+    assert degraded["poles"][0]["sub_status"] == "controller_offline"
+    hits[:] = hits[-1:]
+    calls.clear()
+    await svc.get_canvas_global_search(query="测试")
+    assert calls == ["search-assets"]
+
+
 async def test_directory_shares_alarm_identity_and_scoped_pole_classification() -> None:
     calls: list[str] = []
 
@@ -4980,6 +5036,32 @@ async def test_directory_shares_alarm_identity_and_scoped_pole_classification() 
     await svc.get_canvas_global_search(query="a'%_", limit=2)
     lamp = await svc.get_canvas_global_search(query="漏电", limit=2)
     assert lamp["alarms"][0]["event_id"] == "LAMP-a" and calls.count("search-alarms") == 1
+
+
+def test_daytime_controller_response_in_plans_and_simulation() -> None:
+    import sqlite3
+
+    plans = build_plans_overview_sql()
+    simulation = build_q3_1_target_effects_sql(target_type="street", target="测试路")
+    assert "lc.is_online = 1 AND lc.voltage > 100" in plans
+    assert "BETWEEN stamp - INTERVAL '1 hour' AND stamp) AS samples" in plans
+    # Execute the actual predicates, substituting an integer hour clock for PostgreSQL timestamps.
+    with sqlite3.connect(":memory:") as db:
+        for sql, alias, suffix, clock in (
+            (plans, "a", " AS online,", "stamp"),
+            (simulation, "al", " AS recent_online,", "(NOW() AT TIME ZONE 'Asia/Shanghai')"),
+        ):
+            predicate = sql[sql.index(f"(NULLIF({alias}.alone_lamp_control_id,'')"):].split(suffix)[0]
+            assert f"BETWEEN {clock} - INTERVAL '48 hours'" in predicate
+            predicate = predicate.replace(clock, "48").replace("INTERVAL '48 hours'", "48")
+            query = f"""SELECT {predicate} FROM (SELECT ? AS alone_lamp_control_id) {alias}
+                        CROSS JOIN (SELECT ? AS cop_date, ? AS is_online, ? AS voltage, ? AS active_power) lc"""
+            for sample, expected in [
+                (("A", 36, 0, 220, 0), True), (("B", 0, 0, 0, 80), True), (("C", 48, 1, 0, 0), True),
+                (("D", -1, 1, 220, 80), False), (("E", 49, 1, 220, 80), False),
+                (("", 36, 1, 220, 80), False), (("F", 35, 0, 0, 0), False),
+            ]:
+                assert bool(db.execute(query, sample).fetchone()[0]) is expected
 
 
 @pytest.mark.asyncio

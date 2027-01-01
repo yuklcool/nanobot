@@ -901,9 +901,9 @@ export function ControlSimulatorView({
                 <Button size="sm" variant="outline" aria-pressed={!dimEnd} onClick={() => setWindow(dimStart, "")}>至日出</Button>
               </fieldset>
               <p>{validWindow ? "每晚 " + Number(hours.toFixed(2)) + " 小时，按 30 晚估算" : "请在日落至次日日出之间选择起止时间"}</p>
-              {sel?.online_lamps === 0 && <p className="w-full text-orange-700 dark:text-orange-300">
-                暂无在线单控，建议按配电箱支路时控管理。
-              </p>}
+              {sel?.online_lamps !== undefined && (sel.online_lamps === 0
+                ? <p className="w-full text-orange-700 dark:text-orange-300">近 48 小时无应答单控，建议按配电箱支路时控管理。</p>
+                : <p className="text-muted-foreground">近 48 小时单控有效应答覆盖 {sel.online_lamps} 盏灯</p>)}
               <span
                 data-testid="control-savings-readout"
                 className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold text-primary"

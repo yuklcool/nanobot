@@ -128,7 +128,7 @@ function Timeline({ plan, sunset, sunrise, save, launch }: { launch?: Launch; pl
         </Button>
       </section>}
       {plan.resolution && <p className="text-emerald-800 dark:text-emerald-300">工作台已合并 / {plan.resolution}</p>}
-      {plan.localRoad && !plan.lamps && <p className={warning}>暂无在线单控，暂停估算。</p>}
+      {plan.localRoad && !plan.lamps && <p className={warning}>近 48 小时无应答单控，暂停估算。</p>}
       {plan.unmatched_effects.length > 0 ? <p className={warning}>未匹配灯臂 / {plan.unmatched_effects.join("、")}</p> : plan.unmatched_roads.length > 0 && <p className={warning}>已选道路但未匹配灯具 / {plan.unmatched_roads.join("、")}</p>}
       {plan.overlap_roads.length > 0 && <p className={warning}>多方案共路，请核对控制范围 / {plan.overlap_roads.join("、")}</p>}
       <div>
@@ -201,7 +201,7 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
       }
       return true;
     } catch {
-      setNotice("未能更新。请核对在线状态、方案范围和夜间时刻，刷新后重试。");
+      setNotice("未能更新。请核对单控应答、方案范围和夜间时刻，刷新后重试。");
       return false;
     } finally {
       setBusy(false);
@@ -308,7 +308,7 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
       ) : gaps ? (
         <>
           <p className="text-muted-foreground">
-            仅按近两小时在线单控灯具估算。日落全亮，22:00 调至 70%，零点调至 50%，日出关灯。按 30 晚、每度 {data.tariff} 元计算，默认标记分时电流基准。
+            仅按近 48 小时有应答的单控灯具估算。日落全亮，22:00 调至 70%，零点调至 50%，日出关灯。按 30 晚、每度 {data.tariff} 元计算，默认标记分时电流基准。
           </p>
           <Button size="sm" className="h-auto whitespace-normal py-2" disabled={!data.checks.eligible}
             onClick={() => void save({ action: "configure_road_plan", scope: "all_online_gaps" },
@@ -328,8 +328,8 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
                   intent: "日落全亮，22:00调光70%，00:00调光50%，日出关灯" })}>AI 生成多时段方案</Button>}
                 {g.unmatched && <p className={warning}>方案已选该路，但未匹配灯具。请核对路侧、杆序和灯具用途。</p>}
                 <p>{g.poles} 杆 / {g.lamps} 盏 / 主道 {g.main_lamps} 盏 / 辅道 {g.aux_lamps} 盏 / {g.kw == null ? "额定功率待核实" : g.kw + " kW"}</p>
-                <p>单控在线率 {ratio(g.online, g.controllers)}（{g.online}/{g.controllers}） / 在线灯具 {g.onlineLamps} 盏</p>
-                {!g.online && <p className={warning}>暂无在线单控，建议按配电箱支路时控管理。</p>}
+                <p>近 48 小时单控有效应答率 {ratio(g.online, g.controllers)}（{g.online}/{g.controllers}） / 有应答灯具 {g.onlineLamps} 盏</p>
+                {!g.online && <p className={warning}>近 48 小时无应答单控，建议按配电箱支路时控管理。</p>}
                 {g.eligible && <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => void save({ action: "configure_road_plan", road: g.road })}>
                     一键配置三段式节能方案

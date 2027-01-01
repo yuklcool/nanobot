@@ -536,6 +536,15 @@ def _convert_pole_row(
     }
 
 
+def _mark_interrupted(pole: dict[str, Any], *, daytime: bool) -> None:
+    alarm = _to_int(pole.get("alarm_count")) > 0
+    night_status = "lit_alarm" if alarm else "lit"
+    pole.update(
+        sub_status="night_interrupted", status="daytime_off" if daytime and not alarm else night_status,
+        last_night_status=night_status, is_fault=alarm, is_lit=not daytime, historical_reading=True,
+    )
+
+
 def _restore_interrupted_pole(pole: dict[str, Any], samples: dict[str, dict[str, Any]], *, daytime: bool) -> None:
     restored = []
     for arm in pole["arms"]:
@@ -558,11 +567,8 @@ def _restore_interrupted_pole(pole: dict[str, Any], samples: dict[str, dict[str,
         return
     # Use one polling sequence anchored to the latest valid arm. Shared polls aren't two failures.
     latest = max(restored, key=lambda a: (a["last_lit_at"], a["missed_polls"]))
-    alarm = pole["alarm_count"] > 0
-    night_status = "lit_alarm" if alarm else "lit"
+    _mark_interrupted(pole, daytime=daytime)
     pole.update(
-        sub_status="night_interrupted", status="daytime_off" if daytime and not alarm else night_status,
-        last_night_status=night_status, is_fault=alarm, is_lit=not daytime, historical_reading=True,
         voltage=max(a["voltage_v"] for a in restored), current_a=round(sum(a["current_a"] for a in restored), 3),
         power_w=round(sum(a["active_w"] for a in restored), 1), last_report_at=latest["last_lit_at"],
         patrol_interruption={
@@ -2507,9 +2513,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         }
 
         # Insight 3: Predictive Sub-health
-        drop_cabs = [r for r in energy_rows if str(r.get("energy_anomaly_type")) == "DROP_GT_50PCT"]
-        spike_cabs = [r for r in energy_rows if str(r.get("energy_anomaly_type")) == "SPIKE_GT_50PCT"]
-        missing_cabs = [r for r in energy_rows if str(r.get("energy_anomaly_type")) == "MISSING_METER_UPLOAD"]
+        meter_counts = Counter(r.get("energy_anomaly_type") for r in energy_rows)
         health_focus = {"health_node": "power_deviation"}
         if power_dev_page is None:
             power_note = "单灯功率诊断暂不可用，请稍后重试。"
@@ -2525,16 +2529,22 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 health_focus["pole_code"] = code
                 power_note += f"{code} 额定 {rated:g} W，实测 {measured:g} W。"
 
-        missing_note = f"另有 {len(missing_cabs)} 台待补抄。" if missing_cabs else ""
+        meter_notes = [
+            f"{meter_counts[key]} 台{label}"
+            for key, label in (("MISSING_METER_UPLOAD", "待补抄"), ("INVALID_METER_READING", "读数待核"))
+            if meter_counts[key]
+        ]
+        missing_note = "另有 " + "、".join(meter_notes) + "。" if meter_notes else ""
         insight_subhealth = {
             "id": "insight-subhealth-audit",
             "level": "subhealth",
             "badge": "亚健康预测",
-            "title": f"检出 {len(drop_cabs)} 台配电箱日电量下降至少 50%，{len(spike_cabs)} 台上升至少 50%",
+            "title": (f"检出 {meter_counts['DROP_GT_50PCT']} 台配电箱日电量下降至少 50%，"
+                      f"{meter_counts['SPIKE_GT_50PCT']} 台上升至少 50%"),
             "detail": f"{power_note}{missing_note}",
             "target_tab": "audit",
             "focus": health_focus,
-            "ask_prompt": "帮我梳理贺州全城日电量异常波动的控制箱和实测功率偏离额定值的单灯清单，区分开关反馈异常和实际功率衰减",
+            "ask_prompt": "帮我梳理全城日电量异常波动的控制箱和实测功率偏离额定值的单灯清单，区分开关反馈异常和实际功率衰减",
         }
 
         return {
@@ -2592,7 +2602,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         return ReplayWindow.at(now)
 
     async def _recover_interrupted(self, candidates: list[dict[str, Any]], sun: dict[str, Any], now: datetime) -> None:
-        ids = sorted({str(a["alone_lamp_id"]) for p in candidates for a in p["arms"] if a["alone_lamp_id"]})
+        # Directory hits only carry IDs, while topology also needs per-arm readings.
+        ids = sorted({
+            str(key) for p in candidates
+            for key in (p.get("alone_lamp_ids") or [a["alone_lamp_id"] for a in p.get("arms", [])]) if key
+        })
         if not ids:
             return
         daytime = bool(sun.get("is_daytime_cut"))
@@ -2618,14 +2632,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 samples.update({str(row["alone_lamp_id"]): row for row in rows if row.get("valid_at")})
             return samples
 
+        poll = max(str(p.get("last_report_at") or "")[:19] for p in candidates)
         try:
             samples = await self._interrupted_samples.read(
-                "night", {"start": start, "ids": ids, "poll": max(p["last_report_at"] for p in candidates)}, load,
+                "night", {"start": start, "ids": ids, "poll": poll}, load,
             )
         except SmartLightUnavailableError:
             return
         for pole in candidates:
-            _restore_interrupted_pole(pole, samples, daytime=daytime)
+            if "arms" in pole:
+                _restore_interrupted_pole(pole, samples, daytime=daytime)
+            elif any(str(key) in samples for key in pole.get("alone_lamp_ids") or []):
+                _mark_interrupted(pole, daytime=daytime)
 
     async def get_canvas_topology(
         self,
@@ -4617,8 +4635,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._sql.query_one(build_directory_sql(self._disposed_raw_ids(), query, limit), request_id="search-assets"),
             self._active_search_clusters(),
         )
-        poles = _parse_json_list(assets.get("poles"))
-        await self._locate_poles(poles)
+        poles = _parse_json_list(assets.get("poles"))[:limit]
+        candidates = [p for p in poles if p.get("sub_status") == "controller_offline"]
+        if candidates:
+            await asyncio.gather(self._locate_poles(poles), self._recover_interrupted(candidates, assets, self._now()))
+        else:
+            await self._locate_poles(poles)
+        for pole in poles:
+            pole.pop("alone_lamp_ids", None)
         return search_results(
             query, limit, _parse_json_list(assets.get("streets")), _parse_json_list(assets.get("cabinets")),
             poles, clusters,

@@ -4066,6 +4066,36 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("distinguishes interrupted patrols from offline controllers and shows map icons in search", async () => {
+    const { socket, close } = workspace();
+    const states = [
+      ["unlit", "controller_offline", "单控离线"],
+      ["daytime_off", "night_interrupted", "亮后巡测中断"],
+      ["lit_alarm", "night_interrupted", "亮后巡测中断"],
+      ["daytime_off", "daytime_lit", "白天静默"],
+      ["unmonitored", "no_controller", "无远传 / 待回传"],
+      ["unlit", "", "未亮或待核"],
+      ["lit_alarm", "hw_alarm", "带告警亮灯"],
+      ["lit", "normal", "正常亮灯"],
+    ];
+    try {
+      const base = socket.autoRespond!;
+      socket.autoRespond = (action, payload) => action === "smartlight.canvas.global_search" ? {
+        cabinets: [{ cabinet_code: "A1", name: "测试箱", status: "offline" }],
+        poles: states.map(([status, sub_status], i) => ({ pole_code: "测试杆" + i, status, sub_status })),
+      } : base(action, payload);
+      fireEvent.keyDown(await screen.findByTestId("briefing-kpi-rtu"), { key: "k", ctrlKey: true });
+      fireEvent.change(await screen.findByLabelText("搜索道路、配电箱、灯杆或告警"), { target: { value: "测试" } });
+      const dialog = within(screen.getByRole("dialog", { name: "全域搜索" }));
+      const box = await dialog.findByText("A1 测试箱");
+      expect(box.closest("button")?.querySelector('svg[width="16"] rect')).toHaveAttribute("fill", "#334155");
+      states.forEach(([, , label], i) => {
+        const row = dialog.getByText("测试杆" + i).closest("button")!;
+        expect(within(row).getByText(new RegExp(label))).toHaveClass("rounded-full");
+      });
+    } finally { close(); }
+  });
+
   it("debounces global search, handles keyboard navigation and locates the exact alarm", async () => {
     const sessionSearch = vi.fn();
     const appKey = (event: KeyboardEvent) => {
@@ -4089,7 +4119,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.change(field, { target: { value: "欠流" } });
       await within(screen.getByRole("dialog", { name: "全域搜索" })).findByText(/53 条告警/);
       const palette = screen.getByRole("dialog", { name: "全域搜索" });
-      for (const label of ["进线 0 A / 出线 35.56 A", "进线为零，出线有电流", "关灯位有功率", "巡测无效待核", "无远传/待回传"]) {
+      for (const label of ["进线 0 A / 出线 35.56 A", "进线为零，出线有电流", "关灯位有功率", "巡测无效待核", "无远传 / 待回传"]) {
         expect(palette).toHaveTextContent(label);
       }
       expect(socket.sent.filter((f) => f.action === "smartlight.canvas.global_search")).toHaveLength(1);
@@ -4455,7 +4485,8 @@ describe("Lighting asset shortcuts", () => {
       expect(act).toHaveBeenCalledWith({ action: "resolve_conflict", plan_id: "test" });
       expect(await screen.findByText(/月省 99 kWh/)).toBeVisible();
       fireEvent.click(screen.getByText(/未覆盖空白路段/));
-      expect(screen.getByText(/暂无在线单控/)).toBeVisible();
+      expect(screen.getByText(/近 48 小时无应答单控/)).toBeVisible();
+      expect(screen.getByText(/仅按近 48 小时有应答的单控灯具估算/)).toBeVisible();
       fireEvent.click(screen.getByText("自定义时段配置"));
       fireEvent.change(screen.getByLabelText("动作亮度1"), { target: { value: "65" } });
       fireEvent.click(screen.getByText("保存到工作台"));
@@ -4507,6 +4538,37 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("matches matrix filters and cabinet badges to the five map icons and distinguishes unmounted boxes", async () => {
+    const { socket, close } = workspace();
+    const groups = [
+      ["alarm", "箱体告警", "bg-destructive/10"],
+      ["offline", "离线", "bg-slate-700"],
+      ["downstream_warn", "箱无告警·下游异常", "bg-orange-500/15"],
+      ["healthy", "箱与下游无告警", "bg-emerald-500/15"],
+      ["unmounted", "箱无告警（未挂杆）", "bg-blue-500/10"],
+      ["disabled", "停用", "bg-slate-100"],
+    ] as const;
+    try {
+      const base = socket.autoRespond!;
+      socket.autoRespond = (action, payload) => action === "smartlight.canvas.cabinet_matrix" ? {
+        cabinets: groups.map(([group], i) => ({ cabinet_code: "C" + i, name: "测试箱", rtu_code: "R" + i,
+          status: group === "unmounted" ? "healthy" : group, downstream_poles: group === "unmounted" ? 0 : 2 })),
+      } : base(action, payload);
+      fireEvent.click(await screen.findByTestId("briefing-kpi-rtu"));
+      const modal = within(await screen.findByRole("dialog", { name: "全城配电箱健康矩阵" }));
+      await modal.findByText("C0 测试箱");
+      groups.forEach(([group, label, tone], i) => {
+        const expected = document.createElement("span");
+        expected.innerHTML = cabinetIconSvg(resolveCabinetVisualKind(group), 16);
+        const filter = modal.getByRole("button", { name: label + " (1)" });
+        const card = modal.getByText("C" + i + " 测试箱").closest("article")!;
+        expect(filter.querySelector("svg")).toEqual(expected.firstElementChild);
+        expect(card.querySelector("svg")).toEqual(expected.firstElementChild);
+        expect(within(card).getByText(text => text.startsWith(label))).toHaveClass(tone);
+      });
+    } finally { close(); }
+  });
+
   it("filters and sorts cached cabinets locally and opens history from either matrix entry", async () => {
     const { socket, close } = workspace();
     try {
@@ -4519,7 +4581,7 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
       expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
       fireEvent.click(modal.getByRole("button", { name: "箱无告警（未挂杆） (1)" }));
-      expect(modal.getByText("箱无告警（未挂杆）")).toHaveClass("bg-slate-500/10");
+      expect(modal.getByText("箱无告警（未挂杆）")).toHaveClass("bg-blue-500/10");
       expect(modal.getByRole("article").parentElement).toHaveClass("pb-4");
       expect(modal.getAllByRole("article")).toHaveLength(1);
       expect(modal.getByText("箱与下游无告警 (0)")).toBeVisible();
