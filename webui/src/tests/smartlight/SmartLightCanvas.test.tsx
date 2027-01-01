@@ -3555,6 +3555,29 @@ describe("SmartLight shift operations", () => {
     view.unmount();
   });
 
+  it("renders structured alarm evidence and preserves the plain text fallback and repair context", () => {
+    const detail = { timeline: "首次告警 06:24", telemetry: "同臂 228V / 1.23A", verdict: "存在触电风险", advice: "断电隔离" };
+    const data = normalizeAlarms({ funnel: { raw_total: 2, isolated_faults: 2 }, clusters: [
+      { event_id: "LAMP-A", kind: "lamp", title: "北路 / 灯杆漏电", severity: "high", evidence_detail: detail,
+        evidence: Object.values(detail).join("。") },
+      { event_id: "LAMP-B", kind: "lamp", title: "南路 / 灯源故障", evidence: "上次巡测断电" },
+    ] });
+    const create = vi.fn(), send = vi.fn();
+    render(<ToastProvider><AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()}
+      onRepair={create} onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={send} />
+    </ToastProvider>);
+    const body = screen.getByTestId("alarm-body-LAMP-A");
+    for (const text of ["时间周期", "巡测电参", "研判结论", "处置建议", ...Object.values(detail)]) {
+      expect(body).toHaveTextContent(text);
+    }
+    expect(within(body).getByText(detail.verdict)).toHaveClass("text-destructive");
+    expect(screen.getByTestId("alarm-body-LAMP-B")).toHaveTextContent("研判依据：上次巡测断电");
+    fireEvent.click(within(screen.getByTestId("alarm-cluster-LAMP-A")).getByText("一键转抢修工单"));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ diagnosis: data.clusters[0].evidence }));
+    fireEvent.click(screen.getByRole("button", { name: "让小羲生成抢修方案" }));
+    expect(send).toHaveBeenCalledWith(expect.stringContaining(data.clusters[0].evidence));
+  });
+
   it("labels unmatched poles, opens the registered box and filters offline rows by missing code", () => {
     const data = normalizeAlarms(createFixtureRpcResponder()("smartlight.canvas.alarms", {}));
     const jump = vi.fn(), create = vi.fn(), patrol = vi.fn();
@@ -3832,7 +3855,11 @@ describe("Lighting asset shortcuts", () => {
     const data = normalizeAlarms({
       funnel: { raw_total: 2, plan_total: 1, isolated_faults: 1, actionable_events: 1,
         maintenance_eligible: 1, maintenance_count: 0, maintenance_enabled: false },
-      noise_groups: fixtureNoiseGroups(false, "ledger", 1),
+      noise_groups: fixtureNoiseGroups(false, "ledger", 1).map(group => ({
+        ...group, keep_items: group.keep_items.map(row => ({ ...row, evidence_detail: {
+          timeline: "首次告警 06:24", telemetry: "同臂 228V / 0W", verdict: row.evidence,
+        } })),
+      })),
       clusters: [{ kind: "plan_false", rule_key: "empty_circuit", event_id: "PLAN-C", title: "南路空回路" },
         { kind: "lamp", event_id: "LAMP-K", title: "建设路088 / 欠流报警" }],
     });
@@ -3848,6 +3875,7 @@ describe("Lighting asset shortcuts", () => {
     expect(screen.queryByText("通信维保专账")).toBeNull();
     expect(screen.getByTestId("noise-group-ledger")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("alarm-cluster-PLAN-C")).toBeVisible();
+    expect(screen.getByTestId("alarm-body-PLAN-C")).toHaveTextContent("处置结论");
     const empty = screen.getByTestId("noise-group-dimming");
     expect(empty).toHaveClass("opacity-[0.65]");
     const search = screen.getByLabelText("搜索告警");
@@ -3860,6 +3888,8 @@ describe("Lighting asset shortcuts", () => {
     expect(screen.getByTestId("noise-actions")).toBeEmptyDOMElement();
     fireEvent.click(within(screen.getByRole("group", { name: "明细类型" })).getByRole("button", { name: /消不掉，留真故障/ }));
     expect(screen.getByTestId("alarm-body-LAMP-K")).toBeVisible();
+    expect(screen.getByTestId("alarm-body-LAMP-K")).toHaveTextContent("同臂 228V / 0W");
+    expect(screen.getByTestId("alarm-body-LAMP-K")).toHaveTextContent("保留原因");
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(screen.getByText("⑤ 真故障待处置"));
     expect(change).toHaveBeenCalledWith("all");

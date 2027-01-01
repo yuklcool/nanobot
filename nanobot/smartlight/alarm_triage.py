@@ -5,11 +5,12 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta
 from statistics import median
 from typing import Any
 
-from nanobot.smartlight.alarm_evidence import cabinet_description
+from nanobot.smartlight.alarm_evidence import alarm_stamp as _stamp
+from nanobot.smartlight.alarm_evidence import cabinet_description, clock_distance, duration, lamp_extras
 from nanobot.smartlight.electrical import (
     parse_undercurrent_params,
     reading,
@@ -25,7 +26,6 @@ RULES = (
 )
 OFFLINE_RULE = "chronic_offline_ledger"
 Row = dict[str, Any]
-_BEIJING = timezone(timedelta(hours=8))
 
 
 NOISE_GROUPS: dict[str, tuple[str, ...]] = {
@@ -43,15 +43,6 @@ _KEEP_GROUP = {
     "进缆无电故障": "switch_window", "灯源异常亮灯": "sunrise_daylit",
     "灯源异常灭灯": "lit_stale", "灯源故障": "lit_stale", "超欠压故障": "lit_stale",
     "不在线": "lit_stale", "不在线（连续）": "lit_stale",
-}
-_KEEP_REASON = {
-    "dimming": "实测不足以确认是调光引起的欠流，请核查灯具和回路供电。",
-    "ledger": "未能确认是备用空回路或稳定带载，请核查线路、负载与台账。",
-    "switch_window": "未通过开关灯时间和断电前亮灯核验，请检查供电。",
-    "lit_stale": "没有足够证据确认已正常恢复，请核对电压、灯臂及通信状态。",
-    "early_shutoff": "连片失电未通过清晨关灯核验，请尽快检查配电箱和线路供电。",
-    "sunrise_daylit": "不能确认是清晨回传延迟，请核实白天是否仍亮灯。",
-    "orphan_ledger": "虽未找到灯杆，但涉及用电安全，请先排查现场风险，再核实台账。",
 }
 
 
@@ -457,12 +448,14 @@ def noise_groups(
     for c in clusters:
         if c["kind"] not in ("lamp", "cabinet") or c.get("disposed") or c.get("recovered"):
             continue
-        group = c.get("noise_keep") or _KEEP_GROUP.get(c.get("alarm_name") or c["title"].rsplit(" / ", 1)[-1])
+        name = c.get("alarm_name") or c["title"].rsplit(" / ", 1)[-1]
+        group = c.get("noise_keep") or _KEEP_GROUP.get(name)
         if group:
             retained[group].append({
                 **{k: c.get(k) or "" for k in ("event_id", "title", "device_code", "rtu_code", "road", "evidence")},
+                **({"evidence_detail": c["evidence_detail"]} if c.get("evidence_detail") else {}),
                 "pole_code": c["device_code"] if c["kind"] == "lamp" and c.get("has_pole") else "",
-                "reason": c.get("noise_keep_reason") or _KEEP_REASON[group],
+                "reason": c.get("noise_keep_reason") or retention_reason({**c, "hitch_name": name}, None),
             })
     groups: list[Row] = []
     for group, keys in NOISE_GROUPS.items():
@@ -596,12 +589,74 @@ def noise_fix_rows(
     ]
 
 
-def _stamp(value: Any) -> datetime | None:
-    try:
-        stamp = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    return stamp.astimezone(_BEIJING).replace(tzinfo=None) if stamp.tzinfo else stamp
+def retention_reason(row: Row, now: datetime | None) -> str:
+    """Explain the existing decision while the original readings are still available."""
+    if row.get("noise_keep_reason"):
+        return str(row["noise_keep_reason"])
+    name = row.get("hitch_name")
+    group = row.get("noise_keep") or _KEEP_GROUP.get(name)
+    if not group:
+        return ""
+    v, w = reading(row.get("voltage")), reading(row.get("active_power"))
+    amps, rated = reading(row.get("lamp_isp")), reading(row.get("rated_w"))
+    at, first = _stamp(row.get("sample_at")), _stamp(row.get("occur_time"))
+    if group == "orphan_ledger":
+        age = f"已持续 {duration(now - first)}" if first and now and now >= first else "时长待核"
+        return f"无归属告警{age}，涉及{name}，先排查现场安全风险再核实台账。"
+    if group in {"switch_window", "early_shutoff", "sunrise_daylit"}:
+        timing, delta = clock_distance(row, sunrise_only=group == "sunrise_daylit")
+        if row.get("safety_block") or row.get("later_dark"):
+            return f"{timing}，同杆或同箱存在安全告警或后续灭灯证据，不能按时序误报消除。"
+        if group == "sunrise_daylit":
+            if delta is not None and not -10 <= delta <= 25:
+                return f"{timing}，非清晨回传延迟，请核对亮灯计划和时钟。"
+            return f"{timing}，未能确认首次和末次告警均在同一清晨关灯窗口，请核查是否常亮。"
+        if group == "early_shutoff":
+            if v is not None and v > 100 and w == 0:
+                return f"{timing}，末次同臂带电但 0W，未确认断电前正常亮灯。"
+            last = _stamp(row.get("last_seen_time")) or first
+            if last and not time(5) <= last.time() < time(7, 30):
+                return f"{timing}，非清晨关灯集中拉闸窗口，排查同箱失电。"
+            if now and last and now - last > timedelta(hours=48):
+                return f"{timing}，连片失电已超过 48 小时，请核对同期供电记录。"
+            return f"{timing}，缺少早于计划关灯或日出的可靠证据，请核查连片失电。"
+        if delta is not None and abs(delta) > max(BUFFER_PRESETS):
+            return f"{timing}，超出 ±{max(BUFFER_PRESETS)} 分钟开关灯缓冲窗。"
+        if delta is None:
+            return f"{timing}，缺少可核对的关灯时刻，无法判定是否处于缓冲窗。"
+        if not row.get("cut_samples"):
+            return f"{timing}，断电前无有效亮灯巡测证据，不能按瞬时误报消除。"
+        return f"{timing}，关灯前同臂带载或后续复亮核验未通过，请核查供电。"
+    if group == "lit_stale":
+        if row.get("is_online") == 0 or not at or (v is None and w is None):
+            return "单控离线，无法确认恢复。" if row.get("is_online") == 0 else "无有效巡测记录，无法确认恢复。"
+        if not first or at <= first:
+            return "告警后未见更新的有效亮灯巡测，无法确认已恢复。"
+        if v is not None and v > 100 and w == 0:
+            return f"末次带电（{v:g}V）但功率 0W，末次巡测仍未复亮。"
+        if v is not None and v <= 10 and w == 0:
+            return f"末次 {v:g}V/0W，存在失电迹象，不能核销。"
+        if name == "超欠压故障" and v is not None and not 195 <= v <= 255:
+            return f"末次电压 {v:g}V，未恢复至 195V 至 255V。"
+        if row.get("dark_arm"):
+            return "同杆还有灯臂带电但功率为零，不能整杆核销。"
+        if row.get("origin_tbl") == "live":
+            return "原系统仍列为当前告警，不能按历史旧单核销。"
+        return f"告警后未见符合夜间复亮条件的有效巡测，末次上报 {at:%m-%d %H:%M}。"
+    if name == "过流报警":
+        power = f"{w:g}W" if w is not None else "功率待核"
+        current = f"{amps:g}A" if amps is not None else "电流待核"
+        baseline = f"额定 {rated:g}W" if rated and rated > 0 else "额定功率待核"
+        return f"实测 {power}（{current}）对比{baseline}，未满足低风险稳态整定条件，需现场排查线路负载与台账。"
+    if name == "欠流报警":
+        if not at or amps is None or w is None or v is None:
+            return "缺少同臂有效巡测时间或完整电参，无法确认调光带载。"
+        if (first and at < first - timedelta(minutes=5)) or (now and at > now + _CLOCK_LEAD):
+            return f"巡测 {at:%m-%d %H:%M:%S} 与告警核验窗口不符，请复核设备时钟。"
+        return f"末次 {v:g}V / {amps:g}A / {w:g}W，未确认正常调光带载，请核查灯臂与线路。"
+    _, location = cabinet_description(row)
+    reason = "未确认空载或稳定负载，请检查回路接线与台账。" if group == "ledger" else "未确认由调光引起，请核查负载与分时基准。"
+    return (location or f"{name}，") + reason
 
 
 _STALE = {
@@ -776,7 +831,8 @@ def _supply_hit(row: Row, first: datetime, now: datetime) -> tuple[str, str] | N
         return None
     row.update(shutoff_time=f"{minute:%H:%M}", plan_ref=_off_reference(row),
                early_min=round((ref - minute).total_seconds() / 60, 1))
-    return "early_shutoff", row["batch_evidence"] + "请校准配电箱时钟，统一配电箱和单灯关灯计划。"
+    return "early_shutoff", (row["batch_evidence"] + f"较{clocks[-1][1]} {ref:%H:%M} 提前 {row['early_min']:g} 分钟。"
+                             "请校准配电箱时钟，统一配电箱和单灯关灯计划。")
 
 
 def _series(row: Row, first: datetime) -> tuple[list[Row], list[Row]]:
@@ -937,8 +993,9 @@ def _lamp(
     if configured is not None:
         comparison = "触发" if amps <= configured else "已回升高于"
         state = f"{comparison}现行欠流阈值 {configured:g}A 且正常带载。"
+    extras = "".join(f"、{item}" for item in lamp_extras(row))
     return "under05", (
-        f"{label}末次巡测 {sample:%Y-%m-%d %H:%M:%S}，{volts:g}V、{watts:g}W、{amps:g}A，{state}{age}"
+        f"{label}末次巡测 {sample:%Y-%m-%d %H:%M:%S}，{volts:g}V、{watts:g}W、{amps:g}A{extras}，{state}{age}"
     )
 
 
@@ -1061,7 +1118,8 @@ def separate_plan_alarms(
                     proof += f"，{volts:g}V"
                 if watts is not None:
                     proof += f"，{watts:g}W"
-            hit = "orphan_ledger", f"单控编号 {controller}，{proof}。"
+            age = f"已持续 {duration(now - start)}" if now >= start else "时间待核"
+            hit = "orphan_ledger", f"单控编号 {controller}，无归属告警{age}。{proof}，建议{row['orphan_action_label']}。"
         elif (not cabinet and name == "欠流报警" and kind in {None, "htch003"}
               and (not periodic or start.hour >= 17 or start.hour < 8)):
             # A circuit alarm alone cannot contradict a powered lamp. Check safety across the whole box.

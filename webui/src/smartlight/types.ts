@@ -608,7 +608,7 @@ export interface NoiseGroup {
   periodic_count: number;
   applied: boolean;
   keep_count: number;
-  keep_items: Array<Pick<CanvasAlarmCluster, "event_id" | "title" | "device_code" | "rtu_code" | "road" | "evidence">
+  keep_items: Array<Pick<CanvasAlarmCluster, "event_id" | "title" | "device_code" | "rtu_code" | "road" | "evidence" | "evidence_detail">
     & { pole_code: string; reason: string }>;
 }
 export interface AlarmRule {
@@ -697,6 +697,7 @@ export interface CanvasAlarmCluster {
   rtu_code?: string;
   raw_count: number;
   evidence: string;
+  evidence_detail?: { timeline?: string; telemetry?: string; verdict?: string; advice?: string };
   sample_poles: string[];
   related_poles?: string[];
   recovered: boolean;
@@ -1634,6 +1635,16 @@ function hasDimmingAnalysis(value: unknown): value is DimmingAnalysis {
     && (!row.threshold_simulation || Array.isArray(asRecord(row.threshold_simulation).candidates));
 }
 
+function normalizeEvidenceDetail(raw: unknown): CanvasAlarmCluster["evidence_detail"] {
+  const row = asRecord(raw);
+  const detail: NonNullable<CanvasAlarmCluster["evidence_detail"]> = {};
+  for (const key of ["timeline", "telemetry", "verdict", "advice"] as const) {
+    const text = row[key];
+    if (typeof text === "string" && text.trim()) detail[key] = text.trim();
+  }
+  return Object.keys(detail).length ? detail : undefined;
+}
+
 export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
   const data = asRecord(raw);
   const funnel = asRecord(data.funnel);
@@ -1680,6 +1691,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       ...(rtuCode ? { rtu_code: rtuCode } : {}),
       raw_count: asNum(rec.raw_count, 1),
       evidence: asStr(rec.evidence),
+      evidence_detail: normalizeEvidenceDetail(rec.evidence_detail),
       lng: asOptNum(rec.lng), lat: asOptNum(rec.lat),
       related_poles: asArray(rec.related_poles).map((p) => asStr(p)).filter(Boolean),
       sample_poles: asArray(rec.sample_poles).map((p) => asStr(p)).filter(Boolean),
@@ -1715,7 +1727,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
           const r = asRecord(value);
           return { event_id: asStr(r.event_id), title: asStr(r.title), device_code: asStr(r.device_code),
             rtu_code: asStr(r.rtu_code), road: asStr(r.road), pole_code: asStr(r.pole_code),
-            evidence: asStr(r.evidence), reason: asStr(r.reason) };
+            evidence: asStr(r.evidence), evidence_detail: normalizeEvidenceDetail(r.evidence_detail), reason: asStr(r.reason) };
         }),
       }];
     }),

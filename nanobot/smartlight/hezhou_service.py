@@ -16,7 +16,7 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
-from nanobot.smartlight.alarm_evidence import correlate, raw_alarm_breakdown
+from nanobot.smartlight.alarm_evidence import correlate, lamp_evidence, raw_alarm_breakdown
 from nanobot.smartlight.alarm_triage import (
     NOISE_GROUPS,
     OFFLINE_RULE,
@@ -27,6 +27,7 @@ from nanobot.smartlight.alarm_triage import (
     maintenance_eligible,
     noise_fix_rows,
     noise_groups,
+    retention_reason,
     rule_changes,
     separate_plan_alarms,
     validate_dimming_config,
@@ -2030,8 +2031,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 undercurrent_params=uc_params, daylit_note=daylit_note,
             )
 
+        now = _parse_timestamp(result.get("snapshot_at"))
         recovered = separate(past_lamps, cabinet=False, periodic=True)
-        recovered_boxes, _ = correlate(separate(past_boxes, cabinet=True, periodic=True), [], [], set())
+        recovered_boxes, _ = correlate(
+            separate(past_boxes, cabinet=True, periodic=True), [], [], set(), now=now, recovered=True,
+        )
         for box in recovered_boxes:
             recovered.append({
                 **box, "item_category": "SELF_RECOVERED", "origin_tbl": "rtu",
@@ -2045,7 +2049,6 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         maintenance = OFFLINE_RULE in self._ledger.alarm_calibrations()
         blocked = {r["lamp_post_code"] for r in lamps if r.get("lamp_post_code")
                    and r.get("hitch_dic_id") not in {"htch028", "htch045"}}
-        now = _parse_timestamp(result.get("snapshot_at"))
         for lamp in separate(lamps, cabinet=False, periodic=False):
             bucket = lamp.get("bucket")
             if bucket == "disabled":
@@ -2056,6 +2059,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 movable = (maintenance_eligible(lamp, now, blocked) and str(lamp["alarm_id"]) not in archived
                            and "LAMP-" + str(lamp["alarm_id"]) not in archived)
                 moved = movable and maintenance
+                lamp["maintenance_eligible"] = movable
                 if not moved:
                     eligible.append(lamp)
                 offline.append({
@@ -2072,7 +2076,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         active_boxes = [c for c in cabinets if not c.get("disabled")]
         cab_rows, independent = correlate(
             separate(active_boxes, cabinet=True, periodic=False),
-            eligible, observations, disposed_raw,
+            eligible, observations, disposed_raw, now=now,
         )
         power = self._ledger.lamp_power_configs()
         heads = {str(r["alarm_id"]): r for r in lamps}
@@ -2159,6 +2163,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "device_code": rcode,
                     "raw_count": raw_cnt,
                     "evidence": evidence,
+                    "evidence_detail": r["evidence_detail"],
+                    "noise_keep_reason": retention_reason(r, now),
                     "sample_poles": samples[:5],
                     "related_poles": samples,
                     "recovered": False,
@@ -2207,14 +2213,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 hname = it.get("alarm_name") or hname
             else:
                 device = " ".join(filter(None, [pcode or "杆号待核", eff]))
-            when = str(it.get("occur_time") or "时间待核")[:19].replace("T", " ")
-            measurement = ""
-            if it.get("sample_at") and it.get("voltage") is not None and it.get("active_power") is not None:
-                at = str(it["sample_at"])[:19].replace("T", " ")
-                measurement = f"同臂 {at} 实测 {it['voltage']}V / {it['active_power']}W。"
-                if it.get("dark_arm"):
-                    measurement += "该杆有灯臂带电但功率为零，请逐臂核查。"
-            fallback = "杆号未匹配台账。" if not has_pole and origin_tbl != "rtu" else ""
+            proof = ({"evidence": it["evidence"], "evidence_detail": it["evidence_detail"]}
+                     if origin_tbl == "rtu" else lamp_evidence(it, now, recovered=is_rec))
             sev_item = "recovered" if is_rec else ("high" if ("漏电" in hname or "过流" in hname) else "medium")
 
             all_clusters.append(
@@ -2227,18 +2227,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "severity": sev_item,
                     "alarm_name": hname,
                     **({"noise_keep": it["noise_keep"]} if it.get("noise_keep") else {}),
-                    **({"noise_keep_reason": it["noise_keep_reason"]} if it.get("noise_keep_reason") else {}),
+                    **({"noise_keep_reason": reason} if not is_rec and (reason := retention_reason(it, now)) else {}),
                     "title": f"{device} / {hname}",
                     "road": road_display,
                     "focus_road": valid_road,
                     "rtu_code": rtu_code_val,
                     "device_code": pcode or rtu_code_val, "has_pole": has_pole,
                     "raw_count": 1,
-                    "evidence": (
-                        str(it.get("evidence") or f"首次告警 {when}。")
-                        + ("涉漏电隐患仍建议现场复核安全。" if "漏电" in hname else "") if is_rec
-                        else f"首次告警 {when}。{it.get('batch_evidence', '')}{measurement}{fallback}配电箱 {rtu_code_val or '待核实'}。"
-                    ),
+                    **proof,
                     "sample_poles": [pcode] if has_pole else [],
                     "recovered": is_rec,
                     "disposed": is_disp,

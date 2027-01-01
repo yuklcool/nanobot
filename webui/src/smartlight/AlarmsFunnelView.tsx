@@ -18,7 +18,7 @@ import type {
   SmartLightCanvasFocusTarget,
   SmartLightCanvasTab,
 } from "./types";
-import { NoiseGovernancePanel } from "./NoiseGovernancePanel";
+import { AlarmEvidence, NoiseGovernancePanel } from "./NoiseGovernancePanel";
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const PAGE_SIZE = 30;
@@ -559,12 +559,14 @@ export function AlarmsFunnelView({
             size="sm"
             variant="outline"
             aria-label="让小羲生成抢修方案"
-            onClick={() =>
+            onClick={() => {
+              const examples = focusedEvent ? filteredClusters.slice(0, 1)
+                : paginatedClusters.filter(c => expandedIds.has(c.event_id) && !c.recovered && !c.disposed).slice(0, 2);
               onSendPrompt(`全城待办 ${pending} 项，配电箱 ${pillCounts.cabinet} 项、独立单灯 ${pillCounts.lamp} 项。`
-                + (focusedEvent && filteredClusters[0] ? `重点核查 ${filteredClusters[0].title}，${filteredClusters[0].evidence}。`
-                  : keyword ? `请优先核查与“${keyword}”相关的待办。` : "")
-                + "请按安全风险和道路安排抢修顺序，漏电与过流单独核查。只给方案，不派单、不消警。")
-            }
+                + (!focusedEvent && keyword ? `请优先核查与“${keyword}”相关的待办。` : "")
+                + examples.map(c => `\n${focusedEvent ? "重点核查" : "展开的告警"} ${c.title}，${c.evidence}`).join("")
+                + "\n请按安全风险和道路安排抢修顺序，漏电与过流单独核查。只给方案，不派单、不消警。");
+            }}
             className="h-8 gap-1 px-2.5 text-xs"
           >
             <MessageSquare className="hidden h-3.5 w-3.5 text-primary sm:block" aria-hidden />
@@ -834,7 +836,10 @@ export function AlarmsFunnelView({
                       )}
                       {isExpanded ? (
                         <div data-testid={`alarm-body-${cluster.event_id}`} className="space-y-1.5 pt-1 text-xs">
-                          {cluster.evidence && !(cluster.recovered && cluster.title.includes("漏电") && !cluster.evidence.includes("首次告警")) ? (
+                          {cluster.evidence_detail ? (
+                            <AlarmEvidence detail={cluster.evidence_detail}
+                              priority={cluster.severity === "high" || cluster.severity === "critical" || /漏电|接地/.test(cluster.title)} />
+                          ) : cluster.evidence ? (
                             <p className="text-muted-foreground">研判依据：{cluster.evidence.replace("涉漏电隐患仍建议现场复核安全。", "")}</p>
                           ) : null}
                           {related.length > 0 ? (

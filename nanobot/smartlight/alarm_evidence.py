@@ -3,12 +3,13 @@
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
 from nanobot.smartlight.electrical import (
     numbered_readings,
     phase_readings,
+    reading,
     relay_current,
     relay_position,
 )
@@ -18,6 +19,9 @@ Row = dict[str, Any]
 _SUPPLY = {"进缆无电故障", "进线无电", "失电", "单灯欠压", "欠流报警"}
 _OUTAGE = {"回路断路", "电源停电", "缺相"}
 _WINDOW = timedelta(minutes=30)
+_LOCAL = timezone(timedelta(hours=8))
+_RECOVERED = "原系统实时告警已标记非当前，暂未彻底归档，不代表已物理修复。"
+_SAFETY = "涉漏电隐患仍建议现场复核安全。"
 
 
 def raw_alarm_breakdown(lamps: Iterable[object], cabinets: Iterable[object]) -> Row:
@@ -44,6 +48,166 @@ def _time(value: Any) -> datetime | None:
         return datetime.fromisoformat(str(value))
     except ValueError:
         return None
+
+
+def alarm_stamp(value: Any) -> datetime | None:
+    stamp = _time(value)
+    return stamp.astimezone(_LOCAL).replace(tzinfo=None) if stamp and stamp.tzinfo else stamp
+
+
+def duration(span: timedelta) -> str:
+    minutes = int(span.total_seconds() // 60)
+    if minutes < 1:
+        return "不足 1 分钟"
+    if minutes < 60:
+        return f"{minutes} 分钟"
+    if minutes < 1440:
+        return f"{minutes // 60} 小时"
+    return f"{span.days} 天"
+
+
+def _timeline(row: Row, now: datetime | None, recovered: bool) -> str:
+    first = alarm_stamp(row.get("occur_time") or row.get("occur_date"))
+    last = alarm_stamp(row.get("last_seen_time") or row.get("last_date"))
+    parts = [f"首次告警 {first:%Y-%m-%d %H:%M:%S}" if first else "首次告警时间待核"]
+    if last and (recovered or not first or last - first >= timedelta(minutes=1)):
+        label = "状态变更或末次刷新" if recovered else "最近刷新"
+        parts.append(f"{label} {last:%Y-%m-%d %H:%M:%S}")
+    if not recovered:
+        hours = reading(row.get("elapsed_hours"))
+        span = now - first if now and first else timedelta(hours=hours) if hours is not None else None
+        if span is not None and span >= timedelta():
+            label = "已持续离线" if row.get("hitch_name") in {"不在线", "不在线（连续）"} else "已持续"
+            parts.append(f"{label} {duration(span)}")
+    return " / ".join(parts)
+
+
+def _evidence(timeline: str, telemetry: str, verdict: str, advice: str) -> Row:
+    detail = dict(timeline=timeline, telemetry=telemetry, verdict=verdict, advice=advice)
+    return {"evidence_detail": detail, "evidence": "。".join(s.rstrip("。") for s in detail.values()) + "。"}
+
+
+def clock_distance(row: Row, *, sunrise_only: bool = False) -> tuple[str, float | None]:
+    """Compare the refresh with the references for that same date, never a different day's sunrise."""
+    at = alarm_stamp(row.get("last_seen_time") or row.get("occur_time"))
+    if not at:
+        return "告警时刻待核", None
+    refs: list[tuple[float, str]] = []
+    for key, label in (("alarm_sunrise", "日出"), ("planned_off", "计划关灯")):
+        if sunrise_only and key != "alarm_sunrise":
+            continue
+        raw = str(row.get(key) or "").strip()
+        try:
+            clock = time.fromisoformat("0" + raw if raw[1:2] == ":" else raw)
+        except ValueError:
+            continue
+        delta = (at - datetime.combine(at.date(), clock)).total_seconds() / 60
+        refs.append((delta, f"{label} {clock:%H:%M}"))
+    first = alarm_stamp(row.get("occur_time"))
+    prefix = f"末次刷新于 {at:%H:%M}" if first and at > first else f"告警于 {at:%H:%M}"
+    if not refs:
+        return prefix + "，日出时刻待核", None
+    delta, ref = min(refs, key=lambda pair: abs(pair[0]))
+    minutes = round(abs(delta), 1)
+    offset = f"{minutes:g} 分钟" if minutes < 60 else f"{int(minutes // 60)} 小时 {minutes % 60:g} 分钟"
+    direction = "早于" if delta < 0 else "晚于"
+    return (f"{prefix}，{direction}{ref} 约 {offset}" if delta else f"{prefix}，与{ref}一致"), delta
+
+
+def lamp_extras(row: Row) -> list[str]:
+    extras: list[str] = []
+    pf, dim = reading(row.get("power_factor")), reading(row.get("dimming_value"))
+    if pf is not None and 0 <= pf <= 1:
+        extras.append(f"PF {pf:g}")
+    if dim is not None and 0 <= dim <= 100:
+        extras.append(f"调光 {dim:g}%")
+    return extras
+
+
+def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | None,
+                  stale: bool, recovered: bool) -> tuple[str, str]:
+    name = str(row.get("hitch_name") or "")
+    safety = "漏电" in name or "接地" in name
+    if recovered:
+        state = "末次巡测未能确认复亮"
+        if w is not None and w > 0:
+            state = "末次巡测带载亮灯" if w >= 5 and (reading(row.get("is_switch_on")) or 0) > 0 else "末次巡测有负载"
+        return _RECOVERED + state + "。", _SAFETY if safety else "核对告警变更后的亮灭曲线，确认是否复发。"
+    if safety:
+        risk = "末次带电存在触电安全风险" if (v or 0) > 50 or (w or 0) > 0 else "不能排除漏电或接地风险"
+        return risk + "。", "立即优先断电隔离，由持证电工检测灯杆接地与绝缘阻值。"
+    if name in {"灯源异常灭灯", "灯源故障"}:
+        if v is not None and v > 100 and w == 0:
+            symptom = "本臂带电但零功率" if row.get("arm_dark") else "末次有电压但零功率"
+            return (f"{symptom}（{v:g}V），疑似灯具驱动电源、光源损坏或单控输出故障。",
+                    "优先检修灯头驱动与光源模组。")
+        if v is not None and v <= 10 and w == 0:
+            symptom = "实测零电压零功率" if v == 0 else f"末次仅 {v:g}V 且功率为零"
+            return (f"{symptom}，疑似杆底进线断电、保险熔断或上游支路失电。",
+                    "先核查配电箱出线回路与杆底进线电源。")
+        if w is not None and w >= 5:
+            return (f"同臂末次实测带载（{w:g}W），与灭灯告警不一致，疑似间歇故障或旧单未自动解除。",
+                    "点击「核验巡测」核对近期亮灭曲线。")
+        hint = "暂无同臂有效巡测" if v is None and w is None else "同臂亮灯证据不足"
+        return hint + "，无法区分失电或光源损坏。", "现场核查单控供电与灯具亮灭。"
+    if name in {"进缆无电故障", "进线无电"}:
+        if stale:
+            cause = "巡测长期停更，需先确认单控通信和供电，旧读数无法确认当前失电。"
+        elif row.get("batch_evidence"):
+            cause = "多灯同时上报，优先核对箱体停电或集中拉闸。"
+        elif (v or 0) > 100 or (w or 0) >= 5:
+            cause = "末次仍有供电迹象，核对是否间歇断电。"
+        else:
+            cause = "需排查单灯进线断线或保险故障。"
+        return str(row.get("batch_evidence") or "") + cause, "核查配电箱对应支路及灯杆进线端子。"
+    if name == "过流报警":
+        if rated and rated > 0 and w is not None and w > rated * 1.25:
+            cause = f"实测负载显著高于额定台账（{w:g}W 对比额定 {rated:g}W），疑似线路过载或一控多灯台账偏小。"
+        else:
+            cause = "末次读数不足以排除瞬时过流，需核对告警时负载。"
+        return cause, "优先排查短路或过载风险并核对灯具额定瓦数。"
+    if name in {"超欠压故障", "单灯欠压"}:
+        deviation = f"末次电压 {v:g}V，相对 220V 偏差 {v - 220:+g}V" if v is not None else "缺少有效电压"
+        return deviation + "。", "排查线路压降、零线接触不良或供电电压异常。"
+    if name == "灯源异常亮灯":
+        text, delta = clock_distance(row, sunrise_only=True)
+        cause = "非清晨关灯回传延迟" if delta is not None and not -10 <= delta <= 25 else "未确认是清晨回传延迟"
+        return f"{text}，{cause}，疑似计划偏差或触点粘连。", "核对控灯计划、单控时钟与继电器触点。"
+    if name in {"不在线", "不在线（连续）"}:
+        eligible = "符合" if row.get("maintenance_eligible") else "暂不符合"
+        return f"{eligible} 7 天通信维保专账条件。", "优先排查单控供电、通信卡欠费或失效及天线信号。"
+    if name == "欠流报警":
+        return "电流偏低，尚未确认是调光引起。", "核对调光档位、灯具负载与供电回路。"
+    return "仅凭末次巡测无法确认故障原因。", "现场复核设备运行状态和接线。"
+
+
+def lamp_evidence(row: Row, now: datetime | None, *, recovered: bool) -> Row:
+    at = alarm_stamp(row.get("sample_at"))
+    values = [reading(row.get(key)) for key in ("voltage", "lamp_isp", "active_power")]
+    v, _, w = values
+    rated = reading(row.get("rated_w"))
+    measurements = [f"{value:g}{unit}" for value, unit in zip(values, "VAW", strict=True) if value is not None]
+    stale = bool(now and at and now - at >= timedelta(hours=48))
+    if measurements:
+        label = f"同臂 {at:%Y-%m-%d %H:%M:%S}" if at else "同臂（时间待核）"
+        telemetry = label + " 实测 " + " / ".join(measurements + lamp_extras(row))
+    else:
+        telemetry = "暂无同臂有效巡测记录" + (f"，末次回传 {at:%Y-%m-%d %H:%M:%S}" if at else "")
+    if stale and now and at:
+        telemetry += f"（巡测已停更 {(now - at).days} 天）"
+    if rated and rated > 0:
+        telemetry += f"（额定 {rated:g}W）"
+        if row.get("hitch_name") == "过流报警":
+            telemetry += f"，按 220V 估算额定电流 {rated / 220:.2f}A"
+    telemetry += f" / 配电箱 {row.get('rtu_code') or '待核实'}"
+    verdict, advice = _lamp_verdict(row, v, w, rated, stale, recovered)
+    if row.get("arm_dark") and (recovered or row.get("hitch_name") not in {"灯源异常灭灯", "灯源故障"}):
+        verdict += "本臂带电但零功率。"
+    elif row.get("dark_arm") and not row.get("arm_dark") and w is not None and w > 0:
+        verdict += "同杆另一灯臂带电但功率为零，建议现场一并核查。"
+    if not row.get("lamp_post_code") or row.get("has_pole") is False:
+        verdict += "杆号未匹配台账。"
+    return _evidence(_timeline(row, now, recovered), telemetry, verdict, advice)
 
 
 def _circuit(row: Row) -> str:
@@ -77,7 +241,7 @@ def cabinet_description(cab: Row) -> tuple[str, str]:
 
 
 def _patrol(cab: Row) -> tuple[bool, str]:
-    if not cab.get("relay_patrol_fresh"):
+    if not cab.get("relay_patrol_fresh") or not cab.get("patrol_at"):
         return False, "近期无箱体巡测。" if cab.get("patrol_at") else ""
     status = phase_readings(cab, set())["status"]
     warnings = [status] if "为零" in status or "待核" in status else []
@@ -91,8 +255,60 @@ def _patrol(cab: Row) -> tuple[bool, str]:
     return True, f"巡测 {str(cab['patrol_at'])[5:19].replace('T', ' ')}：{'；'.join(warnings)}，请核对采样和开关反馈。"
 
 
+def _cabinet_evidence(cab: Row, now: datetime | None, recovered: bool, notes: str, independent: int) -> Row:
+    code = cab.get("rtu_code")
+    name = str(cab.get("hitch_name") or cab.get("hitch_intro") or "")
+    at = alarm_stamp(cab.get("patrol_at"))
+    first = alarm_stamp(cab.get("occur_date"))
+    telemetry = f"配电箱 {code}" if code else "无关联终端与巡测记录"
+    if code and at:
+        telemetry += f" / 末次箱体巡测 {at:%Y-%m-%d %H:%M:%S}"
+        if now and not cab.get("relay_patrol_fresh") and now - at >= timedelta(hours=2):
+            telemetry += f"（已停更 {duration(now - at)}）"
+        if cab.get("relay_patrol_fresh"):
+            for key, label in (("incoming_a", "进线"), ("outgoing_a", "出线")):
+                amps = reading(cab.get(key))
+                if amps is not None and amps >= 0:
+                    telemetry += f" / {label} {amps:g}A"
+    elif code:
+        telemetry += " / 暂无有效箱体巡测记录"
+    if recovered:
+        verdict = _RECOVERED
+        advice = "已转非当前，建议结合单箱历史曲线确认是否周期复发。"
+        if "漏电" in name:
+            advice += _SAFETY
+    elif "通信失败" in name:
+        if not code:
+            verdict = "告警未关联在用配电箱或终端台账，疑似设备已拆除或台账漏登。"
+            advice = "核实原系统终端档案并清理无效告警。"
+        else:
+            verdict = "通信中断，时长待核。"
+            if first and now and first <= now:
+                verdict = "长期失联。" if now - first >= timedelta(days=1) else "断联未满 24 小时。"
+            if cab.get("pole_count") is not None:
+                verdict += f"下辖 {cab['pole_count']} 杆。"
+            advice = "排查配电箱总电源、终端供电与通信卡信号。"
+    elif "漏电" in name:
+        verdict, advice = "支路存在触电风险。", "立即隔离故障支路，由持证电工检测接地和绝缘。"
+    elif name in _OUTAGE:
+        verdict = f"{name}，需核实供电范围。"
+        advice = {"缺相": "核对三相进线电压和各相熔断器。", "电源停电": "核实上级供电和总开关状态。",
+                  "回路断路": "核对断路器、接触器反馈与回路末端供电。"}[name]
+    elif "过电流" in name:
+        verdict, advice = "回路存在过载风险。", "优先排查短路和过载，再核对互感器与额定电流。"
+    elif "欠电流" in name:
+        verdict, advice = "负载偏低原因待核。", "核查下游灯具亮灭、分时调光基准和回路接线。"
+    else:
+        verdict, advice = "箱体运行状态待核。", "核对终端供电、开关反馈和现场接线。"
+    verdict += notes
+    if independent or (not recovered and code and "通信失败" in name):
+        verdict += f"同箱另有{independent}条独立单灯待办。"
+    return _evidence(_timeline(cab, now, recovered), telemetry, verdict, advice)
+
+
 def correlate(
     cabinets: list[Row], lamps: list[Row], observations: list[Row], disposed: set[str],
+    *, now: datetime | None = None, recovered: bool = False,
 ) -> tuple[list[Row], list[Row]]:
     """Each source event has one owner. Never merge into or out of an archived event."""
     by_alarm: dict[str, list[Row]] = defaultdict(list)
@@ -149,12 +365,12 @@ def correlate(
         lines: dict[str, list[Row]] = defaultdict(list)
         for obs in by_alarm[aid]:
             lines[_circuit(obs)].append(obs)
-        when_text = str(cab.get("occur_date") or "时间待核")[:19].replace("T", " ")
         name, detail = cabinet_description(cab)
-        notes = [f"首次告警 {when_text}。"]
+        notes: list[str] = []
         if detail:
             notes.extend(part + "。" for part in detail.rstrip("。").split("；") if part not in lines)
-        if cab.get("conduct_statue") != 1:
+        inactive = recovered or cab.get("conduct_statue") == 1
+        if not inactive:
             notes.append(patrols[aid][1])
         currents = numbered_readings(cab.get("road_ids"), cab.get("road_isps"))
         for line, samples in sorted(lines.items()):
@@ -184,7 +400,6 @@ def correlate(
             else:
                 notes.append(f"{location}缺少一致的失电证据。")
         independent = counts[cab.get("rtu_id")]
-        if independent:
-            notes.append(f"同箱另有{independent}条独立单灯待办。")
-        result.append({**cab, "alarm_name": name, "linked": matched, "evidence": "".join(notes)})
+        result.append({**cab, "alarm_name": name, "linked": matched,
+                       **_cabinet_evidence(cab, now, inactive, "".join(notes), independent)})
     return result, single

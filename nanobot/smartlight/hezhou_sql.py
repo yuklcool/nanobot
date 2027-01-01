@@ -2319,9 +2319,14 @@ rating_status AS MATERIALIZED (
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled
     FROM sl.r_rtu r
 ),
+cab_pole_counts AS (
+    SELECT transformer_id, COUNT(*) AS pole_count
+    FROM sl.l_lamppost GROUP BY transformer_id
+),
 cabinet_alarms AS MATERIALIZED (
     SELECT a.hitch_alarm_id AS alarm_id, a.rtu_id, a.hitch_dic_id, a.occur_date, a.last_date,
            r.rtu_code, c.control_cabinet_name, s.street_name, d.hitch_name,
+           CASE WHEN r.control_cabinet_id IS NOT NULL THEN COALESCE(pc.pole_count, 0) END AS pole_count,
            c.gcjx_tude::float8 AS gcj_lng, c.gcjy_tude::float8 AS gcj_lat,
            r.gcjx_tude::float8 AS rtu_gcj_lng, r.gcjy_tude::float8 AS rtu_gcj_lat,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
@@ -2334,10 +2339,11 @@ cabinet_alarms AS MATERIALIZED (
            p.relay_ids, p.relay_isps, p.on_relay_ids, p.off_relay_ids,
            p.rtu_scale_u1 AS u_a, p.rtu_scale_u2 AS u_b, p.rtu_scale_u3 AS u_c,
            p.rtu_scale_isp1 AS i_a, p.rtu_scale_isp2 AS i_b, p.rtu_scale_isp3 AS i_c,
-           p.relay_current_sum AS outgoing_a
+           p.phase_current_sum AS incoming_a, p.relay_current_sum AS outgoing_a
     FROM sl.r_hitch_alarm a
     LEFT JOIN sl.r_coplog_phase p USING (rtu_id)
     LEFT JOIN sl.r_rtu r USING (rtu_id)
+    LEFT JOIN cab_pole_counts pc ON pc.transformer_id = r.control_cabinet_id
     LEFT JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id
     LEFT JOIN sl.b_street s ON s.street_id = c.street_id
     LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = a.hitch_dic_id
@@ -2432,6 +2438,7 @@ lamp_items AS (
                  AND t.on_off_date=m.last_date::date HAVING COUNT(DISTINCT t.off_time1)=1)
            END AS planned_off,
            dark.lamp_post_id IS NOT NULL AS dark_arm, lc.is_online, lc.dimming_value,
+           lc.power_factor, (lc.voltage > 100 AND lc.active_power = 0) IS TRUE AS arm_dark,
            lt.enum_item_name AS lamp_type_name,
            rated.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM merged_active_lamp_alarms m
@@ -2468,6 +2475,8 @@ self_recovered_lamp AS (
            COALESCE(r.rtu_name, '') AS rtu_name,
            la.alone_lamp_id, la.alarm_add_date::text AS occur_time,
            COALESCE(la.conduct_date, la.last_date)::text AS last_seen_time,
+           FLOOR(EXTRACT(EPOCH FROM (NOW() - la.alarm_add_date))/3600)::int AS elapsed_hours,
+           lc.is_online, lc.power_factor, (lc.voltage > 100 AND lc.active_power = 0) IS TRUE AS arm_dark,
            lp.lamp_post_id IS NOT NULL AS has_pole,
            r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 AS disabled,
            lt.enum_item_name AS lamp_type_name,

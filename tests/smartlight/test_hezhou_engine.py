@@ -850,6 +850,10 @@ async def test_alarm_dawn_batches_daylit_and_orphan_actions(tmp_path: Path) -> N
     assert planned["PLAN-removed"]["title"] == "无台账单控 / 不在线"
     assert not planned["PLAN-removed"]["has_pole"]
     assert "距日出 07:17" in planned["PLAN-dawn"]["evidence"]
+    assert "较计划关灯 07:09 提前 95 分钟" in planned["PLAN-early0"]["evidence"]
+    assert "已持续 4 小时" in planned["PLAN-removed"]["evidence"]
+    assert "待注销" in planned["PLAN-removed"]["evidence"]
+    assert all("非清晨" in r["reason"] for r in groups[4]["keep_items"])
     for node, count, text in [(None, 7, "L123"), ("early_shutoff", 5, "5 盏灯在 12-30 05:34"),
                               ("sunrise_daylit", 1, "异常亮灯延时 8 分钟（未启用）"), ("orphan_ledger", 1, "补绑")]:
         file = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {
@@ -1000,10 +1004,12 @@ def test_dimming_analysis_missing_band_keeps_samples_without_inventing_settings(
                 occur_time="2026-12-30 22:00:00", sample_at="2026-12-30 22:05:00",
                 voltage=224, active_power=27, lamp_isp=0.14, is_switch_on=100)
     hits: list[dict[str, Any]] = []
-    rows = [dict(lamp, alarm_id=str(i), dimming_value=dim) for i, dim in enumerate([-1, 0, 100, 101])]
+    rows = [dict(lamp, alarm_id=str(i), dimming_value=dim, power_factor=0.92) for i, dim in enumerate([-1, 0, 100, 101])]
     assert not separate_plan_alarms(rows, cabinet=False, periodic=False, snapshot_at="2026-12-30 23:00:00",
                                      loads={}, archived=set(), outages={}, matches=hits, undercurrent_params=params)
     assert [hit["dimming_pct"] for hit in hits] == [None, 0, 100, None]
+    assert "调光 100%" in hits[2]["evidence"] and "PF 0.92" in hits[2]["evidence"]
+    assert "调光 -1%" not in hits[0]["evidence"]
     assert all(hit["threshold_a"] is None and hit["band_key"] == "unmapped" for hit in hits)
     assert all("下限" not in hit["original_setting"] and "现行欠流阈值" not in hit["evidence"] for hit in hits)
     assert undercurrent_rule_note(params) == "现行参数：LED 档位 1 为 0.22A。"
@@ -1443,6 +1449,98 @@ def test_upgrade_local_alarm_calibrations_preserves_active_switches(tmp_path: Pa
     ledger.close()
     with sqlite3.connect(tmp_path / LEDGER_FILENAME) as db:
         assert db.execute("SELECT calibrated_at FROM local_alarm_calibrations WHERE rule_key='rating'").fetchone()[0] == "2026-12-28 10:00:00"
+
+
+def test_alarm_evidence_measurement_and_time_boundaries() -> None:
+    from nanobot.smartlight.alarm_evidence import correlate, lamp_evidence
+
+    query = build_alarm_snapshot_sql()
+    assert "LEFT JOIN cab_pole_counts" in query
+    for cte in ("lamp_items AS (", "self_recovered_lamp AS ("):
+        fields = query.split(cte, 1)[1].split("    FROM ", 1)[0]
+        assert all(k in fields for k in ("lc.is_online", "lc.power_factor", "AS arm_dark", "AS elapsed_hours"))
+
+    now = datetime(2026, 12, 21, 12)
+    row = dict(occur_time="2026-12-21 11:20:00", last_seen_time="2026-12-21 11:20:59",
+               sample_at="2026-12-19 12:00:00", hitch_name="超欠压故障", voltage=28.8, lamp_post_code="北路01")
+    text = lamp_evidence(row, now, recovered=False)["evidence"]
+    assert "已持续 40 分钟" in text and "最近刷新" not in text
+    assert "巡测已停更 2 天" in text and "-191.2V" in text and "0W" not in text
+    cab = dict(alarm_id="one", rtu_code="B3", occur_date=row["occur_time"], last_date="2026-12-21 11:21:00",
+               hitch_name="通信失败", patrol_at="2026-12-21 11:10:00", relay_patrol_fresh=True, incoming_a=3)
+    boxes, _ = correlate([cab], [], [], set(), now=now)
+    assert all(word in boxes[0]["evidence"] for word in ("最近刷新", "未满 24 小时", "进线 3A"))
+
+
+async def test_alarm_evidence_detail_and_retention_reasons(tmp_path: Path) -> None:
+    base = dict(occur_time="2026-12-01 00:01:00", last_seen_time="2026-12-01 00:01:00",
+                rtu_code="B1", rtu_id="b", sample_at="2026-12-01 01:00:00", voltage=228,
+                active_power=0, lamp_isp=0, rated_w=100, arm_dark=True, dark_arm=True,
+                has_pole=True, alarm_sunrise="07:17")
+
+    def lamp(key: str, name: str, **kw: Any) -> dict[str, Any]:
+        return dict(base | kw, alarm_id=key, lamp_post_code=key, hitch_name=name)
+
+    loaded = dict(active_power=270, lamp_isp=1.23, power_factor=0.96, dimming_value=100, arm_dark=False)
+    box = dict(occur_date="2026-12-01 00:00:00", last_date="2026-12-19 00:00:00", hitch_name="通信失败")
+    data = dict(
+        snapshot_at="2026-12-21 00:01:00", observations=[], underload=[],
+        cabinets=[dict(box, alarm_id="missing"), dict(box, alarm_id="box", rtu_code="B1", rtu_id="b",
+                                                     pole_count=23, patrol_at="2026-11-30 00:00:00")],
+        recovered=[lamp("past", "灯杆漏电", **loaded, item_category="SELF_RECOVERED",
+                        last_seen_time="2026-12-01 02:00:00")],
+        recovered_cabinets=[dict(box, alarm_id="past-box", hitch_name="回路过电流", rtu_code="B2",
+                                 patrol_at="2026-12-21 00:00:00", relay_patrol_fresh=True, outgoing_a=6)],
+        lamps=[
+            lamp("drive", "灯源异常灭灯"), lamp("lost", "灯源故障", arm_dark=False, dark_arm=False, voltage=0),
+            lamp("over", "过流报警", **loaded), lamp("leak", "疑似漏电", **loaded),
+            lamp("cut", "进缆无电故障", last_seen_time="2026-12-01 06:24:00"),
+            lamp("day", "灯源异常亮灯", **loaded),
+            lamp("comm", "不在线", bucket="chronic", alone_lamp_id="one", hitch_dic_id="htch028",
+                 is_online=0, arm_dark=False, dark_arm=False, active_power=None, lamp_isp=None, voltage=None),
+            lamp("old", "灯源故障", sample_at="2026-11-30 23:00:00", **loaded),
+        ],
+    )
+    service = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})))
+    result = await service.get_canvas_alarms()
+    export = await service.export_canvas_xlsx(kind="repair_sheet", snapshot_id=result["snapshot_id"])
+    service.ledger.close()
+    events = {c["event_id"]: c for c in result["clusters"]}
+    assert result["funnel"]["actionable_events"] == 10
+    sheet = openpyxl.load_workbook(io.BytesIO(base64.b64decode(export["base64"]))).worksheets[0]
+    header, *rows = list(sheet.values)
+    assert len(rows) == 10
+    assert {r[header.index("研判依据与核查建议")] for r in rows} == {
+        c["evidence"] for c in events.values() if not c["recovered"]
+    }
+    for c in events.values():
+        detail = c["evidence_detail"]
+        assert set(detail) == {"timeline", "telemetry", "verdict", "advice"}
+        assert all(value and value in c["evidence"] for value in detail.values())
+    past = events["REC-past"]["evidence"]
+    assert all(word in past for word in ("首次告警", "02:00:00", "非当前", "不代表已物理修复", "配电箱 B1",
+                                          "228V / 1.23A / 270W", "PF 0.96", "调光 100%", "现场复核安全"))
+    assert "周期复发" in events["REC-past-box"]["evidence"] and "出线 6A" in events["REC-past-box"]["evidence"]
+    comm = events["LAMP-comm"]["evidence"]
+    assert all(word in comm for word in ("已持续离线 20 天", "暂无同臂有效巡测", "符合 7 天", "通信卡"))
+    assert "暂不符合" not in comm
+    assert "本臂带电但零功率" in events["LAMP-drive"]["evidence"]
+    assert "驱动" in events["LAMP-drive"]["evidence"] and "上游支路失电" in events["LAMP-lost"]["evidence"]
+    assert "断电隔离" in events["LAMP-leak"]["evidence"]
+    over = events["LAMP-over"]["evidence"]
+    assert all(word in over for word in ("1.23A", "270W", "额定 100W", "同杆另一灯臂", "停更 19 天", "过载"))
+    assert "该杆有灯臂" not in over and "本臂带电" not in over
+    boxes = {c["rtu_code"]: c["evidence"] for c in events.values() if c["kind"] == "cabinet"}
+    assert "台账漏登" in boxes[""] and "无关联终端" in boxes[""]
+    assert all(word in boxes["B1"] for word in ("下辖 23 杆", "长期失联", "同箱另有8条", "已停更 21 天"))
+    kept = {r["pole_code"]: r for g in result["noise_groups"] for r in g["keep_items"] if r["pole_code"]}
+    assert "53 分钟" in kept["cut"]["reason"] and "±25" in kept["cut"]["reason"]
+    assert "0W" in kept["drive"]["reason"] and "失电" in kept["lost"]["reason"]
+    assert "告警后" in kept["old"]["reason"] and "离线" in kept["comm"]["reason"]
+    assert "07:17" in kept["day"]["reason"] and "7 小时" in kept["day"]["reason"]
+    assert "1.23A" in kept["over"]["reason"] and "额定 100W" in kept["over"]["reason"]
+    assert kept["drive"]["evidence_detail"] == events["LAMP-drive"]["evidence_detail"]
 
 
 async def test_dimming_clock_drift_and_cabinet_safety_reasons(tmp_path: Path) -> None:

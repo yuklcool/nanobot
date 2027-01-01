@@ -228,6 +228,25 @@ function Strategies({ analysis, mode, setMode, choice, select }: {
   </div>;
 }
 
+export function AlarmEvidence({ detail, priority }: {
+  detail: NonNullable<CanvasAlarmCluster["evidence_detail"]>;
+  priority: boolean;
+}) {
+  const fields = [["timeline", "时间周期"], ["telemetry", "巡测电参"], ["verdict", "研判结论"], ["advice", "处置建议"]] as const;
+  return <dl aria-label="研判依据" className="space-y-1.5 rounded-lg bg-muted/40 p-2.5 text-xs leading-relaxed">
+    {fields.map(([key, label]) => detail[key] && (
+      <div key={key} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
+        <dt className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium",
+          key === "verdict" && priority ? "bg-destructive/10 text-destructive"
+            : key === "advice" ? "bg-primary/10 text-primary" : "bg-card text-muted-foreground")}>{label}</dt>
+        <dd className={cn("min-w-0 tabular-nums [overflow-wrap:anywhere]",
+          key === "timeline" && "text-muted-foreground", key === "verdict" && "font-semibold",
+          key === "verdict" && priority && "text-destructive")}>{detail[key]}</dd>
+      </div>
+    ))}
+  </dl>;
+}
+
 type Detail = NoiseGroup["keep_items"][number] & Pick<CanvasAlarmCluster,
   "rule_key" | "rated_w" | "band_key" | "measured_a" | "threshold_a" | "dimming_pct"> & { keep: boolean; status: string };
 type DetailProps = {
@@ -238,7 +257,6 @@ type DetailProps = {
 type Comparison = { band: string | null; candidate: Candidate };
 
 function SampleComparison({ row, test }: { row: Detail; test: Comparison }) {
-  if (row.rule_key !== "under05") return null;
   const { measured_a: measured, threshold_a: limit, rated_w: watts } = row;
   const candidate = test.candidate.threshold_a;
   let result = "其他档位，本次试算不调整";
@@ -256,7 +274,9 @@ function SampleComparison({ row, test }: { row: Detail; test: Comparison }) {
       result = `数据不全，按现行下限估算，${clears ? "预计可消" : "仍留核查"}，请复核`;
     }
   }
-  return <p className={cn("font-medium", clears ? green : orange)}>方式 A 试算：{result}</p>;
+  return <p className={cn("font-medium", clears ? green : orange)}>
+    <strong className="mr-2">处置结论</strong><span>方式 A 试算：{result}</span>
+  </p>;
 }
 
 type ApplyCalibration = (
@@ -404,10 +424,16 @@ function Details({ items, onPatrol, locate, comparison }: DetailProps & { compar
             {row.road && !row.title.includes(row.road) && <span>{row.road}</span>}
             {box && !row.title.includes(box) && <span>箱号 {box}</span>}
           </div>
-          {comparison && <SampleComparison row={row} test={comparison} />}
-          <p data-testid={"alarm-body-" + row.event_id} className="text-muted-foreground">核验依据：{row.evidence || "暂无完整巡测记录"}</p>
-          {(!comparison || row.rule_key !== "under05") &&
-            <p className={cn("font-medium", row.keep ? red : green)}>{row.reason}</p>}
+          <div data-testid={"alarm-body-" + row.event_id} className="space-y-1.5 text-xs leading-relaxed">
+            {row.evidence_detail
+              ? <AlarmEvidence detail={row.evidence_detail} priority={row.keep && /漏电|接地|过流/.test(row.title)} />
+              : <p className="text-muted-foreground"><strong className="mr-2 text-foreground">核验依据</strong>
+                {row.evidence || "暂无完整巡测记录"}</p>}
+            {comparison && row.rule_key === "under05" ? <SampleComparison row={row} test={comparison} /> :
+              <p className={cn("font-medium", row.keep ? red : green)}>
+                <strong className="mr-2">{row.keep ? "保留原因" : "处置结论"}</strong><span>{row.reason}</span>
+              </p>}
+          </div>
         </div>
         <div className={wrap}>
           {row.pole_code && onPatrol && <Button size="sm" variant="outline"
