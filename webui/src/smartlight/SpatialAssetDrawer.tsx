@@ -190,6 +190,13 @@ export function SpatialAssetDrawer({
   }, [poles]);
 
   const normalizedQuery = filterQuery.trim().toLowerCase();
+  const hasPoleFilters = statusFilter !== "all" || roadFilter !== "all" || hideUndercurrent || Boolean(normalizedQuery);
+  function resetPoleFilters() {
+    setStatusFilter("all");
+    setRoadFilter("all");
+    setHideUndercurrent(false);
+    onFilterQueryChange("");
+  }
 
   // Preserve empty matches so operators can expand the search citywide.
   const filteredCabinets = useMemo(() => {
@@ -406,6 +413,7 @@ export function SpatialAssetDrawer({
             <HonestZeroMatchState
               query={filterQuery}
               onGlobalSearch={() => onExecuteGlobalSearch(filterQuery.trim())}
+              onResetFilters={normalizedQuery ? () => onFilterQueryChange("") : undefined}
             />
           ) : (
             <div className="space-y-1.5">
@@ -493,11 +501,18 @@ export function SpatialAssetDrawer({
             </div>
           )
         ) : filteredPoles.length === 0 && hideUndercurrent && undercurrentOnlyCount > 0 ? (
-          <p className="py-6 text-center text-muted-foreground">当前匹配的灯杆均为纯调光欠流，点击上方恢复显示。</p>
+          <div className="space-y-2 py-6 text-center">
+            <p className="text-muted-foreground">当前匹配的灯杆均为纯调光欠流，已隐藏。</p>
+            <Button type="button" size="sm" variant="outline" data-testid="drawer-restore-undercurrent-btn"
+              className="h-7 px-2.5 text-xs text-blue-800 dark:text-blue-200" onClick={() => setHideUndercurrent(false)}>
+              恢复显示纯调光欠流
+            </Button>
+          </div>
         ) : filteredPoles.length === 0 ? (
           <HonestZeroMatchState
             query={filterQuery}
             onGlobalSearch={() => onExecuteGlobalSearch(filterQuery.trim())}
+            onResetFilters={hasPoleFilters ? resetPoleFilters : undefined}
           />
         ) : (
           <div className="space-y-1">
@@ -633,9 +648,11 @@ export function SpatialAssetDrawer({
 function HonestZeroMatchState({
   query,
   onGlobalSearch,
+  onResetFilters,
 }: {
   query: string;
   onGlobalSearch: () => void;
+  onResetFilters?: () => void;
 }) {
   const trimmed = query.trim();
   return (
@@ -648,19 +665,17 @@ function HonestZeroMatchState({
           ? "当前范围无匹配项，按回车执行全城检索"
           : "当前筛选条件下暂无匹配设备"}
       </p>
-      {trimmed ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="drawer-global-search-btn"
-          onClick={onGlobalSearch}
-          className="h-7 gap-1 px-2.5 text-xs"
-        >
+      {(trimmed || onResetFilters) && <div className="flex flex-wrap items-center justify-center gap-2">
+        {trimmed && <Button type="button" size="sm" variant="outline" data-testid="drawer-global-search-btn"
+          onClick={onGlobalSearch} className="h-auto max-w-full gap-1 whitespace-normal px-2.5 py-1 text-xs text-foreground">
           <Zap className="h-3 w-3 text-primary" aria-hidden />
-          <span>全城检索 &ldquo;{trimmed}&rdquo;</span>
-        </Button>
-      ) : null}
+          <span className="min-w-0 [overflow-wrap:anywhere]">全城检索 &ldquo;{trimmed}&rdquo;</span>
+        </Button>}
+        {onResetFilters && <Button type="button" size="sm" variant="outline" data-testid="drawer-reset-filters-btn"
+          onClick={onResetFilters} className="h-7 px-2.5 text-xs text-blue-800 dark:text-blue-200">
+          重置筛选
+        </Button>}
+      </div>}
     </div>
   );
 }

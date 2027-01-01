@@ -1256,6 +1256,47 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(screen.getByTestId("map-pole-" + dim.pole_code)).toBeInTheDocument();
   });
 
+  it("restores hidden undercurrent locally and resets empty pole and cabinet filters", () => {
+    const data = makeCorridorTopology();
+    const dim = data.poles[1];
+    dim.road = "测试支路";
+    dim.status = "lit_alarm";
+    dim.alarm_names = ["欠流报警"];
+    const query = vi.fn();
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={query} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    const drawer = within(screen.getByTestId("topology-inspector-card"));
+    const click = (id: string) => fireEvent.click(drawer.getByTestId(id));
+    const search = (value: string) => fireEvent.change(drawer.getByTestId("drawer-local-search"), { target: { value } });
+    click("drawer-tab-poles");
+    click("pole-road-chip-" + dim.road);
+    click("pole-filter-lit_alarm");
+    search(dim.pole_code);
+    click("toggle-hide-undercurrent");
+    expect(drawer.queryByTestId("drawer-pole-row-" + dim.pole_code)).toBeNull();
+    click("drawer-restore-undercurrent-btn");
+    expect(drawer.getByTestId("drawer-pole-row-" + dim.pole_code)).toBeVisible();
+    expect(drawer.getByTestId("drawer-local-search")).toHaveValue(dim.pole_code);
+    click("toggle-hide-undercurrent");
+    search("无此杆");
+    expect(drawer.getByTestId("drawer-global-search-btn")).toBeVisible();
+    click("drawer-reset-filters-btn");
+    expect(drawer.getByTestId("drawer-local-search")).toHaveValue("");
+    expect(drawer.getByTestId("pole-filter-all")).toHaveAttribute("aria-pressed", "true");
+    expect(drawer.getByTestId("pole-road-chip-all")).toHaveAttribute("aria-pressed", "true");
+    expect(drawer.getByTestId("toggle-hide-undercurrent")).toHaveAttribute("aria-pressed", "false");
+    expect(drawer.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(data.poles.length);
+    click("pole-filter-unmapped");
+    expect(drawer.queryByTestId("drawer-global-search-btn")).toBeNull();
+    click("drawer-reset-filters-btn");
+    click("drawer-tab-cabinets");
+    search("无此箱");
+    click("drawer-reset-filters-btn");
+    expect(drawer.getByTestId("drawer-local-search")).toHaveValue("");
+    expect(drawer.getAllByTestId(/^drawer-cabinet-row-/)).toHaveLength(data.cabinets.length);
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it("uses one full-height page and steps through the filtered poles and cabinets", () => {
     const data = makeCorridorTopology(4);
     const query = vi.fn();
@@ -3413,6 +3454,47 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("jumps to matching noise groups and either detail page without losing the search", () => {
+    const data = normalizeAlarms({
+      noise_groups: fixtureNoiseGroups(false, "ledger", 1).map(group => group.group_key === "dimming"
+        ? { ...group, can_count: 1, pending_count: 1, active_count: 1,
+          keep_items: [{ event_id: "KEEP", title: "甲段 / 需维修" }] } : group),
+      clusters: [
+        { kind: "plan_false", event_id: "PLAN-A", rule_key: "rating", title: "乙段 / 调光" },
+        { kind: "plan_false", event_id: "PLAN-B", rule_key: "empty_circuit", title: "甲段 / 空载" },
+      ],
+    });
+    function Panel() {
+      const [keyword, setKeyword] = useState("");
+      return <ToastProvider><NoiseGovernancePanel data={data} keyword={keyword} onKeywordChange={setKeyword}
+        busy={false} canApply apply={vi.fn()} locate={vi.fn()} /></ToastProvider>;
+    }
+    render(<Panel />);
+    const input = screen.getByLabelText("搜索告警");
+    const search = (value: string) => fireEvent.change(input, { target: { value } });
+    const hint = () => screen.getByTestId("noise-search-cross-hits");
+    fireEvent.click(screen.getByTestId("noise-group-lit_stale"));
+    fireEvent.click(screen.getByText(/^消不掉，留真故障/));
+    search("甲段");
+    expect(hint()).toHaveTextContent("当前类别无匹配，其它类别共命中 2 条：");
+    expect(within(hint()).getByText("1. 半夜调光欠流 (1)")).toBeVisible();
+    fireEvent.click(within(hint()).getByText("2. 空回路与瓦数台账 (1)"));
+    expect(input).toHaveValue("甲段");
+    expect(screen.getByTestId("alarm-cluster-PLAN-B")).toBeVisible();
+    expect(screen.queryByTestId("noise-search-cross-hits")).toBeNull();
+    fireEvent.click(screen.getByTestId("noise-group-dimming"));
+    fireEvent.click(within(hint()).getByText("匹配项在「消不掉，留真故障」（1 条），立即查看"));
+    expect(screen.getByTestId("alarm-cluster-KEEP")).toBeVisible();
+    search("乙段");
+    fireEvent.click(within(hint()).getByText("匹配项在「可消除明细」（1 条），立即查看"));
+    expect(screen.getByTestId("alarm-cluster-PLAN-A")).toBeVisible();
+    search("无此设备");
+    expect(hint()).toHaveTextContent("全部类别均无匹配记录");
+    fireEvent.click(within(hint()).getByText("清空搜索"));
+    expect(input).toHaveValue("");
+    expect(screen.queryByTestId("noise-search-cross-hits")).toBeNull();
+  });
+
   it("switches between the compact noise workspace and all nine repair filters without losing the maintenance ledger", () => {
     const data = normalizeAlarms({
       funnel: { raw_total: 2, plan_total: 1, isolated_faults: 1, actionable_events: 1,
@@ -3443,7 +3525,7 @@ describe("Lighting asset shortcuts", () => {
     expect(empty).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("本类当前无待消除误报")).toBeVisible();
     expect(screen.getByTestId("noise-actions")).toBeEmptyDOMElement();
-    fireEvent.click(screen.getByRole("button", { name: /消不掉，留真故障/ }));
+    fireEvent.click(within(screen.getByRole("group", { name: "明细类型" })).getByRole("button", { name: /消不掉，留真故障/ }));
     expect(screen.getByTestId("alarm-body-LAMP-K")).toBeVisible();
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(screen.getByText("⑤ 真故障待处置"));

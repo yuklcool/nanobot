@@ -519,6 +519,12 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
   const disabled = busy || !canApply;
   const query = keyword.trim().toLowerCase();
 
+  function selectGroup(key: NoiseGroupKey) {
+    setSelected(key);
+    setKeep(false);
+    setReceipt("");
+  }
+
   async function process(group?: NoiseGroup, restore = !!group?.applied) {
     const key = group?.group_key ?? "all";
     if (!await apply(key, restore)) return;
@@ -579,6 +585,11 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
     }
     hits?.set(group.group_key, matched);
   }
+  const noPageMatches = !!query && !(keep ? keepItems : canItems).length;
+  const oppositeCount = keep ? canItems.length : keepItems.length;
+  const otherHits = hits && noPageMatches && !oppositeCount
+    ? [...hits].filter(([key, n]) => key !== active.group_key && n > 0) : [];
+  const otherTotal = otherHits.reduce((sum, [, n]) => sum + n, 0);
   const item = copy[active.group_key];
   const total = count("can_count");
   const done = count("applied_count");
@@ -607,12 +618,7 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
       </div>
     </header>
     <div className="grid min-w-0 grid-cols-1 items-start gap-2 [@container(min-width:1024px)]:grid-cols-[310px_minmax(0,1fr)] [@container(min-width:1024px)]:gap-3">
-      <NoiseRail groups={groups} active={active.group_key} done={done} total={total} hits={hits}
-        select={key => {
-          setSelected(key);
-          setKeep(false);
-          setReceipt("");
-        }} />
+      <NoiseRail groups={groups} active={active.group_key} done={done} total={total} hits={hits} select={selectGroup} />
       <section ref={detailRef} data-testid="noise-workspace" aria-label="降噪处置明细"
         className="sl-card min-w-0 space-y-3 rounded-xl p-3 sm:p-4">
         <header className="space-y-1.5 border-b pb-2.5">
@@ -655,7 +661,23 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
           </div>
           {!empty && <p className="text-muted-foreground">{keep ? "以下报警仍留在⑤真故障待处置，不会随本项消除。"
             : `当前未解除 ${active.active_count} 条 / 周期复发 ${active.periodic_count} 条，含已处理明细。`}</p>}
-          {query && <p className="text-primary">可消除匹配 {canItems.length} 条，留真故障匹配 {keepItems.length} 条。搜索只筛明细，整项操作与下载覆盖本类全部记录。</p>}
+          {query && <p className="text-blue-800 dark:text-blue-200">可消除匹配 {canItems.length} 条，留真故障匹配 {keepItems.length} 条。搜索只筛明细，整项操作与下载覆盖本类全部记录。</p>}
+          {noPageMatches && <div data-testid="noise-search-cross-hits"
+            className="flex flex-wrap items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-2 text-blue-900 dark:bg-blue-950 dark:text-blue-100">
+            {oppositeCount > 0 ? (
+              <button type="button" className="text-left font-semibold underline underline-offset-4" onClick={() => setKeep(!keep)}>
+                匹配项在「{keep ? "可消除明细" : "消不掉，留真故障"}」（{oppositeCount} 条），立即查看
+              </button>
+            ) : <>
+              <span>{otherTotal ? `当前类别无匹配，其它类别共命中 ${otherTotal} 条：` : "全部类别均无匹配记录"}</span>
+              {otherHits.map(([key, n]) => <button key={key} type="button" onClick={() => selectGroup(key)}
+                className="rounded-full border border-blue-300 bg-white px-2.5 py-1 font-medium hover:bg-blue-100 dark:border-blue-700 dark:bg-blue-900 dark:hover:bg-blue-800">
+                {copy[key].short} ({n})
+              </button>)}
+              <button type="button" className="ml-auto px-1 py-1 underline underline-offset-4"
+                onClick={() => onKeywordChange("")}>清空搜索</button>
+            </>}
+          </div>}
         </div>
         {!keep && empty ? <div className="space-y-1 rounded-lg border border-dashed bg-muted/30 p-5 text-center">
           <p className={cn(green, "font-semibold")}>本类当前无待消除误报</p>
