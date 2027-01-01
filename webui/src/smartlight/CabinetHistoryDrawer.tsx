@@ -109,7 +109,7 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage />
                 {hour.feedback_mismatch && <p className="font-medium text-orange-700 dark:text-orange-300">此小时内曾测到进线 0 A、出线有流，请核对采样。</p>}
                 {hour.over_limit && <p className="text-destructive">此时段有支路漏电超限</p>}
-                <p className="text-muted-foreground">各线分别取小时峰值，断线为缺测。漏电取各支路最大值。</p>
+                <p className="text-muted-foreground">每条曲线取每小时最高值，曲线中断表示该时段无数据；漏电取各支路最大值。</p>
               </> : <p className="text-muted-foreground">近 48 小时暂无有效巡测记录，无法判断供电状态</p>}
             </section>
             {!!data.notes.length && <ul className="grid gap-1 rounded-lg bg-muted/50 p-3">

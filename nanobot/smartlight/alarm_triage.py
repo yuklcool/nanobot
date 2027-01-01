@@ -134,7 +134,7 @@ def _threshold_simulation(
             estimates.append(estimate)
         else:
             missing += 1
-    basis = f"{len(direct)} 条实测低流直接比对，{len(estimates)} 条末次电流已回升，按额定瓦数、220V 和 50% 调光估算。"
+    basis = f"{len(direct)} 条实测电流偏低，直接比对，{len(estimates)} 条末次电流已回升，按额定瓦数、220V 和 50% 调光估算。"
     if missing:
         basis += f"{missing} 条数据不全，按现行下限估算。"
     levels = [("current", "现行设置"), ("conservative", "小幅放宽"), ("recommended", "推荐试算"),
@@ -176,15 +176,15 @@ def _dimming_cycle(source: Row) -> Row | None:
     cleared = int(source.get("dimming_evening_cleared_arms") or 0)
     if rise <= stamp.time() < setting:
         phase = "daytime"
-        notice = (f"昨夜半夜调光冻留，今晚开灯满亮（约 {setting:%H:%M}）后原系统会自动消警，"
-                  f"{dim:%H:%M} 调光后将再次复发。")
+        notice = (f"这些是昨夜半夜调光留下的误报，今晚约 {setting:%H:%M} 开灯满亮后原系统会自动消警，"
+                  f"{dim:%H:%M} 调光后会再次上报。")
     elif setting <= stamp.time() < dim:
         phase = "evening_full"
         if cleared > 0:
-            notice = (f"今晚开灯已自动消警 {cleared:,} 盏（{setting:%H:%M} 满亮后原系统自动消除，不计入当前漏斗；"
-                      f"{dim:%H:%M} 调光后将再次复发）。")
+            notice = (f"今晚开灯满亮（约 {setting:%H:%M}）后，原系统已自动消除 {cleared:,} 盏灯的欠流误报，"
+                      f"不计入当前待办；{dim:%H:%M} 调光后会再次上报。")
         else:
-            notice = f"当前处于开灯满亮时段，部分半夜调光欠流会在满亮后自动消警，{dim:%H:%M} 调光后将再次复发。"
+            notice = f"当前处于开灯满亮时段，部分半夜调光欠流会在满亮后自动消警，{dim:%H:%M} 调光后会再次上报。"
     else:
         phase = "midnight_dimming"
         notice = "当前处于半夜调光时段，小瓦数灯具欠流误报正在持续上报。"
@@ -265,7 +265,7 @@ def validate_dimming_config(config: Row, analysis: Row, records: list[Row]) -> R
     key = config.get("band_key") or analysis["primary_band_key"]
     band = _target_band(analysis, key)
     if not band.get("hit_count") or key == "unmapped":
-        raise SmartLightError("当前档位没有可核实的命中记录，请刷新后重选。")
+        raise SmartLightError("当前档位没有可核实的误报记录，请刷新后重选。")
     mode = config.get("mode")
     # Pin the actual band so a different leading band tomorrow cannot inherit this setting.
     saved: Row = {"mode": mode, "band_key": key}
@@ -276,7 +276,7 @@ def validate_dimming_config(config: Row, analysis: Row, records: list[Row]) -> R
         saved["threshold_a"] = cand
     elif mode == "pct":
         if band["reserve_pct"] is None:
-            raise SmartLightError("当前城市主因档未配置预留百分比，暂不能启用百分比模式。")
+            raise SmartLightError("本市误报最多的档位未配置预留百分比，暂不能启用百分比模式。")
     elif mode == "dim_floor":
         if not _target_floors(records, band)["clearable_count"]:
             raise SmartLightError("当前没有可通过提高最低调光消除的灯具瓦数。")
@@ -391,13 +391,13 @@ def _dimming_status(analysis: Row, hits: list[Row], calibrated: set[str], cfg: R
     band = _target_band(analysis, cfg.get("band_key") or analysis["primary_band_key"]) if cfg else {}
     label = band.get("label")
     pct = band.get("reserve_pct")
-    summary = "工作台整项已核销"
+    summary = "工作台已处理整项"
     if mode == "global":
-        summary = f"方式 A：{label} 改至 {_amps(cfg['threshold_a'])}"
+        summary = f"方案一：{label} 电流下限调至 {_amps(cfg['threshold_a'])}"
     elif mode == "pct":
-        summary = f"方式 B：{label} 百分比 " + (f"{pct:g}%" if pct is not None else "未配置")
+        summary = f"方案二：{label} 按额定电流的 " + (f"{pct:g}%" if pct is not None else "未配置")
     elif mode == "dim_floor":
-        summary = f"方式 C：{label} 提高小瓦数最低调光"
+        summary = f"方案三：{label} 提高小瓦数灯最低亮度"
     count = sum(r["resolved"] for r in hits if r["rule_key"] == "under05")
     analysis["applied_1a"] = {
         "mode": mode, "band_key": band.get("band_key"), "band_label": label,
@@ -542,16 +542,16 @@ def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple
     if key == "early_shutoff":
         return _off_reference(row), "校准配电箱时钟，统一配电箱与单灯关灯计划，核实是否提前拉闸"
     if key == "sunrise_daylit":
-        return daylit_note, "核对回传时差，开启异常亮灯报警延时或放宽关灯灰色地带"
+        return daylit_note, "核对回传时差，开启异常亮灯报警延时或延长关灯前后免报时段"
     if key == "orphan_ledger":
         return "单控未关联有效灯杆", ("待补绑，切勿删除，请核对灯杆归属" if row["orphan_sub"] == "7B"
                               else "待注销，须现场确认已拆除，仍在用请补绑")
     if key == "contactor_timing":
         return "关灯前仍在亮灯，接近关灯时报告失电", "校准箱内接触器与单灯时钟，按关灯时差与断电前亮灯证据复核"
     if key == "lit_stale":
-        return "旧单未关闭", "仅在工作台核销已恢复的旧单"
+        return "旧告警尚未关闭", "仅在工作台关闭已恢复旧告警"
     if key == "overcurrent_mismatch" and row.get("reference_w"):
-        return f"台账 {row['rated_w']}W", f"核对共控灯头数，参考总功率 {row['reference_w']:g}W"
+        return f"台账 {row['rated_w']}W", f"核对这个单控实际控制了几盏灯，参考总功率 {row['reference_w']:g}W"
     name, detail = cabinet_description(row)
     before = detail or name
     if key == "rating":
@@ -563,7 +563,7 @@ def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple
     if key == "empty_circuit":
         if row.get("ledger_kind") == "wiring":
             return before, "核查互感器采样与回路接线，不关闭电流保护"
-        return before, "核对回路接线和挂灯归属，仅对连续两夜确认空载的备用回路清零额定并关闭电流报警"
+        return before, "核对回路接线和挂灯归属，仅对连续两夜确认空载的备用回路将额定电流归零并关闭电流报警"
     return before, row.get("tune_note") or "按近 48 小时稳定带载电流复核额定值，核对线路容量后再调整"
 
 
@@ -573,7 +573,7 @@ def noise_fix_rows(
 ) -> list[list[str]]:
     labels = {
         "dimming": "调光欠流", "ledger": "回路和灯具台账", "switch_window": "开关灯缓冲",
-        "early_shutoff": "校时与计划同步", "sunrise_daylit": "异常亮灯延时与灰色地带", "orphan_ledger": "清理设备台账",
+        "early_shutoff": "校时与计划同步", "sunrise_daylit": "异常亮灯延时与关灯前后免报时段", "orphan_ledger": "清理设备台账",
     }
     if node is not None and node not in labels:
         raise SmartLightError("请选择需要修改原系统配置的项目。")
@@ -621,7 +621,7 @@ def noise_fix_rows(
 
     return [
         [label, r["road"], r["rtu_code"], r["device_code"] if r["has_pole"] else "",
-         r["title"].rsplit(" / ", 1)[0], r["alarm_name"], "周期复发" if r["periodic"] else "当前未解除",
+         r["title"].rsplit(" / ", 1)[0], r["alarm_name"], "夜间反复出现" if r["periodic"] else "当前仍在报警",
          r["original_setting"], recommendation(r), r["evidence"]]
         for group, label in labels.items() if node is None or group == node
         for r in records if r["rule_key"] in NOISE_GROUPS[group]
@@ -641,7 +641,7 @@ def retention_reason(row: Row, now: datetime | None) -> str:
     at, first = _stamp(row.get("sample_at")), _stamp(row.get("occur_time"))
     if group == "orphan_ledger":
         age = f"已持续 {duration(now - first)}" if first and now and now >= first else "时长待核"
-        return f"无归属告警{age}，涉及{name}，先排查现场安全风险再核实台账。"
+        return f"未绑灯杆的单控告警{age}，涉及{name}，先排查现场安全风险再核实台账。"
     if group in {"switch_window", "early_shutoff", "sunrise_daylit"}:
         night = night_lighting_label(row) if group == "sunrise_daylit" else None
         timing, delta = (night, None) if night else clock_distance(row, sunrise_only=group == "sunrise_daylit")
@@ -663,9 +663,9 @@ def retention_reason(row: Row, now: datetime | None) -> str:
                 return f"{timing}，连片失电已超过 48 小时，请核对同期供电记录。"
             return f"{timing}，缺少早于计划关灯或日出的可靠证据，请核查连片失电。"
         if delta is not None and abs(delta) > max(BUFFER_PRESETS):
-            return f"{timing}，超出 ±{max(BUFFER_PRESETS)} 分钟开关灯缓冲窗。"
+            return f"{timing}，超出开关灯前后 {max(BUFFER_PRESETS)} 分钟的缓冲时间。"
         if delta is None:
-            return f"{timing}，缺少可核对的关灯时刻，无法判定是否处于缓冲窗。"
+            return f"{timing}，缺少可核对的关灯时刻，无法判定是否在缓冲时间内。"
         if not row.get("cut_samples"):
             return f"{timing}，断电前无有效亮灯巡测证据，不能按瞬时误报消除。"
         return f"{timing}，关灯前同臂带载或后续复亮核验未通过，请核查供电。"
@@ -677,25 +677,25 @@ def retention_reason(row: Row, now: datetime | None) -> str:
         if v is not None and v > 100 and w == 0:
             return f"末次带电（{v:g}V）但功率 0W，末次巡测仍未复亮。"
         if v is not None and v <= 10 and w == 0:
-            return f"末次 {v:g}V/0W，存在失电迹象，不能核销。"
+            return f"末次 {v:g}V/0W，存在失电迹象，不能关闭告警。"
         if name == "超欠压故障" and v is not None and not 195 <= v <= 255:
             return f"末次电压 {v:g}V，未恢复至 195V 至 255V。"
         if row.get("dark_arm"):
-            return "同杆还有灯臂带电但功率为零，不能整杆核销。"
+            return "同杆还有灯臂带电但功率为零，不能关闭整杆告警。"
         if row.get("origin_tbl") == "live":
-            return "原系统仍列为当前告警，不能按历史旧单核销。"
+            return "原系统仍列为当前告警，不能作为旧告警关闭。"
         return f"告警后未见符合夜间复亮条件的有效巡测，末次上报 {at:%m-%d %H:%M}。"
     if name == "过流报警":
         power = f"{w:g}W" if w is not None else "功率待核"
         current = f"{amps:g}A" if amps is not None else "电流待核"
         baseline = f"额定 {rated:g}W" if rated and rated > 0 else "额定功率待核"
-        return f"实测 {power}（{current}）对比{baseline}，未满足低风险稳态整定条件，需现场排查线路负载与台账。"
+        return f"实测 {power}（{current}）对比{baseline}，电流不够稳定或偏高，不能只改台账，需现场排查线路是否过载。"
     if name == "欠流报警":
         if not at or amps is None or w is None or v is None:
-            return "缺少同臂有效巡测时间或完整电参，无法确认调光带载。"
+            return "缺少该灯臂的监测时间或完整读数，无法确认调光后是否正常亮灯。"
         if (first and at < first - timedelta(minutes=5)) or (now and at > now + _CLOCK_LEAD):
             return f"巡测 {at:%m-%d %H:%M:%S} 与告警核验窗口不符，请复核设备时钟。"
-        return f"末次 {v:g}V / {amps:g}A / {w:g}W，未确认正常调光带载，请核查灯臂与线路。"
+        return f"末次 {v:g}V / {amps:g}A / {w:g}W，未确认调光后正常亮灯，请核查灯臂与线路。"
     _, location = cabinet_description(row)
     reason = "未确认空载或稳定负载，请检查回路接线与台账。" if group == "ledger" else "未确认由调光引起，请核查负载与分时基准。"
     return (location or f"{name}，") + reason
@@ -762,7 +762,7 @@ def _sunrise_daylit(row: Row, first: datetime, now: datetime) -> tuple[str, str]
     minutes = abs((first - base).total_seconds()) / 60
     return "sunrise_daylit", (
         f"{first:%m-%d %H:%M:%S} 报警，{last:%H:%M:%S} 末次刷新，距{label} {clock:%H:%M} 仅 {minutes:.1f} 分钟。"
-        "原系统灰色地带与亮灯延时未覆盖本次报警，请核对关灯回传时差。"
+        "原系统的关灯前后免报时段与亮灯延时未覆盖本次报警，请核对关灯回传时差。"
     )
 
 
@@ -850,7 +850,7 @@ def _lit_stale(row: Row, first: datetime) -> tuple[str, str] | None:
     if kind in {"htch028", "htch045"} and row.get("is_online") != 1:
         return None
     row.update(lit_sample_at=f"{at:%Y-%m-%d %H:%M:%S}", lit_v=v, lit_w=w)
-    return "lit_stale", f"同臂 {at:%Y-%m-%d %H:%M:%S} 已亮灯，{v:g}V / {w:g}W。建议按亮灯证据核销旧告警。"
+    return "lit_stale", f"同臂 {at:%Y-%m-%d %H:%M:%S} 已亮灯，{v:g}V / {w:g}W。建议根据亮灯记录关闭旧告警。"
 
 
 def _supply_hit(row: Row, first: datetime, now: datetime) -> tuple[str, str] | None:
@@ -933,7 +933,7 @@ def _steady_lamp(row: Row, first: datetime) -> tuple[str, str] | None:
     at = str(row["sample_at"])[:19].replace("T", " ")
     return "overcurrent_mismatch", (
         f"近 3 次负载稳定，调光 {dim:g}%，{at} 实测 {row['voltage']}V / {amps[-1]:g}A / {watts[-1]:g}W。"
-        f"台账 {rated:g}W，折算接近 {multiples} 倍。推荐参考功率 {reference:g}W，请核对共控灯头数。"
+        f"台账 {rated:g}W，折算接近 {multiples} 倍。推荐参考功率 {reference:g}W，请核对这个单控实际控制了几盏灯。"
     )
 
 
@@ -994,7 +994,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
                     or any(x and abs(x[1] - rated) > 0.01 for x in measurements)):
                 return None
             adjustments.append(f"{address} 参考 {median(amps[:3]) * 1.12:.2f}A")
-            notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，请按近 48 小时巡测整定")
+            notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，请按近 48 小时监测记录调整额定电流")
         else:
             if load.get("declared_heads") or load.get("declared_poles") or any(amps):
                 return None
@@ -1002,9 +1002,9 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             previous = [_circuit_sample(p, address) for p in prior]
             if len(previous) < 2 or any(not p or p[0] != 0 for p in previous):
                 return None
-            notes.append(f"{address} 未挂灯，近 3 次及前夜同期均为 0A")
+            notes.append(f"{address} 未接灯，近 3 次及前夜同期均为 0A")
     if adjustments:
-        row["tune_note"] = "，".join(adjustments) + "（按近 3 次电流中位数留 12% 裕度），请先核实线路容量和调光时段"
+        row["tune_note"] = "，".join(adjustments) + "（取近 3 次电流读数的中间值，再增加 12%），请先核实线路容量和调光时段"
     if wiring:
         # A mixed event must never offer to mute the entire circuit list.
         row["ledger_kind"] = "wiring"
@@ -1161,7 +1161,7 @@ def separate_plan_alarms(
                 if watts is not None:
                     proof += f"，{watts:g}W"
             age = f"已持续 {duration(now - start)}" if now >= start else "时间待核"
-            hit = "orphan_ledger", f"单控编号 {controller}，无归属告警{age}。{proof}，建议{row['orphan_action_label']}。"
+            hit = "orphan_ledger", f"单控编号 {controller}，未绑灯杆的单控告警{age}。{proof}，建议{row['orphan_action_label']}。"
         elif (not cabinet and name == "欠流报警" and kind in {None, "htch003"}
               and (not periodic or start.hour >= 17 or start.hour < 8)):
             # A circuit alarm alone cannot contradict a powered lamp. Check safety across the whole box.
@@ -1174,7 +1174,7 @@ def separate_plan_alarms(
             })
             if risks:
                 row["noise_keep_reason"] = (
-                    f"同箱存在配电箱安全或供电告警（{'、'.join(risks)}），红线拦截不自动降噪，请先排查箱体风险。"
+                    f"同一配电箱还有安全或供电告警（{'、'.join(risks)}），为防漏报不作误报处理，请先排查箱体风险。"
                 )
                 hit = None
             else:
@@ -1213,7 +1213,7 @@ def separate_plan_alarms(
             f"{pole or '杆号待核'} {row.get('lamp_effect_name') or ''}".strip()
         )
         if orphan:
-            device = pole or "无台账单控"
+            device = pole or "未绑灯杆的单控"
         title = f"{device}（{code}） / {name}" if code else f"{device} / {name}"
         has_pole = bool(pole) and not orphan
         before, change = _fix(row, key, threshold, daylit_note)
@@ -1231,13 +1231,13 @@ def separate_plan_alarms(
         record = matches[-1]
         if key in NOISE_GROUPS["ledger"]:
             if row.get("reference_w"):
-                sub, model, action = "2A", "power", f"写入 {row['reference_w']:g}W"
+                sub, model, action = "2A", "power", f"参考瓦数改为 {row['reference_w']:g}W"
             elif key == "overcurrent_mismatch":
-                sub, model, action = "2C", "tune", "确认整定"
+                sub, model, action = "2C", "tune", "确认调整额定电流"
             elif row.get("ledger_kind") == "wiring":
                 sub, model, action = "2C", "wiring", "标记已核查"
             else:
-                sub, model, action = "2B", "empty", "置 0A 屏蔽"
+                sub, model, action = "2B", "empty", "额定电流改为 0A 并关闭空载报警"
             record.update(ledger_sub=sub, ledger_kind=model, action_label=action)
         elif key in NOISE_GROUPS["switch_window"] or key == "early_shutoff":
             record["cabinet_name"] = row.get("control_cabinet_name") or row.get("rtu_name")

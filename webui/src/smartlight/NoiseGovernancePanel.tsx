@@ -18,7 +18,7 @@ const pageSize = 30;
 
 const copy = {
   dimming: {
-    short: "1. 半夜调光欠流", tag: "改阈值配置", title: "1. 半夜调光引起的欠流误报",
+    short: "1. 半夜调光欠流", tag: "调整电流下限", title: "1. 半夜调光引起的欠流误报",
     why: "灯调暗后电流会变小，按满亮标准判断容易误报。",
     after: "按灯具瓦数和调光亮度核对欠流下限。",
     next: "原系统仍可能按满亮标准报警。下载清单，按实际调光档位核对并调整。",
@@ -31,17 +31,17 @@ const copy = {
     next: "台账没改仍可能再报。修改前要核对实际接线、灯头数和线路容量。",
   },
   switch_window: {
-    short: "3. 开关灯前后瞬时", tag: "设缓冲时间", title: "3. 开关灯前后几分钟的瞬时误报",
+    short: "3. 开关灯前后短暂误报", tag: "设缓冲时间", title: "3. 开关灯前后几分钟的瞬时误报",
     why: "箱里先拉闸，单灯晚几分钟才关，就可能报进缆无电或欠流。",
     before: "开关灯交接时的短暂失电或欠流也记为报警。",
     after: "关灯前后 25 分钟核对断电前亮灯记录，早晚开关灯时复核短时欠流。",
     next: "工作台会持续核验。原系统时钟未对齐仍可能再报，请按清单核对开关时间。",
   },
   lit_stale: {
-    short: "4. 已复亮旧单关单", tag: "核销旧单（不改配置）", title: "4. 灯已经恢复亮灯，把旧报警单关掉",
+    short: "4. 关闭已恢复旧告警", tag: "关闭已恢复旧告警（不改配置）", title: "4. 灯已经恢复亮灯，把旧报警单关掉",
     why: "最近一夜巡测确认这盏灯已正常亮起，旧报警单还挂着。",
     before: "灯已恢复，旧单仍未关闭。",
-    after: "只在工作台核销已确认恢复的旧单，不改报警阈值。",
+    after: "只在工作台关闭已确认恢复的旧告警，不改报警设置。",
     next: "以后再发生故障仍会报警。没有恢复亮灯证据的故障继续留给维修人员。",
   },
   early_shutoff: {
@@ -52,13 +52,13 @@ const copy = {
     next: "只在工作台处理，原系统仍可能再报。请按清单核对各箱时钟和关灯计划。",
   },
   sunrise_daylit: {
-    short: "6. 清晨异常亮灯", tag: "开延时与灰色地带", title: "6. 清晨关灯后几分钟的异常亮灯误报",
+    short: "6. 清晨异常亮灯", tag: "设置延时与关灯前后免报时段", title: "6. 清晨关灯后几分钟的异常亮灯误报",
     why: "关灯状态传回得慢，系统可能把这几分钟算作白天亮灯。",
-    after: "按实际回传时差开启亮灯报警延时，或放宽关灯前后的灰色地带。",
+    after: "按实际回传时差开启亮灯报警延时，或延长关灯前后免报时段。",
     next: "原系统未调整仍可能再报。超出关灯窗口的白天常亮故障继续保留。",
   },
   orphan_ledger: {
-    short: "7. 无归属孤儿单控", tag: "清理设备台账", title: "7. 无灯杆归属或已拆除单控的孤儿告警",
+    short: "7. 未绑灯杆的单控", tag: "清理设备台账", title: "7. 未绑灯杆的单控告警",
     why: "单控找不到对应灯杆，可能是拆除后未注销，也可能仍在用但漏绑。",
     before: "台账未查到对应灯杆。",
     after: "核实后注销已拆除的单控，仍在用的补绑灯杆。漏电、过流等安全告警不消除。",
@@ -71,7 +71,7 @@ function beforeText(data: CanvasAlarmsResponse, key: NoiseGroupKey) {
     const { grey_zone_min: grey, daylit_delay_min: delay, daylit_delay_enabled: enabled } = data.funnel;
     const minutes = (n?: number) => n == null ? "待核实" : ` ${n} 分钟`;
     const state = enabled == null ? "启用状态待核实" : enabled ? "已启用" : "未启用";
-    return `灰色地带${minutes(grey)}，异常亮灯延时${minutes(delay)}（${state}）。`;
+    return `关灯前后免报时段${minutes(grey)}，异常亮灯延时${minutes(delay)}（${state}）。`;
   }
   if (key !== "dimming") return copy[key].before;
   const note = data.plan_rules?.find(r => r.rule_key === "under05")?.threshold_note;
@@ -113,17 +113,17 @@ function DimmingSummary({ analysis, pending, showNotice }: {
   const band = primaryBand(analysis);
   const { applied_1a: lamp, applied_1b: box } = analysis;
   return <>
-    <p className="font-semibold">单灯公共参数（{analysis.single_lamp_count} 条） / 配电箱分时基准（{analysis.cabinet_rating_count} 条）</p>
+    <p className="font-semibold">单灯调光欠流（{analysis.single_lamp_count} 条） / 配电箱回路欠流（{analysis.cabinet_rating_count} 条）</p>
     {showNotice && <DimmingNotice cycle={analysis.cycle_context} />}
     <p className="text-muted-foreground">原设置：{band
-      ? `主因：${band.label}，现行下限${amps(band.threshold_a)}（占 ${band.share_pct}%）`
-      : "暂无单灯欠流命中"}</p>
+      ? `误报最多的档位：${band.label}，现行下限${amps(band.threshold_a)}（占 ${band.share_pct}%）`
+      : "暂无单灯欠流误报"}</p>
     {lamp || box?.applied ? <p className={cn(green, "font-medium")}>
-      {lamp && `1A ${lamp.summary}，已处理 ${lamp.resolved_count} 条。`}
-      {box?.applied && `1B 已处理 ${box.resolved_count} 条。`}
+      {lamp && `单灯调光欠流：${lamp.summary}，已处理 ${lamp.resolved_count} 条。`}
+      {box?.applied && `配电箱回路欠流已处理 ${box.resolved_count} 条。`}
       剩余可处理 {pending} 条。
     </p> : <p className={cn(green, "font-medium")}>{band?.threshold_a != null
-      ? "主因档共用 1 处公共参数，先试算再修改。" : "先核对灯种、功率和欠流下限。"}配电箱按时段核对基准。</p>}
+      ? "误报最多的这一档灯具共用同一个下限设置，可先试算效果再决定。" : "先核对灯种、功率和欠流下限。"}配电箱按时段核对基准。</p>}
   </>;
 }
 
@@ -132,13 +132,13 @@ function ParameterTable({ bands }: { bands: DimmingBand[] }) {
   return <div className="overflow-x-auto rounded-lg border">
     <table data-testid="dimming-param-table" className="w-full min-w-[44rem] text-left">
       <thead className="bg-muted text-muted-foreground">
-        <tr>{["全城公共参数档位", "现行固定阈值", "预留百分比值", "本档命中条数", "主要灯具瓦数分布"]
+        <tr>{["全城灯具档位", "当前电流下限", "预留百分比", "本档误报数", "主要灯具瓦数分布"]
           .map(label => <th key={label} className="whitespace-nowrap px-3 py-2 font-medium">{label}</th>)}</tr>
       </thead>
       <tbody>
         {bands.filter(b => b.hit_count > 0).map(b => <tr key={b.band_key} className={cn("border-t", b.is_primary && "bg-primary/5")}>
           <th scope="row" className="whitespace-nowrap px-3 py-2 font-semibold">
-            <span>{b.label}</span>{b.is_primary && <span className="ml-2 rounded bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">主因</span>}
+            <span>{b.label}</span>{b.is_primary && <span className="ml-2 rounded bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">误报最多</span>}
           </th>
           <td className="whitespace-nowrap px-3 font-mono">{amps(b.threshold_a)}</td>
           <td className="px-3">{percent(b.reserve_pct)}</td>
@@ -151,7 +151,7 @@ function ParameterTable({ bands }: { bands: DimmingBand[] }) {
         </tr>)}
         {!!idle.length && <tr className="border-t text-muted-foreground">
           <td colSpan={5} className="px-3 py-2">
-            <details><summary className="cursor-pointer font-medium">其余 {idle.length} 档未命中，查看固定阈值和预留比例</summary>
+            <details><summary className="cursor-pointer font-medium">其余 {idle.length} 档没有误报，查看电流下限和预留比例</summary>
               <div className="mt-1 grid grid-cols-2 gap-x-5 gap-y-1">
                 {idle.map(b => <div key={b.band_key} className="flex justify-between gap-2">
                   <span>{b.label}</span><span>{amps(b.threshold_a)} / {percent(b.reserve_pct)}</span>
@@ -166,7 +166,7 @@ function ParameterTable({ bands }: { bands: DimmingBand[] }) {
 }
 
 type Candidate = NonNullable<DimmingAnalysis["threshold_simulation"]>["candidates"][number];
-const modes = ["方式 A：改 1 个全局阈值", "方式 B：启用百分比模式", "方式 C：提高小瓦数最低调光"];
+const modes = ["方案一：调低该档电流下限", "方案二：改按额定电流百分比报警", "方案三：提高小瓦数灯最低亮度"];
 
 function Strategies({ analysis, mode, setMode, choice, select }: {
   analysis: DimmingAnalysis; mode: number; setMode: (index: number) => void;
@@ -176,7 +176,7 @@ function Strategies({ analysis, mode, setMode, choice, select }: {
   const band = primaryBand(analysis);
   const { threshold_simulation: simulation, pct_mode: pct, dim_floor_mode: floor } = analysis;
   return <div className="space-y-3">
-    <div role="tablist" aria-label="治理方式" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+    <div role="tablist" aria-label="处理方案" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
       {modes.map((title, i) => <button key={title} type="button" role="tab" id={id + i} aria-selected={mode === i}
         aria-controls={id} tabIndex={mode === i ? 0 : -1} onClick={() => setMode(i)}
         onKeyDown={event => {
@@ -203,24 +203,24 @@ function Strategies({ analysis, mode, setMode, choice, select }: {
         <div className={tiles} data-testid="dimming-estimate">
           <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
             <span>预计可消除</span><strong className={cn("my-1 block text-lg", green)}>{choice.estimated_cleared} 条</strong>
-            其中实测低流 {choice.direct_cleared} 条
+            其中实测电流偏低 {choice.direct_cleared} 条
           </div>
           <div className="rounded-lg border bg-background p-3">
-            <span>主因档仍留核查</span><strong className="my-1 block text-lg">{choice.estimated_remain} 条</strong>
-            其中实测低流 {choice.direct_remain} 条
+            <span>该档仍需核查</span><strong className="my-1 block text-lg">{choice.estimated_remain} 条</strong>
+            其中实测电流偏低 {choice.direct_remain} 条
           </div>
           <div className="rounded-lg border bg-background p-3">
             <span>防漏报评估</span><strong className={cn("my-1 block text-sm", choice.safety_level === "risk" ? red : orange)}>{choice.safety_label}</strong>
             {choice.safety_note}
           </div>
         </div>
-        <p className="text-muted-foreground">只试算主因档 {band.hit_count} 条。{analysis.single_lamp_count > band.hit_count &&
+        <p className="text-muted-foreground">只试算误报最多的档位，共 {band.hit_count} 条。{analysis.single_lamp_count > band.hit_count &&
           `其他档位 ${analysis.single_lamp_count - band.hit_count} 条不受影响。`}{simulation.basis_note}</p>
         <p className="rounded-md bg-primary/5 px-3 py-2 font-medium text-primary">
           原系统：单灯告警参数 / 欠流阈值 / {band.label}，{choice.safety_level === "current" ? "维持 " + amps(band.threshold_a)
             : "由 " + amps(band.threshold_a) + " 改为 " + amps(choice.threshold_a)}。试算不修改现场参数。
         </p>
-      </> : <p>主因档缺少可核实的固定阈值，暂不试算。</p>)}
+      </> : <p>该档缺少可核实的电流下限，暂不试算。</p>)}
       {mode === 1 && (pct.configured ? <>
         <p>{band?.label} 预留比例为 <strong>{percent(pct.reserve_pct)}</strong>。按额定瓦数和 220V 折算下限，启用前请确认原系统支持百分比模式。</p>
         <div className={tiles}>{pct.examples.map(row => <div key={row.watts} className="space-y-1 rounded-lg border bg-background p-3">
@@ -230,14 +230,14 @@ function Strategies({ analysis, mode, setMode, choice, select }: {
         </div>)}</div>
       </> : <p>当前城市未配置百分比参数，需先在原系统补齐。</p>)}
       {mode === 2 && (floor.items.length ? <>
-        <p>保持主因档下限 {amps(band?.threshold_a ?? null)}，按 220V 折算调光 50% 时可能触发欠流的灯具，共 {floor.covered_count} 条。</p>
+        <p>保持该档下限 {amps(band?.threshold_a ?? null)}，按 220V 折算调光 50% 时可能触发欠流的灯具，共 {floor.covered_count} 条。</p>
         <div className={tiles}>{floor.items.map(row => <div key={row.watts} className="space-y-1 rounded-lg border bg-background p-3">
           <strong>{row.watts}W（{row.count} 条）</strong>
           <p className="text-sm font-semibold text-primary">最低调光 {row.min_dimming_pct}%</p>
           <p className={row.above_threshold ? green : orange}>预计 {amps(row.current_a)}，{row.above_threshold
             ? "高于下限" : row.min_dimming_pct === 100 ? "满亮仍需核查" : "仍触及下限，请再提高一档"}</p>
         </div>)}</div>
-      </> : <p>{band?.threshold_a == null ? "缺少固定阈值，暂不能推算最低调光。" : "主因档未发现需要提高最低调光的已知瓦数。"}</p>)}
+      </> : <p>{band?.threshold_a == null ? "缺少电流下限，暂不能推算最低调光。" : "该档未发现需要提高最低调光的已知瓦数。"}</p>)}
     </div>
   </div>;
 }
@@ -246,8 +246,8 @@ export function AlarmEvidence({ detail, priority }: {
   detail: NonNullable<CanvasAlarmCluster["evidence_detail"]>;
   priority: boolean;
 }) {
-  const fields = [["timeline", "时间周期"], ["telemetry", "巡测电参"], ["verdict", "研判结论"], ["advice", "处置建议"]] as const;
-  return <dl aria-label="研判依据" className="space-y-1.5 rounded-lg bg-muted/40 p-2.5 text-xs leading-relaxed">
+  const fields = [["timeline", "告警时间"], ["telemetry", "现场读数"], ["verdict", "分析结论"], ["advice", "处理建议"]] as const;
+  return <dl aria-label="分析依据" className="space-y-1.5 rounded-lg bg-muted/40 p-2.5 text-xs leading-relaxed">
     {fields.map(([key, label]) => detail[key] && (
       <div key={key} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
         <dt className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium",
@@ -268,28 +268,34 @@ type DetailProps = {
   onPatrol?: (target: PatrolTarget) => void;
   locate: (target: SmartLightCanvasFocusTarget) => void;
 };
-type Comparison = { band: string | null; candidate: Candidate };
+type Comparison = { band: string | null; bands: DimmingAnalysis["bands"]; candidate: Candidate };
 
 function SampleComparison({ row, test }: { row: Detail; test: Comparison }) {
   const { measured_a: measured, threshold_a: limit, rated_w: watts } = row;
   const candidate = test.candidate.threshold_a;
-  let result = "其他档位，本次试算不调整";
   let clears = false;
-  if (row.band_key === test.band && limit != null) {
-    if (measured != null && measured <= limit) {
-      clears = measured > candidate;
-      result = `实测 ${amps(measured)} ${clears ? ">" : "≤"} ${amps(candidate)} ${clears ? "可消" : "仍留核查"}`;
-    } else if (measured != null && watts && watts > 0) {
-      const estimate = Math.min(measured, watts * 0.5 / 220);
-      clears = candidate < limit && estimate > candidate;
-      result = `末次已回升，按 50% 调光估算约 ${amps(Number(estimate.toFixed(4)))}，${clears ? "预计可消" : "仍留核查"}`;
-    } else {
-      clears = candidate < limit;
-      result = `数据不全，按现行下限估算，${clears ? "预计可消" : "仍留核查"}，请复核`;
-    }
+  let result: string;
+  if (row.band_key !== test.band) {
+    const rowBand = test.bands.find(b => b.band_key === row.band_key);
+    const testBand = test.bands.find(b => b.band_key === test.band);
+    result = rowBand?.label && testBand?.label
+      ? `本灯属「${rowBand.label}，当前下限 ${amps(limit ?? null)}」，上方方案一仅试算「${testBand.label}」，本次不调整`
+      : "属于其他功率档位，上方方案一本次不调整";
+  } else if (limit == null) {
+    result = "缺少当前下限，暂时无法试算";
+  } else if (measured != null && measured <= limit) {
+    clears = measured > candidate;
+    result = `实测 ${amps(measured)} ${clears ? ">" : "≤"} ${amps(candidate)} ${clears ? "可消" : "仍需核查"}`;
+  } else if (measured != null && watts && watts > 0) {
+    const estimate = Math.min(measured, watts * 0.5 / 220);
+    clears = candidate < limit && estimate > candidate;
+    result = `末次已回升，按 50% 调光估算约 ${amps(Number(estimate.toFixed(4)))}，${clears ? "预计可消" : "仍需核查"}`;
+  } else {
+    clears = candidate < limit;
+    result = `数据不全，按现行下限估算，${clears ? "预计可消" : "仍需核查"}，请复核`;
   }
   return <p className={cn("font-medium", clears ? green : orange)}>
-    <strong className="mr-2">处置结论</strong><span>方式 A 试算：{result}</span>
+    <strong className="mr-2">处置结论</strong><span>调低下限试算：{result}</span>
   </p>;
 }
 
@@ -302,17 +308,17 @@ function LampActions({ analysis, mode, choice, disabled, apply }: {
 }) {
   const { applied_1a: saved, pct_mode: pct, dim_floor_mode: floor, primary_band_key: band } = analysis;
   let config: DimmingCalibrationConfig | undefined;
-  let label = "暂无可用的 1A 方案";
+  let label = "暂无可用的单灯调光欠流方案";
   if (band && mode === 0 && choice) {
     const value = amps(choice.threshold_a);
-    label = choice.safety_level === "current" ? "现行下限未变，请选择更低的阈值"
-      : (saved ? "更新 1A 为 " + value : "按 " + value + " 应用 1A") + `（消除 ${choice.estimated_cleared} 条）`;
+    label = choice.safety_level === "current" ? "现行下限未变，请选择更低的电流下限"
+      : (saved ? "更新单灯电流下限为 " + value : "将单灯电流下限调至 " + value) + `（消除 ${choice.estimated_cleared} 条）`;
     if (choice.safety_level !== "current") config = { mode: "global", band_key: band, threshold_a: choice.threshold_a };
   } else if (band && mode === 1 && pct.configured) {
-    label = `按百分比 ${percent(pct.reserve_pct)} 应用 1A（消除 ${pct.estimated_cleared} 条）`;
+    label = `按额定电流的 ${percent(pct.reserve_pct)} 报警（消除 ${pct.estimated_cleared} 条）`;
     config = { mode: "pct", band_key: band };
   } else if (band && mode === 2 && floor.clearable_count) {
-    label = `按提高最低调光应用 1A（消除 ${floor.clearable_count} 条）`;
+    label = `提高小瓦数灯最低亮度（消除 ${floor.clearable_count} 条）`;
     config = { mode: "dim_floor", band_key: band };
   }
   const same = config && saved?.mode === config.mode && saved.band_key === config.band_key
@@ -322,9 +328,9 @@ function LampActions({ analysis, mode, choice, disabled, apply }: {
       {band && <Button size="sm" className="h-auto max-w-full whitespace-normal py-2" disabled={disabled || !config || same}
         onClick={() => config && void apply("under05", false, config)}>{same ? "当前选择已生效，无需重复应用" : label}</Button>}
       {saved && <Button size="sm" variant="outline" disabled={disabled}
-        onClick={() => void apply("under05", true)}>撤销 1A 设置</Button>}
+        onClick={() => void apply("under05", true)}>撤销单灯调光欠流设置</Button>}
     </div>
-    <p className="text-muted-foreground">仅在工作台按所选方案生效，不改现场参数。未消除项继续保留在待治理列表中。</p>
+    <p className="text-muted-foreground">仅在工作台按所选方案生效，不改现场参数。未消除项继续保留在待处理列表中。</p>
   </div>;
 }
 
@@ -351,7 +357,7 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
   });
   const chips = [
     { key: "all", label: "全部", count: analysis.single_lamp_count + analysis.cabinet_rating_count },
-    ...(analysis.cabinet_rating_count ? [{ key: "cabinet", label: "1B 配电箱回路", count: analysis.cabinet_rating_count }] : []),
+    ...(analysis.cabinet_rating_count ? [{ key: "cabinet", label: "配电箱回路欠流", count: analysis.cabinet_rating_count }] : []),
     ...filters,
   ];
   return <>
@@ -361,17 +367,17 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
           <span className="rounded bg-primary/10 px-2 py-0.5 font-semibold text-primary">全城公共参数</span>
           <span className="text-muted-foreground">单灯告警参数 / 欠流阈值</span>
         </div>
-        <h4 className="text-sm font-bold">1A 单灯半夜调光欠流（{analysis.single_lamp_count} 条）</h4>
+        <h4 className="text-sm font-bold">单灯调光欠流（{analysis.single_lamp_count} 条）</h4>
         {saved && <p className={cn(green, "w-fit rounded-md bg-emerald-500/10 px-2 py-1 font-semibold")}>
-          已生效：{saved.summary}（已消 {saved.resolved_count} 条 / 仍留 {saved.remaining_count} 条）
+          已生效：{saved.summary}（已处理 {saved.resolved_count} 条 / 剩余 {saved.remaining_count} 条）
         </p>}
         {saved?.band_key && saved.band_key !== main?.band_key &&
-          <p className={orange}>当前主因档已变化。更新 1A 将替换原档位设置。</p>}
-        {main && <p>主因档为 <strong className="text-primary">{main.label}</strong>，占单灯命中的 {main.share_pct}%
+          <p className={orange}>误报最多的档位已变化。更新单灯调光欠流设置会替换原档位设置。</p>}
+        {main && <p>误报最多的档位为 <strong className="text-primary">{main.label}</strong>，占单灯欠流误报的 {main.share_pct}%
           {!!analysis.primary_top2_wattages.length && `，其中 ${analysis.primary_top2_wattages.join("/")} 占该档 ${analysis.primary_top2_share_pct}%`}。
-          {main.threshold_a == null ? "请先核对档位和下限。" : "同档共用一个阈值，无需逐灯修改。"}</p>}
+          {main.threshold_a == null ? "请先核对档位和下限。" : "同档共用一个电流下限，无需逐灯修改。"}</p>}
       </header>
-      <p className="text-[11px] text-muted-foreground sm:hidden">左右滑动表格查看各档命中条数和瓦数分布</p>
+      <p className="text-[11px] text-muted-foreground sm:hidden">左右滑动表格查看各档误报条数和瓦数分布</p>
       <ParameterTable bands={analysis.bands} />
       {!!main && <Strategies analysis={analysis} mode={mode} setMode={setMode} choice={choice} select={select} />}
       {(main || saved) && <LampActions analysis={analysis} mode={mode} choice={choice} disabled={disabled} apply={apply} />}
@@ -382,14 +388,14 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
         <span className="text-muted-foreground">配电箱回路 / 分时段额定电流</span>
       </div>
       <div className={cn(wrap, "justify-between")}>
-        <h4 className="text-sm font-bold">1B 配电箱调光后回路欠流（{analysis.cabinet_rating_count} 条）</h4>
+        <h4 className="text-sm font-bold">配电箱回路欠流（{analysis.cabinet_rating_count} 条）</h4>
         <div className={wrap} data-testid="dimming-1b-actions">
           {boxState?.applied ? <>
-            <span className={cn(green, "rounded bg-emerald-500/10 px-2 py-1 font-semibold")}>已处理 1B</span>
+            <span className={cn(green, "rounded bg-emerald-500/10 px-2 py-1 font-semibold")}>配电箱回路欠流已处理</span>
             <Button size="sm" variant="outline" disabled={disabled}
-              onClick={() => void apply("rating", true)}>撤销 1B 处理</Button>
+              onClick={() => void apply("rating", true)}>撤销配电箱回路欠流处理</Button>
           </> : analysis.cabinet_rating_count > 0 && <Button size="sm" disabled={disabled}
-            onClick={() => void apply("rating", false)}>单独处理 1B（{analysis.cabinet_rating_count} 条）</Button>}
+            onClick={() => void apply("rating", false)}>单独处理配电箱回路欠流（{analysis.cabinet_rating_count} 条）</Button>}
         </div>
       </div>
       <p>全城在用配电箱中，{analysis.unrated_active_boxes == null ? "未配分时基准的数量待核实" :
@@ -399,7 +405,7 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
           <div className={wrap}><strong>{box.title}</strong>
             {box.road && !box.title.includes(box.road) && <span>{box.road}</span>}
             {box.rtu_code && !box.title.includes(box.rtu_code) && <span>箱号 {box.rtu_code}</span>}
-            <span className="text-muted-foreground">{box.periodic ? "周期复发" : "当前未解除"}</span>
+            <span className="text-muted-foreground">{box.periodic ? "夜间反复出现" : "当前仍在报警"}</span>
           </div>
           <p>{box.original_setting || box.evidence}</p>
           <p className={green}>{box.recommendation}</p>
@@ -415,10 +421,10 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
         {chips.map(chip => <button type="button" className={option} key={chip.key}
           aria-pressed={filter === chip.key} onClick={() => setFilter(chip.key)}>{chip.label} ({chip.count})</button>)}
       </div>
-      {query && <p className="text-muted-foreground">搜索和筛选只影响抽检列表，参数表与试算仍按全城命中统计。</p>}
+      {query && <p className="text-muted-foreground">搜索和筛选只影响抽检列表，参数表与试算仍按全城误报统计。</p>}
     </div>
     <Details key={filter + query} items={visible} onPatrol={onPatrol} locate={locate}
-      comparison={mode === 0 && choice ? { band: analysis.primary_band_key, candidate: choice } : undefined} />
+      comparison={mode === 0 && choice ? { band: analysis.primary_band_key, bands: analysis.bands, candidate: choice } : undefined} />
   </>;
 }
 
@@ -451,7 +457,7 @@ function Details({ items, onPatrol, locate, comparison }: DetailProps & { compar
         </div>
         <div className={wrap}>
           {row.pole_code && onPatrol && <Button size="sm" variant="outline"
-            onClick={() => onPatrol({ pole_code: row.pole_code, event: row.event_id })}>核验巡测</Button>}
+            onClick={() => onPatrol({ pole_code: row.pole_code, event: row.event_id })}>查看监测记录</Button>}
           <Button size="sm" variant="outline" data-testid={"alarm-locate-" + row.event_id}
             disabled={!box && !row.pole_code} onClick={() => locate({
               ...(row.road ? { road: row.road } : {}),
@@ -487,17 +493,17 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
   // One navigation for both the full viewport and a narrow split-screen canvas.
   return <aside className="min-w-0 [@container(min-width:1024px)]:overflow-hidden [@container(min-width:1024px)]:rounded-xl [@container(min-width:1024px)]:border [@container(min-width:1024px)]:bg-card">
     <header className="hidden items-center justify-between border-b bg-muted/50 px-3 py-2.5 [@container(min-width:1024px)]:flex">
-      <h3 className="font-bold">{groups.length} 类降噪治理清单</h3>
+      <h3 className="font-bold">{groups.length} 类疑似误报清单</h3>
       <span className="text-muted-foreground">已处理 {done} / {total}</span>
     </header>
     <nav className="relative flex gap-1.5 overflow-x-auto pb-1 motion-safe:scroll-smooth [@container(min-width:1024px)]:block [@container(min-width:1024px)]:divide-y [@container(min-width:1024px)]:pb-0"
-      aria-label="降噪类别导航" ref={rail}>
+      aria-label="误报类别导航" ref={rail}>
       {groups.map(g => {
         const key = g.group_key;
         const selected = key === active;
         const finished = g.can_count > 0 && !g.pending_count;
         const cleared = eveningCleared(g.dimming_analysis?.cycle_context);
-        const state = finished ? `已消 ${g.applied_count}` : g.applied_count
+        const state = finished ? `已处理 ${g.applied_count}` : g.applied_count
           ? `已处理 ${g.applied_count}/${g.can_count}` : `${g.can_count} 条`;
         return <button type="button" key={key} data-testid={"noise-group-" + key} aria-pressed={selected}
           onClick={() => select(key)}
@@ -518,7 +524,7 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
             <span>{copy[key].tag}</span><span>留真故障 {g.keep_count}</span>
           </span>
           {cleared > 0 && <span className="mt-1 block text-[11px] tabular-nums text-blue-800 dark:text-blue-200">
-            开灯已自消 {cleared.toLocaleString("zh-CN")} 盏
+            开灯后自动消警 {cleared.toLocaleString("zh-CN")} 盏
           </span>}
           {!!g.applied_count && g.can_count > 0 &&
             <span className="mt-1.5 hidden h-1 overflow-hidden rounded-full bg-muted [@container(min-width:1024px)]:block">
@@ -576,7 +582,7 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
     const pending = group?.pending_count ?? count("pending_count");
     const retained = group?.keep_count ?? count("keep_count");
     setReceipt(restore
-      ? `已撤销「${label}」的处理，单独整定的回路和通信维保专账不受影响。`
+      ? `已撤销「${label}」的处理，单独调整的回路额定电流和长期离线跟进记录不受影响。`
       : `已按推荐处理「${label}」。本次消除 ${pending} 条误报，保留 ${retained} 条真故障。现场参数未变。`);
   }
 
@@ -602,9 +608,9 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
   const rows = data.clusters.filter(r => r.kind === "plan_false" && r.rule_key);
   function detail(r: CanvasAlarmCluster, g: NoiseGroup) {
     const done = r.resolved ?? ((!!r.rule_key && calibrated.has(r.rule_key)) || r.circuit_resolved);
-    const state = done ? "已处理" : g.dimming_analysis?.applied_1a && r.rule_key === "under05" ? "仍留核查" : "可消除";
+    const state = done ? "已处理" : g.dimming_analysis?.applied_1a && r.rule_key === "under05" ? "仍需核查" : "可消除";
     return { ...r, resolved: done, keep: false, pole_code: r.has_pole ? r.device_code : "",
-      status: (r.periodic ? "周期复发" : "当前未解除") + " / " + state,
+      status: (r.periodic ? "夜间反复出现" : "当前仍在报警") + " / " + state,
       reason: r.recommendation || "核验通过，按推荐在工作台消除。" };
   }
   const hits = query ? new Map<NoiseGroupKey, number>() : null;
@@ -641,12 +647,12 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
   const exportLabel = active.group_key === "switch_window" || active.group_key === "early_shutoff"
     ? "下载配电箱校时清单" : "下载原系统修改清单";
   const applyLabel = active.applied ? "撤销整项处理" : partial ? `一键处理剩余项（${active.pending_count} 条）`
-    : active.group_key === "lit_stale" ? "一键核销剩余" : active.group_key === "early_shutoff" ? "确认全部箱体" : "确认整项处理";
+    : active.group_key === "lit_stale" ? "关闭剩余的已恢复旧告警" : active.group_key === "early_shutoff" ? "确认全部箱体" : "确认整项处理";
   const compact = "h-8 px-2.5 text-xs";
-  return <section aria-label="配置与阈值降噪" className="min-w-0 space-y-2.5 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]">
+  return <section aria-label="疑似误报筛选" className="min-w-0 space-y-2.5 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]">
     <header className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-        <h2 className="text-sm font-bold">配置与阈值降噪</h2>
+        <h2 className="text-sm font-bold">疑似误报筛选</h2>
         <span>可安全消除：<b className={green}>{total} 条</b>（已处理 {done} 条）</span>
         <span className="text-muted-foreground">保留维修：<b className={red}>{count("keep_count")} 条</b></span>
       </div>
@@ -663,7 +669,7 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
     </header>
     <div className="grid min-w-0 grid-cols-1 items-start gap-2 [@container(min-width:1024px)]:grid-cols-[310px_minmax(0,1fr)] [@container(min-width:1024px)]:gap-3">
       <NoiseRail groups={groups} active={active.group_key} done={done} total={total} hits={hits} select={selectGroup} />
-      <section ref={detailRef} data-testid="noise-workspace" aria-label="降噪处置明细"
+      <section ref={detailRef} data-testid="noise-workspace" aria-label="误报处理明细"
         className="sl-card min-w-0 space-y-3 rounded-xl p-3 sm:p-4">
         <header className="space-y-1.5 border-b pb-2.5">
           <div className={cn(wrap, "justify-between")}>
@@ -690,9 +696,9 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
             </>}
           </div>
           {partial && dimming?.applied_1a && dimming.applied_1a.mode !== "all" &&
-            <p className={orange}>处理剩余项将替换 1A 的单独设置。</p>}
+            <p className={orange}>处理剩余项将替换单灯调光欠流的单独设置。</p>}
           {!empty && !active.applied && (card?.kind === "switch_window" || card?.kind === "sunrise_daylit") &&
-            <p className={orange}>整项处理覆盖所有档位，含试算超窗项。</p>}
+            <p className={orange}>点「{applyLabel}」会处理本类全部记录，包括超出下方试算时间范围的告警。</p>}
         </header>
         {receipt && <p className={cn(green, "rounded-lg bg-emerald-500/10 px-3 py-2")} aria-live="polite">{receipt}</p>}
         <div className="space-y-1.5">
@@ -705,7 +711,7 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
               消不掉，留真故障（共 {active.keep_count} 条）</button>
           </div>
           {!empty && <p className="text-muted-foreground">{keep ? "以下报警仍留在⑤真故障待处置，不会随本项消除。"
-            : `当前未解除 ${active.active_count} 条 / 周期复发 ${active.periodic_count} 条，含已处理明细。`}</p>}
+            : `当前仍在报警 ${active.active_count} 条 / 夜间反复出现 ${active.periodic_count} 条，含已处理明细。`}</p>}
           {query && <p className="text-blue-800 dark:text-blue-200">可消除匹配 {canItems.length} 条，留真故障匹配 {keepItems.length} 条。搜索只筛明细，整项操作与下载覆盖本类全部记录。</p>}
           {noPageMatches && <div data-testid="noise-search-cross-hits"
             className="flex flex-wrap items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-2 text-blue-900 dark:bg-blue-950 dark:text-blue-100">
@@ -714,7 +720,7 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
                 匹配项在「{keep ? "可消除明细" : "消不掉，留真故障"}」（{oppositeCount} 条），立即查看
               </button>
             ) : <>
-              <span>{otherTotal ? `当前类别无匹配，其它类别共命中 ${otherTotal} 条：` : "全部类别均无匹配记录"}</span>
+              <span>{otherTotal ? `当前类别无匹配，其它类别共匹配 ${otherTotal} 条：` : "全部类别均无匹配记录"}</span>
               {otherHits.map(([key, n]) => <button key={key} type="button" onClick={() => selectGroup(key)}
                 className="rounded-full border border-blue-300 bg-white px-2.5 py-1 font-medium hover:bg-blue-100 dark:border-blue-700 dark:bg-blue-900 dark:hover:bg-blue-800">
                 {copy[key].short} ({n})

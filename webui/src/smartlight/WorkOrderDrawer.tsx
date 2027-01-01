@@ -38,7 +38,7 @@ function OrderCard({ order, changeOrder, busy, onLocate }: Actions & { order: Re
       {place && <button className="max-w-full text-left font-medium text-primary underline underline-offset-2" type="button"
         onClick={() => onLocate(order.pole_code ? { pole_code: order.pole_code, road: order.road || undefined }
           : order.cabinet_code ? { cabinet_code: order.cabinet_code, scope_mode: "cabinet" } : { road: order.road })}>
-        定位拓扑 / {place} {hasHezhouCoord(order) ? `(${order.lng.toFixed(5)}, ${order.lat.toFixed(5)})` : ""}
+        查看地图位置 / {place} {hasHezhouCoord(order) ? `(${order.lng.toFixed(5)}, ${order.lat.toFixed(5)})` : ""}
       </button>}
       <CopyCoordinatesButton point={order} road={order.road} name={order.pole_code || order.cabinet_code || order.title} />
       {order.diagnosis && <p className="whitespace-pre-wrap leading-relaxed">{order.diagnosis}</p>}

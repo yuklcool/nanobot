@@ -20,7 +20,7 @@ _SUPPLY = {"进缆无电故障", "进线无电", "失电", "单灯欠压", "欠�
 _OUTAGE = {"回路断路", "电源停电", "缺相"}
 _WINDOW = timedelta(minutes=30)
 _LOCAL = timezone(timedelta(hours=8))
-_RECOVERED = "原系统实时告警已标记非当前，暂未彻底归档，不代表已物理修复。"
+_RECOVERED = "该告警已退出实时列表，仍未归档。退出实时告警不代表已修好。"
 _SAFETY = "涉漏电隐患仍建议现场复核安全。"
 
 
@@ -140,7 +140,7 @@ def lamp_extras(row: Row) -> list[str]:
     extras: list[str] = []
     pf, dim = reading(row.get("power_factor")), reading(row.get("dimming_value"))
     if pf is not None and 0 <= pf <= 1:
-        extras.append(f"PF {pf:g}")
+        extras.append(f"功率因数 {pf:g}")
     if dim is not None and 0 <= dim <= 100:
         extras.append(f"调光 {dim:g}%")
     return extras
@@ -169,7 +169,7 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
                     "先核查配电箱出线回路与杆底进线电源。")
         if w is not None and w >= 5:
             return (f"同臂末次实测带载（{w:g}W），与灭灯告警不一致，疑似间歇故障或旧单未自动解除。",
-                    "点击「核验巡测」核对近期亮灭曲线。")
+                    "点击「查看监测记录」核对近期亮灭曲线。")
         hint = "暂无同臂有效巡测" if v is None and w is None else "同臂亮灯证据不足"
         return hint + "，无法区分失电或光源损坏。", "现场核查单控供电与灯具亮灭。"
     if name in {"进缆无电故障", "进线无电"}:
@@ -201,7 +201,7 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
         return f"{text}，{cause}，疑似计划偏差或触点粘连。", "核对控灯计划、单控时钟与继电器触点。"
     if name in {"不在线", "不在线（连续）"}:
         eligible = "符合" if row.get("maintenance_eligible") else "暂不符合"
-        return f"{eligible} 7 天通信维保专账条件。", "优先排查单控供电、通信卡欠费或失效及天线信号。"
+        return f"{eligible}长期离线单独跟进条件（离线满 7 天且同杆无其他故障）。", "优先排查单控供电、通信卡欠费或失效及天线信号。"
     if name == "欠流报警":
         return "电流偏低，尚未确认是调光引起。", "核对调光档位、灯具负载与供电回路。"
     return "仅凭末次巡测无法确认故障原因。", "现场复核设备运行状态和接线。"
@@ -300,7 +300,7 @@ def _cabinet_evidence(cab: Row, now: datetime | None, recovered: bool, notes: st
         telemetry += " / 暂无有效箱体巡测记录"
     if recovered:
         verdict = _RECOVERED
-        advice = "已转非当前，建议结合单箱历史曲线确认是否周期复发。"
+        advice = "建议查看配电箱历史曲线，确认是否在夜间反复出现。"
         if "漏电" in name:
             advice += _SAFETY
     elif "通信失败" in name:
@@ -410,7 +410,7 @@ def correlate(
             powered = sum(bool(r.get("powered")) for r in samples)
             linked = [m for m in matched if m["line"] == line]
             if powered:
-                notes.append(f"{location}告警后30分钟内有{powered}盏带电有功，请核对互感器、阈值及回路绑定。")
+                notes.append(f"{location}告警后30分钟内有{powered}盏灯仍有电压和功率读数，请核对互感器、阈值及回路绑定。")
             elif not any(r.get("alone_lamp_id") for r in samples):
                 notes.append(f"{location}未登记灯具。")
             elif any(r.get("energized") for r in samples):
@@ -420,7 +420,7 @@ def correlate(
                 poles = len({m["lamp_post_code"] for m in linked})
                 names = "、".join(sorted({m["hitch_name"] for m in linked}))
                 notes.append(
-                    f"{location}有{poles}杆在箱体告警前带电有功，告警后30分钟内报{names}，"
+                    f"{location}有{poles}根灯杆在配电箱告警前有电压和功率读数，告警后30分钟内报{names}，"
                     f"最早于{first}在线回报零电压、零功率。按失电迹象关联{len(linked)}条，原因待现场确认。"
                 )
             else:

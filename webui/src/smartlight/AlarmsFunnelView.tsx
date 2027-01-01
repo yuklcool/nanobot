@@ -23,16 +23,16 @@ import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const PAGE_SIZE = 30;
 const ruleTitles = {
-  contactor_timing: "箱变与单灯关灯时序缓冲",
-  under05: "小功率或调光灯欠流",
-  rating: "调光后回路欠流",
-  timing: "开关灯过渡欠流",
+  contactor_timing: "配电箱与单灯关灯时间缓冲",
+  under05: "单灯调光欠流",
+  rating: "配电箱回路欠流",
+  timing: "开关灯前后短时欠流",
   lit_stale: "巡测已亮灯，旧告警未消",
-  overcurrent_mismatch: "稳态过流，额定值偏小",
+  overcurrent_mismatch: "电流稳定但超过登记的额定值",
   empty_circuit: "空回路或回路对应异常",
   early_shutoff: "配电箱提前拉闸校时",
   sunrise_daylit: "清晨异常亮灯延时",
-  orphan_ledger: "无归属单控台账清理",
+  orphan_ledger: "未绑灯杆的单控台账清理",
 };
 
 const funnelCard = "flex min-w-0 flex-col items-start rounded-lg border bg-background px-2.5 py-2 text-left";
@@ -55,7 +55,7 @@ function RawAlarmCard({ funnel, onPickAlarmType }: {
       <strong className="font-mono text-lg tabular-nums text-foreground">{total} 条</strong>
       {!!breakdown && !!funnel?.raw_total && <span className="font-medium text-primary">查看分类</span>}
     </span>
-    <span className="text-muted-foreground">跨表按杆号、灯臂和类型去重，不重不漏。</span>
+    <span className="text-muted-foreground">已按灯杆、灯臂和告警类型合并重复记录，不重不漏。</span>
   </>;
   if (!breakdown || !funnel?.raw_total) {
     return <section data-testid="alarm-funnel-raw-card" className={funnelCard}>{content}</section>;
@@ -125,7 +125,7 @@ function severityBadge(severity: CanvasAlarmCluster["severity"]): { label: strin
   if (severity === "critical") return { label: "紧急", cls: "bg-destructive text-destructive-foreground" };
   if (severity === "high") return { label: "高优先级", cls: "bg-destructive/85 text-destructive-foreground" };
   if (severity === "recovered") {
-    return { label: "非当前", cls: "bg-muted text-muted-foreground" };
+    return { label: "已退出实时", cls: "bg-muted text-muted-foreground" };
   }
   return { label: "中优先级", cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200" };
 }
@@ -404,7 +404,7 @@ export function AlarmsFunnelView({
         message: res.rehearsal
           ? "已记录处置预演，未向现场系统消警"
           : recovered
-            ? "已在本地归档非当前告警"
+            ? "已在工作台归档退出实时的告警"
             : "已确认处置 " + res.raw_archived + " 条关联告警",
       });
     } catch (err) {
@@ -434,7 +434,7 @@ export function AlarmsFunnelView({
       if (rule_key === "chronic_offline_ledger") setSelected(new Set());
       if (!attempt.current()) return false;
       setVisibleLimit(PAGE_SIZE);
-      attempt.show?.({ tone: "success", message: restore ? "已撤销本地校准" : "已在工作台消解，现场设备设置未改变" });
+      attempt.show?.({ tone: "success", message: restore ? "已撤销本地校准" : "已在工作台处理，现场设备设置未改变" });
       return true;
     } catch {
       if (attempt.current()) attempt.show?.({ tone: "error", message: "校准状态未确认，请刷新后核对" });
@@ -454,14 +454,14 @@ export function AlarmsFunnelView({
       attempt.show?.({
         tone: "success",
         message: res.disposed_count > 0
-          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 起非当前告警，未向现场系统消警"
-          : "当前没有待归档的非当前告警",
+          ? (res.rehearsal ? "预演归档 " : "本地归档 ") + res.disposed_count + " 条已退出实时的告警，未向现场系统消警"
+          : "当前没有待归档的历史告警",
       });
     } catch (err) {
       if (!attempt.current()) return;
       attempt.show?.({
         tone: "error",
-        message: err instanceof Error ? err.message : "批量消警失败，请稍后重试",
+        message: err instanceof Error ? err.message : "批量归档失败，请稍后重试",
       });
     } finally {
       setBusyKey(null);
@@ -500,7 +500,7 @@ export function AlarmsFunnelView({
   const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter((r) =>
     (!movedOnly || r.moved) && [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
   const exclusions = funnel && <p className="text-[11px] leading-4 text-muted-foreground">
-    非当前 {funnel.self_recovered} / 停用 {funnel.disabled_excluded ?? 0} / 已归档 {funnel.archived_active ?? 0}
+    已退出实时 {funnel.self_recovered} / 停用 {funnel.disabled_excluded ?? 0} / 已归档 {funnel.archived_active ?? 0}
     <br />离线不足 72 小时 {funnel.recent_offline ?? 0} / {funnel.maintenance_count === undefined
       ? "长期离线 " + funnel.chronic_comm_offline : "已转维保 " + funnel.maintenance_count}
   </p>;
@@ -511,8 +511,8 @@ export function AlarmsFunnelView({
     { id: "communication", label: "通信离线待维保", count: pillCounts.communication },
     { id: "cabinet", label: "配电箱真故障", count: pillCounts.cabinet },
     { id: "lamp", label: "独立单灯真故障", count: pillCounts.lamp },
-    { id: "plan_false", label: "配置降噪待治理", count: planPending },
-    { id: "recovered", label: "非当前", count: pillCounts.recovered },
+    { id: "plan_false", label: "疑似误报待处理", count: planPending },
+    { id: "recovered", label: "已退出实时", count: pillCounts.recovered },
     { id: "disposed", label: "已归档", count: pillCounts.disposed },
   ];
 
@@ -521,9 +521,9 @@ export function AlarmsFunnelView({
       {/* Header & Primary Action Bar */}
       <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h2 className="text-sm font-bold text-foreground">告警降噪处置台</h2>
+          <h2 className="text-sm font-bold text-foreground">告警筛查与处置</h2>
           <p className="hidden rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground sm:block">
-            漏电、低压过流和真实失电优先核查。
+            漏电、低压、过流和真实失电优先核查。
           </p>
         </div>
 
@@ -541,7 +541,7 @@ export function AlarmsFunnelView({
             className="h-8 gap-1 px-2.5 text-xs"
           >
             <Check className="h-3.5 w-3.5" aria-hidden />
-            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档非当前项（全城）"}</span>
+            <span>{busyKey === "batch-recovered" ? "归档中..." : "批量归档已退出实时的告警（全城）"}</span>
           </Button>}
           <Button
             type="button"
@@ -579,7 +579,7 @@ export function AlarmsFunnelView({
         <div className="sl-funnel-grid" data-testid="alarms-funnel-cards">
           <RawAlarmCard key={String(isActive)} funnel={funnel} onPickAlarmType={pickAlarmType} />
           <section className={funnelCard}>
-            <h3 className="font-semibold text-muted-foreground">② 非当前与单独建账</h3>
+            <h3 className="font-semibold text-muted-foreground">② 暂不派修与单独管理</h3>
             <div className="flex w-full flex-wrap items-center justify-between gap-x-1">
               <strong className="font-mono text-lg">{funnel ? excluded.toLocaleString() : "…"} 条</strong>
               {!!data?.offline_ledger?.length && (
@@ -594,15 +594,15 @@ export function AlarmsFunnelView({
             </details>}
           </section>
           <section className={funnelCard}>
-            <h3 className="font-semibold text-muted-foreground">③ 上游断电连带</h3>
+            <h3 className="font-semibold text-muted-foreground">③ 配电箱断电连带</h3>
             <strong className="font-mono text-lg">{funnel?.clustered_lamp_alarms.toLocaleString() ?? "…"} 条</strong>
             <p className="text-muted-foreground">并入箱体，不重复派单</p>
           </section>
           <button type="button" onClick={() => handleSelectFilterPill("plan_false")} aria-pressed={noiseMode}
             className={cn(funnelCard, "transition-colors hover:border-orange-500 aria-pressed:border-orange-500 aria-pressed:bg-orange-500/5 aria-pressed:ring-1 aria-pressed:ring-orange-500")}>
-            <span className="font-semibold text-orange-800 dark:text-orange-300">④ 配置与阈值降噪</span>
+            <span className="font-semibold text-orange-800 dark:text-orange-300">④ 疑似误报筛选</span>
             <strong className="font-mono text-lg">{funnel ? (funnel.plan_total ?? 0).toLocaleString() : "…"} 条</strong>
-            <span className="text-muted-foreground">待治理 {planPending} / 已校准 {resolved}</span>
+            <span className="text-muted-foreground">待处理 {planPending} / 已处理 {resolved}</span>
           </button>
           <button type="button" onClick={() => handleSelectFilterPill("all")} aria-pressed={filter === "all"}
             className={cn(funnelCard, "transition-colors hover:border-destructive aria-pressed:border-destructive aria-pressed:bg-destructive/5 aria-pressed:ring-1 aria-pressed:ring-destructive/60",
@@ -613,21 +613,21 @@ export function AlarmsFunnelView({
           </button>
         </div>
         {funnel && <p className="border-t px-1 pt-1.5 text-muted-foreground">
-          <strong className="mr-2 text-foreground">全城核算</strong>
+          <strong className="mr-2 text-foreground">全城条数核对</strong>
           {funnel.raw_total} - {excluded} - {funnel.clustered_lamp_alarms} - {funnel.plan_total ?? 0} = {pending} 项待办
-          <span className="hidden sm:inline">（配电箱 {funnel.active_clusters} + 单灯 {funnel.isolated_faults}）</span>。非当前不代表已修复。
+          <span className="hidden sm:inline">（配电箱 {funnel.active_clusters} + 单灯 {funnel.isolated_faults}）</span>。退出实时告警不代表已修好。
         </p>}
       </section>
-      {!noiseMode && funnel?.maintenance_eligible !== undefined && <section aria-label="通信维保分流"
+      {!noiseMode && funnel?.maintenance_eligible !== undefined && <section aria-label="长期离线单独跟进"
         className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs">
         <div className="min-w-0 space-y-1">
-          <strong>通信维保专账</strong> 符合 {funnel.maintenance_eligible} 条，已转 {funnel.maintenance_count} 条
-          <p className="text-muted-foreground">仅分流失联满 7 天且同杆无其他故障的记录，随抢修单另附明细。</p>
+          <strong>长期离线单独跟进</strong> 符合 {funnel.maintenance_eligible} 条，已转 {funnel.maintenance_count} 条
+          <p className="text-muted-foreground">仅将离线满 7 天且同杆无其他故障的记录单独跟进，明细随抢修单附上。</p>
         </div>
         <Button size="sm" variant="outline" className="h-auto whitespace-normal py-2 text-xs"
           disabled={!onCalibrate || loading || busyKey !== null} aria-pressed={funnel.maintenance_enabled}
           onClick={() => void calibrate("chronic_offline_ledger", !!funnel.maintenance_enabled)}>
-          {funnel.maintenance_enabled ? "撤销分流，回到派修队列" : "转入通信维保专账"}
+          {funnel.maintenance_enabled ? "取消单独跟进，回到派修队列" : "开启长期离线单独跟进"}
         </Button>
       </section>}
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
@@ -649,12 +649,12 @@ export function AlarmsFunnelView({
               {r.hours != null && <strong> / {Math.floor(r.hours / 24)}天{r.hours % 24}小时</strong>}</span>
             {(r.pole || r.cabinet) && <div className="ml-auto flex gap-1">
               {r.pole && onPatrol && <button type="button" className="rounded-md border px-2 py-1 text-primary hover:bg-accent"
-                onClick={() => onPatrol({ pole_code: r.pole })}>核验巡测</button>}
+                onClick={() => onPatrol({ pole_code: r.pole })}>查看监测记录</button>}
               <button type="button" className="rounded-md border px-2 py-1 hover:bg-accent"
                 onClick={() => onNavigateTab("topology", {
                   ...(r.road ? { road: r.road } : {}),
                   ...(r.pole ? { pole_code: r.pole } : { cabinet_code: r.cabinet, scope_mode: "cabinet" }),
-                })}>定位拓扑</button>
+                })}>查看地图位置</button>
             </div>}
           </li>)}
         </ul>
@@ -695,7 +695,7 @@ export function AlarmsFunnelView({
           <span>{!loading && !filteredClusters.length ? "指定告警已不在当前待办中" : "当前仅查看指定告警"}</span>
           <button type="button" className="font-medium text-primary underline underline-offset-2"
             onClick={() => handleSelectFilterPill(filter === "plan_false" || filter === "recovered" || filter === "disposed" ? filter : "all")}>
-            {filter === "plan_false" ? "显示本类全部记录" : filter === "recovered" ? "显示全部非当前记录" : "显示全部待办"}
+            {filter === "plan_false" ? "显示本类全部记录" : filter === "recovered" ? "显示全部已退出实时的记录" : "显示全部待办"}
           </button>
         </div>
       )}
@@ -747,7 +747,7 @@ export function AlarmsFunnelView({
           </div>
         ) : paginatedClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
-            {typeFilter ? "当前分类没有独立明细，部分原始告警已合并或单独建账。" : "当前筛选条件下无告警记录。"}
+            {typeFilter ? "当前分类没有独立明细，部分原始告警已合并或单独管理。" : "当前筛选条件下无告警记录。"}
           </div>
         ) : (
           <>
@@ -798,9 +798,9 @@ export function AlarmsFunnelView({
                             <span className="rounded bg-orange-500/10 px-2 py-0.5 font-semibold text-orange-800 dark:text-orange-300">
                               {ruleTitles[cluster.rule_key]}
                             </span>
-                            <span>{cluster.periodic ? "周期记录（非当前）" : "当前活跃"}</span>
+                            <span>{cluster.periodic ? "夜间反复出现（已退出实时）" : "当前仍在报警"}</span>
                             {(cluster.resolved ?? (cluster.circuit_resolved || calibrated.has(cluster.rule_key))) &&
-                              <span className="text-emerald-700 dark:text-emerald-300">已校准</span>}
+                              <span className="text-emerald-700 dark:text-emerald-300">已处理</span>}
                           </>
                         ) : <span className={cn("rounded px-2 py-0.5 font-semibold", sev.cls)}>{sev.label}</span>}
                         {!plan && !cluster.recovered && <span className="rounded border border-border/70 bg-card px-2 py-0.5 text-foreground">
@@ -869,7 +869,7 @@ export function AlarmsFunnelView({
                       {onPatrol && target.pole_code && (
                         <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
                           onClick={() => onPatrol({ pole_code: target.pole_code!, event: cluster.event_id })}>
-                          核验巡测
+                          查看监测记录
                         </Button>
                       )}
                       <Button
@@ -882,7 +882,7 @@ export function AlarmsFunnelView({
                         className="h-7 gap-1 px-2 text-xs"
                       >
                         <Zap className="h-3 w-3" aria-hidden />
-                        <span>{!target.cabinet_code && !target.pole_code ? "无关联设备" : unmatched ? "定位配电箱" : "定位拓扑"}</span>
+                        <span>{!target.cabinet_code && !target.pole_code ? "无关联设备" : unmatched ? "定位配电箱" : "查看地图位置"}</span>
                       </Button>
                       {order ? (
                         <button type="button" className="rounded-lg bg-primary/10 p-1.5 text-xs text-primary"

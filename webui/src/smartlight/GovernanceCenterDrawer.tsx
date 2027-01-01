@@ -32,10 +32,10 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
   async function change(restore: boolean, group?: GovernanceOverview["domains"][number]) {
     const title = group?.title ?? "全部六类配置";
     const question = restore ? "撤销此范围内全部工作台设置，含人工补录和自定义修改？"
-      : "按最新台账应用高置信度推荐？保留已有设置，跳过需人工核实项。";
+      : "按最新台账应用已确认可靠的推荐配置？保留已有设置，跳过需人工核实项。";
     if (busy || !window.confirm(title + "，" + question)) return;
     setBusy(true);
-    setMessage("正在复核台账与巡测证据…");
+    setMessage("正在核对台账与监测记录…");
     try {
       const changed = await act({ action: restore ? "restore_all" : "apply_all_recommended", domain: group?.domain });
       setMessage(!changed ? "没有符合条件的变化。" : restore ? "已撤销工作台配置。" : "推荐配置已在工作台生效。");
@@ -63,7 +63,7 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
   return <Sheet open onOpenChange={open => { if (!open && !busy) close(); }}>
     <SheetContent data-testid="governance-drawer"
       className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[700px]">
-      <SheetTitle className="pr-7">一键配置与台账治理中心</SheetTitle>
+      <SheetTitle className="pr-7">一键修正配置与台账</SheetTitle>
       <SheetDescription className="text-xs leading-5">
         安全预演保护中。配置在工作台保存并同步到各页面，不下发设备，不改现场台账。可导出清单或撤销。
       </SheetDescription>
@@ -79,18 +79,18 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" className="h-auto whitespace-normal py-2" disabled={!data.totals.automatic}
-              onClick={() => void change(false)}>一键应用全部高置信度推荐配置</Button>
+              onClick={() => void change(false)}>一键应用全部已确认可靠的配置</Button>
             <Button size="sm" variant="outline" onClick={() => void exportList()}>导出配置治理清单 Excel</Button>
             {!!data.totals.saved && <Button size="sm" variant="outline" onClick={() => void change(true)}>全部撤销恢复原值</Button>}
           </div>
         </section>
-        <section className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="原生台账与工作台对比">
+        <section className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="原系统台账与工作台对比">
           {data.comparisons.map(c => <div key={c.title} className="rounded-lg bg-muted/60 p-2">
             <p className="text-muted-foreground">{c.title}</p>
             <span className="text-sm">{c.before ?? "待评"} → <strong>{c.after ?? "待评"}</strong></span>
           </div>)}
         </section>
-        <p className="text-muted-foreground">左为原生台账，右为工作台。按配置动作计数，告警按规则计。</p>
+        <p className="text-muted-foreground">左为原系统台账，右为工作台。每项配置计一次，告警按规则数统计。</p>
         {data.domains.map(d => <article key={d.domain} ref={focus === d.domain ? target : undefined}
           data-testid={"governance-" + d.domain} data-focused={focus === d.domain}
           className={cn("space-y-2.5 rounded-xl border p-3", focus === d.domain && "border-primary bg-primary/5 ring-1 ring-primary")}>
@@ -100,14 +100,14 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
               <span className="rounded-full bg-muted px-2 py-1 font-medium">按规则计</span>
               {data.pending_noise != null && (
                 <span className="rounded-full bg-primary/10 px-2 py-1 font-semibold text-blue-800 dark:text-blue-200">
-                  覆盖待核销误报 {data.pending_noise.toLocaleString()} 条
+                  待处理误报 {data.pending_noise.toLocaleString()} 条
                 </span>
               )}
             </>}
           </div>
           <div className="grid grid-cols-4 text-center">
-            {([[d.domain === "alarms" ? "总规则" : "总待治理", d.original], ["可自动", d.automatic],
-              [d.domain === "alarms" ? "已启用" : "已生效", d.applied], [d.domain === "alarms" ? "需手选" : "需人工", d.manual]] as const)
+            {([[d.domain === "alarms" ? "总规则" : "待处理总数", d.original], ["可自动", d.automatic],
+              [d.domain === "alarms" ? "已启用" : "已生效", d.applied], [d.domain === "alarms" ? "需手动选择" : "需人工", d.manual]] as const)
               .map(([title, count]) => <div key={title}><span className="text-muted-foreground">{title}</span>
                 <strong className="block text-base">{count}</strong></div>)}
           </div>
@@ -119,14 +119,14 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
               data-testid={"governance-details-" + d.domain} onClick={() => details(d.domain)}>打开专项明细配置 →</Button>}
           </div>
           {d.domain === "power" && <details open={focus === "power"} className="space-y-2">
-            <summary data-testid="governance-details-power" className="cursor-pointer font-medium text-primary">查看灯臂与巡测依据</summary>
+            <summary data-testid="governance-details-power" className="cursor-pointer font-medium text-primary">查看灯臂与监测记录</summary>
             <input className="h-8 w-full rounded-md border bg-background px-2" value={query}
               aria-label="筛选校准灯臂" placeholder="搜索杆号或灯臂" onChange={e => { setQuery(e.target.value); setLimit(20); }} />
             <div className="max-h-80 divide-y overflow-y-auto">
               {!power.length && <p>暂无匹配的灯臂。</p>}
               {power.slice(0, limit).map(r => <div key={r.alone_lamp_id} className="space-y-1 py-2">
                 <button type="button" className="text-left font-semibold text-primary hover:underline"
-                  onClick={() => details("power", r.pole_code)}>{r.pole_code} {r.effect} / 定位拓扑 →</button>
+                  onClick={() => details("power", r.pole_code)}>{r.pole_code} {r.effect} / 查看地图位置 →</button>
                 <p>台账 {r.catalog_w}W，{r.applied ? "已校准" : "建议"} {r.calibrated_w}W</p>
                 <p className="leading-5 text-muted-foreground">{r.basis}</p>
               </div>)}

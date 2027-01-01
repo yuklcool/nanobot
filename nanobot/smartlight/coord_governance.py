@@ -145,7 +145,7 @@ class CoordinateGovernance:
             raise SmartLightError("请核对补录操作及范围。")
         if action == "set_point":
             if scope != "pole" or not valid_point(lng, lat):
-                raise SmartLightError("请在贺州市范围内为单根灯杆选点。")
+                raise SmartLightError("请在城区地图范围内为单根灯杆点选位置。")
         elif lng is not None or lat is not None:
             raise SmartLightError("仅地图选点操作接受经纬度。")
         rows = await self._coordinate_rows()

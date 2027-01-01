@@ -218,7 +218,7 @@ def _daylit_settings(result: dict[str, Any]) -> tuple[dict[str, int | bool | Non
     delay = minutes(cfg.get("delay_time"))
     enabled = {"true": True, "false": False, "1": True, "0": False}.get(str(cfg.get("delay_time_enable")).strip().lower())
     state = "启用状态待核" if enabled is None else "已启用" if enabled else "未启用"
-    note = ("灰色地带" + (f" {grey} 分钟" if grey is not None else "待核")
+    note = ("关灯前后免报时段" + (f" {grey} 分钟" if grey is not None else "待核")
             + "，异常亮灯延时" + (f" {delay} 分钟" if delay is not None else "待核") + f"（{state}）")
     return {"grey_zone_min": grey, "daylit_delay_min": delay, "daylit_delay_enabled": enabled}, note
 
@@ -5052,7 +5052,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if kind == "noise_fix_sheet":
                 configs = self._ledger.alarm_calibration_configs()
                 return encode_xlsx_export_payload(
-                    filename=f"贺州照明原系统参数修改清单_{today_str}.xlsx", sheet_title="原系统参数修改清单",
+                    filename=f"照明原系统参数修改清单_{today_str}.xlsx", sheet_title="原系统参数修改清单",
                     columns=["修改项目", "道路", "配电箱终端号", "灯杆号", "设备及灯臂", "告警类型", "告警状态",
                              "原设置或台账", "推荐修改内容", "实测依据"],
                     rows=noise_fix_rows(
@@ -5084,7 +5084,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "研判依据与核查建议",
                 "处置状态",
             ]
-            sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "非当前"}
+            sev_cn = {"critical": "紧急", "high": "高", "medium": "中", "recovered": "已退出实时"}
             kind_cn = {"cabinet": "配电箱告警", "lamp": "独立单灯告警"}
             rows: list[dict[str, Any]] = []
             for idx, c in enumerate(export_items, start=1):
@@ -5120,13 +5120,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             moved = [[r["cabinet"], r["road"], r["pole"], r["effect"], r["name"], r["since"], r["hours"]]
                      for r in snapshot.get("offline_ledger", []) if r["moved"]]
             if moved:
-                return encode_workbook(f"贺州照明现场抢修单_{today_str}.xlsx", [
-                    ("贺州照明现场抢修单", columns, rows),
-                    ("通信维保专账", ["箱号", "道路", "杆号", "灯臂", "告警", "首次告警", "告警时长(小时)"], moved),
+                return encode_workbook(f"照明现场抢修单_{today_str}.xlsx", [
+                    ("照明现场抢修单", columns, rows),
+                    ("长期离线单独跟进", ["箱号", "道路", "杆号", "灯臂", "告警", "首次告警", "告警时长(小时)"], moved),
                 ])
             return encode_xlsx_export_payload(
-                filename=f"贺州照明现场抢修单_{today_str}.xlsx",
-                sheet_title="贺州照明现场抢修单",
+                filename=f"照明现场抢修单_{today_str}.xlsx",
+                sheet_title="照明现场抢修单",
                 columns=columns,
                 rows=rows,
             )

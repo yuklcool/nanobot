@@ -137,6 +137,8 @@ async def test_coordinates_rpc_overlay_and_rollback(tmp_path: Path) -> None:
     assert report["summary"] == dict(original=3, filled=0, remaining=3, suggested=2, manual=1)
     assert len(report["items"]) == 1 and report["items"][0]["cabinet_lng"] == 111.5
     request = dict(action="set_point", pole_code=code, lng=111.5, lat=24.5)
+    with pytest.raises(SmartLightError, match="请在城区地图范围内为单根灯杆点选位置。"):
+        await svc.act_canvas_coords(action="set_point", pole_code=code, lng=111.5, lat=0)
     for invalid in [dict(lng=113), dict(lat=0), dict(lng=float("nan")), dict(scope="all"),
                     dict(pole_code="江北路001"), dict(road="建设路中")]:
         with pytest.raises((ValidationError, SmartLightError)):
@@ -847,7 +849,7 @@ async def test_alarm_dawn_batches_daylit_and_orphan_actions(tmp_path: Path) -> N
     assert groups[5]["keep_items"][0]["event_id"] == "LAMP-day"
     assert {r["event_id"] for r in groups[6]["keep_items"]} == {"LAMP-leak", "LAMP-amps"}
     planned = {r["event_id"]: r for r in result["clusters"] if r["kind"] == "plan_false"}
-    assert planned["PLAN-removed"]["title"] == "无台账单控 / 不在线"
+    assert planned["PLAN-removed"]["title"] == "未绑灯杆的单控 / 不在线"
     assert not planned["PLAN-removed"]["has_pole"]
     assert "距日出 07:17" in planned["PLAN-dawn"]["evidence"]
     assert "较计划关灯 07:09 提前 95 分钟" in planned["PLAN-early0"]["evidence"]
@@ -1009,10 +1011,10 @@ def test_dimming_cycle_sql_uses_local_clearance_window_and_event_date() -> None:
 
 @pytest.mark.parametrize(("clock", "phase", "cleared", "message"), [
     ("06:22:59", "midnight_dimming", 0, "半夜调光时段"),
-    ("06:23:00", "daytime", 0, "昨夜半夜调光冻留"),
+    ("06:23:00", "daytime", 0, "这些是昨夜半夜调光留下的误报"),
     ("18:41:59", "daytime", 1733, "约 18:42"),
     ("18:42:00", "evening_full", 0, "当前处于开灯满亮时段"),
-    ("21:59:59", "evening_full", 1733, "开灯已自动消警 1,733 盏"),
+    ("21:59:59", "evening_full", 1733, "原系统已自动消除 1,733 盏灯的欠流误报，不计入当前待办"),
     ("22:00:00", "midnight_dimming", 1733, "欠流误报正在持续上报"),
 ])
 async def test_dimming_cycle_preserves_live_funnel(
@@ -1091,7 +1093,7 @@ def test_dimming_analysis_missing_band_keeps_samples_without_inventing_settings(
     assert not separate_plan_alarms(rows, cabinet=False, periodic=False, snapshot_at="2026-12-30 23:00:00",
                                      loads={}, archived=set(), outages={}, matches=hits, undercurrent_params=params)
     assert [hit["dimming_pct"] for hit in hits] == [None, 0, 100, None]
-    assert "调光 100%" in hits[2]["evidence"] and "PF 0.92" in hits[2]["evidence"]
+    assert "调光 100%" in hits[2]["evidence"] and "功率因数 0.92" in hits[2]["evidence"]
     assert "调光 -1%" not in hits[0]["evidence"]
     assert all(hit["threshold_a"] is None and hit["band_key"] == "unmapped" for hit in hits)
     assert all("下限" not in hit["original_setting"] and "现行欠流阈值" not in hit["evidence"] for hit in hits)
@@ -1334,7 +1336,7 @@ async def test_alarm_calibration_partition_persistence_and_dispatch(tmp_path: Pa
         file = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {
             "kind": "noise_fix_sheet", "snapshot_id": planned["snapshot_id"], "node": node,
         })
-        assert file["filename"].startswith("贺州照明原系统参数修改清单_")
+        assert file["filename"].startswith("照明原系统参数修改清单_")
         rows = list(openpyxl.load_workbook(io.BytesIO(base64.b64decode(file["base64"]))).worksheets[0].values)
         assert len(rows) == file["row_count"] + 1 == count + 1
         assert "真灭灯" not in str(rows) and "灯杆漏电" not in str(rows)
@@ -1506,7 +1508,7 @@ async def test_circuit_governance_rejects_outage_leakage_bad_phase_and_partial_m
 
     matches = await plans()
     assert set(matches) == {"PLAN-over", "PLAN-empty", "PLAN-lit"}
-    assert "近 48 小时巡测整定" in matches["PLAN-over"] and "8/10" in matches["PLAN-lit"]
+    assert "近 48 小时监测记录调整额定电流" in matches["PLAN-over"] and "8/10" in matches["PLAN-lit"]
     samples[-1]["u_b"] = 28
     assert "PLAN-over" not in await plans()
     samples[-1]["u_b"] = 220
@@ -1602,11 +1604,11 @@ async def test_alarm_evidence_detail_and_retention_reasons(tmp_path: Path) -> No
         assert set(detail) == {"timeline", "telemetry", "verdict", "advice"}
         assert all(value and value in c["evidence"] for value in detail.values())
     past = events["REC-past"]["evidence"]
-    assert all(word in past for word in ("首次告警", "02:00:00", "非当前", "不代表已物理修复", "配电箱 B1",
-                                          "228V / 1.23A / 270W", "PF 0.96", "调光 100%", "现场复核安全"))
-    assert "周期复发" in events["REC-past-box"]["evidence"] and "出线 6A" in events["REC-past-box"]["evidence"]
+    assert all(word in past for word in ("首次告警", "02:00:00", "已退出实时", "退出实时告警不代表已修好", "配电箱 B1",
+                                          "228V / 1.23A / 270W", "功率因数 0.96", "调光 100%", "现场复核安全"))
+    assert "夜间反复出现" in events["REC-past-box"]["evidence"] and "出线 6A" in events["REC-past-box"]["evidence"]
     comm = events["LAMP-comm"]["evidence"]
-    assert all(word in comm for word in ("已持续离线 20 天", "暂无同臂有效巡测", "符合 7 天", "通信卡"))
+    assert all(word in comm for word in ("已持续离线 20 天", "暂无同臂有效巡测", "符合长期离线单独跟进条件", "离线满 7 天", "通信卡"))
     assert "暂不符合" not in comm
     assert "本臂带电但零功率" in events["LAMP-drive"]["evidence"]
     assert "驱动" in events["LAMP-drive"]["evidence"] and "上游支路失电" in events["LAMP-lost"]["evidence"]
@@ -1618,11 +1620,12 @@ async def test_alarm_evidence_detail_and_retention_reasons(tmp_path: Path) -> No
     assert "台账漏登" in boxes[""] and "无关联终端" in boxes[""]
     assert all(word in boxes["B1"] for word in ("下辖 23 杆", "长期失联", "同箱另有8条", "已停更 21 天"))
     kept = {r["pole_code"]: r for g in result["noise_groups"] for r in g["keep_items"] if r["pole_code"]}
-    assert "53 分钟" in kept["cut"]["reason"] and "±25" in kept["cut"]["reason"]
+    assert "53 分钟" in kept["cut"]["reason"] and "开关灯前后 25 分钟" in kept["cut"]["reason"]
     assert "0W" in kept["drive"]["reason"] and "失电" in kept["lost"]["reason"]
     assert "告警后" in kept["old"]["reason"] and "离线" in kept["comm"]["reason"]
     assert "07:17" in kept["day"]["reason"] and "7 小时" in kept["day"]["reason"]
     assert "1.23A" in kept["over"]["reason"] and "额定 100W" in kept["over"]["reason"]
+    assert "不能只改台账，需现场排查线路是否过载" in kept["over"]["reason"]
     assert kept["drive"]["evidence_detail"] == events["LAMP-drive"]["evidence_detail"]
 
 
@@ -1657,8 +1660,8 @@ async def test_dimming_clock_drift_and_cabinet_safety_reasons(tmp_path: Path) ->
     kept = {c["rtu_code"]: c["reason"] for c in dimming["keep_items"]}
     assert set(kept) == {"leak", "low", "future", "early", "late"}
     for key in ("leak", "low"):
-        assert boxes[key] in kept[key] and "红线拦截" in kept[key]
-    assert "红线拦截" not in kept["early"]
+        assert boxes[key] in kept[key] and "为防漏报不作误报处理" in kept[key]
+    assert "为防漏报不作误报处理" not in kept["early"]
     funnel = result["funnel"]
     assert funnel["actionable_events"] == funnel["raw_total"] - funnel["non_dispatch"] - (
         funnel["clustered_lamp_alarms"] + funnel["plan_total"]
@@ -1719,7 +1722,7 @@ async def test_midnight_active_circuit_and_unregistered_pole() -> None:
     events = {c["event_id"]: c for c in result["clusters"]}
     event = next(c for c in events.values() if c["event_id"].startswith("CAB-07740085-"))
     assert "第2支路A相第4回路" in event["evidence"] and not event["recovered"]
-    assert "反馈分闸" in event["evidence"] and "1盏带电有功" in event["evidence"]
+    assert "反馈分闸" in event["evidence"] and "1盏灯仍有电压和功率读数" in event["evidence"]
     assert not events["LAMP-removed"]["sample_poles"]
     assert "杆号未匹配" in events["LAMP-removed"]["evidence"]
 
@@ -5592,7 +5595,7 @@ async def test_maintenance_opt_in_reversible_and_dawn_evidence(tmp_path: Path) -
     sheet = await svc.export_canvas_xlsx(kind="repair_sheet", snapshot_id=moved["snapshot_id"])
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(sheet["base64"])))
     assert "灯杆漏电" in str(list(wb.worksheets[0].values))
-    assert "甲路001" in str(list(wb["通信维保专账"].values))
+    assert "甲路001" in str(list(wb["长期离线单独跟进"].values))
     assert (await svc.calibrate_canvas_alarms(action="restore", rule_key=OFFLINE_RULE))["funnel"] == initial["funnel"]
     cut["last_seen_time"] = "2026-12-29 06:42:59"
     assert (await svc.get_canvas_alarms())["funnel"]["plan_total"] == 0

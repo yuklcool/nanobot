@@ -18,13 +18,13 @@ from nanobot.smartlight.xlsx_export import Sheet, encode_workbook
 
 Row = dict[str, Any]
 BJ = timezone(timedelta(hours=8))
-NAMES = {"alarms": "告警阈值与亮灯自愈", "coords": "灯杆坐标补录", "circuits": "空回路屏蔽与额定整定",
+NAMES = {"alarms": "告警误报筛选规则", "coords": "灯杆坐标补录", "circuits": "空回路屏蔽与额定电流调整",
          "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与空白道路", "power": "单灯额定瓦数校准"}
 RULE_NAMES = {
-    "early_shutoff": "配电箱提前拉闸校时", "sunrise_daylit": "清晨异常亮灯延时", "orphan_ledger": "无归属单控台账清理",
-    OFFLINE_RULE: "超七天通信失联转维保专账", "contactor_timing": "箱变与单灯关灯时序缓冲",
-    "under05": "小功率或调光灯欠流", "rating": "调光后回路欠流", "timing": "开关灯过渡欠流",
-    "lit_stale": "巡测已亮灯未消警", "overcurrent_mismatch": "稳态带载超过台账额定", "empty_circuit": "空载或回路映射失配",
+    "early_shutoff": "配电箱提前拉闸校时", "sunrise_daylit": "清晨异常亮灯延时", "orphan_ledger": "未绑灯杆的单控台账清理",
+    OFFLINE_RULE: "长期离线单独跟进", "contactor_timing": "配电箱与单灯关灯时间缓冲",
+    "under05": "单灯调光欠流", "rating": "配电箱回路欠流", "timing": "开关灯前后短时欠流",
+    "lit_stale": "灯已恢复亮灯，旧告警未关闭", "overcurrent_mismatch": "实际用电稳定，但超过台账额定值", "empty_circuit": "空回路或接线对应异常",
 }
 
 
@@ -106,19 +106,19 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
     optional = int("maintenance_enabled" in funnel)
     moved = int(bool(funnel.get("maintenance_enabled")))
     add("alarms", len(rules)+optional, len(rules)-enabled, enabled+moved,
-        f"噪声 {noise} 条，待核销 {remaining} 条。真故障 {faults} 项。通信维保需单独开启，"
+        f"误报 {noise} 条，待处理 {remaining} 条。真故障 {faults} 项。长期离线单独跟进需手动开启，"
         f"符合 {funnel.get('maintenance_eligible', 0)} 条，已转 {funnel.get('maintenance_count', 0)} 条")
     add("coords", coords["original"], coords["suggested"], coords["filled"], f"待地图选点 {coords['manual']} 杆")
     add("circuits", len(circuits), empty+tune, sum(bool(c["applied"]) for c in circuits),
-        f"可屏蔽 {empty} 条，可整定 {tune} 条。无挂杆但有负载 {lamps['loaded_missing']} 条，禁止清零")
+        f"可屏蔽 {empty} 条，可调整额定电流 {tune} 条。未绑定灯杆但有负载 {lamps['loaded_missing']} 条，禁止清零")
     add("bindings", lamps["original"], lamps["automatic"], lamps["original"]-lamps["unbound"],
-        f"待指定带载回路 {lamps['manual']} 盏")
+        f"有 {lamps['manual']} 盏灯需手动指定有负载的回路")
     add("plans", plan_done + len(renew) + clashes + len(city["gaps"]), len(renew)+len(conflicts)+len(gaps),
         plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，空白道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条"
         + (f"；另有已过期可续期 {len(city['expired_plans'])} 套" if city.get("expired_plans") else ""))
     power = data["power"]
     applied = sum(p["applied"] for p in power)
-    add("power", len(power), len(power)-applied, applied, "按同臂三次稳态巡测折算，校准仅影响工作台参考值和节电估算")
+    add("power", len(power), len(power)-applied, applied, "按同一灯臂的三次稳定读数折算，校准仅影响工作台参考值和节电估算")
     health = data["health"]
     noise_rules = [
         {"规则": RULE_NAMES[r["rule_key"]], "当前活跃": r["active"], "周期记录": r["periodic"],
@@ -128,9 +128,9 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
                 totals={k: sum(d[k] for d in domains) for k in ("original", "automatic", "applied", "manual", "saved")},
                 comparisons=[
                     dict(title=title, before=before, after=after) for title, before, after in (
-                        ("待核销噪声", noise, remaining), ("待定位灯杆", coords["original"], coords["remaining"]),
+                        ("待处理误报", noise, remaining), ("待定位灯杆", coords["original"], coords["remaining"]),
                         ("未绑灯具", lamps["original"], lamps["unbound"]),
-                        ("临期方案", checks["native_expiring"], checks["expiring"]),
+                        ("即将到期方案", checks["native_expiring"], checks["expiring"]),
                         ("同刻冲突", clashes+resolved, clashes), ("空白道路", checks["native_gaps"], checks["gaps"]),
                         ("健康分", health.get("original_score", health.get("score")), health.get("score")),
                     )
@@ -181,7 +181,7 @@ class GovernanceCenter(CoordinateGovernance, CircuitGovernance, PlanGovernance):
             if req.alone_lamp_id:
                 power = [r for r in power if r["alone_lamp_id"] == req.alone_lamp_id]
                 if not power:
-                    raise SmartLightConflictError("当前巡测不再满足稳态校准条件，请刷新后复核。")
+                    raise SmartLightConflictError("当前监测读数不够稳定，暂不能校准，请刷新后复核。")
             staged = copy(self)
             staged._ledger = SmartLightOpsLedger()
             try:
@@ -232,7 +232,7 @@ class GovernanceCenter(CoordinateGovernance, CircuitGovernance, PlanGovernance):
 def _workbook(data: Row) -> Row:
     overview = data["overview"]
     summary = [[d[k] for k in ("title", "original", "automatic", "applied", "manual", "note")] for d in overview["domains"]]
-    summary.append(["指标", "原生", "工作台", "", "", datetime.now(BJ).strftime("北京时间 %Y-%m-%d %H:%M")])
+    summary.append(["指标", "原系统台账", "工作台", "", "", datetime.now(BJ).strftime("北京时间 %Y-%m-%d %H:%M")])
     summary.extend([c["title"], c["before"], c["after"], "", "", ""] for c in overview["comparisons"])
     summary.append(["说明", "", "", "", "", "按配置动作计数。仅工作台生效，现场变更前须核对设备及安全保护。"])
     alarms = data["alarms"]
@@ -241,16 +241,16 @@ def _workbook(data: Row) -> Row:
     funnel = alarms["funnel"]
     if "maintenance_enabled" in funnel:
         alarm_rows.append([RULE_NAMES[OFFLINE_RULE], "已开启" if funnel["maintenance_enabled"] else "可选，未开启",
-                           "维保分流", "", "", f"符合 {funnel['maintenance_eligible']} 条，已转 {funnel['maintenance_count']} 条"])
+                           "长期离线单独跟进", "", "", f"符合 {funnel['maintenance_eligible']} 条，已转 {funnel['maintenance_count']} 条"])
     for key, rule in rules.items():
         status = "已启用" if rule["calibrated"] else "建议启用"
         alarm_rows.append([RULE_NAMES[key], status, "规则汇总", "", "",
-                           f"活跃 {rule['active']} 条，周期 {rule['periodic']} 条，参数已消解 {rule['circuit_resolved']} 条"])
+                           f"当前仍在报警 {rule['active']} 条，夜间反复出现 {rule['periodic']} 条，已通过配置过滤 {rule['circuit_resolved']} 条"])
     for item in alarms["clusters"]:
         key = item.get("rule_key")
         if key in rules:
             done = item.get("resolved", item["circuit_resolved"] or rules[key]["calibrated"])
-            alarm_rows.append([RULE_NAMES[key], "已核销" if done else "待核销", "周期" if item["periodic"] else "活跃",
+            alarm_rows.append([RULE_NAMES[key], "已处理" if done else "待处理", "夜间反复出现" if item["periodic"] else "当前仍在报警",
                                item["road"], item["title"], item["evidence"]])
 
     def coord(value: float | None) -> str:
@@ -270,7 +270,7 @@ def _workbook(data: Row) -> Row:
             if not _review_line(c):
                 continue
             status = ("已生效" if c["applied"] else "已暂停" if c["saved"] else "推荐" if _auto(c) else "需核实")
-            mode = {"mute_empty": "清零并关闭电流告警", "tune_rating": "整定额定电流"}.get(c["mode"], "现场复核")
+            mode = {"mute_empty": "清零并关闭电流告警", "tune_rating": "调整额定电流"}.get(c["mode"], "现场复核")
             circuits.append([box["rtu_code"], box["name"], c["addr"], status, mode, c["pole_count"], c["lamp_count"],
                              c["peak_a"], c["warn_enabled"], c["rated_a"], c["recommended_a"], c["dimmed_a"], c["basis"]])
         for h in box["lamps"]:
@@ -290,7 +290,7 @@ def _workbook(data: Row) -> Row:
         if p.get("local_road"):
             actions.append("已新配")
         if p.get("resolution"):
-            actions.append("已消解冲突")
+            actions.append("已处理冲突")
         if p["conflicts"]:
             actions.append("建议合并" if p.get("resolution_preview") else "冲突待复核")
         if p.get("modified") and not actions:
@@ -308,13 +308,13 @@ def _workbook(data: Row) -> Row:
               "已生效" if r["applied"] else "建议校准", r["basis"], str(r.get("updated_at", ""))[:19].replace("T", " ")]
              for r in data["power"]]
     sheets: list[Sheet] = [
-        ("治理总览", ["配置类别", "原生问题", "可自动配置", "已生效", "需人工", "依据与说明"], summary),
-        ("告警阈值与自愈规则", ["规则", "状态", "记录类型", "道路", "告警对象", "核销依据与参数"], alarm_rows),
+        ("治理总览", ["配置类别", "原系统问题", "可自动配置", "已生效", "需人工", "依据与说明"], summary),
+        ("告警误报筛选规则", ["规则", "状态", "记录类型", "道路", "告警对象", "处理依据与参数"], alarm_rows),
         ("灯杆坐标补录", ["道路", "杆号", "关联箱号", "状态", "建议经度", "建议纬度", "工作台经度", "工作台纬度", "依据（国测局坐标）"], positions),
-        ("空回路屏蔽与额定整定", ["终端编号", "配电箱", "回路", "状态", "处理", "杆数", "灯数", "峰值(A)", "原开告警",
-                            "原额定(A)", "整定值(A)", "调光基准(A)", "依据"], circuits),
+        ("空回路屏蔽与额定电流调整", ["终端编号", "配电箱", "回路", "状态", "处理", "杆数", "灯数", "峰值(A)", "原开告警",
+                            "原额定(A)", "调整后额定电流(A)", "调光基准(A)", "依据"], circuits),
         ("单灯供电回路补绑", ["终端编号", "配电箱", "道路", "杆号", "输出序号", "灯具编号", "状态", "目标回路", "依据"], bindings),
         ("控灯方案续期与新配策略", ["方案", "道路", "处理", "原到期日", "目标到期日", "时段与动作", "依据与冲突处理", "联动调光基准"], plans),
-        ("单灯额定瓦数校准", ["杆号", "灯臂", "台账(W)", "参考(W)", "状态", "稳态巡测依据", "校准时间"], power),
+        ("单灯额定瓦数校准", ["杆号", "灯臂", "台账(W)", "参考(W)", "状态", "稳定运行时的监测记录", "校准时间"], power),
     ]
-    return encode_workbook("贺州智慧照明配置治理与参数整定清单.xlsx", sheets)
+    return encode_workbook("智慧照明配置治理与参数调整清单.xlsx", sheets)

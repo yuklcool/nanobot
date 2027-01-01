@@ -55,13 +55,13 @@ def _recommend(c: Row, box: Row, powers: list[float], dimmed: bool) -> None:
         return
     if not powers and peak is not None and peak <= 0.35:
         if (c.get("n") or 0) >= 3 and c.get("healthy") and c["current_a"] is not None and c["current_a"] >= 0:
-            c["basis"] = f"无挂灯，近 48 小时峰值 {peak:g}A，建议额定置零并屏蔽空载电流告警"
+            c["basis"] = f"未接灯，近 48 小时电流最高 {peak:g}A，建议将额定电流归零并屏蔽空载电流告警"
             if rated or c["warn_enabled"]:
                 c.update(mode="mute_empty", recommended_a=0.0)
         return
     if rated == 0 and powers and peak is None and min(powers) > 0:
         c.update(mode="tune_rating", recommended_a=round(sum(powers) / 220 * 1.12, 2),
-                 basis=f"缺巡测，按挂灯 {sum(powers):g}W ÷ 220V 加 12% 估算，请现场复核")
+                 basis=f"暂无监测数据，按灯具总功率 {sum(powers):g}W ÷ 220V 加 12% 估算，请现场复核")
         return
     if not c.get("healthy") or (c.get("n") or 0) < 3 or not c.get("lo") or c["hi"] > c["lo"] * 1.15:
         return
@@ -72,13 +72,13 @@ def _recommend(c: Row, box: Row, powers: list[float], dimmed: bool) -> None:
         c["basis"] = "已有分时段基准，请核对各档位"
         return
     if not 195 <= (reading(box.get("u_" + c["phase"].lower())) or 0) <= 255:
-        c["basis"] = "当前相电压异常或缺测，暂不整定"
+        c["basis"] = "当前相电压异常或无数据，暂不调整额定电流"
         return
-    basis = f"近 48 小时 19:00 至 22:00 稳态中位 {full:.2f}A，留 12% 裕度"
+    basis = f"近 48 小时 19:00 至 22:00 的稳定电流中位数为 {full:.2f}A，建议在此基础上增加 12%"
     if (c.get("dn") or 0) >= 3 and c.get("dlo") and c["dhi"] <= c["dlo"] * 1.15:
         if 0.35 < c["dim_a"] < full * (1 if dimmed else 0.9):
             c["dimmed_a"] = round(c["dim_a"] * 1.12, 2)
-            basis += f"。01:00 至 04:00 实测中位 {c['dim_a']:.2f}A"
+            basis += f"。01:00 至 04:00 实测电流中位数为 {c['dim_a']:.2f}A"
     c.update(mode="tune_rating", recommended_a=round(full * 1.12, 2), basis=basis)
 
 
@@ -146,12 +146,12 @@ def assemble(boxes: list[Row], configs: dict[str, Row], bindings: dict[str, Row]
             vals = [a for a in (reading(c.get("peak_a")), reading(c.get("current_a")), current) if a is not None and a >= 0]
             peak = max(vals, default=None)
             c.update(current_a=current, peak_a=peak, rtu_code=rtu, pole_count=len(poles[key]), lamp_count=len(powers[key]),
-                     mode=None, recommended_a=None, dimmed_a=None, basis="缺少稳定带载证据，暂不整定")
+                     mode=None, recommended_a=None, dimmed_a=None, basis="未确认负载稳定，暂不调整额定电流")
             c["loaded_missing"] = bool(not powers[key] and peak is not None and peak > 0.35)
             c["target"] = bool(peak is not None and peak > 0.35 and not c.get("disabled") and not c.get("protected")
                                and not box.get("disabled") and not box.get("leakage") and box.get("fresh"))
             if key in declared and not powers[key]:
-                c["basis"] = "存在跨箱绑定，请核对原台账"
+                c["basis"] = "灯具与回路分属不同配电箱，请核对原系统台账"
                 c["target"] = False
             else:
                 _recommend(c, box, powers[key], key in dimmed or bool(box.get("dimmed")))
@@ -169,7 +169,7 @@ def assemble(boxes: list[Row], configs: dict[str, Row], bindings: dict[str, Row]
                 continue
             dest, basis = _binding(row["pole_code"], row["road"], known, streets)
             if dest and (dest not in lines or not lines[dest]["target"]):
-                dest, basis = "", "参照回路未确认带载或受保护，请核对"
+                dest, basis = "", "参照回路未确认有负载或受保护，请核对"
             row.update(suggested_id=dest, basis=basis)
         result.append(dict(rtu_code=rtu, name=box.get("name"), road=box.get("road"), roads=sorted(set(streets.values()) - {None}),
                            circuits=list(lines.values()), lamps=pending))
@@ -277,10 +277,10 @@ class CircuitGovernance:
                         target = req.rturoad_id if manual else h["suggested_id"]
                         if target not in lines or not lines[target]["target"]:
                             if manual:
-                                raise SmartLightError("请选本箱有带载记录且未受保护的回路。")
+                                raise SmartLightError("请选本箱有用电记录且未受保护的回路。")
                             continue
                         bindings.append(dict(h, rturoad_id=target, addr=lines[target]["addr"],
-                                             basis="人工指定本箱带载回路" if manual else h["basis"]))
+                                             basis="人工指定本箱有负载的回路" if manual else h["basis"]))
                         affected.add(h["pole_code"])
             if (codes and codes != affected) or not (configs or bindings or remove_configs or remove_bindings):
                 raise SmartLightError("未找到符合条件的项目，请刷新后重新核对。")

@@ -14,28 +14,28 @@ const block = "min-w-0 space-y-2 rounded-xl border bg-background p-3";
 const pill = "rounded-full border bg-card px-3 py-1 font-medium aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary";
 const action = "h-auto max-w-full whitespace-normal py-2";
 const subdivisions = [
-  ["2A", "单灯瓦数写小", "单灯台账 / 灯臂额定功率"],
-  ["2B", "空载备用回路", "回路配置 / 核实空载后置零并关闭空载电流报警"],
-  ["2C", "回路额定偏小与接线核查", "核对线路容量、互感器采样和接线对应关系"],
-  ["7A", "长期失联疑似已拆除（待注销）", "先核实设备确已拆除。工作台只做标记，不删除设备。"],
-  ["7B", "近期仍有回传疑似在用漏绑", "切勿删除！请核对设备位置，补绑实际灯杆。"],
+  ["2A", "单灯瓦数登记偏小", "单灯台账 / 灯臂额定功率"],
+  ["2B", "未接灯的备用空回路", "回路配置 / 确认未接灯后将额定电流改为零并关闭空载电流报警"],
+  ["2C", "回路额定值偏小或接线待核", "核对线路容量、互感器采样和接线对应关系"],
+  ["7A", "疑似已拆除待注销", "先核实设备确已拆除。工作台只做标记，不删除设备。"],
+  ["7B", "疑似在用待补绑灯杆", "切勿删除！请核对设备位置，补绑实际灯杆。"],
 ];
 
 type Daylight = Extract<NoiseCardAnalysis, { kind: "sunrise_daylit" }>;
 function settings(a: Daylight) {
   const minutes = (v: number | null) => v == null ? "待核实" : v + " 分钟";
   const state = a.daylit_delay_enabled == null ? "状态待核实" : a.daylit_delay_enabled ? "已启用" : "未启用";
-  return `灰色地带 ${minutes(a.grey_zone_min)}，异常亮灯延时 ${minutes(a.daylit_delay_min)}（${state}）`;
+  return `关灯前后免报时段 ${minutes(a.grey_zone_min)}，异常亮灯延时 ${minutes(a.daylit_delay_min)}（${state}）`;
 }
 
 export function NoiseSummary({ data: a }: { data: NoiseCardAnalysis }) {
   let before: string, after: string;
   switch (a.kind) {
     case "ledger":
-      before = [a.sub_2a_count && `2A 瓦数偏小 ${a.sub_2a_count} 条`, a.sub_2b_count && `2B 空载 ${a.sub_2b_count} 条`,
-        a.sub_2c_count && `2C 额定或接线异常 ${a.sub_2c_count} 条`].filter(Boolean).join("，");
+      before = [a.sub_2a_count && `单灯瓦数登记偏小 ${a.sub_2a_count} 条`, a.sub_2b_count && `未接灯的备用空回路 ${a.sub_2b_count} 条`,
+        a.sub_2c_count && `回路额定值偏小或接线待核 ${a.sub_2c_count} 条`].filter(Boolean).join("，");
       after = [a.sub_2a_count && "校正参考瓦数", a.sub_2b_count && "只屏蔽已核实的空载回路",
-        a.sub_2c_count > a.wiring_count && "核对容量后整定", a.wiring_count && `${a.wiring_count} 条只核查接线，保留保护`].filter(Boolean).join("，");
+        a.sub_2c_count > a.wiring_count && "核对线路容量后调整额定电流", a.wiring_count && `${a.wiring_count} 条只核查接线，保留保护`].filter(Boolean).join("，");
       break;
     case "switch_window":
       before = `${a.boxes.length} 座配电箱在开关灯时段共报 ${a.total_count} 条`;
@@ -43,7 +43,7 @@ export function NoiseSummary({ data: a }: { data: NoiseCardAnalysis }) {
       break;
     case "lit_stale":
       before = a.alarm_types.map(t => t.name + " " + t.count + " 条").join("，");
-      after = "仅核销已复亮旧单，不改阈值，后续故障照常报警";
+      after = "只关闭已恢复旧告警，不改报警设置，后续故障照常报警";
       break;
     case "early_shutoff":
       before = `${a.total_count} 条清晨集中断电，涉及 ${a.boxes.length} 座配电箱`;
@@ -52,15 +52,15 @@ export function NoiseSummary({ data: a }: { data: NoiseCardAnalysis }) {
     case "sunrise_daylit":
       before = settings(a);
       after = (a.applied_delay_min == null ? "建议试算 " : "工作台已设置 ") +
-        (a.applied_delay_min ?? a.default_delay_min) + " 分钟延时，超窗保留核查";
+        (a.applied_delay_min ?? a.default_delay_min) + " 分钟延时，超过延时，保留人工核查";
       break;
     case "orphan_ledger":
-      before = [a.sub_7a_count && `7A 待注销 ${a.sub_7a_count} 条`, a.sub_7b_count && `7B 待补绑 ${a.sub_7b_count} 条`]
+      before = [a.sub_7a_count && `疑似已拆除待注销 ${a.sub_7a_count} 条`, a.sub_7b_count && `疑似在用待补绑灯杆 ${a.sub_7b_count} 条`]
         .filter(Boolean).join("，");
       after = "分类标记后现场核实，仍有回传的单控切勿删除";
   }
   return <>
-    <p className="text-muted-foreground">原设置：{before || "暂无命中记录"}</p>
+    <p className="text-muted-foreground">原设置：{before || "暂无符合条件的记录"}</p>
     <p className={cn(green, "font-semibold")}>↓ 改为：{after || "暂无需调整的台账"}</p>
   </>;
 }
@@ -105,7 +105,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
   function shortcuts(r: Row) {
     return <>
       {r.has_pole && onPatrol && <Button variant="outline" size="sm"
-        onClick={() => onPatrol({ pole_code: r.device_code, event: r.event_id })}>核验巡测</Button>}
+        onClick={() => onPatrol({ pole_code: r.device_code, event: r.event_id })}>查看监测记录</Button>}
       <Button variant="outline" size="sm" disabled={!r.has_pole && !r.rtu_code} onClick={() => locate({
         ...(r.road && { road: r.road }), ...(r.has_pole ? { pole_code: r.device_code }
           : { cabinet_code: r.rtu_code, scope_mode: "cabinet" }),
@@ -149,13 +149,13 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
         return <section key={code} data-testid={"noise-sub-" + code}
           className={cn(block, code === "7B" && "border-orange-500/50 bg-orange-500/5")}>
           <header className={between}>
-            <div className={wrap}><span className="rounded bg-primary/10 px-2 font-bold text-primary">{code}</span>
+            <div className={wrap}>
               <h4 className="text-sm font-bold">{label}</h4><Progress done={all.length - left.length} total={all.length} />
             </div>
             <Button size="sm" className={action} disabled={disabled || !selected.length}
               variant={undo ? "outline" : "default"}
               onClick={() => void changeGroup(selected, undo)}>
-              {undo ? "撤销本组" : ledger ? "本组一键写入剩余" : "本组一键标记"}（{selected.length} 条）
+              {undo ? "撤销本组" : ledger ? "本组全部按建议更新（仅工作台）" : "本组一键标记"}（{selected.length} 条）
             </Button>
           </header>
           <p className={code === "7B" ? cn(warning, "font-semibold") : "text-muted-foreground"}>{hint}</p>
@@ -184,18 +184,18 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
   }
   if (!visible.length) return <p>没有符合条件的明细。</p>;
   if (data.kind === "lit_stale") return <>
-    <header className={wrap}><strong className={cn(green, "rounded bg-emerald-500/10 px-2 py-1")}>0 阈值修改</strong>
+    <header className={wrap}><strong className={cn(green, "rounded bg-emerald-500/10 px-2 py-1")}>不改报警设置</strong>
       <span>逐单核对同一灯臂的最新夜间巡测</span><Progress done={data.done_count} total={data.total_count} />
     </header>
     {visible.slice(0, limit).map(r => <article key={r.event_id} className={block} data-testid={"alarm-cluster-" + r.event_id}>
       {title(r)}
       <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
-        <div className="rounded-lg bg-muted p-3"><b>原旧报警单</b><p>{r.alarm_first_at}</p>{r.alarm_type}</div>
+        <div className="rounded-lg bg-muted p-3"><b>原告警</b><p>{r.alarm_first_at}</p>{r.alarm_type}</div>
         <div className={cn("rounded-lg bg-emerald-500/10 p-3", green)}>
           <b>最近一夜实测亮灯</b><p>{r.lit_sample_at}</p>{r.lit_v}V / {r.lit_w}W
         </div>
       </div>
-      <div className={cn(wrap, "justify-end")}>{shortcuts(r)}{eventAction(r, "核销此旧单", "撤销核销")}</div>
+      <div className={cn(wrap, "justify-end")}>{shortcuts(r)}{eventAction(r, "关闭此旧告警", "撤销关闭")}</div>
     </article>)}
     {more}
   </>;
@@ -211,7 +211,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
         <div className={wrap}>{data.presets.map(m => <button type="button" key={m} className={pill}
           aria-pressed={m === delay} onClick={() => setDelay(m)}>{m} 分钟{m === data.default_delay_min && "（推荐）"}</button>)}</div>
         <p className="text-primary">基础设置 / 单灯报警参数 / 异常亮灯报警，启用延时并设为 {delay} 分钟</p>
-        <p>试算可消除 <b className={green}>{estimate?.can_count} 条</b>，超窗留核查 <b className={warning}>{estimate?.over_count} 条</b></p>
+        <p>试算可消除 <b className={green}>{estimate?.can_count} 条</b>，超过延时，保留人工核查 <b className={warning}>{estimate?.over_count} 条</b></p>
         <div className={wrap}>
           <Button size="sm" className={action} disabled={disabled || data.applied_delay_min === delay}
             onClick={() => void change(false, { delay_min: delay })}>
@@ -226,7 +226,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
         return <article key={r.event_id} className={block} data-testid={"alarm-cluster-" + r.event_id}>
           {title(r)}
           <div className={between}><p>{r.alarm_time} 刷新（{r.off_ref}）</p>
-            <b className={inside ? green : warning}>关灯后 +{r.after_off_min} 分钟 {inside ? "≤" : ">"} {delay} 分钟，{inside ? "可消除" : "超窗留核查"}</b>
+            <b className={inside ? green : warning}>关灯后 +{r.after_off_min} 分钟 {inside ? "≤" : ">"} {delay} 分钟，{inside ? "可消除" : "超过延时，保留人工核查"}</b>
             <div className={wrap}>{shortcuts(r)}</div>
           </div>
         </article>;
@@ -241,8 +241,8 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
     {data.kind === "switch_window" && <div className={block}>
       <div className={wrap}><b>开关灯缓冲</b>{data.presets.map(m => <button type="button" key={m}
         className={pill} aria-pressed={m === buffer} onClick={() => setBuffer(m)}>±{m} 分钟</button>)}</div>
-      <p>窗口内可消除 <b className={green}>{new Set(inside.map(r => r.rtu_code)).size} 座箱 / {inside.length} 条</b>，
-        超窗或时刻待核 <b className={warning}>{rows.length - inside.length} 条</b>。更换档位会同步调整已确认箱体。</p>
+      <p>缓冲时间内可消除 <b className={green}>{new Set(inside.map(r => r.rtu_code)).size} 座箱 / {inside.length} 条</b>，
+        超过缓冲时间或时间不明，保留人工核查 <b className={warning}>{rows.length - inside.length} 条</b>。修改缓冲时间也会影响已确认的配电箱。</p>
     </div>}
     {data.boxes.filter(box => box.event_ids.some(id => seen.has(id))).map(box => {
       const events = box.event_ids.flatMap(id => byId.get(id) ?? []);
@@ -256,7 +256,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
         {timed ? <>
           <p className="font-semibold">{box.window_label}，偏差 {box.max_diff_min == null ? "待核实"
             : (box.min_diff_min === box.max_diff_min ? box.max_diff_min : box.min_diff_min + "~" + box.max_diff_min) + " 分钟"} / {box.alarm_count} 条</p>
-          {over > 0 && <b className={warning}>超窗或时刻待核 {over} 条，暂不过滤</b>}
+          {over > 0 && <b className={warning}>超过缓冲时间或时间不明，保留人工核查 {over} 条，暂不过滤</b>}
           <p>{box.evidence_summary}</p><p className="text-muted-foreground">{box.recommendation}</p>
         </> : <>
           {(box.batches ?? [{ ...box, count: box.lamp_count }]).map(batch =>
@@ -275,7 +275,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
           </Button>
         </div>
         <details>
-          <summary className="cursor-pointer font-medium text-primary">{timed ? `查看 ${events.length} 条明细` : `展开 ${box.lamp_count} 盏灯杆`}</summary>
+          <summary className="cursor-pointer font-medium text-primary">{timed ? `查看 ${events.length} 条明细` : `展开 ${box.lamp_count} 盏灯明细`}</summary>
           {events.map(r => <div key={r.event_id} className={cn(between, "border-t py-2")}>
             <div className="min-w-0 flex-1 basis-60"><b>{r.title}</b>
               <p>{timed ? r.evidence : `${r.shutoff_time} 断电，提前 ${r.early_min} 分钟`}</p>
@@ -286,6 +286,6 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
       </article>;
     })}
     {data.kind === "switch_window" && <Button size="sm" className={action} disabled={disabled || !inside.length}
-      onClick={() => void change(false, { buffer_min: buffer })}>按 ±{buffer} 分钟一键处理窗口内全部</Button>}
+      onClick={() => void change(false, { buffer_min: buffer })}>按 ±{buffer} 分钟一键处理缓冲时间内的全部告警</Button>}
   </>;
 }

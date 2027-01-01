@@ -217,6 +217,7 @@ async def test_center_round_trip_per_domain_and_seven_sheets(tmp_path: Path) -> 
     configs, bindings = svc._ledger.circuit_records()
     assert set(configs) == {"1", "2"} and set(bindings) == {"b"}
     report = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {"kind": "config_governance"})
+    assert report["filename"] == "智慧照明配置治理与参数调整清单.xlsx"
     with ZipFile(BytesIO(base64.b64decode(report["base64"]))) as wb:
         assert len([f for f in wb.namelist() if f.startswith("xl/worksheets/sheet")]) == 7
         assert b"359W" in wb.read("xl/worksheets/sheet7.xml")

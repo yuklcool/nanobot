@@ -22,8 +22,8 @@ type Request = {
 };
 type Apply = (label: string, request: Request) => void;
 const field = "w-full min-w-0 rounded-lg border bg-background px-2 py-2 text-sm";
-const amps = (a: number | null) => a == null ? "缺测" : a.toFixed(2) + "A";
-const actions = { mute_empty: "屏蔽空载", tune_rating: "整定额定电流" };
+const amps = (a: number | null) => a == null ? "暂无数据" : a.toFixed(2) + "A";
+const actions = { mute_empty: "屏蔽空载", tune_rating: "调整额定电流" };
 
 function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   const [target, setTarget] = useState("");
@@ -44,17 +44,17 @@ function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   const targets = box.circuits.filter(c => c.target);
   const address = (key: string) => box.circuits.find(c => c.rturoad_id === key)?.addr;
   const rtu_code = box.rtu_code;
-  if (!box.lamps.length) return <p>该箱灯具均已在原台账绑定。</p>;
+  if (!box.lamps.length) return <p>该箱灯具均已在原系统台账绑定。</p>;
   return <>
     <section className="space-y-2 rounded-xl border bg-muted/30 p-3">
-      <h4 className="font-semibold">人工指定本箱带载回路</h4>
+      <h4 className="font-semibold">人工指定本箱有负载的回路</h4>
       <select className={field} value={street} aria-label="补绑路段"
         onChange={e => { setStreet(e.target.value); setChecked([]); setStart(""); setEnd(""); }}>
         <option value="">本箱全部路段</option>
         {[...new Set(box.lamps.map(h => h.road).filter(Boolean))].map(r => <option key={r}>{r}</option>)}
       </select>
       <select className={field} value={target} aria-label="目标回路" onChange={e => setTarget(e.target.value)}>
-        <option value="">{targets.length ? "请选择带载回路" : "暂无可安全指定的带载回路"}</option>
+        <option value="">{targets.length ? "请选择有负载的回路" : "暂无可安全指定的回路"}</option>
         {targets.map(c => <option key={c.rturoad_id} value={c.rturoad_id}>
           {c.addr} 实测 {amps(c.current_a)} 峰值 {amps(c.peak_a)} 已绑 {c.pole_count} 杆
         </option>)}
@@ -145,7 +145,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
   function apply(label: string, request: Request) {
     if (busy || !window.confirm((box?.name || region) + "，确认" + label + "？仅更新工作台。")) return;
     setBusy(true);
-    setMessage("正在重新核对负载与挂灯情况…");
+    setMessage("正在重新核对负载与灯具绑定情况…");
     void client.requestMutation<{ changed: number }>("smartlight.canvas.circuits_act", request).then(result => {
       setData(undefined);
       setMessage("已更新 " + result.changed + " 项");
@@ -158,7 +158,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
     <SheetContent data-testid="circuit-drawer"
       className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[650px]">
       <SheetTitle className="pr-6">回路与未绑灯具一键配置</SheetTitle>
-      <SheetDescription className="text-xs">仅调整工作台参考值和告警显示，不修改现场保护设置或原台账。</SheetDescription>
+      <SheetDescription className="text-xs">仅调整工作台参考值和告警显示，不修改现场保护设置或原系统台账。</SheetDescription>
       <div role="status" className="font-medium text-primary">{busy || message ? message : !data && "正在核对近 48 小时回路负载…"}</div>
       {!data && message && !busy && <Button onClick={() => { setMessage(""); setRevision(v => v + 1); }}>重新读取</Button>}
       {data && <fieldset disabled={busy} className="min-w-0 space-y-3">
@@ -171,7 +171,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
           {data.boxes.map(b => <option key={b.rtu_code} value={b.rtu_code}>{b.rtu_code} {b.name}</option>)}
         </select>
         <div className="grid grid-cols-2 gap-1">
-          {["空回路与额定电流整定", "未绑回路灯具补绑"].map((title, i) =>
+          {["空回路与额定电流调整", "未绑回路灯具补绑"].map((title, i) =>
             <Button key={title} className="h-auto whitespace-normal px-1 py-2" size="sm" aria-pressed={binding === !!i}
               variant={binding === !!i ? "default" : "outline"} onClick={() => setBinding(!!i)}>{title}</Button>)}
         </div>
@@ -186,7 +186,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
           </div>
           {box && <Bindings key={code} box={box} apply={apply} />}
         </> : <>
-          <p>{region} {lines.length} 条回路，其中 {lines.filter(c => c.loaded_missing).length} 条有负载但未挂杆，禁止清零。</p>
+          <p>{region} {lines.length} 条回路，其中 {lines.filter(c => c.loaded_missing).length} 条有负载但未绑定灯杆，禁止清零。</p>
           <div className="flex flex-wrap gap-2">
             {(["mute_empty", "tune_rating"] as const).map(mode => {
               const count = lines.filter(c => c.mode === mode && !c.saved).length;
@@ -194,7 +194,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
               return <Button size="sm" key={mode} disabled={!count} onClick={() => apply(title, { ...scope, action: mode })}>{title}</Button>;
             })}
             <Button size="sm" variant="outline" disabled={!lines.some(c => c.saved)} onClick={() =>
-              apply("撤销全部空载屏蔽与额定整定", { ...scope, action: "restore_config" })}>撤销{region}整定与屏蔽</Button>
+              apply("撤销全部空载屏蔽与额定电流调整", { ...scope, action: "restore_config" })}>撤销{region}额定电流调整与空载屏蔽</Button>
           </div>
           {box?.circuits.map(c => {
             const args = { scope: "circuit" as const, rtu_code: code, rturoad_id: c.rturoad_id };
@@ -202,13 +202,13 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
             return <article key={c.rturoad_id} className="space-y-1 rounded-lg border p-3 leading-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong>{c.addr} / {c.pole_count} 杆 {c.lamp_count} 盏</strong>
-                {c.loaded_missing && <span className="text-orange-700 dark:text-orange-300">物理带载，台账未挂杆</span>}
+                {c.loaded_missing && <span className="text-orange-700 dark:text-orange-300">实测有负载，台账未绑灯杆</span>}
                 {c.saved ? <Button size="sm" variant="outline" onClick={() =>
                   apply("撤销 " + c.addr + " 的本地设置", { ...args, action: "restore_config" })}>撤销设置</Button>
                   : mode && <Button size="sm" onClick={() =>
                     apply(actions[mode] + " " + c.addr, { ...args, action: mode })}>{actions[mode]}</Button>}
               </div>
-              <p>实测 {amps(c.current_a)} / 48 小时峰值 {amps(c.peak_a)} / 原额定 {amps(c.rated_a)} / 原告警{c.warn_enabled ? "开启" : "关闭"}</p>
+              <p>实测 {amps(c.current_a)} / 48 小时峰值 {amps(c.peak_a)} / 原额定电流 {amps(c.rated_a)} / 原告警{c.warn_enabled ? "开启" : "关闭"}</p>
               {mode && (!c.saved || c.applied) && <strong className="text-primary">{c.applied ? "已应用" : "建议"} {amps(c.recommended_a)}
                 {c.dimmed_a != null && "，调光参考 " + amps(c.dimmed_a)}</strong>}
               <p className="text-muted-foreground">{c.basis}</p>
@@ -231,7 +231,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
             className="flex w-full flex-wrap justify-between gap-2 rounded-lg border p-3 text-left hover:bg-muted">
             <strong>{b.rtu_code} {b.name}</strong>
             {binding ? "未绑 " + todo.length + " 盏，可推算 " + todo.filter(h => h.suggested_id).length + " 盏"
-              : "可屏蔽 " + candidates.filter(c => c.mode === "mute_empty").length + " 条，可整定 " +
+              : "可屏蔽 " + candidates.filter(c => c.mode === "mute_empty").length + " 条，可调整额定电流 " +
                 candidates.filter(c => c.mode === "tune_rating").length + " 条"}
           </button>;
         })}
