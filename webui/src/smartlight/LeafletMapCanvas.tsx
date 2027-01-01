@@ -25,6 +25,7 @@ import {
   getPoleMarkerStyle,
   hasValidCoord,
   isPoleFaultStatus,
+  patrolHHMM,
   poleBelongsToCabinet,
   poleFillColor,
   poleReportLabel,
@@ -106,6 +107,7 @@ function escapeHtml(text: string): string {
 function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
   const statusText = poleStatusLabel(pole);
   const offlinePoll = pole.sub_status === "controller_offline";
+  const interruption = pole.patrol_interruption;
   const armsHtml =
     !offlinePoll && pole.arms.length > 0
       ? pole.arms
@@ -125,6 +127,7 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
       : `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,
     pole.last_report_at
       ? `<div>${poleReportLabel(pole)} ${escapeHtml(pole.last_report_at)}</div>` : "",
+    interruption ? `<div>昨晚 ${patrolHHMM(interruption.last_valid_at)} 正常亮灯，${patrolHHMM(interruption.last_missed_at) || "随后"} 轮询无应答</div>` : "",
     armsHtml,
   ].join("");
 }

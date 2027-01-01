@@ -53,6 +53,7 @@ from nanobot.smartlight.hezhou_sql import (
     ReplayWindow,
     build_alarm_snapshot_sql,
     build_directory_sql,
+    build_night_interrupted_recovery_sql,
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
     build_q3_1_target_effects_sql,
@@ -4571,6 +4572,92 @@ def test_offline_poll_requires_every_observed_arm_to_be_offline_without_readings
         assert reason(missing, (0, 0, None, 0, None, True)) == "invalid_reading"
         assert reason((1, 0, None, None, None, True)) == ("controller_offline" if replay else "invalid_reading")
         assert reason((0, 1, None, None, None, True)) == ("invalid_reading" if replay else "controller_offline")
+
+
+def test_interrupted_history_uses_literal_night_bounds_and_only_later_misses() -> None:
+    sql = build_night_interrupted_recovery_sql(
+        ["a'1", "b"], datetime(2026, 12, 31, 18), datetime(2027, 1, 1, 7, 16),
+    )
+    assert "h.alone_lamp_id IN ('a''1', 'b')" in sql
+    assert "h.cop_date >= TIMESTAMP '2026-12-31 18:00:00'" in sql
+    assert "h.cop_date <= TIMESTAMP '2027-01-01 07:16:00'" in sql
+    assert "h.voltage > 80 AND h.lamp_isp >= 0.05" in sql
+    assert "COALESCE(h.is_online, 0) = 0 AND h.voltage = -1" in sql
+    assert "cop_date > lit.valid_at" in sql and "cop_date DESC" in sql
+
+
+@pytest.mark.parametrize("day", [True, False])
+async def test_topology_recovers_interrupted_arms_without_hiding_alarms_or_other_streets(day: bool) -> None:
+    start = "2026-12-31 17:58:00"
+    end = "2027-01-01 07:16:00" if day else "2027-01-01 02:00:00"
+    valid = "2026-12-31 21:00:00"
+    first, last = "2027-01-01 00:00:00", "2027-01-01 01:00:00"
+    road = "测试路"
+    calls = []
+    unavailable = False
+    pole = dict(street_name=road, rtu_code="A", has_coplog=True, pole_status="unlit", fresh_tonight=True,
+                sub_status="controller_offline", last_lit_arms=0, last_report_at=last)
+    poles = [
+        dict(pole, lamp_post_id=code, lamp_post_code=code, active_hw_alarms=int(code == "P3"),
+             arms=[dict(alone_lamp_id=arm, rated_w=150, has_power=False) for arm in ids])
+        for code, ids in [("P1", ["a", "b"]), ("P2", ["c"]), ("P3", ["d", "e"])]
+    ]
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        key = body["request_id"]
+        rows = []
+        if key == "canvas-topo-sun":
+            rows = [dict(is_daytime_cut=day, starts=start, ends=end)]
+        elif key == "canvas-topo-streets":
+            rows = [dict(street_name=road, pole_count=3, live_fault_poles=3, live_unlit_poles=3)]
+        elif key == "canvas-topo-cabs":
+            rows = [dict(rtu_code="A", street_name=road, street_breakdown=[
+                dict(road=road, poles=3, fault_poles=3, unlit=3), dict(road="邻路", poles=2, fault_poles=1, unlit=1),
+            ])]
+        elif key.startswith("canvas-topo-road-poles"):
+            rows = poles
+        elif key == "topology-night-interrupted":
+            calls.append(body["sql"])
+            if unavailable:
+                return httpx.Response(503)
+            rows = [dict(alone_lamp_id=arm, valid_at=valid, voltage_v=230, current_a=amps, active_w=watts,
+                         power_factor=0.99, dimming=80, is_switch_on=1, missed_polls=4,
+                         first_missed_at=first, last_missed_at=last)
+                    for arm, amps, watts in [("a", 0.63, 143.4), ("b", 0.24, 54.1), ("d", 0.3, 65)]]
+        return httpx.Response(200, json={"ok": True, "rows": rows})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(answer),
+                                  clock=lambda: datetime.fromisoformat(end))
+    topo = await svc.get_canvas_topology(road=road)
+    lit, offline, alarm = topo["poles"]
+    assert lit["status"] == ("daytime_off" if day else "lit") and lit["is_lit"] != day
+    assert not lit["is_fault"] and lit["last_night_status"] == "lit" and lit["historical_reading"]
+    assert lit["sub_status"] == "night_interrupted" and lit["last_report_at"] == valid
+    assert (lit["voltage"], lit["current_a"], lit["power_w"]) == (230, 0.87, 197.5)
+    assert lit["patrol_interruption"] == dict(last_valid_at=valid, first_missed_at=first, last_missed_at=last, missed_polls=4)
+    arm = lit["arms"][0]
+    assert arm["restored"] and arm["switch_on"] and arm["energized"] and arm["has_power_reading"]
+    assert arm["last_lit_at"] == arm["last_energized_at"] == valid and arm["missed_poll_at"] == last
+    assert arm["power_factor"] == 0.99 and arm["dimming"] == 80 and arm["missed_polls"] == 4
+    assert offline["sub_status"] == "controller_offline" and offline["is_fault"]
+    assert alarm["status"] == "lit_alarm" and alarm["is_fault"] and not alarm["arms"][1]["restored"]
+    cab = topo["cabinets"][0]
+    assert cab["downstream_faults"] == cab["total_fault_poles"] == 3 and cab["road_fault_poles"] == 2
+    assert cab["unlit_poles"] == 2 and cab["lit_alarm_poles"] == 1
+    assert topo["streets"][0]["live_fault_poles"] == topo["causal_chain"]["fault_poles"] == 2
+    assert "2 杆昨晚前半夜正常亮灯" in topo["causal_chain"]["verdict_detail"]
+    await svc.get_canvas_topology(road=road)
+    assert len(calls) == 1 and start in calls[0] and end in calls[0]
+    svc.refresh_sources("topology")
+    unavailable = True
+    fallback = await svc.get_canvas_topology(road=road)
+    assert fallback["poles"][0]["sub_status"] == "controller_offline" and len(calls) == 2
+    await svc.get_canvas_topology(road=road, window_mode="last_night")
+    for item in poles:
+        item.update(sub_status="invalid_reading")
+    await svc.get_canvas_topology(road=road)
+    assert len(calls) == 2
 
 
 def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:

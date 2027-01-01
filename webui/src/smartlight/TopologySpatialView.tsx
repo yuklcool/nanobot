@@ -635,6 +635,7 @@ export function TopologySpatialView({
       }
       if (statusFilter === "fault" && !isPoleFaultStatus(p.status)) return false;
       if (statusFilter === "offline" && !isOfflinePole(p)) return false;
+      if (statusFilter === "interrupted" && p.sub_status !== "night_interrupted") return false;
       if (statusFilter === "unlit" && !(p.status === "unlit" || (p.status === "alarm" && !p.is_lit))) {
         return false;
       }

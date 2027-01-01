@@ -186,10 +186,16 @@ export function offlineAlarmLabel(pole: Pick<CanvasPoleNode, "alarm_names" | "no
 }
 
 export function isOfflinePole(pole: Pick<CanvasPoleNode, "sub_status" | "alarm_names" | "non_current_alarm_names">): boolean {
+  if (pole.sub_status === "night_interrupted") return false;
   return pole.sub_status === "controller_offline" || Boolean(offlineAlarmLabel(pole));
 }
 
+export function patrolHHMM(stamp?: string): string {
+  return stamp?.match(/\d{2}:\d{2}/)?.[0] ?? "";
+}
+
 export function poleReportLabel(pole: Pick<CanvasPoleNode, "sub_status" | "historical_reading">): string {
+  if (pole.sub_status === "night_interrupted") return "末次有效";
   if (pole.sub_status === "controller_offline") return "末次轮询（离线）";
   return pole.historical_reading ? "历史读数" : "末次回传";
 }
@@ -200,6 +206,7 @@ export function uncertainPoleReading(subStatus?: string): boolean {
 }
 
 export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): string {
+  if (subStatus === "night_interrupted") return "#0284c7";
   if (subStatus === "controller_offline") return "#64748b";
   if (status === "unlit" && uncertainPoleReading(subStatus)) return "#d97706";
   if (status === "unlit" || status === "alarm") return "#ef4444";
@@ -219,6 +226,7 @@ export function isUnmonitoredPole(pole: Pick<CanvasPoleNode, "status" | "last_ni
 export function poleStatusLabel(pole: Pick<CanvasPoleNode,
   "status" | "sub_status" | "last_night_status" | "is_lit" | "has_coplog" | "recent_controllers" | "alarm_count" | "historical_reading"
 >): string {
+  if (pole.sub_status === "night_interrupted") return "亮后巡测中断";
   if (pole.sub_status === "controller_offline") return "单控离线";
   if (pole.status === "lit_alarm") {
     if (pole.sub_status === "partial_arm_dark") return "部分灯臂关灯";

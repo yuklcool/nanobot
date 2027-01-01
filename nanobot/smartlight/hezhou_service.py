@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -73,6 +74,7 @@ from nanobot.smartlight.hezhou_sql import (
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     SQL_MAX_ROWS_CEILING,
     SUN_CLOCK_SQL,
+    TOPOLOGY_CLOCK_SQL,
     HezhouSqlClient,
     ReplayWindow,
     build_alarm_patrol_sql,
@@ -85,6 +87,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_directory_sql,
     build_energy_period_sql,
     build_hourly_current_sql,
+    build_night_interrupted_recovery_sql,
     build_past_undercurrent_sql,
     build_plans_overview_sql,
     build_pole_arms_meta_sql,
@@ -533,6 +536,42 @@ def _convert_pole_row(
     }
 
 
+def _restore_interrupted_pole(pole: dict[str, Any], samples: dict[str, dict[str, Any]], *, daytime: bool) -> None:
+    restored = []
+    for arm in pole["arms"]:
+        sample = samples.get(str(arm["alone_lamp_id"]))
+        if not sample:
+            continue
+        arm.update(arm_readings(
+            rated=arm["reference_w"] or arm["rated_w"], power=sample.get("active_w"),
+            voltage=sample["voltage_v"], current=sample["current_a"], factor=sample.get("power_factor"),
+            last_at=sample["valid_at"], last_lit_at=sample["valid_at"], alarms=arm["alarm_names"],
+        ))
+        arm.update(
+            active_w=_to_float(sample.get("active_w")), restored=True, switch_on=True,
+            dimming=_to_int(sample.get("dimming")), dimming_measured=sample.get("dimming") is not None,
+            missed_polls=_to_int(sample.get("missed_polls")), first_missed_at=sample.get("first_missed_at"),
+            missed_poll_at=sample.get("last_missed_at"),
+        )
+        restored.append(arm)
+    if not restored:
+        return
+    # Use one polling sequence anchored to the latest valid arm. Shared polls aren't two failures.
+    latest = max(restored, key=lambda a: (a["last_lit_at"], a["missed_polls"]))
+    alarm = pole["alarm_count"] > 0
+    night_status = "lit_alarm" if alarm else "lit"
+    pole.update(
+        sub_status="night_interrupted", status="daytime_off" if daytime and not alarm else night_status,
+        last_night_status=night_status, is_fault=alarm, is_lit=not daytime, historical_reading=True,
+        voltage=max(a["voltage_v"] for a in restored), current_a=round(sum(a["current_a"] for a in restored), 3),
+        power_w=round(sum(a["active_w"] for a in restored), 1), last_report_at=latest["last_lit_at"],
+        patrol_interruption={
+            "last_valid_at": latest["last_lit_at"], "first_missed_at": latest["first_missed_at"],
+            "last_missed_at": latest["missed_poll_at"], "missed_polls": latest["missed_polls"],
+        },
+    )
+
+
 def _normalize_effect_filter(value: str | None) -> str | None:
     if not value:
         return None
@@ -614,6 +653,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
         self.snapshots = SnapshotCache(self._ledger.revision)
+        self._interrupted_samples = SnapshotCache(self._ledger.revision, ttl=300)
 
     def refresh_sources(self, action: str) -> None:
         if action in {"briefing", "alarms", "audit", "governance_overview"}:
@@ -623,6 +663,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._line_cache = None
         if action in {"topology", "briefing"}:
             self._pole_last_lit_cache.clear()
+            self._interrupted_samples.invalidate("night")
         if action in {"governance_overview", "briefing"}:
             self._power_cache = None
 
@@ -2550,6 +2591,42 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             return ReplayWindow.at(now, sunset_minutes=sunset)
         return ReplayWindow.at(now)
 
+    async def _recover_interrupted(self, candidates: list[dict[str, Any]], sun: dict[str, Any], now: datetime) -> None:
+        ids = sorted({str(a["alone_lamp_id"]) for p in candidates for a in p["arms"] if a["alone_lamp_id"]})
+        if not ids:
+            return
+        daytime = bool(sun.get("is_daytime_cut"))
+        local = now.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None) if now.tzinfo else now
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = _parse_timestamp(sun.get("ends"))
+        if not end:
+            sunrise = midnight + timedelta(minutes=_hhmm_to_minutes(str(sun.get("sunrise_time")), 435))
+            end = min(local, sunrise) if daytime else local
+        start = _parse_timestamp(sun.get("starts"))
+        if not start:
+            start = midnight + timedelta(minutes=_hhmm_to_minutes(str(sun.get("sunset_time")), 1073))
+            if start > end:
+                start -= timedelta(days=1)
+        start = max(start, end - timedelta(hours=18))
+
+        async def load() -> dict[str, dict[str, Any]]:
+            samples = {}
+            for i in range(0, len(ids), SQL_MAX_ROWS_CEILING):
+                batch = ids[i:i + SQL_MAX_ROWS_CEILING]
+                rows = await self._sql.query(build_night_interrupted_recovery_sql(batch, start, end),
+                                             request_id="topology-night-interrupted")
+                samples.update({str(row["alone_lamp_id"]): row for row in rows if row.get("valid_at")})
+            return samples
+
+        try:
+            samples = await self._interrupted_samples.read(
+                "night", {"start": start, "ids": ids, "poll": max(p["last_report_at"] for p in candidates)}, load,
+            )
+        except SmartLightUnavailableError:
+            return
+        for pole in candidates:
+            _restore_interrupted_pole(pole, samples, daytime=daytime)
+
     async def get_canvas_topology(
         self,
         *,
@@ -2601,7 +2678,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             sun_row: dict[str, Any] = {}
         else:
             sun_row, street_rows, all_cab_rows, prefetched = await asyncio.gather(
-                self._sql.query_one(SUN_CLOCK_SQL, request_id="canvas-topo-sun"),
+                self._sql.query_one(TOPOLOGY_CLOCK_SQL, request_id="canvas-topo-sun"),
                 self._sql.query(build_q_streets_catalog_sql(disposed_raw, replay=replay),
                                 max_rows=150, request_id="canvas-topo-streets"),
                 self._sql.query(build_q2_1_cabinets_sql(disposed_raw, replay=replay),
@@ -2834,12 +2911,21 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 node.update(status=status, last_night_status=status, sub_status=raw["sub_status"],
                             historical_reading=node["has_coplog"], is_lit=status in {"lit", "lit_alarm"},
                             is_fault=status in {"unlit", "lit_alarm"})
+        else:
+            candidates = [p for p in poles_out if p["sub_status"] == "controller_offline"]
+            if candidates:
+                await self._recover_interrupted(candidates, sun_row, now_dt)
 
         # Aggregate loaded poles per cabinet & road so CabinetNode road_poles / road_fault_poles are 100% exact.
+        # SQL counted these as unlit. Correct only loaded evidence, even for partial cross-street scopes.
+        recovered: dict[tuple[str | None, str | None], Counter[str]] = {}
         loaded_by_cab_road: dict[str, dict[str, dict[str, int]]] = {}
         for po, raw_p in zip(poles_out, pole_rows, strict=False):
             cab_k = str(raw_p.get("rtu_code") or po.get("cabinet_code") or raw_p.get("control_cabinet_code") or "")
             rd_k = str(po.get("road") or "")
+            if po["sub_status"] == "night_interrupted":
+                for scope in ((cab_k, rd_k), (cab_k, None), (None, rd_k)):
+                    recovered.setdefault(scope, Counter())[po["last_night_status"]] += 1
             if not cab_k:
                 continue
             by_rd = loaded_by_cab_road.setdefault(cab_k, {})
@@ -2876,6 +2962,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             has_sql_sb = len(sb_raw) > 0
             street_breakdown: list[dict[str, Any]] = []
             for item in sb_raw:
+                delta = recovered.get((cab_key, item.get("road")))
+                if delta:
+                    item = dict(item, fault_poles=max(0, _to_int(item.get("fault_poles")) - delta["lit"]),
+                                unlit=max(0, _to_int(item.get("unlit")) - delta.total()),
+                                lit=_to_int(item.get("lit")) + delta["lit"],
+                                lit_alarm=_to_int(item.get("lit_alarm")) + delta["lit_alarm"])
                 street_breakdown.append(
                     {
                         "road": str(item.get("road") or ""),
@@ -2904,6 +2996,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 unlit_poles = _to_int(c.get("unlit_poles"), downstream_faults)
                 lit_alarm_poles = _to_int(c.get("lit_alarm_poles"), 0)
                 unmonitored_poles = _to_int(c.get("unmonitored_poles"), 0)
+                delta = recovered.get((cab_key, None))
+                if delta:
+                    downstream_faults = max(0, downstream_faults - delta["lit"])
+                    unlit_poles = max(0, unlit_poles - delta.total())
+                    lit_alarm_poles += delta["lit_alarm"]
                 if cab_key in loaded_by_cab_road and effective_scope == "cabinet":
                     for rd_name, agg in sorted(
                         loaded_by_cab_road[cab_key].items(),
@@ -3117,6 +3214,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         streets_out: list[dict[str, Any]] = []
         for s in street_rows:
+            delta = recovered.get((None, s.get("street_name")))
+            if delta:
+                s = dict(s, live_fault_poles=max(0, _to_int(s.get("live_fault_poles")) - delta["lit"]),
+                         live_unlit_poles=max(0, _to_int(s.get("live_unlit_poles")) - delta.total()),
+                         live_lit_poles=_to_int(s.get("live_lit_poles")) + delta["lit"],
+                         live_lit_alarm_poles=_to_int(s.get("live_lit_alarm_poles")) + delta["lit_alarm"])
             open_pct = round(
                 _to_float(s.get("report_open_rate_pct") if "report_open_rate_pct" in s else s.get("open_rate_pct")),
                 2,
@@ -3392,6 +3495,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         no_report = sum(p.get("has_coplog") is False for p in faults)
         stale = sum(p.get("has_coplog") is True and p.get("recent_controllers") == 0 for p in faults)
         offline_ctrl = sum(p.get("sub_status") == "controller_offline" for p in faults)
+        interrupted = sum(p.get("sub_status") == "night_interrupted" for p in poles)
         invalid = sum(p.get("sub_status") == "invalid_reading" for p in faults)
         conflict = sum(p.get("sub_status") == "off_with_power" for p in faults)
         fault_breakdown_txt = _format_fault_breakdown(
@@ -3509,6 +3613,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             reasons = ((offline_ctrl, "单控离线（无有效电参）"), (invalid, "巡测无效"), (conflict, "关灯位有功率"))
             issues = [f"{n} 杆{label}" for n, label in reasons if n]
             verdict_detail += "其中 " + "、".join(issues) + "，暂不能确认亮灭。"
+        if interrupted:
+            verdict_detail += f"另有 {interrupted} 杆昨晚前半夜正常亮灯、后半夜巡测中断（不计离线，建议关注箱体后半夜通信或供电）。"
 
         box_count = len(cabinets)
         codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)

@@ -2272,6 +2272,7 @@ _NIGHT_CTE = """night AS MATERIALIZED (
     FROM sun_today
 )"""
 NIGHT_CLOCK_SQL = f"WITH {_SUN_CTES}, {_NIGHT_CTE} SELECT starts::text, ends::text FROM night"
+TOPOLOGY_CLOCK_SQL = f"WITH {_SUN_CTES}, {_NIGHT_CTE} SELECT * FROM sun CROSS JOIN night"
 
 
 def build_alarm_snapshot_sql(bindings: dict[str, str] | None = None) -> str:
@@ -2670,6 +2671,36 @@ LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
 LEFT JOIN sl.l_alonelamp_last_elecparam le ON le.alone_lamp_id = al.alone_lamp_id
 WHERE lp.lamp_post_code = {sql_quote(pole_code)}
 ORDER BY al.alone_lamp_number NULLS LAST, al.alone_lamp_code
+"""
+
+
+def build_night_interrupted_recovery_sql(alone_lamp_ids: list[str], start: datetime, end: datetime) -> str:
+    """Read one bounded slice, keeping all measurements from the same last lit sample."""
+    ids = ", ".join(sql_quote(key) for key in alone_lamp_ids) or "NULL"
+    return f"""
+WITH samples AS MATERIALIZED (
+    SELECT h.alone_lamp_id, h.cop_date, h.his_coplog_id, h.voltage, h.lamp_isp,
+           h.active_power, h.power_factor, h.dimming_value, h.is_switch_on,
+           h.voltage > 80 AND h.lamp_isp >= 0.05 AS lit,
+           COALESCE(h.is_online, 0) = 0 AND h.voltage = -1 AS missed
+    FROM sl.l_his_coplog h
+    WHERE h.alone_lamp_id IN ({ids})
+      AND h.cop_date >= TIMESTAMP '{start:%Y-%m-%d %H:%M:%S}'
+      AND h.cop_date <= TIMESTAMP '{end:%Y-%m-%d %H:%M:%S}'
+), lit AS (
+    SELECT DISTINCT ON (alone_lamp_id) alone_lamp_id, cop_date AS valid_at, voltage, lamp_isp,
+           active_power, power_factor, dimming_value, is_switch_on
+    FROM samples WHERE lit
+    ORDER BY alone_lamp_id, cop_date DESC, his_coplog_id
+)
+SELECT lit.alone_lamp_id, lit.valid_at::text, lit.voltage AS voltage_v, lit.lamp_isp AS current_a,
+       NULLIF(lit.active_power, -1) AS active_w, NULLIF(lit.power_factor, -1) AS power_factor,
+       NULLIF(lit.dimming_value, -1) AS dimming, lit.is_switch_on,
+       COUNT(DISTINCT m.cop_date) AS missed_polls,
+       MIN(m.cop_date)::text AS first_missed_at, MAX(m.cop_date)::text AS last_missed_at
+FROM lit LEFT JOIN samples m ON m.alone_lamp_id = lit.alone_lamp_id AND m.missed AND m.cop_date > lit.valid_at
+GROUP BY lit.alone_lamp_id, lit.valid_at, lit.voltage, lit.lamp_isp, lit.active_power,
+         lit.power_factor, lit.dimming_value, lit.is_switch_on
 """
 
 

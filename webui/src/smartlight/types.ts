@@ -252,6 +252,9 @@ export interface CanvasPoleLastLitResponse {
 }
 
 export interface CanvasPoleArm {
+  missed_poll_at?: string;
+  missed_polls?: number;
+  first_missed_at?: string;
   voltage_v?: number;
   current_a?: number;
   power_factor?: number;
@@ -326,6 +329,12 @@ export function withCoordinates(data: CanvasTopologyResponse, preview: CoordPrev
 }
 
 export interface CanvasPoleNode {
+  patrol_interruption?: {
+    last_valid_at: string;
+    first_missed_at?: string;
+    last_missed_at?: string;
+    missed_polls: number;
+  };
   coord_source?: "catalog" | LocalCoordSource;
   coord_basis?: string;
   suggested_coord?: { lng: number; lat: number };
@@ -1240,6 +1249,9 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         ...(nonCurrentAlarms ? { non_current_alarms: nonCurrentAlarms } : {}),
         last_energized_at: asStr(a.last_energized_at),
         last_lit_at: asStr(a.last_lit_at) || undefined,
+        missed_poll_at: asStr(a.missed_poll_at) || undefined,
+        missed_polls: asOptNum(a.missed_polls),
+        first_missed_at: asStr(a.first_missed_at) || undefined,
         legacy_elecparam: asStr(asRecord(a.legacy_elecparam).at)
           ? {
               at: asStr(asRecord(a.legacy_elecparam).at),
@@ -1275,9 +1287,16 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
     const alarmCount = asOptNum(rec.alarm_count);
     const lastNightStatus = asStr(rec.last_night_status);
     const suggestion = asRecord(rec.suggested_coord);
+    const interruption = asRecord(rec.patrol_interruption);
 
     return {
       pole_id: asStr(rec.pole_id, `pole-${idx}`),
+      patrol_interruption: asStr(interruption.last_valid_at) ? {
+        last_valid_at: asStr(interruption.last_valid_at),
+        first_missed_at: asStr(interruption.first_missed_at) || undefined,
+        last_missed_at: asStr(interruption.last_missed_at) || undefined,
+        missed_polls: asNum(interruption.missed_polls),
+      } : undefined,
       coord_source: rec.coord_source === "interpolated" || rec.coord_source === "map_picked"
         || rec.coord_source === "catalog" ? rec.coord_source : undefined,
       coord_basis: asStr(rec.coord_basis),

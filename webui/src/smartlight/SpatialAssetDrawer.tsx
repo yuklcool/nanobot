@@ -14,6 +14,7 @@ import {
   isUndercurrentOnlyPole,
   isUnmonitoredPole,
   offlineAlarmLabel,
+  patrolHHMM,
   poleBelongsToCabinet,
   poleReportLabel,
   poleStatusLabel,
@@ -30,7 +31,7 @@ import type {
 } from "./types";
 
 export type DrawerTab = "cabinets" | "poles" | "detail";
-export type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "offline" | "unmonitored" | "unmapped" | "normal";
+export type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "offline" | "interrupted" | "unmonitored" | "unmapped" | "normal";
 
 export type SelectedSpatialEntity =
   | { kind: "cabinet"; item: CanvasCabinetNode }
@@ -45,6 +46,7 @@ function poleSeverityRank(pole: CanvasPoleNode): number {
 }
 
 function poleDotColorClass(pole: CanvasPoleNode): string {
+  if (pole.sub_status === "night_interrupted") return "bg-sky-500";
   if (pole.sub_status === "controller_offline") return "bg-slate-600 dark:bg-slate-300";
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
@@ -57,6 +59,7 @@ function poleDotColorClass(pole: CanvasPoleNode): string {
 }
 
 function poleBadgeClass(pole: CanvasPoleNode): string {
+  if (pole.sub_status === "night_interrupted") return "bg-sky-500/15 text-sky-800 dark:text-sky-200";
   if (pole.sub_status === "controller_offline") return "bg-slate-500/15 text-slate-800 dark:text-slate-200";
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
   if (pole.sub_status === "patrol_pending") return "bg-cyan-500/15 text-cyan-800 dark:text-cyan-200";
@@ -173,6 +176,7 @@ export function SpatialAssetDrawer({
     let unlit = 0;
     let litAlarm = 0;
     let offline = 0;
+    let interrupted = 0;
     let unmonitored = 0;
     let unmapped = 0;
     for (const p of poles) {
@@ -187,6 +191,7 @@ export function SpatialAssetDrawer({
       }
       if (isUnmonitoredPole(p)) unmonitored += 1;
       if (isOfflinePole(p)) offline += 1;
+      if (p.sub_status === "night_interrupted") interrupted += 1;
       if (!hasValidCoord(p.lng, p.lat)) unmapped += 1;
     }
     return {
@@ -195,6 +200,7 @@ export function SpatialAssetDrawer({
       unlit,
       litAlarm,
       offline,
+      interrupted,
       unmonitored,
       unmapped,
       normal: poles.length - fault - unmonitored,
@@ -328,6 +334,7 @@ export function SpatialAssetDrawer({
                   { id: "normal", label: `正常亮灯记录 ${poleCounts.normal}` },
                   { id: "fault", label: `仅异常 ${poleCounts.fault}` },
                   { id: "offline", label: `离线 ${poleCounts.offline}` },
+                  { id: "interrupted", label: `巡测中断 ${poleCounts.interrupted}` },
                   { id: "unmonitored", label: `无远传/待回传 ${poleCounts.unmonitored}` },
                   { id: "unmapped", label: `无坐标 ${poleCounts.unmapped}` },
                   { id: "unlit", label: `未亮或待核 ${poleCounts.unlit}` },
@@ -335,7 +342,7 @@ export function SpatialAssetDrawer({
                 ] as const
               ).map((chip) => {
                 const active = statusFilter === chip.id;
-                if (chip.id === "offline" && !poleCounts.offline && !active) return null;
+                if ((chip.id === "offline" || chip.id === "interrupted") && !poleCounts[chip.id] && !active) return null;
                 return (
                   <button
                     key={chip.id}
@@ -537,6 +544,7 @@ export function SpatialAssetDrawer({
                 && (selectedEntity.item.pole_id || selectedEntity.item.pole_code) === key;
               const mapped = hasValidCoord(pole.lng, pole.lat);
               const offlinePoll = pole.sub_status === "controller_offline";
+              const interruption = pole.patrol_interruption;
               return (
                 <button
                   key={key}
@@ -545,7 +553,7 @@ export function SpatialAssetDrawer({
                   onClick={() => onSelectPole(pole, { flyTo: mapped })}
                   className={cn(
                     "flex w-full items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors",
-                    (offlinePoll || statusFilter === "offline") && "flex-wrap",
+                    (offlinePoll || interruption || statusFilter === "offline") && "flex-wrap",
                     isSelected
                       ? "border-primary bg-secondary/75"
                       : "border-border/60 bg-card hover:border-primary/40",
@@ -577,7 +585,7 @@ export function SpatialAssetDrawer({
                   </div>
                   <div className="ml-auto flex shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] tabular-nums">
                     {!offlinePoll && <span className="text-muted-foreground">
-                      {pole.historical_reading && <span className="font-sans">历史 </span>}
+                      {(pole.historical_reading || interruption) && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
                     </span>}
                     <span className={cn("rounded px-1.5 py-0.2 text-[10px] font-sans font-medium", poleBadgeClass(pole))}>
@@ -587,6 +595,11 @@ export function SpatialAssetDrawer({
                   {offlinePoll && pole.last_report_at && (
                     <span className="basis-full pl-3.5 text-[11px] tabular-nums text-muted-foreground">
                       {poleReportLabel(pole)} {pole.last_report_at}
+                    </span>
+                  )}
+                  {interruption && (
+                    <span className="basis-full pl-3.5 text-[11px] tabular-nums text-sky-800 dark:text-sky-200">
+                      {patrolHHMM(interruption.last_valid_at)} 正常亮灯 → {patrolHHMM(interruption.last_missed_at) || "随后"} 轮询无应答
                     </span>
                   )}
                 </button>
@@ -1115,7 +1128,8 @@ function armState(arm: CanvasPoleArm) {
     return "暂无有效电参，亮灭待核实";
   }
   const supply = arm.energized === undefined ? "供电未知" : arm.energized ? "带电" : "未带电";
-  const source = arm.restored ? "当前离线，末次巡测（同秒历史）" : "末次巡测";
+  const source = arm.missed_polls !== undefined ? "末次有效巡测"
+    : arm.restored ? "当前离线，末次巡测（同秒历史）" : "末次巡测";
   return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"}`;
 }
 
@@ -1152,6 +1166,11 @@ function ArmHistoryFooter({
   onQuery30d?: () => void;
   onExpand90d?: () => void;
 }) {
+  if (arm.last_lit_at && arm.missed_poll_at) {
+    return <p className="text-sky-800 dark:text-sky-200">
+      昨晚 {patrolHHMM(arm.last_lit_at)} 正常亮灯，后半夜 {patrolHHMM(arm.missed_poll_at)} 轮询无应答
+    </p>;
+  }
   if (isArmCurrentlyLit(arm)) {
     const stamp = arm.last_lit_at || arm.last_energized_at;
     return <p className="text-muted-foreground">末次有流亮灯（北京时间）{stamp || "当前亮灯中"}</p>;
@@ -1380,6 +1399,11 @@ function PinnedPoleInspector({
     return map;
   }, [lastLit]);
 
+  const interruption = pole.patrol_interruption;
+  const first = patrolHHMM(interruption?.first_missed_at);
+  const last = patrolHHMM(interruption?.last_missed_at);
+  const missedRange = first && last && first !== last ? `${first} 至 ${last}` : first || last || "随后";
+
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -1438,6 +1462,13 @@ function PinnedPoleInspector({
         </div>
       ) : null}
 
+      {interruption && (
+        <p data-testid="pole-interruption-banner"
+          className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] leading-4 text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-100">
+          昨晚 {patrolHHMM(interruption.last_valid_at)} 正常亮灯，{missedRange}
+          {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}轮询无应答（原系统不计离线，建议关注后半夜通信或箱体供电）。
+        </p>
+      )}
       {pole.arms.length > 0 ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-1.5">
           {pole.arms.map((arm, index) => {
