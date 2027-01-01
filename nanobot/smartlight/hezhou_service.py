@@ -457,7 +457,7 @@ def _convert_pole_row(
 
     # SQL compares only arms observed this night, before rounding or mixing in older readings.
     if sub_status in {"coplog_off", "night_off"} and fresh_tonight and p.get("sub_status") in {
-        "invalid_reading", "off_with_power", "no_voltage",
+        "controller_offline", "invalid_reading", "off_with_power", "no_voltage",
     }:
         sub_status = str(p["sub_status"])
 
@@ -3165,7 +3165,6 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             causal_chain.update(
                 verdict_level="unknown",
                 verdict_title=f"满亮复盘共 {len(causal_poles)} 杆，实测亮灯 {lit} 杆，缺测 {missing} 杆",
-                verdict_detail="各箱采用窗口内带载峰值巡测，各灯臂取窗口内末次巡测。当前告警仅供对照。",
             )
         return {
             "window_mode": window_mode,
@@ -3392,10 +3391,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         faults = [p for p in poles if p["status"] in {"unlit", "lit_alarm", "alarm"}]
         no_report = sum(p.get("has_coplog") is False for p in faults)
         stale = sum(p.get("has_coplog") is True and p.get("recent_controllers") == 0 for p in faults)
+        offline_ctrl = sum(p.get("sub_status") == "controller_offline" for p in faults)
         invalid = sum(p.get("sub_status") == "invalid_reading" for p in faults)
         conflict = sum(p.get("sub_status") == "off_with_power" for p in faults)
         fault_breakdown_txt = _format_fault_breakdown(
-            unlit_only, lit_alarm_only, needs_check=bool(no_report or stale or invalid or conflict),
+            unlit_only, lit_alarm_only, needs_check=bool(no_report or stale or offline_ctrl or invalid or conflict),
         )
 
         if not cabinets and not poles:
@@ -3479,13 +3479,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             verdict_title = f"{road_name or '当前路段'}，正常亮灯记录 {lit_poles}/{total_poles} 杆"
             verdict_detail = "未发现本路灯杆告警。"
 
-        if invalid or conflict:
-            issues = [f"{n} 杆{label}" for n, label in ((invalid, "巡测无效"), (conflict, "关灯位有功率")) if n]
-            verdict_detail += "其中 " + "、".join(issues) + "，暂不能确认亮灭。"
-
         if undercurrent_only_poles and undercurrent_only_poles * 2 >= fault_poles:
+            remaining = "需另行核实" if offline_ctrl or invalid or conflict else "为灭灯或硬件/安全异常"
             verdict_detail += (f"其中 {undercurrent_only_poles} 杆仅报调光欠流且实际亮灯，"
-                               f"其余 {fault_poles - undercurrent_only_poles} 杆为灭灯或硬件/安全异常。")
+                               f"其余 {fault_poles - undercurrent_only_poles} 杆{remaining}。")
 
         # Compare like scopes: a single road or search hit may show only part of a cabinet's load.
         zero_current_boxes: list[str] = []
@@ -3505,6 +3502,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if len(cabinets) > 1:
                 verdict_detail += "、".join(zero_current_boxes) + " 号箱："
             verdict_detail += "箱体电流采样为 0A 但下游多数灯杆实测亮灯，请优先核对互感器采样与支路开关反馈。"
+
+        if replay:
+            verdict_detail = "各箱采用窗口内带载峰值巡测，各灯臂取窗口内末次巡测。当前告警仅供对照。"
+        if offline_ctrl or invalid or conflict:
+            reasons = ((offline_ctrl, "单控离线（无有效电参）"), (invalid, "巡测无效"), (conflict, "关灯位有功率"))
+            issues = [f"{n} 杆{label}" for n, label in reasons if n]
+            verdict_detail += "其中 " + "、".join(issues) + "，暂不能确认亮灭。"
 
         box_count = len(cabinets)
         codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)
@@ -3562,6 +3566,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if replay:
             layer7_sub = f"窗口内亮灯 {lit_poles + lit_alarm_only} 杆 / 未亮或待核 {unlit_only} 杆 / 缺测 {unmonitored_poles} 杆"
             layer8_sub = f"窗口内有巡测记录 {sum(_to_int(p.get('reporting_controllers')) for p in poles)} 台"
+        if offline_ctrl:
+            layer8_sub += f" / 单控离线 {offline_ctrl} 杆（无有效电参）"
 
         layer1_title = (
             f"{cab_short}（跨 {len(cast(list[Any], primary_cab.get('street_breakdown') or []))} 条路全辖）"
@@ -3626,7 +3632,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "layer": "8. 单灯控制器",
                 "title": layer8_title,
                 "subtitle": layer8_sub,
-                "status": "warn" if (lit_alarm_only or active_alarm_count or unmonitored_poles or stale) else "ok",
+                "status": "warn" if (lit_alarm_only or active_alarm_count or unmonitored_poles or stale or offline_ctrl) else "ok",
             },
             {
                 "layer": "9. 双臂灯具光源",

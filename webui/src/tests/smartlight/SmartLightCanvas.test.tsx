@@ -1217,6 +1217,40 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     };
   }
 
+  it("filters silent offline polls alongside current and non-current offline alarms without losing retained readings", () => {
+    const data = makeCorridorTopology(5);
+    const [silent, current, previous, missing, retained] = data.poles;
+    Object.assign(silent, { sub_status: "controller_offline", historical_reading: true,
+      last_report_at: "2027-01-01 01:00:07", voltage: 0, current_a: 0, arms: [] });
+    Object.assign(current, { status: "lit_alarm", alarm_names: ["不在线"] });
+    previous.non_current_alarm_names = ["不在线（连续）"];
+    Object.assign(missing, { status: "unlit", sub_status: "invalid_reading" });
+    Object.assign(retained, { status: "daytime_off", sub_status: "daytime_lit", historical_reading: true });
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    const row = (pole: typeof silent) => screen.getByTestId("drawer-pole-row-" + pole.pole_code);
+    expect(row(missing)).toHaveTextContent("巡测无效待核");
+    expect(row(retained)).toHaveTextContent("历史 226V/150W");
+    const chip = screen.getByTestId("pole-filter-offline");
+    expect(chip).toHaveTextContent("离线 3");
+    fireEvent.click(chip);
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(3);
+    expect(row(current)).toHaveTextContent("带告警亮灯");
+    expect(row(current)).toHaveTextContent("不在线告警");
+    expect(row(previous)).toHaveTextContent("正常点亮");
+    expect(row(previous)).toHaveTextContent("非当前不在线告警");
+    expect(screen.queryByTestId("map-pole-" + retained.pole_code)).toBeNull();
+    const offline = row(silent);
+    fireEvent.click(offline);
+    for (const panel of [offline, screen.getByTestId("drawer-pinned-inspector")]) {
+      expect(panel).toHaveTextContent("单控离线");
+      expect(panel).toHaveTextContent("末次轮询（离线） 2027-01-01 01:00:07");
+      expect(panel).not.toHaveTextContent(/历史读数|末次回传|电参缺失|0V\/0W|整杆 0/);
+    }
+  });
+
   it("ranks safety faults ahead of pure undercurrent and hides only pure undercurrent on the map and list", () => {
     const data = makeCorridorTopology(6);
     const [dark, dim, leak, partial, unknown, normal] = data.poles;
@@ -1233,6 +1267,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     const rows = () => screen.getAllByTestId(/^drawer-pole-row-/).map((row) => row.dataset.testid);
     const ids = (...poles: typeof data.poles) => poles.map((pole) => "drawer-pole-row-" + pole.pole_code);
     expect(rows()).toEqual(ids(dark, leak, partial, unknown, dim, normal));
+    expect(screen.queryByTestId("pole-filter-offline")).toBeNull();
     expect(screen.getAllByText("仅调光欠流")).toHaveLength(1);
     const toggle = () => screen.getByTestId("toggle-hide-undercurrent");
     expect(toggle()).toHaveTextContent("隐藏纯调光欠流（1 杆）");
@@ -1717,7 +1752,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(poleStatusLabel({ ...pole, sub_status: "coplog_off" })).toBe("旧记录待核");
     expect(poleStatusLabel({ ...pole, sub_status: "coplog_off", historical_reading: false })).toBe("实测关灯");
     for (const [reason, label] of Object.entries({
-      invalid_reading: "巡测无效待核", off_with_power: "关灯位有功率", no_voltage: "未测到电压",
+      controller_offline: "单控离线", invalid_reading: "巡测无效待核", off_with_power: "关灯位有功率", no_voltage: "未测到电压",
     })) {
       expect(poleStatusLabel({ ...pole, sub_status: reason, historical_reading: false })).toBe(label);
       expect(poleStatusLabel({ ...pole, sub_status: reason, historical_reading: true })).toBe(label);

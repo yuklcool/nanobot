@@ -13,6 +13,7 @@ import { LeafletMapCanvas, type MapFlyTarget } from "./LeafletMapCanvas";
 import { SpatialAssetDrawer, type DrawerTab, type PoleStatusFilter, type SelectedSpatialEntity } from "./SpatialAssetDrawer";
 import {
   hasValidCoord,
+  isOfflinePole,
   isPoleFaultStatus,
   isUndercurrentOnlyPole,
   isUnmonitoredPole,
@@ -633,6 +634,7 @@ export function TopologySpatialView({
         return false;
       }
       if (statusFilter === "fault" && !isPoleFaultStatus(p.status)) return false;
+      if (statusFilter === "offline" && !isOfflinePole(p)) return false;
       if (statusFilter === "unlit" && !(p.status === "unlit" || (p.status === "alarm" && !p.is_lit))) {
         return false;
       }

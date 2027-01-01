@@ -156,7 +156,9 @@ def test_historical_queries_use_literal_scope_and_same_rtu_sample() -> None:
     assert "NULLIF(h.leak_current,-1)" in wiring
     poles = build_q2_2_poles_sql(road="银杏巷", replay=window)
     assert "h.cop_date " + window.bounds in poles
-    assert "h.is_online" not in poles
+    assert "h.is_online AS sample_online" in poles
+    assert "sample.*, live.is_online" in poles
+    assert "COALESCE(lc.is_online, 0) = 1) AS live_online_arms" in poles
     assert "NULLIF(h.dimming_value,-1)" in poles
     assert "JOIN target_poles tp ON tp.lamp_post_id = head.lamp_post_id" in poles
     ranked = build_q2_2_poles_sql(replay=window, ranked_catalog=True)

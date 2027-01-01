@@ -50,6 +50,7 @@ from nanobot.smartlight.hezhou_sql import (
     Q5_2_DEDUP_ENERGY_ANOMALIES,
     Q_STREETS_CATALOG,
     HezhouSqlClient,
+    ReplayWindow,
     build_alarm_snapshot_sql,
     build_directory_sql,
     build_q2_2_poles_sql,
@@ -4533,9 +4534,43 @@ def test_sunrise_preserves_last_night_evidence_until_sunset() -> None:
             assert observe(last_lit_arms=0)["sub_status"] == "night_off"
             assert not observe(last_telemetry_time="2026-12-29 07:16", last_lit_arms=0)["is_fault"]
             assert observe(last_telemetry_time="2026-12-27 23:29")["sub_status"] != "daytime_lit"
-            for reason in ("invalid_reading", "off_with_power", "no_voltage", "night_off"):
+            for reason in ("controller_offline", "invalid_reading", "off_with_power", "no_voltage", "night_off"):
                 off = observe(last_lit_arms=0, fresh_tonight=True, pole_status="unlit", sub_status=reason)
                 assert off["is_fault"] and off["sub_status"] == reason and off["historical_reading"]
+
+
+@pytest.mark.parametrize("replay", [None, ReplayWindow(datetime(2026, 12, 28, 20), datetime(2026, 12, 28, 22))])
+def test_offline_poll_requires_every_observed_arm_to_be_offline_without_readings(replay: ReplayWindow | None) -> None:
+    import sqlite3
+
+    sql = build_q2_2_poles_sql(road="测试路", replay=replay)
+    assert "pca.night_offline_poll" in sql
+    # Run the generated night aggregates and unlit branch on normalized samples in SQLite.
+    aggregates = sql.split(" AS night_off,")[1].split("FROM sl.l_alonelamp al")[0]
+    aggregates = aggregates.replace("BOOL_AND", "MIN").replace("BOOL_OR", "MAX").replace("obs.in_night", "lc.in_night")
+    branch = sql.split("WHEN pob.fresh_tonight AND pob.lit_arms = 0 THEN")[1].split("END")[0]
+    query = f"""SELECT {branch} END FROM (
+        SELECT {aggregates}, FALSE AS is_daytime_cut FROM samples lc HAVING COUNT(*) FILTER (WHERE in_night) > 0
+    ) pob"""
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE samples (is_online, sample_online, voltage, lamp_isp, active_power, in_night, is_switch_on)")
+
+        def reason(*samples: tuple[Any, ...]) -> str | None:
+            db.execute("DELETE FROM samples")
+            db.executemany("INSERT INTO samples VALUES (?, ?, ?, ?, ?, ?, 0)", samples)
+            row = db.execute(query).fetchone()
+            return row[0] if row else None
+
+        missing = (0, 0, None, None, None, True)
+        assert reason(missing, missing, (1, 1, 220, 1, 150, False)) == "controller_offline"
+        assert reason((0, 0, None, None, None, False)) is None
+        assert reason((0, 0, 220, 1, 150, True)) == "off_with_power"
+        assert reason((0, 0, 0, 0, 0, True)) == "no_voltage"
+        assert reason((1, 1, None, None, None, True)) == "invalid_reading"
+        assert reason(missing, (1, 1, None, None, None, True)) == "invalid_reading"
+        assert reason(missing, (0, 0, None, 0, None, True)) == "invalid_reading"
+        assert reason((1, 0, None, None, None, True)) == ("controller_offline" if replay else "invalid_reading")
+        assert reason((0, 1, None, None, None, True)) == ("invalid_reading" if replay else "controller_offline")
 
 
 def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:
@@ -4543,7 +4578,7 @@ def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:
     assert "NULLIF(COALESCE(h.active_power, lc.active_power), -1)" in sql
     causal = build_q2_3_causal_topology_sql(cabinet_codes=["0004"])
     assert causal.count("lc.is_switch_on = 0 AND lc.voltage = 0 AND lc.active_power = 0") == 2
-    for reason in ("invalid_reading", "off_with_power", "no_voltage", "coplog_off"):
+    for reason in ("controller_offline", "invalid_reading", "off_with_power", "no_voltage", "coplog_off"):
         assert f"THEN '{reason}'" in sql
         pole = _convert_pole_row(
             {"pole_status": "unlit", "sub_status": reason, "fresh_tonight": True,
@@ -4551,6 +4586,15 @@ def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:
             fallback_road="光明大道", is_daytime=False,
         )
         assert pole["is_fault"] and pole["sub_status"] == reason and not pole["historical_reading"]
+
+    chain = HezhouSmartLightService(_hezhou_config())._build_9_layer_causal_chain(
+        road_name="测试路", cabinets=[], causal_rows=[], is_daytime_cut=False,
+        poles=[dict(status="unlit", sub_status=reason, arms=[]) for reason in ("controller_offline", "invalid_reading")],
+    )
+    assert "1 杆单控离线（无有效电参）" in chain["verdict_detail"]
+    assert "1 杆巡测无效" in chain["verdict_detail"]
+    assert "单控离线 1 杆" in chain["nodes"][-2]["subtitle"]
+    assert chain["nodes"][-2]["status"] == "warn"
 
 
 async def test_dimmed_power_and_confirmed_scheduled_off_are_not_arm_faults() -> None:

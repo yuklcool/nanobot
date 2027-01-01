@@ -9,10 +9,13 @@ import { cn } from "@/lib/utils";
 import {
   extractPoleOrder,
   hasValidCoord,
+  isOfflinePole,
   isPoleFaultStatus,
   isUndercurrentOnlyPole,
   isUnmonitoredPole,
+  offlineAlarmLabel,
   poleBelongsToCabinet,
+  poleReportLabel,
   poleStatusLabel,
   uncertainPoleReading,
 } from "./map-geometry";
@@ -27,7 +30,7 @@ import type {
 } from "./types";
 
 export type DrawerTab = "cabinets" | "poles" | "detail";
-export type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "unmonitored" | "unmapped" | "normal";
+export type PoleStatusFilter = "all" | "fault" | "unlit" | "lit_alarm" | "offline" | "unmonitored" | "unmapped" | "normal";
 
 export type SelectedSpatialEntity =
   | { kind: "cabinet"; item: CanvasCabinetNode }
@@ -42,6 +45,7 @@ function poleSeverityRank(pole: CanvasPoleNode): number {
 }
 
 function poleDotColorClass(pole: CanvasPoleNode): string {
+  if (pole.sub_status === "controller_offline") return "bg-slate-600 dark:bg-slate-300";
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
   if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-orange-500";
@@ -53,6 +57,7 @@ function poleDotColorClass(pole: CanvasPoleNode): string {
 }
 
 function poleBadgeClass(pole: CanvasPoleNode): string {
+  if (pole.sub_status === "controller_offline") return "bg-slate-500/15 text-slate-800 dark:text-slate-200";
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
   if (pole.sub_status === "patrol_pending") return "bg-cyan-500/15 text-cyan-800 dark:text-cyan-200";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) {
@@ -167,6 +172,7 @@ export function SpatialAssetDrawer({
     let fault = 0;
     let unlit = 0;
     let litAlarm = 0;
+    let offline = 0;
     let unmonitored = 0;
     let unmapped = 0;
     for (const p of poles) {
@@ -180,6 +186,7 @@ export function SpatialAssetDrawer({
         fault += 1;
       }
       if (isUnmonitoredPole(p)) unmonitored += 1;
+      if (isOfflinePole(p)) offline += 1;
       if (!hasValidCoord(p.lng, p.lat)) unmapped += 1;
     }
     return {
@@ -187,6 +194,7 @@ export function SpatialAssetDrawer({
       fault,
       unlit,
       litAlarm,
+      offline,
       unmonitored,
       unmapped,
       normal: poles.length - fault - unmonitored,
@@ -319,6 +327,7 @@ export function SpatialAssetDrawer({
                   { id: "all", label: `全部 ${poleCounts.total}` },
                   { id: "normal", label: `正常亮灯记录 ${poleCounts.normal}` },
                   { id: "fault", label: `仅异常 ${poleCounts.fault}` },
+                  { id: "offline", label: `离线 ${poleCounts.offline}` },
                   { id: "unmonitored", label: `无远传/待回传 ${poleCounts.unmonitored}` },
                   { id: "unmapped", label: `无坐标 ${poleCounts.unmapped}` },
                   { id: "unlit", label: `未亮或待核 ${poleCounts.unlit}` },
@@ -326,6 +335,7 @@ export function SpatialAssetDrawer({
                 ] as const
               ).map((chip) => {
                 const active = statusFilter === chip.id;
+                if (chip.id === "offline" && !poleCounts.offline && !active) return null;
                 return (
                   <button
                     key={chip.id}
@@ -336,7 +346,7 @@ export function SpatialAssetDrawer({
                     className={cn(
                       "rounded-full px-1.5 py-0.5 text-[11px] leading-4 font-medium transition-colors",
                       active
-                        ? "bg-primary text-primary-foreground"
+                        ? "bg-primary text-primary-foreground dark:bg-blue-700 dark:text-white"
                         : "border border-border/70 bg-card text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -526,6 +536,7 @@ export function SpatialAssetDrawer({
                 selectedEntity?.kind === "pole"
                 && (selectedEntity.item.pole_id || selectedEntity.item.pole_code) === key;
               const mapped = hasValidCoord(pole.lng, pole.lat);
+              const offlinePoll = pole.sub_status === "controller_offline";
               return (
                 <button
                   key={key}
@@ -534,6 +545,7 @@ export function SpatialAssetDrawer({
                   onClick={() => onSelectPole(pole, { flyTo: mapped })}
                   className={cn(
                     "flex w-full items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors",
+                    (offlinePoll || statusFilter === "offline") && "flex-wrap",
                     isSelected
                       ? "border-primary bg-secondary/75"
                       : "border-border/60 bg-card hover:border-primary/40",
@@ -543,6 +555,9 @@ export function SpatialAssetDrawer({
                     <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", poleDotColorClass(pole))} />
                     <span className="flex min-w-0 flex-wrap items-center gap-x-1">
                       <span className="truncate font-medium text-foreground" title={pole.pole_code}>{pole.pole_code}</span>
+                      {statusFilter === "offline" && !offlinePoll && (
+                        <span className="text-[11px] text-muted-foreground">{offlineAlarmLabel(pole)}</span>
+                      )}
                       {isUndercurrentOnlyPole(pole) && (
                         <span className="rounded bg-primary/10 px-1 text-[10px] text-primary">
                           仅调光欠流
@@ -561,14 +576,19 @@ export function SpatialAssetDrawer({
                     ) : null}
                   </div>
                   <div className="ml-auto flex shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] tabular-nums">
-                    <span className="text-muted-foreground">
+                    {!offlinePoll && <span className="text-muted-foreground">
                       {pole.historical_reading && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
-                    </span>
+                    </span>}
                     <span className={cn("rounded px-1.5 py-0.2 text-[10px] font-sans font-medium", poleBadgeClass(pole))}>
                       {poleStatusLabel(pole)}
                     </span>
                   </div>
+                  {offlinePoll && pole.last_report_at && (
+                    <span className="basis-full pl-3.5 text-[11px] tabular-nums text-muted-foreground">
+                      {poleReportLabel(pole)} {pole.last_report_at}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1077,7 +1097,8 @@ function poleContext(pole: CanvasPoleNode) {
   const status = poleStatusLabel(pole);
   const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names].filter(Boolean).join("，")).join("；");
   return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
-    + (pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
+    + (pole.sub_status === "controller_offline" ? `${poleReportLabel(pole)} ${pole.last_report_at || "时间待核"}，无有效电参，亮灭未知。`
+      : pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
     + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "")
     + (pole.non_current_alarm_names?.length ? "。非当前未解除告警：" + pole.non_current_alarm_names.join("、") : "");
 }
@@ -1370,8 +1391,9 @@ function PinnedPoleInspector({
 
       <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
         <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
-        <span>{pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
-        {pole.last_report_at && <span>{pole.historical_reading ? "历史读数" : "末次回传"} {pole.last_report_at}</span>}
+        <span>{pole.sub_status === "controller_offline" ? "单控离线，亮灭待核" : pole.has_coplog === false ? "暂无巡测"
+          : pole.sub_status === "invalid_reading" ? "电参缺失" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
+        {pole.last_report_at && <span>{poleReportLabel(pole)} {pole.last_report_at}</span>}
       </div>
 
       {coordinates && (!mapped || local) && (

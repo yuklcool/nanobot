@@ -376,9 +376,10 @@ class ReplayWindow:
     def lamps(self, scope: str) -> str:
         # Keep the time-index scan bounded. OFFSET 0 prevents flattening the
         # eligible IDs into repeated probes of an entire monthly partition.
-        # Only the connectivity flag comes from the live table.
+        # The sample flag diagnoses failed polls independently of live connectivity.
         return f"""window_samples AS MATERIALIZED (
             SELECT DISTINCT ON (h.alone_lamp_id COLLATE "C") h.alone_lamp_id, h.cop_date, FALSE AS restored,
+                   h.is_online AS sample_online,
                    NULLIF(h.voltage,-1) AS voltage, NULLIF(h.lamp_isp,-1) AS lamp_isp,
                    NULLIF(h.active_power,-1) AS active_power, NULLIF(h.power_factor,-1) AS power_factor,
                    NULLIF(h.is_switch_on,-1) AS is_switch_on, NULLIF(h.dimming_value,-1) AS dimming_value
@@ -552,6 +553,9 @@ pole_coplog_agg AS (
                             AND lc.active_power = 0 AND lc.voltage >= 0) AS night_off,
            BOOL_OR(lc.active_power > 0) FILTER (WHERE obs.in_night) AS has_watts,
            BOOL_OR(lc.voltage > 0) FILTER (WHERE obs.in_night) AS has_volts,
+           BOOL_AND(COALESCE(lc.{"sample_online" if replay else "is_online"}, 0) = 0
+                    AND lc.voltage IS NULL AND lc.lamp_isp IS NULL AND lc.active_power IS NULL)
+               FILTER (WHERE obs.in_night) AS night_offline_poll,
            BOOL_OR(lc.active_power IS NULL OR lc.voltage IS NULL OR lc.is_switch_on IS DISTINCT FROM 0)
                FILTER (WHERE obs.in_night) AS uncertain_off
     FROM sl.l_alonelamp al
@@ -575,6 +579,7 @@ pole_obs_base AS (
                 ELSE COALESCE(pca.lit_arms, 0) END AS lit_arms,
            COALESCE(cls.cab_state = 'offline', FALSE) AS box_offline,
            pca.max_cop_date, pca.has_watts, pca.has_volts, pca.uncertain_off,
+           pca.night_offline_poll,
            COALESCE(pha.active_hw_alarms, 0) AS active_hw_alarms,
            COALESCE(pha.has_dark_alarm, FALSE) AS has_dark_alarm,
            COALESCE(pha.has_daytime_fault, FALSE) AS has_daytime_fault,
@@ -644,6 +649,7 @@ pole_night_eval AS (
                WHEN NOT pob.has_coplog AND pob.active_hw_alarms > 0 THEN 'no_coplog_alarm'
                WHEN pob.fresh_tonight AND pob.lit_arms = 0 THEN
                    CASE WHEN pob.has_watts THEN 'off_with_power'
+                        WHEN COALESCE(pob.night_offline_poll, FALSE) THEN 'controller_offline'
                         WHEN pob.uncertain_off THEN 'invalid_reading'
                         WHEN NOT pob.has_volts THEN 'no_voltage'
                         WHEN pob.is_daytime_cut THEN 'night_off' ELSE 'coplog_off' END
