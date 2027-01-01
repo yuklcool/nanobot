@@ -33,6 +33,11 @@ const muted = "text-muted-foreground";
 const warning = "text-orange-800 dark:text-orange-300";
 const wrap = "flex flex-wrap items-center gap-2";
 const pill = "rounded-lg border border-border px-2.5 py-1.5 hover:bg-accent aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary";
+const scenarioPresets = [
+  ["迎检保障（整夜全亮）", "重大活动迎检保障：日落全亮保持 100% 至日出关灯"],
+  ["常规节能（两段调光）", "常规夜间节能：日落全亮，22:00 调至 70%，00:00 调至 50%，日出关灯"],
+  ["深夜关辅灯（保主道）", "深夜省电：日落全亮，23:00 辅道灯关闭、主道灯调至 70%，日出关灯"],
+] as const;
 const fresh = (): Unit => ({ side: "", effect: "", branch: "", mode: "all", pct: 100 });
 const unique = (values: string[]) => [...new Set(values.filter(Boolean))];
 
@@ -130,7 +135,7 @@ function Savings({ data }: { data: Preview }) {
         {[["单晚耗电",data.energy+" kWh"],["单晚节电",data.saving+" kWh"],["月省电费",data.month+" 元"],["年省电费",data.year+" 元"]].map(([k,v]) =>
           <div key={k} className="rounded-lg bg-primary/5 p-2"><p className={muted}>{k}</p><b className="text-base text-primary">{v}</b></div>)}
       </div>
-      <p className={muted}>按参与灯臂额定功率与调光比例加权，同一亮灯时长全亮为基线。每度 0.78 元，按本晚外推 30 天和 365 天，未计未参与灯臂。</p>
+      <p className={muted}>按参与调光灯具的额定功率和亮度比例计算，以相同时长整夜全亮为对比。电价按 0.78 元/度，按每月 30 晚、每年 365 晚推算，未参与调光的灯具不计入。</p>
     </>}
   </section>;
 }
@@ -250,6 +255,12 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
   const sun = catalog.solar[season];
   const presets = <section className={cn(card, "border-primary/30 bg-gradient-to-r from-primary/10 to-transparent")}>
     <div className={wrap}><h2 className={title}>AI 智能定制控灯方案</h2><span className={muted}>描述道路、时段与亮度，生成可编辑的模拟方案</span></div>
+    <div data-testid="ai-strategy-presets" role="group" aria-label="快捷填入控灯需求" className="flex flex-wrap items-center gap-1.5">
+      <span className={muted}>快捷填入</span>
+      {scenarioPresets.map(([label, text]) => <button key={label} type="button" disabled={busy}
+        className="rounded-full bg-primary/10 px-2.5 py-1 text-primary hover:bg-primary/15 disabled:opacity-50"
+        onClick={() => setIntent((spec?.roads.join("、") || "该道路") + " " + text)}>{label}</button>)}
+    </div>
     <div className={wrap}>
       <textarea rows={2} className={cn(input, "grow basis-80 resize-y")} aria-label="控灯需求描述" value={intent} onChange={e => setIntent(e.target.value)}
         placeholder={`例如：${fallback?.road ?? "所选道路"}日落提前10分钟全亮，22:00东侧主道灯70%，00:00双侧梅花隔一亮一50%，日出关灯`} />

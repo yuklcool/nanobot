@@ -3908,6 +3908,32 @@ describe("Lighting asset shortcuts", () => {
     return { socket, close: () => { view.unmount(); client.close(); } };
   }
 
+  it("shows local update times only for successful loads of the selected tab", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2027, 0, 2, 2, 3, 4));
+    const { socket, close } = workspace();
+    try {
+      const refresh = await screen.findByLabelText("刷新照明工作台数据");
+      expect(await screen.findByText("更新于 02:03:04")).toHaveClass("tabular-nums", "hidden");
+      expect(refresh.title).toContain("02:03:04");
+      vi.setSystemTime(new Date(2027, 0, 2, 2, 5, 6));
+      fireEvent.click(screen.getByTestId("smartlight-tab-alarms"));
+      expect(await screen.findByText("更新于 02:05:06")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("smartlight-tab-briefing"));
+      expect(refresh.title).toContain("02:03:04");
+      vi.setSystemTime(new Date(2027, 0, 2, 2, 7, 8));
+      fireEvent.click(refresh);
+      expect(await screen.findByText("更新于 02:07:08")).toBeInTheDocument();
+      expect(refresh.title).toContain("02:07:08");
+      socket.autoRespond = null;
+      vi.setSystemTime(new Date(2027, 0, 2, 2, 9, 10));
+      fireEvent.click(refresh);
+      const request = socket.sent.filter(r => r.action === "smartlight.canvas.briefing").at(-1)!;
+      await act(async () => socket.push({ event: "webui_response", request_id: request.request_id, ok: false, error: "刷新失败" }));
+      expect(refresh.title).toContain("02:07:08");
+    } finally { close(); vi.useRealTimers(); }
+  });
+
   it("fills the desktop, preserves the conversation and draft, and remembers the split preference", async () => {
     const { close } = workspace();
     try {
@@ -4725,7 +4751,7 @@ describe("Lighting asset shortcuts", () => {
       act(() => socket.push({ event: "smartlight.canvas_focus", chat_id: "hz-chat-1", tab: "alarms",
         focus: { category: "work_orders", target: "桃源路", source: "pending" }, turn_id: "work-1" }));
       expect(await screen.findByLabelText("筛选抢修工单")).toHaveValue("桃源路");
-      expect(screen.getByText("待派单 (0)")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("待指派 (0)")).toHaveAttribute("aria-pressed", "true");
     } finally { close(); }
   });
 
@@ -4797,6 +4823,21 @@ describe("Lighting asset shortcuts", () => {
     try {
       const matrix = await screen.findByTestId("studio-poles");
       expect(screen.getByText("AI 智能定制控灯方案")).toBeVisible();
+      const presets = within(screen.getByTestId("ai-strategy-presets"));
+      const intent = screen.getByLabelText("控灯需求描述");
+      const before = actions.length;
+      for (const [label, text] of [
+        ["迎检保障（整夜全亮）", "重大活动迎检保障：日落全亮保持 100% 至日出关灯"],
+        ["常规节能（两段调光）", "常规夜间节能：日落全亮，22:00 调至 70%，00:00 调至 50%，日出关灯"],
+        ["深夜关辅灯（保主道）", "深夜省电：日落全亮，23:00 辅道灯关闭、主道灯调至 70%，日出关灯"],
+      ] as const) {
+        fireEvent.click(presets.getByRole("button", { name: label }));
+        expect(intent).toHaveValue(spec.roads[0] + " " + text);
+      }
+      fireEvent.change(intent, { target: { value: "改为日落后开启" } });
+      expect(intent).toHaveValue("改为日落后开启");
+      expect(actions).toHaveLength(before);
+      expect(screen.getByText("按参与调光灯具的额定功率和亮度比例计算，以相同时长整夜全亮为对比。电价按 0.78 元/度，按每月 30 晚、每年 365 晚推算，未参与调光的灯具不计入。")).toBeVisible();
       expect(screen.getByText("冲突与联动检查")).toBeVisible();
       expect(screen.getByText(/请按傍晚到次日清晨的顺序排列/)).toBeVisible();
       expect(screen.getAllByText("＋ 添加灯具规则")).toHaveLength(2);
@@ -5246,6 +5287,41 @@ describe("Lighting asset shortcuts", () => {
     render(<TrendChartsPanel data={normalizeTrends({ days: dates.map(day => ({ day, kwh: 1 })) })} />);
     for (const label of ["12-30", "31", "01-01", "02"]) expect(screen.getByText(label)).toBeVisible();
     expect(screen.getByText("01-01")).toHaveAttribute("title", dates[2]);
+  });
+
+  it("groups finished repairs and copies dispatch details without changing the order", async () => {
+    const board = normalizeWorkBoard({ notes: [], orders: [
+      { order_id: "R1", title: "检查供电", status: "pending", road: "东路", cabinet_code: "0012",
+        severity: "critical", crew: "待指派", diagnosis: "支路断电", suggested_parts: "接触器" },
+      { order_id: "R2", title: "更换灯具", status: "in_progress", crew: "乙班", pole_code: "西路003", severity: "high" },
+      { order_id: "R3", title: "现场复亮", status: "verified" },
+      { order_id: "R4", title: "完成复查", status: "closed" },
+    ] });
+    const change = vi.fn();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<WorkOrderDrawer board={board} busy={false} query="" onClose={vi.fn()} onLocate={vi.fn()} changeOrder={change} />);
+    const filters = within(screen.getByTestId("work-order-status-filter"));
+    expect(filters.getByText("全部 (4)")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId("work-order-copy")).toHaveLength(4);
+    fireEvent.click(filters.getByText("已办结 (2)"));
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.getByText("已复亮验收")).toBeVisible();
+    expect(screen.getByText("已关闭")).toBeVisible();
+    fireEvent.click(filters.getByText("抢修中 (1)"));
+    fireEvent.click(screen.getByTestId("work-order-copy"));
+    expect(write).toHaveBeenCalledWith(expect.stringContaining("灯杆 西路003"));
+    expect(await screen.findByText("已复制")).toBeVisible();
+    fireEvent.click(filters.getByText("待指派 (1)"));
+    fireEvent.change(screen.getByLabelText("班组"), { target: { value: "甲班" } });
+    const copy = screen.getByTestId("work-order-copy");
+    expect(copy).toHaveTextContent("复制派单信息");
+    fireEvent.click(copy);
+    expect(await screen.findByText("已复制")).toBeVisible();
+    expect(write).toHaveBeenLastCalledWith([
+      "【路灯抢修】检查供电", "工单号：R1", "地点：东路 / 配电箱 0012", "级别：紧急", "班组：甲班",
+      "诊断：支路断电", "建议备件：接触器",
+    ].join("\n"));
+    expect(change).not.toHaveBeenCalled();
   });
 
   it("clears both work order filters only when there are orders to restore", () => {

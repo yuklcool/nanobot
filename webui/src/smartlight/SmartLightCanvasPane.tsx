@@ -259,6 +259,12 @@ export function SmartLightCanvasPane({
   });
 
   const loadedTabsRef = useRef<Set<SmartLightCanvasTab>>(new Set());
+  const [updatedAt, setUpdatedAt] = useState<Partial<Record<SmartLightCanvasTab, Date>>>({});
+  const markTabLoaded = useCallback((tab: SmartLightCanvasTab) => {
+    loadedTabsRef.current.add(tab);
+    const now = new Date();
+    setUpdatedAt(prev => ({ ...prev, [tab]: now }));
+  }, []);
   const consumedFocusSeqRef = useRef<number>(0);
   const reqSeqRef = useRef<Record<SmartLightCanvasTab, number>>({
     briefing: 0,
@@ -406,7 +412,7 @@ export function SmartLightCanvasPane({
           lastTopologyQuery.current = { road: next.selected.road };
         }
         setTopology(next);
-        loadedTabsRef.current.add("topology");
+        markTabLoaded("topology");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
         replayRequested.current = replay;
@@ -417,7 +423,7 @@ export function SmartLightCanvasPane({
         }
       }
     },
-    [client, replay, reportRpcError, setTabLoading],
+    [client, replay, markTabLoaded, reportRpcError, setTabLoading],
   );
 
   function changeWindow(next: boolean) {
@@ -481,7 +487,7 @@ export function SmartLightCanvasPane({
         const raw = await client.requestMutation("smartlight.canvas.control_sim", payload);
         if (!mountedRef.current || reqId !== reqSeqRef.current.control) return;
         setControlSim(normalizeControlSim(raw));
-        loadedTabsRef.current.add("control");
+        markTabLoaded("control");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.control) return;
         setControlSim(null);
@@ -492,7 +498,7 @@ export function SmartLightCanvasPane({
         }
       }
     },
-    [client, reportRpcError, setTabLoading],
+    [client, markTabLoaded, reportRpcError, setTabLoading],
   );
 
   const fetchAlarms = useCallback(
@@ -507,7 +513,7 @@ export function SmartLightCanvasPane({
         });
         if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
         setAlarms(normalizeAlarms(raw));
-        loadedTabsRef.current.add("alarms");
+        markTabLoaded("alarms");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.alarms) return;
         reportRpcError("alarms", err);
@@ -517,7 +523,7 @@ export function SmartLightCanvasPane({
         }
       }
     },
-    [client, reportRpcError, setTabLoading],
+    [client, markTabLoaded, reportRpcError, setTabLoading],
   );
 
   const [governance, setGovernance] = useState<GovernanceOverview>();
@@ -569,7 +575,7 @@ export function SmartLightCanvasPane({
       if (loadedTabsRef.current.has("alarms") && alarmSeq === reqSeqRef.current.alarms) {
         void fetchAlarms(result.alarm_snapshot_id, force && !result.alarm_snapshot_id);
       }
-      loadedTabsRef.current.add("briefing");
+      markTabLoaded("briefing");
     } catch (err) {
       if (!mountedRef.current || reqId !== reqSeqRef.current.briefing) return;
       reportRpcError("briefing", err);
@@ -578,7 +584,7 @@ export function SmartLightCanvasPane({
         setTabLoading("briefing", false);
       }
     }
-  }, [client, fetchAlarms, fetchGovernance, reportRpcError, setTabLoading]);
+  }, [client, fetchAlarms, fetchGovernance, markTabLoaded, reportRpcError, setTabLoading]);
 
   const fetchAudit = useCallback(
     async (modeVal: "rate" | "energy" = auditChartMode, nodeVal: string | null = auditHealthNode, force = false) => {
@@ -594,7 +600,7 @@ export function SmartLightCanvasPane({
         const result = normalizeAudit(raw);
         setAudit(result);
         setBriefing((prev) => prev && result.health_summary ? { ...prev, health_summary: result.health_summary } : prev);
-        loadedTabsRef.current.add("audit");
+        markTabLoaded("audit");
       } catch (err) {
         if (!mountedRef.current || reqId !== reqSeqRef.current.audit) return;
         reportRpcError("audit", err);
@@ -604,7 +610,7 @@ export function SmartLightCanvasPane({
         }
       }
     },
-    [auditChartMode, auditHealthNode, client, reportRpcError, setTabLoading],
+    [auditChartMode, auditHealthNode, client, markTabLoaded, reportRpcError, setTabLoading],
   );
 
   // Load briefing whenever canvas opens or socket becomes open.
@@ -899,6 +905,8 @@ export function SmartLightCanvasPane({
     ?? ((briefing?.kpis.root_cause_clusters ?? 0) + (briefing?.kpis.isolated_faults ?? 0));
 
   const anyLoading = loadingMap[activeTab] || loadingMap.briefing || loadingMap.alarms;
+  const lastUpdate = updatedAt[activeTab];
+  const updateTime = lastUpdate?.toTimeString().slice(0, 8);
 
   const directoryActions = {
     client, onClose: () => setDirectory(null), onHistory: openHistory,
@@ -977,10 +985,14 @@ export function SmartLightCanvasPane({
               {fullscreen ? "分屏显示" : "全屏显示"}
             </button>
           )}
+          {lastUpdate && <time dateTime={lastUpdate.toISOString()}
+            className="hidden shrink-0 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground [@container(min-width:1120px)]:inline">
+            更新于 {updateTime}
+          </time>}
           <button
             type="button"
             aria-label="刷新照明工作台数据"
-            title="刷新照明工作台数据"
+            title={lastUpdate ? `刷新照明工作台数据，更新于 ${lastUpdate.toLocaleDateString("zh-CN")} ${updateTime}` : "刷新照明工作台数据"}
             onClick={handleRefresh}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >

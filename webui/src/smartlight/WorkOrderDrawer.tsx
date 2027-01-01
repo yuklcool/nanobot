@@ -2,6 +2,7 @@ import { LocalToastViewport, ToastProvider } from "@/components/ui/toast";
 import { hasHezhouCoord } from "./types";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { useState } from "react";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { repairStates, type RepairOrder, type RepairStatus, type WorkBoard, type BoardAction, type SmartLightCanvasFocusTarget } from "./types";
@@ -10,6 +11,11 @@ const advance = {
   pending: ["in_progress", "指派并开始抢修"], in_progress: ["verified", "确认复亮验收"],
   verified: ["closed", "关闭工单"], closed: null,
 } as const;
+const statusFilters = { all: "全部", pending: "待指派", in_progress: "抢修中", done: "已办结" };
+function matchesStatus(status: RepairStatus, filter: string) {
+  return filter === "all" || status === filter || (filter === "done" && (status === "verified" || status === "closed"));
+}
+
 const priority: Record<string, string> = { critical: "紧急", high: "高", medium: "中", low: "低" };
 const field = "min-w-0 rounded-lg border border-border bg-background p-2 text-xs";
 const action = "rounded-lg border border-border px-2.5 py-2 hover:bg-accent disabled:opacity-50";
@@ -27,6 +33,17 @@ function OrderCard({ order, changeOrder, busy, onLocate }: Actions & { order: Re
     crew: crew.trim() || "待指派", note: note.trim(),
   });
   const place = [order.road, order.cabinet_code, order.pole_code].filter(Boolean).join(" / ");
+  const location = [order.road, order.cabinet_code && "配电箱 " + order.cabinet_code,
+    order.pole_code && "灯杆 " + order.pole_code].filter(Boolean).join(" / ");
+  const { copied, copy } = useCopyFeedback([
+    "【路灯抢修】" + order.title,
+    "工单号：" + order.order_id,
+    "地点：" + (location || "待核实"),
+    "级别：" + (priority[order.severity] || "待核实"),
+    "班组：" + (crew.trim() || "待指派"),
+    "诊断：" + (order.diagnosis || "待现场核实"),
+    "建议备件：" + (order.suggested_parts || "待确认"),
+  ].join("\n"));
   return (
     <article className="space-y-2.5 rounded-xl border border-border bg-card p-3 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2">
@@ -40,7 +57,13 @@ function OrderCard({ order, changeOrder, busy, onLocate }: Actions & { order: Re
           : order.cabinet_code ? { cabinet_code: order.cabinet_code, scope_mode: "cabinet" } : { road: order.road })}>
         查看地图位置 / {place} {hasHezhouCoord(order) ? `(${order.lng.toFixed(5)}, ${order.lat.toFixed(5)})` : ""}
       </button>}
-      <CopyCoordinatesButton point={order} road={order.road} name={order.pole_code || order.cabinet_code || order.title} />
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button type="button" data-testid="work-order-copy" onClick={() => void copy()}
+          className="rounded-md border border-primary/30 bg-primary/10 px-2 py-1 font-medium text-primary hover:bg-primary/15">
+          {copied ? "已复制" : "复制派单信息"}
+        </button>
+        <CopyCoordinatesButton point={order} road={order.road} name={order.pole_code || order.cabinet_code || order.title} />
+      </div>
       {order.diagnosis && <p className="whitespace-pre-wrap leading-relaxed">{order.diagnosis}</p>}
       {order.suggested_parts && <p className="rounded-lg bg-muted/70 p-2">建议备件 / {order.suggested_parts}</p>}
       {next ? <>
@@ -80,19 +103,23 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
   const [filter, setFilter] = useState(status || "all");
   const [keyword, setKeyword] = useState(query);
   const q = keyword.trim().toLowerCase();
-  const rows = (board?.orders ?? []).filter((o) => (filter === "all" || o.status === filter)
+  const orders = board?.orders ?? [];
+  const rows = orders.filter((o) => matchesStatus(o.status, filter)
     && [o.order_id, o.title, o.road, o.cabinet_code, o.pole_code, o.crew].some((v) => v.toLowerCase().includes(q)));
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs sm:max-w-[680px] sm:p-4">
         <SheetTitle className="pr-8 text-base">抢修工单看板</SheetTitle>
         <SheetDescription className="text-xs">本地记录，时间为北京时间。派单后请另行通知班组，现场核实复亮后再验收。工单不会自动消警或控灯。</SheetDescription>
-        <div className="flex flex-wrap gap-1">
-          {Object.entries({ all: "全部", ...repairStates }).map(([key, label]) => (
+        <div data-testid="work-order-status-filter" role="group" aria-label="工单状态" className="flex flex-wrap items-center gap-1">
+          {Object.entries(statusFilters).map(([key, label]) => (
             <button type="button" key={key} aria-pressed={filter === key}
               className={cn("rounded-full px-2.5 py-1.5", filter === key ? "bg-primary text-primary-foreground" : "bg-muted")}
-              onClick={() => setFilter(key)}>{label} ({board?.orders.filter((o) => key === "all" || o.status === key).length ?? 0})</button>
+              onClick={() => setFilter(key)}>{label} ({orders.filter(o => matchesStatus(o.status, key)).length})</button>
           ))}
+          {(filter === "verified" || filter === "closed") && <span className="text-muted-foreground">
+            仅显示{repairStates[filter]}
+          </span>}
         </div>
         <input className={cn(field, "w-full")} type="search" aria-label="筛选抢修工单" placeholder="工单号、班组、道路或设备"
           value={keyword} onChange={(ev) => setKeyword(ev.target.value)} />
