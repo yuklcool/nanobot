@@ -274,6 +274,7 @@ def classify_pole_state(
     Returns ``(status, is_lit, is_fault, sub_status, last_night_status)``.
     """
     no_alarm = not active_hw_alarms and not has_dark_alarm and not has_daytime_fault
+    stale_day_alarm = is_daytime_cut and has_coplog and not fresh_tonight and not daytime_sample and not no_alarm
     daytime_report = (
         is_daytime_cut and no_alarm and has_coplog and daytime_sample
         and (daytime_live_sample or not fresh_tonight)
@@ -291,7 +292,7 @@ def classify_pole_state(
     ):
         last_night = "unmonitored"
         base_sub = "patrol_pending"
-    elif not is_daytime_cut and not fresh_tonight and not in_patrol_window and has_coplog:
+    elif stale_day_alarm or (not is_daytime_cut and not fresh_tonight and not in_patrol_window and has_coplog):
         last_night = "unlit"
         if not upstream_energized:
             base_sub = "box_offline" if box_offline else "upstream_deenergized"
@@ -332,7 +333,7 @@ def classify_pole_state(
         base_sub = "no_controller"
 
     if is_daytime_cut:
-        if has_daytime_fault:
+        if has_daytime_fault and not stale_day_alarm:
             status: PoleStatus = "lit_alarm" if lit_arms > 0 else "unlit"
             sub_status = base_sub
         elif last_night in ("unlit", "lit_alarm"):
@@ -344,7 +345,7 @@ def classify_pole_state(
                 sub_status = "daytime_energized" if daytime_live_sample and lit_arms > 0 else "daytime_off"
             else:
                 sub_status = f"daytime_{last_night}"
-        is_lit = bool((live_online_arms > 0 and lit_arms > 0) or (has_daytime_fault and lit_arms > 0))
+        is_lit = not stale_day_alarm and lit_arms > 0 and (live_online_arms > 0 or has_daytime_fault)
     else:
         status = last_night
         sub_status = base_sub

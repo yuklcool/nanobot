@@ -4803,13 +4803,39 @@ def test_switches_include_empty_outlets_and_fallback_only_for_unwired_boxes() ->
     ({"has_coplog": False, "lit_arms": 0}, "unmonitored", "no_controller"),
 ])
 def test_night_pole_evidence_matches_map_and_search(changes: dict[str, Any], status: str, reason: str) -> None:
+    _assert_pole_evidence(changes, status, reason, status)
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"has_dark_alarm": True}, "dark_alarm"),
+    ({"active_hw_alarms": 1}, "controller_offline"),
+    ({"active_hw_alarms": 1, "lit_arms": 0}, "controller_offline"),
+    ({"has_daytime_fault": True}, "controller_offline"),
+    ({"has_daytime_fault": True, "live_online_arms": 1}, "old_record"),
+    ({"has_dark_alarm": True, "upstream_energized": False}, "upstream_deenergized"),
+    ({"has_dark_alarm": True, "upstream_energized": False, "box_offline": True}, "box_offline"),
+])
+def test_stale_daytime_alarm_matches_map_and_search(changes: dict[str, Any], reason: str) -> None:
+    _assert_pole_evidence({"is_daytime_cut": True, **changes}, "unlit", reason, "unlit")
+
+
+def test_daytime_alarm_preserves_recent_reports_and_quiet_poles() -> None:
+    day = {"is_daytime_cut": True}
+    _assert_pole_evidence(day, "daytime_off", "daytime_unmonitored", "unmonitored")
+    alarm = dict(day, active_hw_alarms=1, live_online_arms=1)
+    _assert_pole_evidence(dict(alarm, fresh_tonight=True), "lit_alarm", "hw_alarm", "lit_alarm")
+    _assert_pole_evidence(dict(alarm, daytime_sample=True, daytime_live_sample=True),
+                          "lit_alarm", "hw_alarm", "lit_alarm")
+
+
+def _assert_pole_evidence(changes: dict[str, Any], status: str, reason: str, last_night: str) -> None:
     import sqlite3
 
     fields = dict(arm_count=1, has_coplog=True, lit_arms=1, live_online_arms=0, active_hw_alarms=0,
                   has_dark_alarm=False, has_daytime_fault=False, upstream_energized=True, box_offline=False,
                   is_daytime_cut=False, fresh_tonight=False, daytime_sample=False, daytime_live_sample=False,
                   in_patrol_window=False, partial_arm_dark=False) | changes
-    expected = (status, status in ("lit", "lit_alarm"), status in ("unlit", "lit_alarm"), reason, status)
+    expected = (status, status in ("lit", "lit_alarm"), status in ("unlit", "lit_alarm"), reason, last_night)
     assert classify_pole_state(**fields) == expected
     cte = build_pole_classified_cte_sql(scoped=True)
     assert cte in build_q2_2_poles_sql(road="测试路")
@@ -4822,10 +4848,12 @@ def test_night_pole_evidence_matches_map_and_search(changes: dict[str, Any], sta
             SELECT {params}, FALSE AS has_watts, TRUE AS has_volts, FALSE AS uncertain_off,
                    FALSE AS night_offline_poll
         ), {classification} SELECT *, lit_arms AS last_lit_arms FROM pole_classified""", fields).fetchone())
-    assert (row["pole_status"], row["sub_status"], row["last_night_status"]) == (status, reason, status)
-    pole = _convert_pole_row(row, fallback_road="", is_daytime=False)
+    assert (row["pole_status"], row["sub_status"], row["last_night_status"]) == (status, reason, last_night)
+    pole = _convert_pole_row(row, fallback_road="", is_daytime=fields["is_daytime_cut"])
     assert tuple(pole[k] for k in ("status", "is_lit", "is_fault", "sub_status", "last_night_status")) == expected
-    assert pole["historical_reading"] == (fields["has_coplog"] and not fields["fresh_tonight"])
+    assert pole["historical_reading"] == (
+        fields["has_coplog"] and (fields["is_daytime_cut"] or not fields["fresh_tonight"])
+    )
 
 
 async def test_stale_night_poles_keep_history_and_skip_interruption_recovery() -> None:
@@ -4964,6 +4992,15 @@ def test_daytime_patrol_evidence(sample: str | None, lit: int, reason: str) -> N
     assert pole["last_night_status"] == ("unmonitored" if reason == "daytime_unmonitored" else "lit")
     assert pole["has_coplog"] == bool(sample)
     assert pole["historical_reading"] == (bool(sample) and reason in ("daytime_lit", "daytime_unmonitored"))
+
+
+def test_sunrise_grace_keeps_recent_lit_sample_as_night_evidence() -> None:
+    row = dict(lamp_post_code="光明大道264", last_telemetry_time="2027-01-01 07:34:00",
+               arm_count=1, has_coplog=True, last_lit_arms=1)
+    pole = _convert_pole_row(row, fallback_road="", is_daytime=True, now_dt=datetime(2027, 1, 1, 7, 38),
+                             sunrise_hhmm="07:18")
+    assert (pole["status"], pole["sub_status"], pole["last_night_status"]) == ("daytime_off", "daytime_lit", "lit")
+    assert not pole["is_fault"]
 
 
 def test_daytime_patrol_never_masks_hardware_or_daytime_faults() -> None:

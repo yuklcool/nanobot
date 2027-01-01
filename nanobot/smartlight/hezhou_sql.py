@@ -467,9 +467,13 @@ def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, sco
         "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
         "JOIN target_poles tp ON tp.lamp_post_id = head.lamp_post_id"
     ) if scoped else ""
-    # An energized cabinet cannot establish the state of a lamp that never reported tonight.
-    stale_night = ("NOT pob.is_daytime_cut AND NOT pob.fresh_tonight "
-                   "AND NOT pob.in_patrol_window AND pob.has_coplog") if not replay else "FALSE"
+    # Sunrise does not turn a stale switch reading into evidence for an active alarm.
+    stale_reading = (
+        "pob.has_coplog AND NOT pob.fresh_tonight AND ("
+        "(NOT pob.is_daytime_cut AND NOT pob.in_patrol_window) OR "
+        "(pob.is_daytime_cut AND NOT COALESCE(pob.daytime_sample, FALSE) AND "
+        "(pob.active_hw_alarms > 0 OR pob.has_dark_alarm OR pob.has_daytime_fault)))"
+    ) if not replay else "FALSE"
     sun_window = f"""{_SUN_CTES},
 sun_window AS (
     SELECT st.*, sun.is_daytime_cut,
@@ -638,7 +642,7 @@ pole_night_eval AS (
                     AND (NOT pob.has_coplog OR (pob.is_daytime_cut AND NOT pob.fresh_tonight)) THEN 'unmonitored'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'unmonitored'
-               WHEN {stale_night} THEN 'unlit'
+               WHEN {stale_reading} THEN 'unlit'
                WHEN pob.lit_arms > 0 AND (pob.fresh_tonight OR (pob.is_daytime_cut AND pob.upstream_energized)) THEN
                    CASE
                        WHEN pob.active_hw_alarms > 0 OR pob.partial_arm_dark THEN 'lit_alarm'
@@ -655,7 +659,7 @@ pole_night_eval AS (
                WHEN NOT pob.has_coplog AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm THEN 'no_controller'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'patrol_pending'
-               WHEN {stale_night} THEN
+               WHEN {stale_reading} THEN
                    CASE
                        WHEN NOT pob.upstream_energized THEN
                            CASE WHEN pob.box_offline THEN 'box_offline' ELSE 'upstream_deenergized' END
@@ -690,7 +694,8 @@ pole_classified AS (
            CASE
                WHEN pne.is_daytime_cut THEN
                    CASE
-                       WHEN pne.has_daytime_fault THEN (CASE WHEN pne.lit_arms > 0 THEN 'lit_alarm' ELSE 'unlit' END)
+                       WHEN pne.has_daytime_fault AND (NOT pne.has_coplog OR pne.fresh_tonight OR pne.daytime_sample)
+                           THEN CASE WHEN pne.lit_arms > 0 THEN 'lit_alarm' ELSE 'unlit' END
                        WHEN pne.last_night_status IN ('unlit', 'lit_alarm') THEN pne.last_night_status
                        ELSE 'daytime_off'
                    END
