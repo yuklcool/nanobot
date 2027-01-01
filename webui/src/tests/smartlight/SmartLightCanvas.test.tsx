@@ -3485,6 +3485,33 @@ describe("SmartLight shift operations", () => {
     expect(filters.getByText("未抄表与读数异常 (1)")).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("exports filtered road rates beyond the first ten in display order with blanks for missing readings", async () => {
+    const data = normalizeAudit({ rate_ranking: [
+      { road: "南路", poles: 23, unlit_count: 1, open_rate_pct: 92, online_rate_pct: 90 },
+      { road: "东路", poles: 12, unlit_count: 0, open_rate_pct: 100, online_rate_pct: 99 },
+      ...Array.from({ length: 11 }, (_, i) => ({
+        road: "东区" + i, report_date: "2027-01-01", poles: 15, lamp_count: 30, unlit_count: 2,
+        open_rate_pct: 93.33, online_rate_pct: 95 - i,
+      })),
+      { road: "东,街", poles: 17, unlit_count: 1, online_rate_pct: 0 },
+    ] });
+    render(<ToastProvider><EnergyAuditView data={data} chartMode="rate" loading={false}
+      selectedHealthNode={null} onSelectChartMode={vi.fn()} onSelectHealthNode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    fireEvent.change(screen.getByTestId("audit-search-input"), { target: { value: "东" } });
+    fireEvent.click(screen.getByText("存在未亮 (12)"));
+    fireEvent.change(screen.getByLabelText("道路排行排序"), { target: { value: "online" } });
+    expect(screen.queryByText("东区0（15杆）")).toBeNull();
+    const csv = await downloadCsv(screen.getByTestId("audit-export-rates-csv"), "道路亮灯率与在线率排名.csv");
+    expect(csv).toEqual([
+      "道路名称,日报日期,亮灯率(%),在线率(%),未亮盏数,总盏数",
+      '"东,街",,,0,1,',
+      ...Array.from({ length: 11 }, (_, i) => "东区" + (10 - i) + ",2027-01-01,93.33," + (85 + i) + ",2,30"),
+    ]);
+    fireEvent.change(screen.getByTestId("audit-search-input"), { target: { value: "西路" } });
+    expect(screen.queryByTestId("audit-export-rates-csv")).toBeNull();
+  });
+
   it("sorts and filters road rates independently of the default unlit ranking", () => {
     const data = normalizeAudit({ rate_ranking: [
       { road: "甲路", unlit_count: 8, open_rate_pct: 96, online_rate_pct: 95 },
@@ -3582,6 +3609,31 @@ describe("SmartLight shift operations", () => {
     expect(screen.getByTestId("health-card-ok")).toHaveAttribute("aria-pressed", "true");
     view.rerender(audit(null, true));
     expect(screen.getAllByTestId(/^health-card-/)).toHaveLength(3);
+  });
+
+  it("copies the duty summary with both report dates, pending noise and only the first reminder", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const data = normalizeBriefing({
+      kpis: { report_date: "2027-01-01", online_report_date: "2026-12-31", open_rate_pct: 97.52,
+        online_rate_pct: 98, root_cause_clusters: 3, isolated_faults: 9 },
+      scale: { active_plans: 15, expired_plans: 4, expiring_plans: 0 },
+      insights: [{ title: "箱体告警", detail: "请核查东路供电" }, { title: "节电建议" }],
+    });
+    const governance: GovernanceOverview = { pending_noise: 29, domains: [], comparisons: [], recent: [],
+      totals: { original: 10, automatic: 5, applied: 2, manual: 3, saved: 2 } };
+    render(<ToastProvider><BriefingView data={data} loading={false} governance={governance}
+      onSendPrompt={vi.fn()} onNavigateTab={vi.fn()} onExportHandover={vi.fn()} /></ToastProvider>);
+    const copy = screen.getByTestId("briefing-copy-summary");
+    expect(copy).toHaveTextContent("复制值班速报");
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write).toHaveBeenCalledWith([
+      "【智慧照明值班速报】",
+      "日报亮灯率（2027-01-01）97.52%，在线率（2026-12-31）98.00%",
+      "待处置真故障 12 项（配电箱 3 项，独立单灯 9 项），疑似误报待处理 29 条",
+      "节能方案：在运行 15 套，已到期 4 套，即将到期 0 套",
+      "重点提醒：箱体告警，请核查东路供电",
+    ].join("\n"));
   });
 
   it("links four morning questions to the matching views and sends each once", () => {
@@ -4848,6 +4900,26 @@ describe("Lighting asset shortcuts", () => {
       await waitFor(() => expect(socket.sent.find((f) => f.action === "smartlight.canvas.topology")?.payload)
         .toMatchObject({ cabinet_code: "07740084", scope_mode: "cabinet" }));
       expect(socket.sent.some((f) => f.action === "smartlight.canvas.control_act" || f.action === "smartlight.canvas.alarms_dispose")).toBe(false);
+    } finally { close(); }
+  });
+
+  it("replaces handover presets without duplicating tags, losing the draft or submitting it", async () => {
+    const { close } = workspace();
+    try {
+      const presets = within(await screen.findByTestId("shift-note-presets"));
+      const input = screen.getByLabelText("备忘正文");
+      fireEvent.click(presets.getByText("已通知班组"));
+      expect(input).toHaveValue("【已通知班组】");
+      expect(input).toHaveFocus();
+      fireEvent.change(input, { target: { value: "【已通知班组】东路复查\n保留记录" } });
+      for (const tag of ["已通知班组", "待白班跟进", "已复核正常"]) {
+        fireEvent.click(presets.getByText(tag));
+        expect(input).toHaveValue("【" + tag + "】东路复查\n保留记录");
+        expect(input).toHaveFocus();
+      }
+      fireEvent.change(input, { target: { value: "【东路】检查电流" } });
+      fireEvent.click(presets.getByText("已复核正常"));
+      expect(input).toHaveValue("【已复核正常】【东路】检查电流");
     } finally { close(); }
   });
 

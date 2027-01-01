@@ -3,6 +3,8 @@ import { FileText } from "@/icons";
 import { cn } from "@/lib/utils";
 import type { BoardAction, WorkBoard } from "./types";
 
+const presets = ["已通知班组", "待白班跟进", "已复核正常"];
+const noteLimit = 1000;
 const button = "rounded-lg border border-border bg-card px-2.5 py-1.5 hover:bg-accent disabled:opacity-50";
 
 export function ShiftNotesCard({ board, changeNote, busy, highlight }: {
@@ -13,6 +15,9 @@ export function ShiftNotesCard({ board, changeNote, busy, highlight }: {
   const [shift, setShift] = useState("交接提醒");
   const [deleting, setDeleting] = useState("");
   const card = useRef<HTMLElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const preset = presets.find(label => content.startsWith("【" + label + "】"));
+  const body = preset ? content.slice(preset.length + 2) : content;
   useEffect(() => {
     if (highlight) card.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlight]);
@@ -35,8 +40,23 @@ export function ShiftNotesCard({ board, changeNote, busy, highlight }: {
         if (content.trim() && await changeNote({ action: "create", content: content.trim(), shift_type: shift,
           author: author.trim() || "当班值班长" })) setContent("");
       }}>
-        <textarea disabled={busy} aria-label="备忘正文" className="w-full rounded-lg border border-border bg-muted/35 p-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          placeholder="记录未完事项、现场风险或下一班需要跟进的工作" rows={3} maxLength={1000} value={content}
+        <div data-testid="shift-note-presets" className="flex flex-wrap gap-1">
+          {presets.map(label => {
+            const next = "【" + label + "】" + body;
+            return (
+              <button key={label} type="button" disabled={busy || next.length > noteLimit} aria-pressed={preset === label}
+                className="rounded-full border border-primary/25 px-2 py-1 text-[11px] text-primary hover:bg-primary/5 aria-pressed:bg-primary/10 disabled:opacity-50"
+                onClick={() => {
+                  setContent(next);
+                  textarea.current?.focus();
+                }}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        <textarea ref={textarea} disabled={busy} aria-label="备忘正文" className="w-full rounded-lg border border-border bg-muted/35 p-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          placeholder="记录未完事项、现场风险或下一班需要跟进的工作" rows={3} maxLength={noteLimit} value={content}
           onChange={(ev) => setContent(ev.target.value)} />
         <div className="flex flex-wrap gap-1.5">
           <select className="rounded-lg border border-border bg-muted/35 px-2.5 py-1.5" aria-label="班次" value={shift}

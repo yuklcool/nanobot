@@ -5016,12 +5016,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         rate_ranking: list[dict[str, Any]] = []
         for r in rate_rows:
-            open_pct = round(_to_float(r.get("latest_open_pct")), 2)
-            online_pct = round(_to_float(r.get("latest_online_pct")), 2)
-            unlit = _to_int(r.get("abnormal_close_count"))
-            if open_pct < 80.0 or unlit >= 20:
+            open_pct = round(_to_float(r["latest_open_pct"]), 2) if r.get("latest_open_pct") is not None else None
+            online_pct = round(_to_float(r["latest_online_pct"]), 2) if r.get("latest_online_pct") is not None else None
+            unlit = _to_int(r["abnormal_close_count"]) if r.get("abnormal_close_count") is not None else None
+            if (open_pct is not None and open_pct < 80.0) or (unlit is not None and unlit >= 20):
                 st = "critical"
-            elif open_pct < 95.0 or unlit > 0:
+            elif (open_pct is not None and open_pct < 95.0) or (unlit is not None and unlit > 0):
                 st = "warn"
             else:
                 st = "ok"
@@ -5029,6 +5029,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 {
                     "road": str(r.get("street_name") or ""),
                     "poles": _to_int(r.get("pole_count"), _to_int(r.get("lamp_count"))),
+                    "lamp_count": _to_int(r["lamp_count"]) if r.get("lamp_count") is not None else None,
                     "report_date": str(r.get("report_date") or ""),
                     "open_rate_pct": open_pct,
                     "online_rate_pct": online_pct,

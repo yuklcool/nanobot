@@ -17,7 +17,7 @@ import type {
   SmartLightCanvasFocusTarget,
   SmartLightCanvasTab,
 } from "./types";
-import { triggerBase64XlsxDownload } from "./xlsx-download";
+import { triggerBase64XlsxDownload, triggerCsvDownload } from "./xlsx-download";
 
 const POLE_COL_KEYS = ["杆号", "灯杆编号", "灯杆名称", "路灯杆", "pole_code", "lamp_post_code", "lamppost_code"];
 const CAB_COL_KEYS = ["RTU编号", "控制箱编码", "控制箱编号", "配电箱编号", "配电箱编码", "终端编号", "箱号", "rtu_code", "cabinet_code"];
@@ -240,14 +240,27 @@ export function EnergyAuditView({
 
   const rateGroups = useMemo(() => {
     const all = (data?.rate_ranking ?? []).filter(r => r.road.toLowerCase().includes(normalizedSearch));
-    return { all, unlit: all.filter(r => r.unlit_count > 0), offline: all.filter(r => r.online_rate_pct < 95) };
+    return {
+      all,
+      unlit: all.filter(r => (r.unlit_count ?? 0) > 0),
+      offline: all.filter(r => r.online_rate_pct != null && r.online_rate_pct < 95),
+    };
   }, [data?.rate_ranking, normalizedSearch]);
   const filteredRateRows = useMemo(() => {
     const rows = rateGroups[rateFilter];
     if (rateSort === "unlit") return rows;
     const key = rateSort === "open" ? "open_rate_pct" : "online_rate_pct";
-    return [...rows].sort((a, b) => a[key] - b[key]);
+    return [...rows].sort((a, b) => (a[key] ?? Infinity) - (b[key] ?? Infinity));
   }, [rateGroups, rateFilter, rateSort]);
+
+  function exportRates() {
+    triggerCsvDownload("道路亮灯率与在线率排名.csv", [
+      ["道路名称", "日报日期", "亮灯率(%)", "在线率(%)", "未亮盏数", "总盏数"],
+      ...filteredRateRows.map(row => [
+        row.road, row.report_date, row.open_rate_pct, row.online_rate_pct, row.unlit_count, row.lamp_count,
+      ]),
+    ]);
+  }
 
   const matchingEnergyRows = useMemo(() => {
     const all = data?.energy_anomalies ?? [];
@@ -381,6 +394,12 @@ export function EnergyAuditView({
                   <option value="open">亮灯率最低</option>
                   <option value="online">在线率最低</option>
                 </select>
+                {filteredRateRows.length > 0 && (
+                  <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+                    data-testid="audit-export-rates-csv" onClick={exportRates}>
+                    <Download className="size-3.5" aria-hidden />导出排名 CSV
+                  </Button>
+                )}
               </>
             )}
             <div className="relative">
@@ -406,8 +425,10 @@ export function EnergyAuditView({
           ) : (
             <div className="space-y-2 pt-1">
               {visibleRateRows.map((row) => {
-                const isBad = row.status === "critical" || row.open_rate_pct < 85;
-                const isWarn = !isBad && (row.status === "warn" || row.open_rate_pct < 95);
+                const open = row.open_rate_pct == null ? "暂无数据" : row.open_rate_pct.toFixed(2) + "%";
+                const online = row.online_rate_pct == null ? "暂无数据" : row.online_rate_pct.toFixed(2) + "%";
+                const isBad = row.status === "critical" || (row.open_rate_pct != null && row.open_rate_pct < 85);
+                const isWarn = !isBad && (row.status === "warn" || (row.open_rate_pct != null && row.open_rate_pct < 95));
                 return (
                   <div
                     key={row.road}
@@ -434,17 +455,17 @@ export function EnergyAuditView({
                                 : "text-foreground",
                           )}
                         >
-                          {row.report_date?.slice(5) || "最新日报"} 亮灯 {row.open_rate_pct.toFixed(2)}%
+                          {row.report_date?.slice(5) || "最新日报"} 亮灯 {open}
                         </span>
-                        <span className="text-muted-foreground">在线率 {row.online_rate_pct.toFixed(2)}%</span>
-                        {row.unlit_count > 0 ? (
+                        <span className="text-muted-foreground">在线率 {online}</span>
+                        {(row.unlit_count ?? 0) > 0 ? (
                           <span className="text-destructive">日报考核未亮 {row.unlit_count} 盏</span>
                         ) : null}
                         <button
                           type="button"
                           onClick={() =>
                             onSendPrompt(
-                              `请核查 ${row.road} ${row.report_date || "最近一期"} 日报，${row.poles} 杆，在线率 ${row.online_rate_pct.toFixed(2)}%，亮灯率 ${row.open_rate_pct.toFixed(2)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
+                              `请核查 ${row.road} ${row.report_date || "最近一期"} 日报，${row.poles} 杆，在线率 ${online}，亮灯率 ${open}（日报考核未亮${row.unlit_count == null ? "盏数待核" : " " + row.unlit_count + " 盏"}），请按末次巡测核对未亮或待核的灯杆及配电箱`,
                             )
                           }
                           className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
@@ -459,7 +480,7 @@ export function EnergyAuditView({
                           "h-full rounded-full transition-all",
                           isBad ? "bg-destructive" : isWarn ? "bg-orange-500" : "bg-primary",
                         )}
-                        style={{ width: `${Math.min(100, Math.max(0, row.open_rate_pct))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, row.open_rate_pct ?? 0))}%` }}
                       />
                     </div>
                   </div>

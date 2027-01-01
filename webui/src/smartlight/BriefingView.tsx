@@ -2,6 +2,7 @@ import { ShiftNotesCard } from "./ShiftNotesCard";
 import { useState } from "react";
 import { ArrowRight, CalendarClock, Download, MessageSquare, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import type {
@@ -33,6 +34,30 @@ function resolveInsightFocus(insight: CanvasInsight): SmartLightCanvasFocusTarge
     return { ...insight.focus, health_node: "power_deviation" };
   }
   return insight.focus;
+}
+
+function BriefingCopyButton({ data, actionableEvents, pendingNoise }: {
+  data: CanvasBriefingResponse; actionableEvents: number; pendingNoise?: number;
+}) {
+  const { kpis, scale, insights } = data;
+  const reportDate = kpis.report_date || "日期待核";
+  const rate = (value: number | null) => value == null ? "暂无数据" : value.toFixed(2) + "%";
+  const plans = (count?: number | null) => count == null ? "待核实" : count + " 套";
+  const reminder = [insights[0]?.title, insights[0]?.detail].filter(Boolean).join("，");
+  const { copied, copy } = useCopyFeedback([
+    "【智慧照明值班速报】",
+    `日报亮灯率（${reportDate}）${rate(kpis.open_rate_pct)}，在线率（${kpis.online_report_date || reportDate}）${rate(kpis.online_rate_pct)}`,
+    `待处置真故障 ${actionableEvents} 项（配电箱 ${kpis.root_cause_clusters} 项，独立单灯 ${kpis.isolated_faults} 项）`
+      + `，疑似误报待处理 ${pendingNoise == null ? "待核实" : pendingNoise + " 条"}`,
+    `节能方案：在运行 ${plans(scale.active_plans)}，已到期 ${plans(scale.expired_plans)}，即将到期 ${plans(scale.expiring_plans)}`,
+    ...(reminder ? ["重点提醒：" + reminder] : []),
+  ].join("\n"));
+  return (
+    <Button type="button" size="sm" variant="outline" className="h-8 px-3 text-xs font-semibold"
+      data-testid="briefing-copy-summary" onClick={copy}>
+      {copied ? "已复制" : "复制值班速报"}
+    </Button>
+  );
 }
 
 export function BriefingView({
@@ -141,6 +166,7 @@ export function BriefingView({
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <BriefingCopyButton data={data} actionableEvents={actionableEvents} pendingNoise={governance?.pending_noise} />
           <Button
             type="button" size="sm" variant="outline" className="h-8 gap-1.5 border-primary/30 bg-primary/5 px-3 text-xs font-semibold text-primary hover:bg-primary/10"
             onClick={() => onSendPrompt(

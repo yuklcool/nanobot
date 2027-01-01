@@ -735,9 +735,10 @@ export interface CanvasRateRankRow {
   report_date?: string;
   road: string;
   poles: number;
-  open_rate_pct: number;
-  online_rate_pct: number;
-  unlit_count: number;
+  lamp_count?: number;
+  open_rate_pct?: number;
+  online_rate_pct?: number;
+  unlit_count?: number;
   live_fault_poles?: number;
   status: "critical" | "warn" | "ok";
 }
@@ -1826,10 +1827,11 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
     return {
       road: asStr(rec.road),
       poles: asNum(rec.poles, 0),
-      open_rate_pct: asNum(rec.open_rate_pct, 0),
+      lamp_count: asOptNum(rec.lamp_count),
+      open_rate_pct: asOptNum(rec.open_rate_pct),
       report_date: asStr(rec.report_date),
-      online_rate_pct: asNum(rec.online_rate_pct, 0),
-      unlit_count: asNum(rec.unlit_count, 0),
+      online_rate_pct: asOptNum(rec.online_rate_pct),
+      unlit_count: asOptNum(rec.unlit_count),
       ...(liveFaultPoles !== undefined ? { live_fault_poles: liveFaultPoles } : {}),
       status: rawStatus === "critical" || rawStatus === "warn" ? rawStatus : "ok",
     };

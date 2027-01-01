@@ -2985,6 +2985,9 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     # 7. Audit RPC & `:5100` graceful fallback on timeout
     audit = await svc_reopened.get_canvas_audit(chart_mode="energy", health_node="power_deviation")
     assert len(audit["rate_ranking"]) == 2
+    assert audit["rate_ranking"][0]["lamp_count"] == 124
+    assert audit["rate_ranking"][0]["poles"] == 61
+    assert audit["rate_ranking"][0]["open_rate_pct"] == 0
     assert audit["rate_ranking"][0]["road"] == "桃源路"
     assert audit["energy_anomalies"][0]["flag"] == "drop"
     assert audit["energy_anomalies"][1]["flag"] == "spike"
