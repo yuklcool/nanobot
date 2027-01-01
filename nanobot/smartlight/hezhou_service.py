@@ -1124,7 +1124,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         end_date = rows[0].get("target_date") if rows else None
         incomplete = sum(_to_int(r.get("days_reported")) < span for r in rows)
         summary = (f"截至{end_date or '最近日结'}，近{span}天{len(rows)}台在用箱{total}，"
-                   f"{incomplete}台不足{span}天有效读数，缺测不代表零用电。")
+                   f"{incomplete}台不足{span}天有效读数，无数据不代表零用电。")
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1173,7 +1173,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     },
                 )
             )
-        summary = f"近{span}天在用箱分日用电，按日期从新到旧展示{len(records)}条，缺测不算零用电。"
+        summary = f"近{span}天在用箱分日用电，按日期从新到旧展示{len(records)}条，无数据不算零用电。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -2450,13 +2450,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             advice = "请核对回路与异常灯杆是否对应。" if same_road_cluster else "请核对接触器和出线开关。"
             if has_live_metrics and live_poles > 0 and live_lit_alarm > 0:
                 live_note = (
-                    f"最近巡测 {live_poles} 杆中已亮灯 {lit_total} 杆"
-                    f"（其中 {live_lit_alarm} 杆带告警亮灯），灭灯 {live_unlit} 杆。"
+                    f"最近监测 {live_poles} 杆中已亮灯 {lit_total} 杆"
+                    f"（其中 {live_lit_alarm} 杆亮灯有告警），灭灯 {live_unlit} 杆。"
                 )
                 if live_unlit == 0 or lit_total >= live_poles * 0.85:
                     advice = "请核对日报口径与单灯告警原因（含调光欠流）。"
             elif has_live_metrics and live_faults > 0 and not same_road_cluster:
-                live_note = f"最近巡测 {live_poles} 杆，{live_faults} 杆异常。"
+                live_note = f"最近监测 {live_poles} 杆，{live_faults} 杆异常。"
             if same_road_cluster is not None:
                 sr_rtu = str(same_road_cluster.get("rtu_code") or "")
                 sr_title = str(same_road_cluster.get("title") or sr_rtu)
@@ -2468,18 +2468,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "id": "insight-critical-outage",
                 "level": "critical",
                 "badge": "日报未亮",
-                "title": f"{crit_road}日报考核未亮 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
+                "title": f"{crit_road}日报统计未亮 {crit_unlit} 盏（最新日报亮灯率 {crit_open}% / 在线率 {crit_online}）",
                 "detail": live_note + advice,
                 "target_tab": "topology",
                 "focus": crit_focus,
-                "ask_prompt": f"{cockpit.get('open_rate_date') or '最近一期'} {crit_road}日报考核未亮 {crit_unlit} 盏，亮灯率 {crit_open}%。请按末次巡测逐杆核对箱、支路与单灯，区分缺测和实际熄灯。",
+                "ask_prompt": f"{cockpit.get('open_rate_date') or '最近一期'} {crit_road}日报统计未亮 {crit_unlit} 盏，亮灯率 {crit_open}%。请按最近一次监测记录逐杆核对配电箱、支路与单灯，区分无数据和实际熄灯。",
             }
         elif top_cluster:
             tc_rtu = str(top_cluster.get("rtu_code") or "")
             tc_road = str(top_cluster.get("focus_road") or "")
             tc_title = str(top_cluster.get("title") or tc_rtu)
             rec_prefix = (
-                f"（注：{crit_road}最新日报灭灯 {crit_unlit} 盏，最近巡测记录 {live_lit}/{live_poles} 杆亮灯）"
+                f"（注：{crit_road}最新日报灭灯 {crit_unlit} 盏，最近监测记录 {live_lit}/{live_poles} 杆亮灯）"
                 if (crit_road and crit_unlit >= 20 and recovered_tonight)
                 else ""
             )
@@ -2495,14 +2495,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "cabinet_code": tc_rtu,
                     "scope_mode": "cabinet",
                 },
-                "ask_prompt": f"帮我深度诊断配电箱 {tc_rtu} 告警，核对供电回路与下游实测电参",
+                "ask_prompt": f"帮我深度诊断配电箱 {tc_rtu} 告警，核对供电回路与下游实测电压、电流",
             }
         else:
             fallback_road = crit_road
             rec_note = (
-                f"最近巡测记录 {live_lit}/{live_poles} 杆正常亮灯，仅余 {live_faults} 杆零散异常。"
+                f"最近监测记录 {live_lit}/{live_poles} 杆正常亮灯，仅余 {live_faults} 杆零散异常。"
                 if recovered_tonight
-                else "本次查询未见待办配电箱事件，请结合巡测数据复核。"
+                else "本次查询未见待办配电箱事件，请结合监测数据核对。"
             )
             insight_crit = {
                 "id": "insight-critical-healthy",
@@ -2512,7 +2512,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "detail": rec_note,
                 "target_tab": "topology",
                 "focus": {"road": fallback_road},
-                "ask_prompt": f"帮我核查{fallback_road}末次巡测亮灯记录与异常灯杆，区分缺测和关灯",
+                "ask_prompt": f"帮我核查{fallback_road}最近一次监测的亮灯记录与异常灯杆，区分无数据和关灯",
             }
 
         insight_saving: dict[str, Any] = {
@@ -2520,7 +2520,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "level": "saving",
             "badge": "节能测算",
             "title": (
-                f"辅道灯下半夜调至 50%，较满亮每月约少用 {saving_kwh_month:,} kWh"
+                f"辅道灯下半夜调至 50%，相比整夜全亮每月约少用 {saving_kwh_month:,} kWh"
                 if saving_kwh_month is not None else "缺少辅道灯功率或日出数据，暂无法估算"
             ),
             "detail": "按工作台参考额定功率和 30 天估算。实际增减用电还需对照现行时控方案与照度要求。",
@@ -5292,7 +5292,7 @@ def _health_checks(
             pending = card["count"]
             done = max(0, original - pending)
             card.update(governance_domain=domains[key], original_count=original, configured=done)
-            card["summary"] = (f"原台账缺失 {original} 杆，工作台已补录 {done} 杆，剩余未定位 {pending} 杆"
+            card["summary"] = (f"原系统缺位置 {original} 杆，本页已补填 {done} 杆，剩余 {pending} 杆待标位置"
                                if key == "pole_coords" else f"原系统有 {original} 项，工作台已配置 {done} 项，当前 {pending} 项")
     return health_cards, roads
 

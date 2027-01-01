@@ -557,6 +557,7 @@ export interface DimmingAnalysis {
   unrated_active_boxes: number | null;
   bands: DimmingBand[];
   primary_band_key: string | null;
+  band_simulations?: Record<string, Pick<DimmingAnalysis, "threshold_simulation" | "pct_mode" | "dim_floor_mode">>;
   primary_top2_wattages: string[];
   primary_top2_share_pct: number | null;
   wattage_filters: { key: string; label: string; count: number }[];
@@ -1634,13 +1635,19 @@ function normalizeRawBreakdown(raw: unknown, total: number): RawAlarmBreakdown |
   return { lamp_total: lampTotal, cabinet_total: cabinetTotal, lamp_types: lamps, cabinet_types: cabinets };
 }
 
+function hasBandSimulation(value: unknown): boolean {
+  const row = asRecord(value);
+  return Array.isArray(asRecord(row.pct_mode).examples) && Array.isArray(asRecord(row.dim_floor_mode).items)
+    && (!row.threshold_simulation || Array.isArray(asRecord(row.threshold_simulation).candidates));
+}
+
 function hasDimmingAnalysis(value: unknown): value is DimmingAnalysis {
   const row = asRecord(value);
   return Array.isArray(row.bands) && row.bands.every(band => Array.isArray(asRecord(band).wattage_buckets))
     && Array.isArray(row.wattage_filters) && Array.isArray(row.primary_top2_wattages)
-    && Array.isArray(row.cabinet_items) && Array.isArray(asRecord(row.pct_mode).examples)
-    && Array.isArray(asRecord(row.dim_floor_mode).items)
-    && (!row.threshold_simulation || Array.isArray(asRecord(row.threshold_simulation).candidates));
+    && Array.isArray(row.cabinet_items) && hasBandSimulation(row)
+    && (row.band_simulations === undefined || (typeof row.band_simulations === "object" && row.band_simulations !== null
+      && !Array.isArray(row.band_simulations) && Object.values(row.band_simulations).every(hasBandSimulation)));
 }
 
 function normalizeEvidenceDetail(raw: unknown): CanvasAlarmCluster["evidence_detail"] {

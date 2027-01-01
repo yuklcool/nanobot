@@ -192,6 +192,27 @@ def _dimming_cycle(source: Row) -> Row | None:
             "dimming_start": f"{dim:%H:%M}", "evening_cleared_arms": cleared, "notice": notice}
 
 
+def _band_simulation(
+    rows: list[Row], band: Row, ranked: list[tuple[float, int]], saved: float | None = None,
+) -> Row:
+    threshold = band.get("threshold_a")
+    pct = band.get("reserve_pct")
+    examples: list[Row] = []
+    pct_cleared = sum(_pct_clears(row, pct, threshold) for row in rows)
+    for watts, count in ranked[:4]:
+        half = watts * 0.5 / 220
+        if pct is not None:
+            limit = round(watts / 220 * pct / 100, 2)
+            examples.append({"watts": watts, "count": count, "pct_limit_a": limit,
+                             "dim50_a": round(half, 2), "safe_at_dim50": round(half, 2) > limit})
+    return {
+        "threshold_simulation": _threshold_simulation(rows, threshold, ranked, saved) if rows and threshold else None,
+        "pct_mode": {"configured": pct is not None, "reserve_pct": pct, "examples": examples,
+                     "estimated_cleared": pct_cleared, "estimated_remain": len(rows) - pct_cleared},
+        "dim_floor_mode": _floor_mode(ranked, threshold),
+    }
+
+
 def build_dimming_analysis(
     records: list[Row], undercurrent_params: Any, unrated_boxes: int | None = None, unrated_disabled: int | None = None,
     *, config: Row | None = None, cycle_context: Row | None = None,
@@ -212,10 +233,15 @@ def build_dimming_analysis(
         bands["unmapped"] = {"band_key": "unmapped", "label": "待核档位", "family": "unmapped",
                              "threshold_a": None, "reserve_pct": None}
     primary = max(bands, key=lambda k: len(grouped.get(k, []))) if lamps else None
+    band_simulations: dict[str, Row] = {}
     for key, band in bands.items():
         rows = grouped.get(key, [])
+        ranked = _rank_watts(rows)
+        if rows and band["threshold_a"]:
+            saved = config.get("threshold_a") if config and config.get("band_key") == key else None
+            band_simulations[key] = _band_simulation(rows, band, ranked, saved)
         band.update(hit_count=len(rows), share_pct=round(len(rows) * 100 / len(lamps), 1) if lamps else 0,
-                    is_primary=key == primary, wattage_buckets=_wattage_buckets(_rank_watts(rows), len(rows)))
+                    is_primary=key == primary, wattage_buckets=_wattage_buckets(ranked, len(rows)))
 
     filters: list[Row] = [{"key": f"{w:g}", "label": f"{w:g}W", "count": n} for w, n in _rank_watts(lamps)[:5]]
     other = len(lamps) - sum(item["count"] for item in filters)
@@ -224,17 +250,9 @@ def build_dimming_analysis(
 
     main = grouped[primary] if primary else []
     ranked = _rank_watts(main)
-    threshold = bands[primary]["threshold_a"] if primary else None
-    saved = config.get("threshold_a") if config and config.get("band_key") == primary else None
-    pct = bands[primary]["reserve_pct"] if primary else None
-    examples: list[Row] = []
-    pct_cleared = sum(_pct_clears(row, pct, threshold) for row in main)
-    for watts, count in ranked[:4]:
-        half = watts * 0.5 / 220
-        if pct is not None:
-            limit = round(watts / 220 * pct / 100, 2)
-            examples.append({"watts": watts, "count": count, "pct_limit_a": limit,
-                             "dim50_a": round(half, 2), "safe_at_dim50": round(half, 2) > limit})
+    primary_simulation = band_simulations.get(primary) if primary else None
+    if primary_simulation is None:
+        primary_simulation = _band_simulation(main, bands[primary] if primary else {}, ranked)
     cycle = _dimming_cycle(cycle_context) if cycle_context else None
     return {
         **({"cycle_context": cycle} if cycle else {}),
@@ -245,10 +263,7 @@ def build_dimming_analysis(
         "bands": list(bands.values()), "primary_band_key": primary, "wattage_filters": filters,
         "primary_top2_wattages": [f"{w:g}W" for w, _ in ranked[:2]],
         "primary_top2_share_pct": round(sum(n for _, n in ranked[:2]) * 100 / len(main), 1) if main else None,
-        "threshold_simulation": _threshold_simulation(main, threshold, ranked, saved) if main and threshold else None,
-        "pct_mode": {"configured": pct is not None, "reserve_pct": pct, "examples": examples,
-                     "estimated_cleared": pct_cleared, "estimated_remain": len(main) - pct_cleared},
-        "dim_floor_mode": _floor_mode(ranked, threshold),
+        "band_simulations": band_simulations, **primary_simulation,
     }
 
 
@@ -276,7 +291,7 @@ def validate_dimming_config(config: Row, analysis: Row, records: list[Row]) -> R
         saved["threshold_a"] = cand
     elif mode == "pct":
         if band["reserve_pct"] is None:
-            raise SmartLightError("本市误报最多的档位未配置预留百分比，暂不能启用百分比模式。")
+            raise SmartLightError("所选档位未配置预留百分比，暂不能启用百分比模式。")
     elif mode == "dim_floor":
         if not _target_floors(records, band)["clearable_count"]:
             raise SmartLightError("当前没有可通过提高最低调光消除的灯具瓦数。")
@@ -371,8 +386,11 @@ def is_plan_record_resolved(
         return _pct_clears(record, band.get("reserve_pct"), reading(record.get("threshold_a", band.get("threshold_a"))))
     if cfg["mode"] == "dim_floor":
         watts = _watts(record)
+        simulation = analysis.get("band_simulations", {}).get(target)
+        if simulation is None:
+            simulation = analysis if target == analysis.get("primary_band_key") else {}
         return any(item["above_threshold"] and item["watts"] == watts
-                   for item in analysis.get("dim_floor_mode", {}).get("items", []))
+                   for item in simulation.get("dim_floor_mode", {}).get("items", []))
     return False
 
 
@@ -498,17 +516,12 @@ def noise_groups(
     for group, keys in NOISE_GROUPS.items():
         hits = [r for r in records if r["rule_key"] in keys]
         analysis = None
-        target = None
         if group == "dimming":
             analysis = build_dimming_analysis(
                 hits, undercurrent_params, unrated_boxes, unrated_disabled, config=cfg, cycle_context=cycle_context,
             )
-            target = analysis
-            if cfg.get("mode") == "dim_floor" and cfg.get("band_key") and cfg["band_key"] != analysis["primary_band_key"]:
-                floors = _target_floors(hits, _target_band(analysis, cfg["band_key"]))
-                target = {**analysis, "dim_floor_mode": floors}
         for row in hits:
-            row["resolved"] = is_plan_record_resolved(row, calibrated, configs, target)
+            row["resolved"] = is_plan_record_resolved(row, calibrated, configs, analysis)
         done = sum(r["resolved"] for r in hits)
         periodic = sum(bool(r["periodic"]) for r in hits)
         groups.append({
@@ -1153,9 +1166,9 @@ def separate_plan_alarms(
             bind = online or recent or name in {"欠流报警", "灯源异常亮灯", "超欠压故障"}
             row.update(controller_code=controller, orphan_sub="7B" if bind else "7A",
                        orphan_action_label="标为待补绑" if bind else "标为待注销")
-            proof = "单控在线" if online else "近七天有带电巡测" if recent else "有电参报警" if bind else "未见近期在用证据"
+            proof = "单控在线" if online else "近 7 天监测到有电" if recent else "有电压或电流告警" if bind else "未见近期在用证据"
             if sample:
-                proof += f"，最近巡测 {sample:%Y-%m-%d %H:%M}"
+                proof += f"，最近监测 {sample:%Y-%m-%d %H:%M}"
                 if volts is not None:
                     proof += f"，{volts:g}V"
                 if watts is not None:

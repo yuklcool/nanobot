@@ -162,7 +162,7 @@ async def test_coordinates_rpc_overlay_and_rollback(tmp_path: Path) -> None:
     assert (await svc.get_canvas_global_search(query=code))["poles"][0]["lat"] == 24.5
     audit = await svc.get_canvas_audit(health_node="pole_coords")
     assert audit["health_detail"]["total_count"] == 1
-    assert "已补录 2 杆" in next(c["summary"] for c in audit["health_cards"] if c["node"] == "pole_coords")
+    assert "原系统缺位置 3 杆，本页已补填 2 杆，剩余 1 杆待标位置" == next(c["summary"] for c in audit["health_cards"] if c["node"] == "pole_coords")
     assert (await svc.act_canvas_coords(action="restore", pole_code=code))["changed"] == 1
     assert (await svc.act_canvas_coords(action="apply_suggested", pole_code=code))["changed"] == 1
     assert (await svc.act_canvas_coords(action="restore", scope="road", road="江北路"))["changed"] == 2
@@ -1134,6 +1134,7 @@ def test_dimming_analysis_cross_city_sodium_and_unknowns() -> None:
     assert [r["threshold_a"] for r in analysis["threshold_simulation"]["candidates"]] == [0.4, 0.32, 0.25, 0.2, 0.15]
     missing = build_dimming_analysis(lamps, {}, 9)
     assert missing["primary_band_key"] == "unmapped" and missing["threshold_simulation"] is None
+    assert missing["band_simulations"] == {}
     assert missing["unrated_active_boxes"] is None
     assert not any(b["threshold_a"] or b["reserve_pct"] for b in missing["bands"])
     assert build_dimming_analysis([], params)["primary_band_key"] is None
@@ -1195,6 +1196,51 @@ def test_dimming_migration_and_snapshot(tmp_path: Path) -> None:
     ledger = SmartLightOpsLedger(tmp_path)
     assert ledger.alarm_calibration_configs() == {"rating": {}, "under05": cfg}
     ledger.close()
+
+
+async def test_dimming_secondary_band_simulations_and_restore(tmp_path: Path) -> None:
+    from nanobot.smartlight.alarm_triage import is_plan_record_resolved
+    from nanobot.webui.smartlight_routes import _dispatch_validated
+
+    params = {"htch003-ledHid-1-lampPower": 120, "htch003-ledHid-1-current": .18,
+              "htch003-ledHid-1-current-pct": 36, "htch003-other-current": .2,
+              "htch003-other-current-pct": 32, "htch003-ledHid-2-current": .26}
+    lamps = [dict(alarm_id=str(i), lamp_post_code=f"乙路{i}", hitch_name="欠流报警", rtu_code="0091",
+                  lamp_type_name=kind, rated_w=watts, voltage=224, lamp_isp=amps, active_power=24,
+                  is_switch_on=100, occur_time="2026-12-28 23:00:00", sample_at="2026-12-29 06:00:00")
+             for i, (kind, watts, amps) in enumerate([("LED", 55, .13), ("LED", 55, .14), ("节能灯", 80, .16)])]
+    data = dict(snapshot_at="2026-12-29 08:00:00", undercurrent_params=params, lamps=lamps,
+                cabinets=[], recovered_cabinets=[], recovered=[], underload=[], observations=[])
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})))
+    rpc = "smartlight.canvas.alarms_calibrate"
+    for mode in ("global", "pct", "dim_floor"):
+        cfg = {"mode": mode, "band_key": "other", **({"threshold_a": .135} if mode == "global" else {})}
+        result = await _dispatch_validated(svc, rpc, dict(action="calibrate", rule_key="under05", dimming_config=cfg))
+        analysis = result["noise_groups"][0]["dimming_analysis"]
+        sims = analysis["band_simulations"]
+        assert set(sims) == {"ledHid-1", "other"} and analysis["primary_band_key"] == "ledHid-1"
+        assert all(analysis[k] == sims["ledHid-1"][k] for k in ("threshold_simulation", "pct_mode", "dim_floor_mode"))
+        other = sims["other"]
+        assert other["pct_mode"]["reserve_pct"] == 32 and other["pct_mode"]["estimated_cleared"] == 1
+        assert other["dim_floor_mode"]["items"][0]["watts"] == 80
+        assert other["dim_floor_mode"]["clearable_count"] == 1
+        for key in sims:
+            options = sims[key]["threshold_simulation"]["candidates"]
+            assert any(o["threshold_a"] == .135 for o in options) == (mode == "global" and key == "other")
+            assert all(o["estimated_cleared"] + o["estimated_remain"] == (1 if key == "other" else 2) for o in options)
+        assert analysis["applied_1a"]["band_key"] == "other"
+        assert svc.ledger.alarm_calibration_configs() == {"under05": cfg}
+        assert result["funnel"]["plan_calibrated"] == 1
+        for row in result["clusters"]:
+            expected = row["band_key"] == "other"
+            assert row["resolved"] == expected
+            assert is_plan_record_resolved(row, {"under05"}, {"under05": cfg}, analysis) == expected
+        restored = await _dispatch_validated(svc, rpc, dict(action="restore", rule_key="under05"))
+        assert not svc.ledger.alarm_calibration_configs()
+        assert restored["funnel"]["plan_calibrated"] == 0 and restored["funnel"]["plan_total"] == 3
+        assert not any(r["resolved"] for r in restored["clusters"])
+    svc.ledger.close()
 
 
 async def test_dimming_granular_calibrations(tmp_path: Path) -> None:
@@ -2731,7 +2777,7 @@ async def test_briefing_year_boundary_renewals_and_lit_alarms(tmp_path: Path) ->
     assert brief["scale"]["expiring_today"] == brief["scale"]["expired_plans"] == 1
     insight = brief["insights"][0]
     assert insight["id"] == "insight-critical-outage"
-    assert "最近巡测 61 杆中已亮灯 58 杆（其中 53 杆带告警亮灯），灭灯 3 杆。" in insight["detail"]
+    assert "最近监测 61 杆中已亮灯 58 杆（其中 53 杆亮灯有告警），灭灯 3 杆。" in insight["detail"]
     assert "调光欠流" in insight["detail"] and "接触器" not in insight["detail"]
     street.update(live_lit_alarm_poles=3, live_unlit_poles=53)
     today = "2027-01-01"
@@ -2932,6 +2978,9 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     assert audit["health_detail"]["rows"][0]["所属道路"] == "爱莲西路"
     assert len({c["node"] for c in audit["health_cards"]}) == 28
     assert all(c["category"] and c["advice"] for c in audit["health_cards"])
+    for card in audit["health_cards"]:
+        copy = card["title"] + card["advice"] + card["summary"]
+        assert not any(word in copy for word in ("巡测", "采集链路", "补录", "均值", "定值", "沉默控制器"))
     assert audit["health_summary"]["checked"] == 28
     assert any("pageNum=1" in u and "pageSize=" in u for u in diag_urls)
 

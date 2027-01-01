@@ -123,11 +123,14 @@ function DimmingSummary({ analysis, pending, showNotice }: {
       {box?.applied && `配电箱回路欠流已处理 ${box.resolved_count} 条。`}
       剩余可处理 {pending} 条。
     </p> : <p className={cn(green, "font-medium")}>{band?.threshold_a != null
-      ? "误报最多的这一档灯具共用同一个下限设置，可先试算效果再决定。" : "先核对灯种、功率和欠流下限。"}配电箱按时段核对基准。</p>}
+      ? "同一档灯具共用一个电流下限，可按档位试算后再决定。" : "先核对灯种、功率和欠流下限。"}配电箱按时段核对基准。</p>}
   </>;
 }
 
-function ParameterTable({ bands }: { bands: DimmingBand[] }) {
+function ParameterTable({ analysis, selectedKey, onSelect }: {
+  analysis: DimmingAnalysis; selectedKey?: string; onSelect?: (key: string) => void;
+}) {
+  const { bands, band_simulations } = analysis;
   const idle = bands.filter(b => !b.hit_count);
   return <div className="overflow-x-auto rounded-lg border">
     <table data-testid="dimming-param-table" className="w-full min-w-[44rem] text-left">
@@ -136,7 +139,7 @@ function ParameterTable({ bands }: { bands: DimmingBand[] }) {
           .map(label => <th key={label} className="whitespace-nowrap px-3 py-2 font-medium">{label}</th>)}</tr>
       </thead>
       <tbody>
-        {bands.filter(b => b.hit_count > 0).map(b => <tr key={b.band_key} className={cn("border-t", b.is_primary && "bg-primary/5")}>
+        {bands.filter(b => b.hit_count > 0).map(b => <tr key={b.band_key} className={cn("border-t", b.band_key === selectedKey && "bg-primary/5")}>
           <th scope="row" className="whitespace-nowrap px-3 py-2 font-semibold">
             <span>{b.label}</span>{b.is_primary && <span className="ml-2 rounded bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">误报最多</span>}
           </th>
@@ -147,6 +150,9 @@ function ParameterTable({ bands }: { bands: DimmingBand[] }) {
             {b.wattage_buckets.map(bucket => <span key={bucket.label} className="whitespace-nowrap">
               {bucket.label} <span className="text-muted-foreground">({bucket.count})</span>
             </span>)}
+            {onSelect && (b.is_primary || band_simulations?.[b.band_key]) &&
+              <button type="button" className={cn(option, "ml-auto")} aria-pressed={b.band_key === selectedKey}
+                onClick={() => onSelect(b.band_key)}>{b.band_key === selectedKey ? "正在试算" : "切到此档试算"}</button>}
           </div></td>
         </tr>)}
         {!!idle.length && <tr className="border-t text-muted-foreground">
@@ -168,12 +174,13 @@ function ParameterTable({ bands }: { bands: DimmingBand[] }) {
 type Candidate = NonNullable<DimmingAnalysis["threshold_simulation"]>["candidates"][number];
 const modes = ["方案一：调低该档电流下限", "方案二：改按额定电流百分比报警", "方案三：提高小瓦数灯最低亮度"];
 
-function Strategies({ analysis, mode, setMode, choice, select }: {
-  analysis: DimmingAnalysis; mode: number; setMode: (index: number) => void;
+type BandSimulation = NonNullable<DimmingAnalysis["band_simulations"]>[string];
+
+function Strategies({ analysis, band, total, mode, setMode, choice, select }: {
+  analysis: BandSimulation; band: DimmingBand; total: number; mode: number; setMode: (index: number) => void;
   choice?: Candidate; select: (value: number) => void;
 }) {
   const id = useId();
-  const band = primaryBand(analysis);
   const { threshold_simulation: simulation, pct_mode: pct, dim_floor_mode: floor } = analysis;
   return <div className="space-y-3">
     <div role="tablist" aria-label="处理方案" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
@@ -214,8 +221,8 @@ function Strategies({ analysis, mode, setMode, choice, select }: {
             {choice.safety_note}
           </div>
         </div>
-        <p className="text-muted-foreground">只试算误报最多的档位，共 {band.hit_count} 条。{analysis.single_lamp_count > band.hit_count &&
-          `其他档位 ${analysis.single_lamp_count - band.hit_count} 条不受影响。`}{simulation.basis_note}</p>
+        <p className="text-muted-foreground">本次只试算「{band.label}」，共 {band.hit_count} 条。{total > band.hit_count &&
+          `其他档位 ${total - band.hit_count} 条不受影响。`}{simulation.basis_note}</p>
         <p className="rounded-md bg-primary/5 px-3 py-2 font-medium text-primary">
           原系统：单灯告警参数 / 欠流阈值 / {band.label}，{choice.safety_level === "current" ? "维持 " + amps(band.threshold_a)
             : "由 " + amps(band.threshold_a) + " 改为 " + amps(choice.threshold_a)}。试算不修改现场参数。
@@ -228,7 +235,7 @@ function Strategies({ analysis, mode, setMode, choice, select }: {
           <p className="text-sm font-semibold text-primary">下限 {amps(row.pct_limit_a)}</p>
           <p className={row.safe_at_dim50 ? green : orange}>调光 50% 约 {amps(row.dim50_a)}，{row.safe_at_dim50 ? "高于下限" : "仍需核查"}</p>
         </div>)}</div>
-      </> : <p>当前城市未配置百分比参数，需先在原系统补齐。</p>)}
+      </> : <p>当前档位未配置百分比参数，需先在原系统补齐。</p>)}
       {mode === 2 && (floor.items.length ? <>
         <p>保持该档下限 {amps(band?.threshold_a ?? null)}，按 220V 折算调光 50% 时可能触发欠流的灯具，共 {floor.covered_count} 条。</p>
         <div className={tiles}>{floor.items.map(row => <div key={row.watts} className="space-y-1 rounded-lg border bg-background p-3">
@@ -303,10 +310,11 @@ type ApplyCalibration = (
   key: NoiseGroupKey | "all" | "under05" | "rating", restore: boolean, config?: DimmingCalibrationConfig | NoiseRuleCalibrationConfig,
 ) => Promise<boolean>;
 
-function LampActions({ analysis, mode, choice, disabled, apply }: {
-  analysis: DimmingAnalysis; mode: number; choice?: Candidate; disabled: boolean; apply: ApplyCalibration;
+function LampActions({ analysis, band, saved, mode, choice, disabled, apply }: {
+  analysis: BandSimulation; band?: string; saved: DimmingAnalysis["applied_1a"];
+  mode: number; choice?: Candidate; disabled: boolean; apply: ApplyCalibration;
 }) {
-  const { applied_1a: saved, pct_mode: pct, dim_floor_mode: floor, primary_band_key: band } = analysis;
+  const { pct_mode: pct, dim_floor_mode: floor } = analysis;
   let config: DimmingCalibrationConfig | undefined;
   let label = "暂无可用的单灯调光欠流方案";
   if (band && mode === 0 && choice) {
@@ -339,13 +347,22 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
 }) {
   const { applied_1a: saved, applied_1b: boxState } = analysis;
   const [mode, setMode] = useState(saved?.mode === "pct" ? 1 : saved?.mode === "dim_floor" ? 2 : 0);
-  const [selected, select] = useState<number | undefined>(
-    saved?.band_key === analysis.primary_band_key ? saved?.threshold_a ?? undefined : undefined,
-  );
+  const [selectedBandKey, setSelectedBandKey] = useState(saved?.band_key || analysis.primary_band_key);
+  const [selected, select] = useState<number | undefined>(saved?.threshold_a ?? undefined);
   const [filter, setFilter] = useState("all");
   const main = primaryBand(analysis);
-  const simulation = analysis.threshold_simulation;
-  const choice = simulation?.candidates.find(c => c.threshold_a === selected)
+  const hits = analysis.bands.filter(b => b.hit_count > 0);
+  const showSwitcher = hits.length > 1 && !!analysis.band_simulations;
+  const band = hits.find(b => b.band_key === selectedBandKey && analysis.band_simulations?.[b.band_key]) ?? main;
+  const trial = (band && analysis.band_simulations?.[band.band_key]) ?? analysis;
+  const simulation = trial.threshold_simulation;
+  const switchBand = (key: string) => {
+    if (key === band?.band_key) return;
+    setSelectedBandKey(key);
+    select(undefined);
+    setFilter("all");
+  };
+  const choice = simulation?.candidates.find(c => band?.band_key === selectedBandKey && c.threshold_a === selected)
     ?? simulation?.candidates.find(c => c.threshold_a === simulation.default_candidate_a);
   const filters = analysis.wattage_filters;
   const visible = items.filter(row => {
@@ -355,6 +372,9 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
     const watt = filters.find(f => f.key !== "other" && Number(f.key) === row.rated_w);
     return (watt?.key ?? "other") === filter;
   });
+  if (showSwitcher) {
+    visible.sort((a, b) => Number(b.band_key === band?.band_key) - Number(a.band_key === band?.band_key));
+  }
   const chips = [
     { key: "all", label: "全部", count: analysis.single_lamp_count + analysis.cabinet_rating_count },
     ...(analysis.cabinet_rating_count ? [{ key: "cabinet", label: "配电箱回路欠流", count: analysis.cabinet_rating_count }] : []),
@@ -371,16 +391,28 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
         {saved && <p className={cn(green, "w-fit rounded-md bg-emerald-500/10 px-2 py-1 font-semibold")}>
           已生效：{saved.summary}（已处理 {saved.resolved_count} 条 / 剩余 {saved.remaining_count} 条）
         </p>}
-        {saved?.band_key && saved.band_key !== main?.band_key &&
-          <p className={orange}>误报最多的档位已变化。更新单灯调光欠流设置会替换原档位设置。</p>}
         {main && <p>误报最多的档位为 <strong className="text-primary">{main.label}</strong>，占单灯欠流误报的 {main.share_pct}%
           {!!analysis.primary_top2_wattages.length && `，其中 ${analysis.primary_top2_wattages.join("/")} 占该档 ${analysis.primary_top2_share_pct}%`}。
           {main.threshold_a == null ? "请先核对档位和下限。" : "同档共用一个电流下限，无需逐灯修改。"}</p>}
       </header>
       <p className="text-[11px] text-muted-foreground sm:hidden">左右滑动表格查看各档误报条数和瓦数分布</p>
-      <ParameterTable bands={analysis.bands} />
-      {!!main && <Strategies analysis={analysis} mode={mode} setMode={setMode} choice={choice} select={select} />}
-      {(main || saved) && <LampActions analysis={analysis} mode={mode} choice={choice} disabled={disabled} apply={apply} />}
+      <ParameterTable analysis={analysis} selectedKey={band?.band_key} onSelect={showSwitcher ? switchBand : undefined} />
+      {showSwitcher && <div role="group" aria-label="试算档位" className={wrap}>
+        <strong>试算档位</strong>
+        {hits.map(b => {
+          const unavailable = b !== main && !analysis.band_simulations?.[b.band_key];
+          return <button key={b.band_key} type="button" className={cn(option, "disabled:opacity-60")}
+            disabled={unavailable} aria-pressed={b === band} onClick={() => switchBand(b.band_key)}>
+            {b.label}（{b.hit_count} 条）{unavailable && "暂不能试算"}
+          </button>;
+        })}
+      </div>}
+      {band && <Strategies analysis={trial} band={band} total={analysis.single_lamp_count}
+        mode={mode} setMode={setMode} choice={choice} select={select} />}
+      {saved?.band_key && band && saved.band_key !== band.band_key &&
+        <p className={orange}>应用「{band.label}」会替换已生效的「{saved.band_label}」设置。</p>}
+      {(band || saved) && <LampActions analysis={trial} band={band?.band_key} saved={saved}
+        mode={mode} choice={choice} disabled={disabled} apply={apply} />}
     </section>
     <section data-testid="dimming-cabinets" className="space-y-2 rounded-xl border p-3">
       <div className={wrap}>
@@ -423,8 +455,8 @@ function DimmingReview({ analysis, items, query, locate, onPatrol, disabled, app
       </div>
       {query && <p className="text-muted-foreground">搜索和筛选只影响抽检列表，参数表与试算仍按全城误报统计。</p>}
     </div>
-    <Details key={filter + query} items={visible} onPatrol={onPatrol} locate={locate}
-      comparison={mode === 0 && choice ? { band: analysis.primary_band_key, bands: analysis.bands, candidate: choice } : undefined} />
+    <Details key={band?.band_key + ":" + filter + query} items={visible} onPatrol={onPatrol} locate={locate}
+      comparison={mode === 0 && choice && band ? { band: band.band_key, bands: analysis.bands, candidate: choice } : undefined} />
   </>;
 }
 

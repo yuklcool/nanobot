@@ -5376,6 +5376,72 @@ describe("Lighting asset shortcuts", () => {
     } finally { view.unmount(); }
   });
 
+  it("switches the simulated band in all three modes and applies only the selected band", async () => {
+    const fixture = dimmingFixture();
+    const group = fixture.noise_groups[0];
+    const main = group.dimming_analysis;
+    const other = { ...main.bands[1], band_key: "other", label: "其他灯种", family: "other",
+      threshold_a: 0.2, reserve_pct: 32, wattage_buckets: [{ label: "80W", watts: 80, count: 1 }] };
+    const simulation = {
+      threshold_simulation: { ...main.threshold_simulation, default_candidate_a: 0.14, candidates: [
+        { ...main.threshold_simulation.candidates[0], threshold_a: 0.2, estimated_remain: 1 },
+        { ...main.threshold_simulation.candidates[1], threshold_a: 0.14, estimated_cleared: 1 },
+        { ...main.threshold_simulation.candidates[1], threshold_a: 0.18, safety_level: "conservative",
+          estimated_cleared: 0, estimated_remain: 1, direct_cleared: 0, direct_remain: 1 },
+      ] },
+      pct_mode: { configured: true, reserve_pct: 32, estimated_cleared: 1, estimated_remain: 0, examples: [
+        { watts: 80, count: 1, pct_limit_a: 0.12, dim50_a: 0.18, safe_at_dim50: true }] },
+      dim_floor_mode: { covered_count: 1, clearable_count: 1, items: [
+        { watts: 80, count: 1, min_dimming_pct: 60, current_a: 0.2182, above_threshold: true }] },
+    };
+    const apply = vi.fn().mockResolvedValue(true);
+    const panel = (saved = false) => {
+      const data = normalizeAlarms({ ...fixture,
+        clusters: fixture.clusters.map((row, i) => i === 2 ? { ...row, band_key: "other", threshold_a: 0.2,
+          rated_w: 80, measured_a: 0.16, resolved: saved } : row),
+        noise_groups: [{ ...group, dimming_analysis: { ...main, bands: [main.bands[0], other],
+          wattage_filters: [main.wattage_filters[0], { key: "80", label: "80W", count: 1 }],
+          band_simulations: { "ledHid-1": main, other: simulation },
+          applied_1a: saved ? { mode: "global", band_key: "other", band_label: "其他灯种", threshold_a: 0.14,
+            summary: "其他灯种电流下限调至 0.14A", resolved_count: 1, remaining_count: 2 } : null,
+        } }, ...fixture.noise_groups.slice(1)] });
+      return <ToastProvider><NoiseGovernancePanel data={data} keyword="" onKeywordChange={vi.fn()} canApply busy={false}
+        apply={apply} locate={vi.fn()} /></ToastProvider>;
+    };
+    const view = render(panel());
+    const switcher = () => within(screen.getByRole("group", { name: "试算档位" }));
+    const applyChoice = async (config: object) => {
+      await act(async () => { fireEvent.click(within(screen.getByTestId("dimming-1a-actions")).getByRole("button")); });
+      expect(apply).toHaveBeenLastCalledWith("under05", false, { ...config, band_key: "other" });
+    };
+    try {
+      fireEvent.click(screen.getByTestId("noise-group-dimming"));
+      expect(switcher().getByRole("button", { name: /LED.*2 条/ })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("alarm-cluster-PLAN-2")).toHaveTextContent("本次不调整");
+      fireEvent.click(screen.getByRole("button", { name: /0.18A.*现行/ }));
+      fireEvent.click(within(screen.getByTestId("dimming-filters")).getByText(/55W/));
+      fireEvent.click(within(screen.getByTestId("dimming-param-table")).getByText("切到此档试算"));
+      expect(switcher().getByRole("button", { name: /其他灯种.*1 条/ })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("alarm-cluster-PLAN-2")).toHaveTextContent("实测 0.16A > 0.14A 可消");
+      expect(screen.getByTestId("alarm-cluster-PLAN-0")).toHaveTextContent("本次不调整");
+      expect(screen.getByTestId("dimming-estimate")).toHaveTextContent("预计可消除1 条");
+      await applyChoice({ mode: "global", threshold_a: 0.14 });
+      fireEvent.click(screen.getByRole("tab", { name: /方案二/ }));
+      expect(screen.getByText(/下限 0.12A/)).toBeVisible();
+      await applyChoice({ mode: "pct" });
+      fireEvent.click(screen.getByRole("tab", { name: /方案三/ }));
+      expect(screen.getByText("最低调光 60%")).toBeVisible();
+      await applyChoice({ mode: "dim_floor" });
+      fireEvent.click(switcher().getByRole("button", { name: /LED/ }));
+      expect(screen.getByText("最低调光 75%")).toBeVisible();
+      view.rerender(panel(true));
+      expect(switcher().getByRole("button", { name: /其他灯种/ })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("当前选择已生效，无需重复应用")).toBeDisabled();
+      fireEvent.click(switcher().getByRole("button", { name: /LED/ }));
+      expect(screen.getByText(/会替换已生效的「其他灯种」设置/)).toBeVisible();
+    } finally { view.unmount(); }
+  });
+
   it("renders live dimming analysis, compares candidates and filters lamp and cabinet samples", () => {
     const data = normalizeAlarms(dimmingFixture());
     const locate = vi.fn();
@@ -5392,12 +5458,25 @@ describe("Lighting asset shortcuts", () => {
       ]);
       expect(group).not.toHaveTextContent(/方式 [ABC]|(?:^|[^.\d])1[AB]\b/);
       const table = within(screen.getByTestId("dimming-param-table"));
+      expect(screen.queryByRole("group", { name: "试算档位" })).toBeNull();
       expect(table.getAllByRole("columnheader")).toHaveLength(5);
       expect(table.getByText("误报最多").closest("tr")).toHaveTextContent("LED ≤130W");
       const sodium = within(table.getByText("钠灯 ≤280W").closest("tr")!);
       expect(sodium.getByText("未配置")).toBeVisible();
       expect(sodium.getByText("-")).toBeVisible();
       expect(table.getAllByRole("row")).toHaveLength(4);
+      const analysis = data.noise_groups![0].dimming_analysis!;
+      const { threshold_simulation, pct_mode, dim_floor_mode } = analysis;
+      analysis.band_simulations = { "ledHid-1": { threshold_simulation, pct_mode, dim_floor_mode } };
+      view.rerender(panel());
+      expect(screen.getByRole("button", { name: /钠灯.*暂不能试算/ })).toBeDisabled();
+      analysis.bands[1].hit_count = 0;
+      view.rerender(panel());
+      expect(screen.queryByRole("group", { name: "试算档位" })).toBeNull();
+      expect(screen.queryByText("正在试算")).toBeNull();
+      analysis.bands[1].hit_count = 1;
+      delete analysis.band_simulations;
+      view.rerender(panel());
       expect(screen.getByTestId("dimming-estimate")).toHaveTextContent("预计可消除2 条");
       const first = screen.getByTestId("alarm-cluster-PLAN-0");
       expect(first).toHaveTextContent("实测 0.13A > 0.12A 可消");
@@ -5440,7 +5519,7 @@ describe("Lighting asset shortcuts", () => {
       view.rerender(panel());
       fireEvent.click(screen.getByText(/可消除明细/));
       fireEvent.click(screen.getByRole("tab", { name: /方案二/ }));
-      expect(screen.getByText(/当前城市未配置百分比参数/)).toBeVisible();
+      expect(screen.getByText(/当前档位未配置百分比参数/)).toBeVisible();
       expect(view.container).not.toHaveTextContent(/htch|under05|lamp_isp|ledHid|sodium/);
     } finally { view.unmount(); }
   });
