@@ -5213,6 +5213,42 @@ describe("Lighting asset shortcuts", () => {
     };
   }
 
+  it("shows the dimming cycle without adding evening clearances to live or empty counts", () => {
+    const fixture = dimmingFixture();
+    const panel = (phase: string, cleared: number, notice: string, empty = false) => {
+      const count = empty ? 0 : 4;
+      const group = fixture.noise_groups[0];
+      const data = normalizeAlarms({ ...fixture, clusters: empty ? [] : fixture.clusters,
+        funnel: { raw_total: count, plan_total: count, actionable_events: 0 },
+        noise_groups: [{ ...group, can_count: count, pending_count: count, dimming_analysis: {
+          ...group.dimming_analysis, single_lamp_count: empty ? 0 : 3, cabinet_rating_count: empty ? 0 : 1,
+          cycle_context: { phase, sunrise: "06:23", sunset: "18:42", dimming_start: "22:00",
+            evening_cleared_arms: cleared, notice },
+        } }, ...fixture.noise_groups.slice(1)] });
+      return <ToastProvider><AlarmsFunnelView data={data} loading={false} filter="plan_false" onFilterChange={vi.fn()}
+        onDispose={vi.fn()} onCalibrate={vi.fn()} onExportRepairXlsx={vi.fn()}
+        onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    };
+    const view = render(panel("evening_full", 1733, "满亮后已消警，不计入当前漏斗"));
+    const rail = screen.getByTestId("noise-group-dimming");
+    expect(rail).toHaveTextContent("4 条");
+    expect(rail).toHaveTextContent("开灯已自消 1,733 盏");
+    expect(screen.getByText("满亮后已消警，不计入当前漏斗")).toHaveClass("bg-blue-500/10");
+    expect(screen.getByTestId("alarms-funnel-cards")).not.toHaveTextContent("1,733");
+    for (const [phase, notice] of [["daytime", "昨夜半夜调光冻留"], ["midnight_dimming", "半夜调光持续上报"]]) {
+      view.rerender(panel(phase, 1733, notice));
+      expect(screen.getByText(notice)).toHaveClass("bg-muted/60");
+      expect(rail).not.toHaveTextContent("开灯已自消");
+    }
+    view.rerender(panel("evening_full", 0, "当前处于开灯满亮时段"));
+    expect(rail).not.toHaveTextContent("开灯已自消");
+    view.rerender(panel("evening_full", 1733, "满亮后已消警", true));
+    expect(rail).toHaveTextContent("0 条");
+    expect(screen.getByText("本类当前无待消除误报").parentElement).toHaveTextContent("满亮后已消警");
+    expect(screen.getAllByText("满亮后已消警")).toHaveLength(1);
+    view.unmount();
+  });
+
   it("applies dimming analysis modes and restores each section without changing the other", async () => {
     const fixture = dimmingFixture();
     const calibrate = vi.fn().mockResolvedValue(undefined);

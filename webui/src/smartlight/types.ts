@@ -536,6 +536,14 @@ export interface DimmingBand {
 }
 
 export interface DimmingAnalysis {
+  cycle_context?: {
+    phase: "daytime" | "evening_full" | "midnight_dimming";
+    sunrise: string;
+    sunset: string;
+    dimming_start: string;
+    evening_cleared_arms: number;
+    notice: string;
+  };
   applied_1a?: {
     mode: DimmingCalibrationConfig["mode"] | "all"; band_key: string | null; band_label: string | null;
     threshold_a: number | null; reserve_pct: number | null; summary: string;

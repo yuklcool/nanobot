@@ -10,7 +10,14 @@ from statistics import median
 from typing import Any
 
 from nanobot.smartlight.alarm_evidence import alarm_stamp as _stamp
-from nanobot.smartlight.alarm_evidence import cabinet_description, clock_distance, duration, lamp_extras
+from nanobot.smartlight.alarm_evidence import (
+    cabinet_description,
+    clock_distance,
+    duration,
+    lamp_extras,
+    night_lighting_label,
+    parse_clock,
+)
 from nanobot.smartlight.electrical import (
     parse_undercurrent_params,
     reading,
@@ -158,9 +165,36 @@ def _threshold_simulation(
     }
 
 
+def _dimming_cycle(source: Row) -> Row | None:
+    """History explains the live count but never contributes records to it."""
+    stamp = _stamp(source.get("snapshot_at"))
+    if not stamp:
+        return None
+    rise = parse_clock(source.get("today_sunrise")) or time(7, 15)
+    setting = parse_clock(source.get("today_sunset")) or time(17, 53)
+    dim = time(22)
+    cleared = int(source.get("dimming_evening_cleared_arms") or 0)
+    if rise <= stamp.time() < setting:
+        phase = "daytime"
+        notice = (f"昨夜半夜调光冻留，今晚开灯满亮（约 {setting:%H:%M}）后原系统会自动消警，"
+                  f"{dim:%H:%M} 调光后将再次复发。")
+    elif setting <= stamp.time() < dim:
+        phase = "evening_full"
+        if cleared > 0:
+            notice = (f"今晚开灯已自动消警 {cleared:,} 盏（{setting:%H:%M} 满亮后原系统自动消除，不计入当前漏斗；"
+                      f"{dim:%H:%M} 调光后将再次复发）。")
+        else:
+            notice = f"当前处于开灯满亮时段，部分半夜调光欠流会在满亮后自动消警，{dim:%H:%M} 调光后将再次复发。"
+    else:
+        phase = "midnight_dimming"
+        notice = "当前处于半夜调光时段，小瓦数灯具欠流误报正在持续上报。"
+    return {"phase": phase, "sunrise": f"{rise:%H:%M}", "sunset": f"{setting:%H:%M}",
+            "dimming_start": f"{dim:%H:%M}", "evening_cleared_arms": cleared, "notice": notice}
+
+
 def build_dimming_analysis(
     records: list[Row], undercurrent_params: Any, unrated_boxes: int | None = None, unrated_disabled: int | None = None,
-    *, config: Row | None = None,
+    *, config: Row | None = None, cycle_context: Row | None = None,
 ) -> Row:
     """A single immutable snapshot supplies the distribution, estimates and cabinet comparison."""
     bands = undercurrent_param_bands(undercurrent_params)
@@ -201,7 +235,9 @@ def build_dimming_analysis(
             limit = round(watts / 220 * pct / 100, 2)
             examples.append({"watts": watts, "count": count, "pct_limit_a": limit,
                              "dim50_a": round(half, 2), "safe_at_dim50": round(half, 2) > limit})
+    cycle = _dimming_cycle(cycle_context) if cycle_context else None
     return {
+        **({"cycle_context": cycle} if cycle else {}),
         "single_lamp_count": len(lamps), "cabinet_rating_count": len(cabinets), "cabinet_items": cabinets,
         "unrated_boxes": unrated_boxes, "unrated_disabled": unrated_disabled,
         "unrated_active_boxes": max(0, unrated_boxes - unrated_disabled)
@@ -440,6 +476,7 @@ def noise_groups(
     records: list[Row], clusters: list[Row], calibrated: set[str], *, undercurrent_params: Any = None,
     unrated_boxes: int | None = None, unrated_disabled: int | None = None,
     calibration_configs: dict[str, Row] | None = None, settings: Row | None = None,
+    cycle_context: Row | None = None,
 ) -> list[Row]:
     """Annotate response records once so all counts reflect the same per-event decisions."""
     configs = calibration_configs or {}
@@ -463,7 +500,9 @@ def noise_groups(
         analysis = None
         target = None
         if group == "dimming":
-            analysis = build_dimming_analysis(hits, undercurrent_params, unrated_boxes, unrated_disabled, config=cfg)
+            analysis = build_dimming_analysis(
+                hits, undercurrent_params, unrated_boxes, unrated_disabled, config=cfg, cycle_context=cycle_context,
+            )
             target = analysis
             if cfg.get("mode") == "dim_floor" and cfg.get("band_key") and cfg["band_key"] != analysis["primary_band_key"]:
                 floors = _target_floors(hits, _target_band(analysis, cfg["band_key"]))
@@ -604,10 +643,13 @@ def retention_reason(row: Row, now: datetime | None) -> str:
         age = f"已持续 {duration(now - first)}" if first and now and now >= first else "时长待核"
         return f"无归属告警{age}，涉及{name}，先排查现场安全风险再核实台账。"
     if group in {"switch_window", "early_shutoff", "sunrise_daylit"}:
-        timing, delta = clock_distance(row, sunrise_only=group == "sunrise_daylit")
+        night = night_lighting_label(row) if group == "sunrise_daylit" else None
+        timing, delta = (night, None) if night else clock_distance(row, sunrise_only=group == "sunrise_daylit")
         if row.get("safety_block") or row.get("later_dark"):
             return f"{timing}，同杆或同箱存在安全告警或后续灭灯证据，不能按时序误报消除。"
         if group == "sunrise_daylit":
+            if night:
+                return f"{night}，不属于清晨回传延迟，请核对控灯计划与配电箱状态。"
             if delta is not None and not -10 <= delta <= 25:
                 return f"{timing}，非清晨回传延迟，请核对亮灯计划和时钟。"
             return f"{timing}，未能确认首次和末次告警均在同一清晨关灯窗口，请核查是否常亮。"

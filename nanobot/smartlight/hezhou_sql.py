@@ -2427,9 +2427,7 @@ lamp_items AS (
            CASE WHEN lp.lamp_post_id IS NULL THEN COALESCE(NULLIF(rep.lamp_code, ''),
                (SELECT al.alone_lamp_code FROM sl.l_alonelamp al WHERE al.alone_lamp_id=live.alone_lamp_id))
            END AS orphan_controller,
-           CASE WHEN m.hitch_dic_id IN ('htch074', 'htch006') THEN
-              (SELECT sunrise_time FROM sl.b_sunrise_set WHERE sunrise_set_date=m.last_date::date LIMIT 1)
-           END AS alarm_sunrise,
+           event_sun.sunrise_time AS alarm_sunrise, event_sun.sunset_time AS alarm_sunset,
            CASE WHEN m.hitch_dic_id IN ('htch074', 'htch006') THEN
               (SELECT MIN(t.off_time1) FROM sl.r_rturoad rd JOIN sl.r_road_switch sw USING(road_switch_id)
                JOIN sl.r_rturelay rl ON rl.rturelay_id=sw.rturelay_id AND rl.rtu_id=r.rtu_id
@@ -2442,6 +2440,11 @@ lamp_items AS (
            lt.enum_item_name AS lamp_type_name,
            rated.lamp_power AS rated_w, lc.cop_date AS sample_at, lc.voltage, lc.active_power, lc.lamp_isp, lc.is_switch_on
     FROM merged_active_lamp_alarms m
+    LEFT JOIN LATERAL (
+        SELECT sunrise_time, sunset_time FROM sl.b_sunrise_set
+        WHERE m.hitch_dic_id IN ('htch074', 'htch006') AND sunrise_set_date = m.last_date::date
+        LIMIT 1
+    ) event_sun ON TRUE
     LEFT JOIN sl.r_rtu r ON r.rtu_id = m.resolved_rtu_id
     LEFT JOIN sl.l_lamppost lp ON lp.lamp_post_id = m.resolved_lamp_post_id
     LEFT JOIN sl.l_hitch_alarm live ON m.origin_tbl='live' AND live.hitch_alarm_id=m.alarm_id
@@ -2494,7 +2497,14 @@ self_recovered_lamp AS (
     {_RECOVERED_LAMP_SELECTION}
 )
 SELECT
-    (NOW() AT TIME ZONE 'Asia/Shanghai')::text AS snapshot_at,
+    clock.stamp::text AS snapshot_at,
+    solar.sunrise_time::text AS today_sunrise, solar.sunset_time::text AS today_sunset,
+    (SELECT COUNT(DISTINCT (h.lamp_post_id, h.lamp_effect_id))
+     FROM sl.l_his_hitch_alarm h
+     WHERE h.hitch_dic_id = 'htch003'
+       AND h.conduct_date >= COALESCE(clock.today + solar.sunset_time::time - INTERVAL '45 minutes',
+                                      clock.today + TIME '17:00')
+       AND h.conduct_date <= clock.stamp) AS dimming_evening_cleared_arms,
     (SELECT starts::text FROM night) AS night_start, (SELECT ends::text FROM night) AS night_end,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured) AS unrated_boxes,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured AND disabled) AS unrated_disabled,
@@ -2510,7 +2520,11 @@ SELECT
     (SELECT JSON_AGG(m ORDER BY m.occur_time DESC, m.alarm_id) FROM lamp_items m) AS lamps,
     (SELECT JSON_AGG(x ORDER BY x.last_seen_time DESC, x.alarm_id) FROM self_recovered_lamp x) AS recovered,
     (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
-     WHERE a.conduct_statue = 1) AS recovered_cabinets;
+     WHERE a.conduct_statue = 1) AS recovered_cabinets
+FROM sun_today clock
+LEFT JOIN LATERAL (
+    SELECT sunrise_time, sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = clock.today LIMIT 1
+) solar ON TRUE;
 """
 
 

@@ -2322,6 +2322,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "patrol_alarms": by_pole,
             "repair_details": repair_details,
             "undercurrent_params": uc_params,
+            "cycle_context": {key: result.get(key) for key in (
+                "snapshot_at", "today_sunrise", "today_sunset", "dimming_evening_cleared_arms",
+            )},
         }
         if read_revision == self._ledger.revision():
             self._alarm_revision = read_revision
@@ -4376,7 +4379,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         groups = noise_groups(
             records, all_clusters, calibrated, undercurrent_params=snap.get("undercurrent_params"),
             unrated_boxes=snap["funnel"].get("unrated_boxes"), unrated_disabled=snap["funnel"].get("unrated_disabled"),
-            calibration_configs=configs, settings=snap["funnel"],
+            calibration_configs=configs, settings=snap["funnel"], cycle_context=snap.get("cycle_context"),
         )
         rules: list[dict[str, Any]] = []
         uc_note = undercurrent_rule_note(cast(dict[str, float] | None, snap.get("undercurrent_params")))

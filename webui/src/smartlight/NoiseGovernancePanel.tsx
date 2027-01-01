@@ -96,11 +96,25 @@ const primaryBand = (analysis: DimmingAnalysis) => analysis.bands.find(b => b.ba
 const option = "rounded-full border bg-card px-2.5 py-1 font-medium hover:border-primary/60 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary";
 const tiles = "grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))]";
 
-function DimmingSummary({ analysis, pending }: { analysis: DimmingAnalysis; pending: number }) {
+function eveningCleared(cycle: DimmingAnalysis["cycle_context"]) {
+  return cycle?.phase === "evening_full" && cycle.evening_cleared_arms > 0 ? cycle.evening_cleared_arms : 0;
+}
+
+function DimmingNotice({ cycle }: { cycle: DimmingAnalysis["cycle_context"] }) {
+  if (!cycle?.notice) return null;
+  return <p className={eveningCleared(cycle)
+    ? "rounded-md bg-blue-500/10 px-2.5 py-1.5 text-blue-900 dark:text-blue-100"
+    : "rounded-md bg-muted/60 px-2.5 py-1 text-muted-foreground"}>{cycle.notice}</p>;
+}
+
+function DimmingSummary({ analysis, pending, showNotice }: {
+  analysis: DimmingAnalysis; pending: number; showNotice: boolean;
+}) {
   const band = primaryBand(analysis);
   const { applied_1a: lamp, applied_1b: box } = analysis;
   return <>
     <p className="font-semibold">单灯公共参数（{analysis.single_lamp_count} 条） / 配电箱分时基准（{analysis.cabinet_rating_count} 条）</p>
+    {showNotice && <DimmingNotice cycle={analysis.cycle_context} />}
     <p className="text-muted-foreground">原设置：{band
       ? `主因：${band.label}，现行下限${amps(band.threshold_a)}（占 ${band.share_pct}%）`
       : "暂无单灯欠流命中"}</p>
@@ -482,6 +496,7 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
         const key = g.group_key;
         const selected = key === active;
         const finished = g.can_count > 0 && !g.pending_count;
+        const cleared = eveningCleared(g.dimming_analysis?.cycle_context);
         const state = finished ? `已消 ${g.applied_count}` : g.applied_count
           ? `已处理 ${g.applied_count}/${g.can_count}` : `${g.can_count} 条`;
         return <button type="button" key={key} data-testid={"noise-group-" + key} aria-pressed={selected}
@@ -490,7 +505,7 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
             "[@container(max-width:1023.99px)]:rounded-full [@container(max-width:1023.99px)]:border",
             "[@container(min-width:1024px)]:w-full [@container(min-width:1024px)]:border-l-[3px] [@container(min-width:1024px)]:py-2.5",
             selected ? "border-primary bg-primary/10 text-primary" : "bg-card hover:bg-muted [@container(min-width:1024px)]:border-l-transparent",
-            !selected && !g.can_count && !hits?.get(key) && "opacity-[0.65]")}>
+            !selected && !g.can_count && !cleared && !hits?.get(key) && "opacity-[0.65]")}>
           <span className="flex items-center justify-between gap-2 whitespace-nowrap font-semibold">
             <span>{copy[key].short}</span>
             <span className={cn("rounded px-1.5 text-[11px]", hits ? "bg-primary/10 text-primary" :
@@ -502,6 +517,9 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
           <span className="mt-1 hidden justify-between gap-2 text-muted-foreground [@container(min-width:1024px)]:flex">
             <span>{copy[key].tag}</span><span>留真故障 {g.keep_count}</span>
           </span>
+          {cleared > 0 && <span className="mt-1 block text-[11px] tabular-nums text-blue-800 dark:text-blue-200">
+            开灯已自消 {cleared.toLocaleString("zh-CN")} 盏
+          </span>}
           {!!g.applied_count && g.can_count > 0 &&
             <span className="mt-1.5 hidden h-1 overflow-hidden rounded-full bg-muted [@container(min-width:1024px)]:block">
               <span className="block h-full rounded-full bg-emerald-500" style={{ width: g.applied_count / g.can_count * 100 + "%" }} />
@@ -665,7 +683,8 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
             </div>
           </div>
           <div className="space-y-0.5">
-            {dimming ? <DimmingSummary analysis={dimming} pending={active.pending_count} /> : card ? <NoiseSummary data={card} /> : <>
+            {dimming ? <DimmingSummary analysis={dimming} pending={active.pending_count} showNotice={!empty || keep} />
+              : card ? <NoiseSummary data={card} /> : <>
               <p className="text-muted-foreground">{active.group_key === "lit_stale" ? "原状态" : "原设置"}：{beforeText(data, active.group_key)}</p>
               <p className={cn(green, "font-semibold")}>↓ 改为：{afterText(data, active.group_key)}</p>
             </>}
@@ -707,6 +726,7 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
         </div>
         {!keep && empty ? <div className="space-y-1 rounded-lg border border-dashed bg-muted/30 p-5 text-center">
           <p className={cn(green, "font-semibold")}>本类当前无待消除误报</p>
+          <DimmingNotice cycle={dimming?.cycle_context} />
           <p className="text-muted-foreground">可切换至「消不掉，留真故障」查看保留维修的记录。</p>
         </div> : !keep && card ? <NoiseCardDetails key={card.kind} data={card} rows={current}
           matchingIds={query ? new Set(canItems.map(r => r.event_id)) : undefined}

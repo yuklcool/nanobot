@@ -87,6 +87,31 @@ def _evidence(timeline: str, telemetry: str, verdict: str, advice: str) -> Row:
     return {"evidence_detail": detail, "evidence": "。".join(s.rstrip("。") for s in detail.values()) + "。"}
 
 
+def parse_clock(value: Any) -> time | None:
+    raw = str(value or "").strip()
+    try:
+        return time.fromisoformat("0" + raw if raw[1:2] == ":" else raw).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _alarm_time_label(row: Row, at: datetime) -> str:
+    first = alarm_stamp(row.get("occur_time"))
+    return f"末次刷新于 {at:%H:%M}" if first and at > first else f"告警于 {at:%H:%M}"
+
+
+def night_lighting_label(row: Row) -> str | None:
+    """Use the event day's solar schedule, never today's dimming schedule."""
+    at = alarm_stamp(row.get("last_seen_time") or row.get("occur_time"))
+    sunrise, sunset = parse_clock(row.get("alarm_sunrise")), parse_clock(row.get("alarm_sunset"))
+    if not at or not sunrise or not sunset:
+        return None
+    dawn = datetime.combine(at.date(), sunrise) - timedelta(minutes=15)
+    if dawn <= at < datetime.combine(at.date(), sunset):
+        return None
+    return f"{_alarm_time_label(row, at)}（夜间亮灯时段，日落 {sunset:%H:%M} 至日出 {sunrise:%H:%M}）"
+
+
 def clock_distance(row: Row, *, sunrise_only: bool = False) -> tuple[str, float | None]:
     """Compare the refresh with the references for that same date, never a different day's sunrise."""
     at = alarm_stamp(row.get("last_seen_time") or row.get("occur_time"))
@@ -96,15 +121,12 @@ def clock_distance(row: Row, *, sunrise_only: bool = False) -> tuple[str, float 
     for key, label in (("alarm_sunrise", "日出"), ("planned_off", "计划关灯")):
         if sunrise_only and key != "alarm_sunrise":
             continue
-        raw = str(row.get(key) or "").strip()
-        try:
-            clock = time.fromisoformat("0" + raw if raw[1:2] == ":" else raw)
-        except ValueError:
+        clock = parse_clock(row.get(key))
+        if not clock:
             continue
         delta = (at - datetime.combine(at.date(), clock)).total_seconds() / 60
         refs.append((delta, f"{label} {clock:%H:%M}"))
-    first = alarm_stamp(row.get("occur_time"))
-    prefix = f"末次刷新于 {at:%H:%M}" if first and at > first else f"告警于 {at:%H:%M}"
+    prefix = _alarm_time_label(row, at)
     if not refs:
         return prefix + "，日出时刻待核", None
     delta, ref = min(refs, key=lambda pair: abs(pair[0]))
@@ -170,6 +192,10 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
         deviation = f"末次电压 {v:g}V，相对 220V 偏差 {v - 220:+g}V" if v is not None else "缺少有效电压"
         return deviation + "。", "排查线路压降、零线接触不良或供电电压异常。"
     if name == "灯源异常亮灯":
+        if night := night_lighting_label(row):
+            observation = "实测亮灯但" if w is not None and w > 0 else "仍上报异常亮灯，"
+            return (f"{night}，{observation}与原系统控灯计划或配电箱状态冲突。",
+                    "核对原系统控灯计划、单控时钟及所属配电箱通信与继电器状态。")
         text, delta = clock_distance(row, sunrise_only=True)
         cause = "非清晨关灯回传延迟" if delta is not None and not -10 <= delta <= 25 else "未确认是清晨回传延迟"
         return f"{text}，{cause}，疑似计划偏差或触点粘连。", "核对控灯计划、单控时钟与继电器触点。"

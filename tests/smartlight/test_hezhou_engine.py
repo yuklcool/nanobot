@@ -995,6 +995,89 @@ def test_dimming_bands_read_only_configured_values() -> None:
     assert "lc.dimming_value" in build_alarm_snapshot_sql().split("self_recovered_lamp AS (")[1]
 
 
+def test_dimming_cycle_sql_uses_local_clearance_window_and_event_date() -> None:
+    sql = " ".join(build_alarm_snapshot_sql().split())
+    assert "NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp" in sql
+    assert "sunrise_set_date = clock.today" in sql
+    assert "solar.sunrise_time::text AS today_sunrise, solar.sunset_time::text AS today_sunset" in sql
+    assert "event_sun.sunset_time AS alarm_sunset" in sql and "sunrise_set_date = m.last_date::date" in sql
+    assert ("COUNT(DISTINCT (h.lamp_post_id, h.lamp_effect_id)) FROM sl.l_his_hitch_alarm h "
+            "WHERE h.hitch_dic_id = 'htch003' "
+            "AND h.conduct_date >= COALESCE(clock.today + solar.sunset_time::time - INTERVAL '45 minutes', "
+            "clock.today + TIME '17:00') AND h.conduct_date <= clock.stamp) AS dimming_evening_cleared_arms") in sql
+
+
+@pytest.mark.parametrize(("clock", "phase", "cleared", "message"), [
+    ("06:22:59", "midnight_dimming", 0, "半夜调光时段"),
+    ("06:23:00", "daytime", 0, "昨夜半夜调光冻留"),
+    ("18:41:59", "daytime", 1733, "约 18:42"),
+    ("18:42:00", "evening_full", 0, "当前处于开灯满亮时段"),
+    ("21:59:59", "evening_full", 1733, "开灯已自动消警 1,733 盏"),
+    ("22:00:00", "midnight_dimming", 1733, "欠流误报正在持续上报"),
+])
+async def test_dimming_cycle_preserves_live_funnel(
+    tmp_path: Path, clock: str, phase: str, cleared: int, message: str,
+) -> None:
+    stamp = "2027-01-01 " + clock
+    lamp = dict(alarm_id="dim", rtu_code="A1", hitch_name="欠流报警", lamp_post_code="北路01",
+                occur_time=stamp, sample_at=stamp, is_switch_on=1, active_power=25, voltage=225, lamp_isp=0.13)
+    data = dict(snapshot_at=stamp, today_sunrise="06:23:00", today_sunset="18:42:00",
+                dimming_evening_cleared_arms=cleared, observations=[], cabinets=[], underload=[],
+                recovered=[], recovered_cabinets=[], lamps=[lamp, dict(lamp, alarm_id="fault", hitch_name="灯杆漏电")])
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})))
+    result = await svc.get_canvas_alarms()
+    group = result["noise_groups"][0]
+    analysis = group["dimming_analysis"]
+    context = analysis["cycle_context"]
+    assert (context["phase"], context["evening_cleared_arms"]) == (phase, cleared)
+    assert (context["sunrise"], context["sunset"], context["dimming_start"]) == ("06:23", "18:42", "22:00")
+    assert message in context["notice"]
+    assert ("1,733" in context["notice"]) == (phase == "evening_full" and cleared > 0)
+    assert group["can_count"] == group["pending_count"] == analysis["single_lamp_count"] == 1
+    data.update(snapshot_at="2027-01-02 03:00:00", dimming_evening_cleared_arms=0)
+    cached = await svc.get_canvas_alarms(filter="plan_false", snapshot_id=result["snapshot_id"])
+    assert cached["noise_groups"][0]["dimming_analysis"]["cycle_context"] == context
+    f = result["funnel"]
+    assert f["raw_total"] == 2 and f["plan_total"] == 1
+    assert f["raw_total"] - f["non_dispatch"] - f["clustered_lamp_alarms"] - f["plan_total"] == f["actionable_events"] == 1
+    svc.ledger.close()
+
+
+async def test_dimming_cycle_empty_and_daylit_evidence(tmp_path: Path) -> None:
+    base = dict(hitch_name="灯源异常亮灯", hitch_dic_id="htch006", rtu_code="A1", has_pole=True,
+                alarm_sunrise="07:17:00", alarm_sunset="17:57:00", active_power=65)
+    times = ["19:59", "17:57", "07:01:59", "07:02", "12:15", "17:56:59"]
+    lamps = [dict(base, alarm_id=t, lamp_post_code=t, occur_time="2026-12-31 " + t,
+                  last_seen_time="2026-12-31 " + t) for t in times]
+    lamps[0].update(occur_time="2026-12-31 18:00", safety_block=True)
+    lamps[1].update(active_power=None)
+    data = dict(snapshot_at="2027-01-01 18:10", dimming_evening_cleared_arms=1234, lamps=lamps,
+                cabinets=[], observations=[], underload=[], recovered=[], recovered_cabinets=[])
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})))
+    result = await svc.get_canvas_alarms()
+    group = result["noise_groups"][0]
+    assert group["can_count"] == group["pending_count"] == result["funnel"]["plan_total"] == 0
+    assert result["funnel"]["actionable_events"] == len(lamps)
+    reasons = {r["pole_code"]: r["reason"] for r in result["noise_groups"][5]["keep_items"]}
+    events = {c["device_code"]: c["evidence_detail"] for c in result["clusters"]}
+    for t in times[:3]:
+        for text in (events[t]["verdict"], reasons[t]):
+            assert "夜间亮灯时段" in text and "日落 17:57 至日出 07:17" in text and "晚于日出" not in text
+        assert "配电箱通信与继电器状态" in events[t]["advice"]
+    assert "末次刷新于 19:59" in events["19:59"]["verdict"] and "实测亮灯" in events["19:59"]["verdict"]
+    assert "告警于 17:57" in events["17:57"]["verdict"] and "仍上报异常亮灯" in events["17:57"]["verdict"]
+    for t in times[3:]:
+        for text in (events[t]["verdict"], reasons[t]):
+            assert "日出 07:17" in text and "夜间亮灯时段" not in text
+    assert "同杆或同箱存在安全告警" in reasons["19:59"]
+    assert "晚于日出 07:17" in reasons["12:15"] and "早于日出 07:17" in reasons["07:02"]
+    context = group["dimming_analysis"]["cycle_context"]
+    assert context["sunrise"] == "07:15" and context["sunset"] == "17:53" and "1,234" in context["notice"]
+    svc.ledger.close()
+
+
 def test_dimming_analysis_missing_band_keeps_samples_without_inventing_settings() -> None:
     from nanobot.smartlight.alarm_triage import build_dimming_analysis, separate_plan_alarms
     from nanobot.smartlight.electrical import undercurrent_rule_note
