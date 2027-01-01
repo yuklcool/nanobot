@@ -1,4 +1,5 @@
 import { repairStates, type CreateRepair, type RepairDraft, type WorkBoard } from "./types";
+import type { PatrolTarget } from "./PolePatrolDrawer";
 import { HealthScoreBanner } from "./HealthScoreBanner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, MessageSquare, RefreshCw, Search, Wrench, Zap } from "@/icons";
@@ -19,7 +20,7 @@ import type {
 import { triggerBase64XlsxDownload } from "./xlsx-download";
 
 const POLE_COL_KEYS = ["杆号", "灯杆编号", "灯杆名称", "路灯杆", "pole_code", "lamp_post_code", "lamppost_code"];
-const CAB_COL_KEYS = ["RTU编号", "控制箱编码", "控制箱编号", "配电箱编号", "终端编号", "rtu_code", "cabinet_code"];
+const CAB_COL_KEYS = ["RTU编号", "控制箱编码", "控制箱编号", "配电箱编号", "配电箱编码", "终端编号", "箱号", "rtu_code", "cabinet_code"];
 const ROAD_COL_KEYS = ["道路名称", "街道名称", "道路", "路段", "所属道路", "街道", "road", "street_name"];
 
 function severityBadgeClass(sev: string): string {
@@ -107,6 +108,7 @@ export function EnergyAuditView({
   trends,
   onRepair,
   onHistory,
+  onPatrol,
   loading,
   chartMode,
   selectedHealthNode,
@@ -125,6 +127,7 @@ export function EnergyAuditView({
   onViewOrder?: (id: string) => void;
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
+  onPatrol?: (target: PatrolTarget) => void;
   loading: boolean;
   chartMode: "rate" | "energy";
   selectedHealthNode: string | null;
@@ -206,7 +209,7 @@ export function EnergyAuditView({
       if (!attempt.current()) return;
       attempt.show?.({
         tone: "error",
-        message: err instanceof Error ? err.message : "导出台账 Excel 失败",
+        message: err instanceof Error ? err.message : "导出清单 Excel 失败",
       });
     } finally {
       setExportingKey(null);
@@ -288,7 +291,7 @@ export function EnergyAuditView({
   );
   const detailQuery = detailSearch.trim().toLowerCase();
   const detailRows = detailQuery ? detailPreviewRows.filter(row =>
-    currentDetail?.columns.some(col => formatCellValue(row[col]).toLowerCase().includes(detailQuery))) : detailPreviewRows;
+    currentDetail?.columns.some(col => formatCellValue(row[col], col).toLowerCase().includes(detailQuery))) : detailPreviewRows;
 
   const anyLocatableDetailRow = useMemo(
     () => detailPreviewRows.some((r) => resolveHealthRowFocus(r) !== null),
@@ -741,7 +744,7 @@ export function EnergyAuditView({
                   <span>
                     {exportingKey === `subhealth_sheet:${currentDetail.node}`
                       ? "导出中..."
-                      : "导出整改台账 Excel"}
+                      : "导出整改清单 Excel"}
                   </span>
                 </Button>
                 <Button
@@ -752,7 +755,7 @@ export function EnergyAuditView({
                     onSendPrompt(`检查项“${currentDetail.title}”本次检出 ${currentDetail.total_count} 条。`
                       + (detailPreviewRows[0] ? "首条样例：" + currentDetail.columns
                         .filter((key) => detailPreviewRows[0][key] != null && !/生产编号|识别码/.test(key))
-                        .map((key) => key + " " + formatCellValue(detailPreviewRows[0][key])).join("，") + "。" : "")
+                        .map((key) => detailHeader(key) + " " + formatCellValue(detailPreviewRows[0][key], key)).join("，") + "。" : "")
                       + "请核实风险，按优先级给出现场整改步骤，不自动建单。")
                   }
                   className="h-7 gap-1 px-2 text-xs"
@@ -775,7 +778,7 @@ export function EnergyAuditView({
             {detailPreviewRows.length === 0 ? (
               <div className="py-3 text-muted-foreground">{activeCard?.available === false ? "检查结果获取失败，请刷新重试。" : "当前检查项暂无异常明细。"}</div>
             ) : !detailRows.length ? (
-              <p className="py-3 text-muted-foreground">当前预览中没有匹配记录，可导出完整台账核对。</p>
+              <p className="py-3 text-muted-foreground">前 50 条预览中未找到匹配记录，可导出完整清单核对。</p>
             ) : (
               <div className="max-h-[min(26rem,60vh)] overflow-auto rounded-lg border border-border/70">
                 <table className="sl-health-details w-full border-collapse text-left text-xs">
@@ -786,12 +789,12 @@ export function EnergyAuditView({
                           key={col}
                           className="whitespace-nowrap border-b border-border/70 px-2.5 py-1.5 font-medium"
                         >
-                          {col === "RTU编号" ? "终端编号" : col}
+                          {detailHeader(col)}
                         </th>
                       ))}
                       {anyLocatableDetailRow || onRepair ? (
                         <th className="sticky right-0 whitespace-nowrap border-b border-border/70 bg-muted px-2.5 py-1.5 text-center font-medium">
-                          现场运维
+                          操作
                         </th>
                       ) : null}
                     </tr>
@@ -801,8 +804,12 @@ export function EnergyAuditView({
                       const rowFocus = anyLocatableDetailRow ? resolveHealthRowFocus(row) : null;
                       const targetId =
                         rowFocus?.pole_code || rowFocus?.cabinet_code || rowFocus?.road || String(rIdx);
-                      const evidence = currentDetail.columns.filter((col) => row[col] != null && row[col] !== "").map((col) => col + " " + formatCellValue(row[col])).join("，");
-                      const device = rowFocus?.pole_code || rowFocus?.cabinet_code || rowFocus?.road || evidence;
+                      const columns = currentDetail.columns.filter(col => row[col] != null && row[col] !== "");
+                      const evidence = columns.map(col => detailHeader(col) + " " + formatCellValue(row[col], col)).join("，");
+                      // Preserve existing order references for rows without a device or road.
+                      const device = rowFocus ? targetId : columns.map(col => col + " " + formatCellValue(row[col])).join("，");
+                      const pole = rowFocus?.pole_code;
+                      const cabinet = rowFocus?.cabinet_code;
                       const subDevice = ["灯源用途", "支路号", "支路序号", "相别", "回路号"].filter((k) => row[k] != null)
                         .map((k) => k + row[k]).join("/");
                       const ref = [currentDetail.node, device, subDevice].filter(Boolean).join("/").slice(0, 400);
@@ -811,14 +818,14 @@ export function EnergyAuditView({
                           {currentDetail.columns.map((col) => (
                             <td
                               key={col}
-                              data-column={col}
+                              data-column={detailHeader(col)}
                               className="whitespace-nowrap px-2.5 py-1.5 font-mono text-foreground"
                             >
-                              {formatCellValue(row[col])}
+                              {formatCellValue(row[col], col)}
                             </td>
                           ))}
                           {anyLocatableDetailRow || onRepair ? (
-                            <td className="sl-health-actions sticky right-0 w-32 min-w-32 bg-card px-1.5 py-1.5 text-center shadow-[-2px_0_4px_#0001] [&_button]:my-0.5">
+                            <td className="sl-health-actions sticky right-0 w-36 min-w-36 bg-card px-1.5 py-1.5 text-center shadow-[-2px_0_4px_#0001] [&_button]:my-0.5">
                               {repairButton({
                                 source_kind: "subhealth", source_ref: ref,
                                 title: (currentDetail.title + " / " + (rowFocus ? targetId : "隐患复核")).slice(0, 240),
@@ -827,17 +834,20 @@ export function EnergyAuditView({
                                 diagnosis: [evidence, activeCard?.advice].filter(Boolean).join("。").slice(0, 2000),
                                 suggested_parts: parts[activeCard?.category ?? ""],
                               })}
-                              {rowFocus ? (
+                              {rowFocus && <div className="flex items-center justify-center gap-1">
                                 <button
                                   type="button"
                                   data-testid={`health-locate-${targetId}`}
                                   onClick={() => onNavigateTab("topology", rowFocus)}
-                                  className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                                  className={detailAction}
                                 >
-                                  <Zap className="h-3 w-3" aria-hidden />
-                                  <span>定位地图</span>
+                                  定位地图
                                 </button>
-                              ) : null}
+                                {pole && onPatrol && <button type="button" className={detailAction}
+                                  onClick={() => onPatrol({ pole_code: pole })}>查监测</button>}
+                                {!pole && cabinet && onHistory && <button type="button" className={detailAction}
+                                  onClick={() => onHistory(cabinet)}>查用电</button>}
+                              </div>}
                             </td>
                           ) : null}
                         </tr>
@@ -854,8 +864,19 @@ export function EnergyAuditView({
   );
 }
 
-function formatCellValue(val: unknown): string {
+const detailAction = "whitespace-nowrap rounded border border-primary/40 bg-primary/10 px-1.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/20";
+
+function detailHeader(column: string): string {
+  return column.replace("RTU编号", "终端编号").replace("RTU名称", "配电箱名称")
+    .replace("巡测时间", "监测时间").replace("巡测日期", "监测日期");
+}
+
+function formatCellValue(val: unknown, column = ""): string {
   if (val === null || val === undefined || val === "") return "-";
+  if (/比例|占比|变化率|突变率|波动率|偏差率|在线率|亮灯率|故障率|[%％]/.test(column)) {
+    const text = String(val).trim().replace(/[%％]$/, "").trim();
+    if (text && Number.isFinite(Number(text))) return Number(text).toFixed(1) + "%";
+  }
   if (typeof val === "number") {
     return Number.isInteger(val) ? String(val) : val.toFixed(2);
   }

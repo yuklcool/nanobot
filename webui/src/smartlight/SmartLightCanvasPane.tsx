@@ -1268,6 +1268,7 @@ export function SmartLightCanvasPane({
             data={audit}
             trends={city}
             onHistory={openHistory}
+            onPatrol={setPatrol}
             loading={loadingMap.audit}
             chartMode={auditChartMode}
             search={auditSearch} onSearch={setAuditSearch}

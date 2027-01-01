@@ -4303,6 +4303,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     assert all(r[-2:] == (None, None) for r in missing)
     xlsx_subhealth = await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
     assert xlsx_subhealth["row_count"] == 1230
+    assert xlsx_subhealth["filename"].startswith("照明设备隐患整改清单_")
 
 
 
@@ -4551,6 +4552,22 @@ def test_operation_focus_and_schedule_use_exact_targets() -> None:
 
 
 @pytest.mark.parametrize("force_stdlib", [True, False])
+def test_export_labels_keep_original_data_keys(force_stdlib: bool) -> None:
+    row = {"RTU编号": "0012", "RTU名称": "东路配电箱", "巡测时间": "22:10", "巡测日期": "2027-01-01",
+           "突变比例": 20.2128, "设备备注": "核对原表 RTU编号"}
+    raw = build_multi_sheet_xlsx_bytes([
+        ("设备体检", list(row), [row]),
+        ("用电稽核", ["非当前", "周期复发", "核销", "整定", "高置信度"], []),
+    ], force_stdlib=force_stdlib)
+    book = openpyxl.load_workbook(io.BytesIO(raw))
+    assert book.sheetnames == ["设备巡检", "用电核查"]
+    headers, values = book.worksheets[0].values
+    assert headers == ("终端编号", "配电箱名称", "监测时间", "监测日期", "突变比例", "设备备注")
+    assert values == ("0012", "东路配电箱", "22:10", "2027-01-01", 20.213, "核对原表 RTU编号")
+    assert next(book.worksheets[1].values) == ("已退出实时", "反复出现", "关闭旧告警", "调整", "可自动处理")
+
+
+@pytest.mark.parametrize("force_stdlib", [True, False])
 def test_multiple_sheets_protect_formulas_and_fit_chinese(force_stdlib: bool) -> None:
     raw = build_multi_sheet_xlsx_bytes([
         ("第一/页", ["道路名称"], [{"道路名称": "贺州景观大道辅道灯"}]),
@@ -4594,7 +4611,8 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     from nanobot.smartlight.work_orders import CreateNote, CreateOrder
 
     await svc.act_canvas_shift_note(CreateNote(action="create", content="复核夜间抢修", pinned=True))
-    await svc.act_canvas_work_order(CreateOrder(action="create", title="补换驱动", road="桃源路"))
+    await svc.act_canvas_work_order(CreateOrder(action="create", title="补换驱动", road="桃源路",
+                                                source_kind="subhealth", source_ref="other/杆001"))
     exported = await svc.export_canvas_xlsx(kind="shift_handover")
     assert exported["filename"] == "照明值班交接单_20261226.xlsx"
     assert not any(call["request_id"] in {"canvas-brief-cabs", "canvas-handover-cabs"} for call in calls)
@@ -4604,6 +4622,8 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     assert wb.sheetnames == ["值班总览与研判", "待处置配电箱与单灯", "用电异常与未抄表", "本班控灯与告警处理记录", "抢修工单全量台账"]
     overview, repairs, energy, logs, orders = wb.worksheets
     assert "今日日出日落时间" in dict(overview.values)
+    assert "已退出实时 / 停用箱排除 / 离线未满 72 小时（条）" in dict(overview.values)
+    assert (orders["N2"].value, orders["O2"].value) == ("设备巡检", "设备巡检 杆001")
     assert (energy["A1"].value, energy["B1"].value) == ("异常类型", "终端编号")
     assert "故障原因说明" in next(orders.values)
     assert "复核夜间抢修" in dict(overview.values)["重点 / 交接提醒"]

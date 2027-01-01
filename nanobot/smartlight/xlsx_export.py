@@ -27,6 +27,19 @@ _SHEET_INVALID_CHARS_RE = re.compile(r"[:\\/?*\[\]]")
 _FORMULA_PREFIXES = ("=", "+", "@", "\t", "\r")
 
 
+_LABEL_REPLACEMENTS = {
+    "RTU编号": "终端编号", "RTU名称": "配电箱名称", "巡测时间": "监测时间", "巡测日期": "监测日期",
+    "非当前": "已退出实时", "周期复发": "反复出现", "核销": "关闭旧告警", "整定": "调整",
+    "高置信度": "可自动处理", "设备体检": "设备巡检", "体检": "设备巡检", "稽核": "核查",
+}
+
+
+def _display_label(label: str) -> str:
+    for original, replacement in _LABEL_REPLACEMENTS.items():
+        label = label.replace(original, replacement)
+    return label
+
+
 def _clean_sheet_title(title: str) -> str:
     cleaned = _SHEET_INVALID_CHARS_RE.sub("_", title.strip())
     return (cleaned or "Sheet1")[:31]
@@ -279,11 +292,12 @@ def build_multi_sheet_xlsx_bytes(sheets: Sequence[Sheet], *, force_stdlib: bool 
     normalized: _Workbook = []
     names: set[str] = set()
     for title, columns, rows in sheets:
-        name = _clean_sheet_title(title)
+        name = _clean_sheet_title(_display_label(title))
         if not columns or name.casefold() in names:
             raise ValueError("Sheets require columns and distinct names")
         names.add(name.casefold())
-        normalized.append((name, [[_normalize_cell(col.replace("RTU编号", "终端编号")) for col in columns], *_normalize_rows(columns, rows)]))
+        headers = [_normalize_cell(_display_label(col)) for col in columns]
+        normalized.append((name, [headers, *_normalize_rows(columns, rows)]))
     if not force_stdlib:
         try:
             return _build_with_openpyxl(normalized)

@@ -65,7 +65,7 @@ def export_shift_handover(
     if funnel := kpis.get("alarm_funnel"):
         overview.extend([
             ["合并重复告警后（条）", funnel["raw_total"]],
-            ["非当前 / 停用箱排除 / 离线不足72小时（条）",
+            ["已退出实时 / 停用箱排除 / 离线未满 72 小时（条）",
              f"{funnel['self_recovered']} / {funnel['disabled_excluded']} / {funnel['recent_offline']}"],
             ["离线满72小时（条，按首次告警时间）", funnel["chronic_comm_offline"]],
             ["当前已归档（条）", funnel["archived_active"]],
@@ -82,13 +82,13 @@ def export_shift_handover(
 
     stages = {"pending": "待派单", "in_progress": "抢修中", "verified": "已复亮验收", "closed": "已关闭"}
     severity = {"critical": "紧急", "high": "高", "medium": "中", "low": "低"}
-    sources = {"alarm_cluster": "告警", "pole": "灯杆", "cabinet": "配电箱", "subhealth": "体检", "manual": "手动"}
+    sources = {"alarm_cluster": "告警", "pole": "灯杆", "cabinet": "配电箱", "subhealth": "设备巡检", "manual": "手动"}
     def subject(order: dict[str, Any]) -> str:
         ref = order["source_ref"]
         if order["source_kind"] == "subhealth":
             key, _, device = ref.partition("/")
             spec = DIAGNOSIS_NODE_BY_KEY.get(key)
-            return f"{spec.title if spec else '体检'} {device}".strip()
+            return f"{spec.title if spec else '设备巡检'} {device}".strip()
         if order["source_kind"] == "alarm_cluster":
             return order["pole_code"] or order["cabinet_code"] or order["title"]
         return ref

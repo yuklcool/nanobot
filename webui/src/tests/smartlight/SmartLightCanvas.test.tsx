@@ -633,7 +633,7 @@ function createFixtureRpcResponder() {
         return {
           filename:
             payload.kind === "subhealth_sheet"
-              ? "照明设备隐患整改台账_2026-12-26.xlsx"
+              ? "照明设备隐患整改清单_2026-12-26.xlsx"
               : "照明现场抢修单_2026-12-26.xlsx",
           mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           base64: "UEsDBA==",
@@ -1077,7 +1077,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       await waitFor(() => expect(detailPanel).toHaveTextContent("共检出 1,230 条，当前预览前 1 条"));
       expect(detailPanel).toHaveTextContent("爱莲西路001");
 
-      fireEvent.click(within(detailPanel).getByRole("button", { name: "导出整改台账 Excel" }));
+      fireEvent.click(within(detailPanel).getByRole("button", { name: "导出整改清单 Excel" }));
       await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
       expect(revokeObjectURL).not.toThrow();
 
@@ -3373,6 +3373,46 @@ describe("SmartLight shift operations", () => {
     expect(roads()).toEqual(["甲路", "乙路", "丙路"]);
   });
 
+  it("opens the matching monitoring drawer and formats health detail labels and percentages", () => {
+    const patrol = vi.fn(), history = vi.fn(), jump = vi.fn(), send = vi.fn();
+    const node = "electric_mutation";
+    const data = normalizeAudit({ health_cards: [{ node, title: "回路电流变化", count: 3 }],
+      health_detail: { node, title: "回路电流变化", total_count: 3,
+        columns: ["RTU编号", "RTU名称", "巡测日期", "巡测时间", "突变比例", "灯杆编号", "实测功率(W)"],
+        rows: [
+          { RTU编号: "0012", RTU名称: "东路配电箱", 巡测日期: "2027-01-01", 巡测时间: "22:10", 突变比例: "20.2128" },
+          { RTU编号: "0013", 灯杆编号: "西路001", 突变比例: -8.349, "实测功率(W)": 33.127 },
+          { RTU编号: "0014", 突变比例: "无法比较" },
+        ] } });
+    render(<ToastProvider><EnergyAuditView data={data} selectedHealthNode={node} chartMode="energy" loading={false}
+      onPatrol={patrol} onHistory={history} onSelectHealthNode={vi.fn()} onSelectChartMode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={jump} onSendPrompt={send} /></ToastProvider>);
+    const panel = within(screen.getByTestId("health-detail-panel"));
+    expect(panel.getAllByRole("columnheader").map(cell => cell.textContent)).toEqual([
+      "终端编号", "配电箱名称", "监测日期", "监测时间", "突变比例", "灯杆编号", "实测功率(W)", "操作",
+    ]);
+    expect(panel.getByText("东路配电箱")).toHaveAttribute("data-column", "配电箱名称");
+    expect(panel.getByText("22:10")).toHaveAttribute("data-column", "监测时间");
+    expect(panel.getByText("20.2%")).toBeVisible();
+    expect(panel.getByText("-8.3%")).toBeVisible();
+    expect(panel.getByText("33.13")).toBeVisible();
+    expect(panel.getByText("无法比较")).toBeVisible();
+    const pole = within(panel.getByText("西路001").closest("tr")!);
+    expect(pole.queryByText("查用电")).toBeNull();
+    fireEvent.click(pole.getByText("查监测"));
+    expect(patrol).toHaveBeenCalledWith({ pole_code: "西路001" });
+    fireEvent.click(within(panel.getByText("0012").closest("tr")!).getByText("查用电"));
+    expect(history).toHaveBeenCalledWith("0012");
+    expect(jump).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByText("让小羲生成整改建议"));
+    expect(send).toHaveBeenCalledWith(expect.stringContaining("监测时间 22:10，突变比例 20.2%"));
+    const input = panel.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "20.2%" } });
+    expect(panel.getByText("匹配 1 条")).toBeVisible();
+    fireEvent.change(input, { target: { value: "未匹配" } });
+    expect(panel.getByText("前 50 条预览中未找到匹配记录，可导出完整清单核对。")).toBeVisible();
+  });
+
   it("keeps unavailable and focused checks visible and searches only the current health preview", () => {
     const jump = vi.fn();
     const audit = (node: string | null, allClear = false) => <ToastProvider><EnergyAuditView
@@ -4789,7 +4829,16 @@ describe("Lighting asset shortcuts", () => {
     const view = render(<ToastProvider><CityPlansTimelinePanel load={vi.fn().mockResolvedValue(initial)} act={act}
       onImport={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
     try {
-      expect(await screen.findByText("全城有 26 套已启用方案已过期（其中近 30 天内到期 26 套）")).toBeVisible();
+      expect(await screen.findByText("全城原有 26 套方案均已到期，当前无在运行方案")).toBeVisible();
+      expect(screen.getByText("已过期可续期 (26)")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("批量续期全部已过期方案")).toBeVisible();
+      fireEvent.click(screen.getByText("批量续期全部已过期方案"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("26 套已过期方案续期至 2027-12-31"));
+      expect(act).not.toHaveBeenCalled();
+      confirm.mockReturnValueOnce(false);
+      fireEvent.click(screen.getByText("现行控灯方案 (0)"));
+      expect(screen.getByText("现行控灯方案 (0)")).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(screen.getByText("查看已过期方案"));
       expect(screen.queryByText("未来 7 天无到期方案")).toBeNull();
       expect(screen.getByText("已过期可续期 (26)")).toHaveAttribute("aria-pressed", "true");
       expect(screen.getAllByText("已过期 1 天")).toHaveLength(26);
@@ -4798,6 +4847,7 @@ describe("Lighting asset shortcuts", () => {
       expect(act).toHaveBeenCalledWith({ action: "renew", plan_id: "25" });
       expect(await screen.findByText("现行控灯方案 (1)")).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByText("节能方案25")).toBeVisible();
+      expect(screen.queryByText(/当前无在运行方案/)).toBeNull();
       fireEvent.click(screen.getByText("已过期可续期 (25)"));
       const batch = screen.getByText("一键续期已过期方案至 2027-12-31");
       fireEvent.click(batch);

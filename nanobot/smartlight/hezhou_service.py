@@ -5166,7 +5166,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     if not row.get("所属道路"):
                         row["所属道路"] = roads.get(str(row.get("RTU编号")), "")
                 return encode_xlsx_export_payload(
-                    filename=f"照明设备隐患整改台账_{today_str}.xlsx", sheet_title=spec.title,
+                    filename=f"照明设备隐患整改清单_{today_str}.xlsx", sheet_title=spec.title,
                     columns=_detail_columns(d_rows), rows=d_rows,
                 )
             if spec is not None:
@@ -5180,7 +5180,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     raise SmartLightError("明细重复，请刷新后重试。")
                 cols = _detail_columns(d_rows)
                 return encode_xlsx_export_payload(
-                    filename=f"照明设备隐患整改台账_{today_str}.xlsx",
+                    filename=f"照明设备隐患整改清单_{today_str}.xlsx",
                     sheet_title=spec.title,
                     columns=cols,
                     rows=d_rows,
