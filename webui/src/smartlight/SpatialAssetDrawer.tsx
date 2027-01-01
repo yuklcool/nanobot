@@ -1,9 +1,11 @@
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
+import { copyTextToClipboard } from "@/lib/clipboard";
+import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { CoordinateActions } from "./CoordGovernanceDrawer";
 import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ListFilter, Search, Zap } from "@/icons";
+import { Copy, ListFilter, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -727,6 +729,28 @@ function HonestZeroMatchState({
   );
 }
 
+function CopyDeviceCode({ code }: { code: string }) {
+  const begin = useToastAttempt(code);
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  async function copy() {
+    const attempt = begin();
+    const ok = await copyTextToClipboard(code);
+    if (!attempt.current()) return;
+    clearTimeout(timer.current);
+    setCopied(ok);
+    if (ok) timer.current = setTimeout(() => setCopied(false), 1500);
+    else attempt.show?.({ tone: "error", message: "无法复制编号，请检查剪贴板权限" });
+  }
+
+  return <button type="button" onClick={() => void copy()} disabled={!code} title={code}
+    className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-primary hover:bg-accent disabled:opacity-50">
+    <Copy className="h-3 w-3" aria-hidden />{copied ? "已复制" : "复制编号"}
+  </button>;
+}
+
 function PinnedCabinetInspector({
   cabinet,
   poles,
@@ -855,7 +879,10 @@ function PinnedCabinetInspector({
     <div className="space-y-2">
       <div className="space-y-0.5">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <span className="break-words text-sm font-bold text-foreground">{cabinet.name}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-1">
+            <span className="break-words text-sm font-bold text-foreground">{cabinet.name}</span>
+            <CopyDeviceCode key={cabinet.rtu_code || cabinet.cabinet_code} code={cabinet.rtu_code || cabinet.cabinet_code} />
+          </span>
           <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
             {statusBadge.text}
           </span>
@@ -1421,7 +1448,10 @@ function PinnedPoleInspector({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="break-all text-sm font-bold text-foreground">{pole.pole_code}</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
+          <span className="break-all text-sm font-bold text-foreground">{pole.pole_code}</span>
+          <CopyDeviceCode key={pole.pole_code} code={pole.pole_code} />
+        </span>
         <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", poleBadgeClass(pole))}>
           {poleStatusLabel(pole)}
         </span>

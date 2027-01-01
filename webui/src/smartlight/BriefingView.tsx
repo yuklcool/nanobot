@@ -1,6 +1,6 @@
 import { ShiftNotesCard } from "./ShiftNotesCard";
 import { useState } from "react";
-import { ArrowRight, Download, MessageSquare, Sparkles } from "@/icons";
+import { ArrowRight, CalendarClock, Download, MessageSquare, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
@@ -399,6 +399,7 @@ export function BriefingView({
               <div className="sl-insights grid gap-2.5">
                 {insights.map((insight) => {
                   const resolvedFocus = resolveInsightFocus(insight);
+                  const expiredNotice = resolvedFocus.category === "expired_plans";
                   const topAccent = insight.level === "critical"
                     ? "border-t-2 border-t-destructive"
                     : insight.level === "saving"
@@ -410,12 +411,13 @@ export function BriefingView({
                       data-testid={`briefing-insight-${insight.level}`}
                       className={cn(
                         "flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/30 p-3.5 transition-colors hover:bg-muted/55",
-                        topAccent,
+                        topAccent, expiredNotice && "relative col-span-full",
                       )}
                     >
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className={cn("rounded-md px-2 py-0.5 text-xs font-semibold", INSIGHT_BADGE_CLASS[insight.level])}>
+                            {expiredNotice && <CalendarClock className="mr-1 inline h-3.5 w-3.5" aria-hidden />}
                             {insight.badge}
                           </span>
                           <span className="text-xs font-bold text-foreground">{insight.title}</span>
@@ -429,9 +431,10 @@ export function BriefingView({
                           size="sm"
                           variant={insight.level === "critical" ? "default" : "outline"}
                           onClick={() => onNavigateTab(insight.target_tab, resolvedFocus)}
-                          className="h-7 gap-1 px-2.5 text-xs font-semibold"
+                          className={cn("h-7 gap-1 px-2.5 text-xs font-semibold",
+                            expiredNotice && "after:absolute after:inset-0 after:cursor-pointer")}
                         >
-                          <span>{INSIGHT_ACTION_LABEL[insight.target_tab]}</span>
+                          <span>{expiredNotice ? "查看已过期方案" : INSIGHT_ACTION_LABEL[insight.target_tab]}</span>
                           <ArrowRight className="h-3 w-3" aria-hidden />
                         </Button>
                         {insight.ask_prompt ? (
@@ -443,7 +446,8 @@ export function BriefingView({
                               onNavigateTab(insight.target_tab, resolvedFocus);
                               onSendPrompt(insight.ask_prompt);
                             }}
-                            className="h-7 gap-1 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary"
+                            className={cn("h-7 gap-1 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary",
+                              expiredNotice && "relative")}
                           >
                             <MessageSquare className="h-3 w-3" aria-hidden />
                             <span>让小羲分析</span>

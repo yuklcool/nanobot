@@ -1131,7 +1131,7 @@ export function LeafletMapCanvas({
   ].sort((a, b) => a.rank - b.rank || b.weight - a.weight), [mappedCabinets, mappedFaultPoles, cityPoints]);
   const patrolBoxes = useMemo(() => patrol.filter((target) => target.kind === "cabinet").length, [patrol]);
   const current = patrol.findIndex((target) => target.kind === selectedKind && target.id === selectedId);
-  function patrolStep(direction: number) {
+  const patrolStep = useCallback((direction: number) => {
     const map = mapRef.current;
     if (!map || !patrol.length) return;
     const from = current < 0 && direction < 0 ? 0 : current;
@@ -1141,7 +1141,24 @@ export function LeafletMapCanvas({
     const level = target.kind === "pole" ? 18 : 17;
     if (hasCanvas2DRef.current) map.flyTo(coords, level, { duration: 0.35 });
     else map.setView(coords, level, { animate: false });
-  }
+  }, [current, patrol]);
+
+  useEffect(() => {
+    if (!isActive || picking || !patrol.length) return;
+    function navigate(event: KeyboardEvent) {
+      if ((event.key !== "[" && event.key !== "]") || event.defaultPrevented || event.isComposing
+        || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.target instanceof Element ? event.target : document.activeElement;
+      if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+      const container = mapRef.current?.getContainer();
+      if (!container || Array.from(document.querySelectorAll('[role="dialog"][data-state="open"]'))
+        .some(dialog => !dialog.contains(container))) return;
+      event.preventDefault();
+      patrolStep(event.key === "[" ? -1 : 1);
+    }
+    window.addEventListener("keydown", navigate);
+    return () => window.removeEventListener("keydown", navigate);
+  }, [isActive, picking, patrol.length, patrolStep]);
 
   const handleDistantCabinetClick = () => {
     const map = mapRef.current;
@@ -1172,7 +1189,7 @@ export function LeafletMapCanvas({
         {picking.message}</p>
       <button type="button" disabled={picking.busy} onClick={picking.cancel} className="rounded border px-3 py-1.5">取消</button>
     </section> : <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
-      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-card p-1">
+      <div title="快捷键 [ / ]" className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-card p-1">
         <TriangleAlert className="ml-1 h-3.5 w-3.5 text-destructive" aria-hidden />
         <span>异常逐个定位</span>
         <button type="button" disabled={!patrol.length} onClick={() => patrolStep(-1)}

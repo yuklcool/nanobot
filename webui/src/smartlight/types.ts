@@ -676,7 +676,7 @@ export interface CanvasAlarmCluster {
   original_setting?: string; alarm_name?: string;
   ledger_sub?: string; ledger_kind?: string; action_label?: string;
   diff_min?: number; window_label?: string;
-  alarm_first_at?: string; lit_sample_at?: string; lit_v?: number; lit_w?: number; alarm_type?: string;
+  alarm_first_at?: string; alarm_last_at?: string; lit_sample_at?: string; lit_v?: number; lit_w?: number; alarm_type?: string;
   shutoff_time?: string; plan_ref?: string; early_min?: number;
   after_off_min?: number; alarm_time?: string; off_ref?: string;
   orphan_sub?: string; controller_code?: string; orphan_action_label?: string;
@@ -962,6 +962,7 @@ export function normalizeBriefing(raw: unknown): CanvasBriefingResponse {
     const focusRec = asRecord(rec.focus);
     const focus: SmartLightCanvasFocusTarget = {};
     if (typeof focusRec.road === "string" && focusRec.road) focus.road = focusRec.road;
+    if (focusRec.category === "expired_plans") focus.category = focusRec.category;
     if (typeof focusRec.cabinet_code === "string" && focusRec.cabinet_code) focus.cabinet_code = focusRec.cabinet_code;
     if (typeof focusRec.rtu_code === "string" && focusRec.rtu_code) focus.rtu_code = focusRec.rtu_code;
     if (typeof focusRec.pole_code === "string" && focusRec.pole_code) focus.pole_code = focusRec.pole_code;
@@ -1676,12 +1677,14 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
     return {
       has_pole: typeof rec.has_pole === "boolean" ? rec.has_pole : undefined,
       event_id: asStr(rec.event_id, `EV-${idx + 1}`),
+      alarm_name: asStr(rec.alarm_name),
+      alarm_first_at: asStr(rec.alarm_first_at), alarm_last_at: asStr(rec.alarm_last_at),
       rule_key: alarmRuleKey(rec.rule_key),
       ...(kind === "plan_false" ? {
-        original_setting: asStr(rec.original_setting), alarm_name: asStr(rec.alarm_name),
+        original_setting: asStr(rec.original_setting),
         ledger_sub: asStr(rec.ledger_sub), ledger_kind: asStr(rec.ledger_kind), action_label: asStr(rec.action_label),
         diff_min: asOptNum(rec.diff_min), window_label: asStr(rec.window_label),
-        alarm_first_at: asStr(rec.alarm_first_at), lit_sample_at: asStr(rec.lit_sample_at),
+        lit_sample_at: asStr(rec.lit_sample_at),
         lit_v: asOptNum(rec.lit_v), lit_w: asOptNum(rec.lit_w), alarm_type: asStr(rec.alarm_type),
         shutoff_time: asStr(rec.shutoff_time), plan_ref: asStr(rec.plan_ref), early_min: asOptNum(rec.early_min),
         after_off_min: asOptNum(rec.after_off_min), alarm_time: asStr(rec.alarm_time), off_ref: asStr(rec.off_ref),

@@ -2092,6 +2092,39 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(requestMutation).toHaveBeenCalledTimes(1);
   });
 
+  it("steps between faults with brackets outside editors and copies the selected terminal or pole code", async () => {
+    const data = makeCorridorTopology(2);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const panel = (isActive: boolean) => <ToastProvider><TopologySpatialView data={data} loading={false}
+      focus={null} isActive={isActive} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />
+      <textarea aria-label="备注" /><div contentEditable data-testid="editor" /></ToastProvider>;
+    try {
+      const view = render(panel(true));
+      fireEvent.click(screen.getByTestId("drawer-tab-detail"));
+      expect(screen.getByTitle("快捷键 [ / ]")).toHaveTextContent("异常逐个定位");
+      const copyCode = () => fireEvent.click(screen.getByRole("button", { name: "复制编号" }));
+      copyCode();
+      expect(write).toHaveBeenLastCalledWith(data.cabinets[0]!.rtu_code);
+      expect(await screen.findByText("已复制")).toBeVisible();
+      fireEvent.keyDown(screen.getByLabelText("备注"), { key: "]" });
+      expect(screen.getByTestId("patrol-position")).toHaveTextContent("1/2");
+      fireEvent.keyDown(screen.getByTestId("editor"), { key: "]" });
+      expect(screen.getByTestId("patrol-position")).toHaveTextContent("1/2");
+      fireEvent.keyDown(window, { key: "]" });
+      expect(screen.getByTestId("patrol-position")).toHaveTextContent("2/2");
+      copyCode();
+      expect(write).toHaveBeenLastCalledWith(data.poles[0]!.pole_code);
+      expect(await screen.findByText("已复制")).toBeVisible();
+      fireEvent.keyDown(window, { key: "[" });
+      expect(screen.getByTestId("patrol-position")).toHaveTextContent("1/2");
+      view.rerender(panel(false));
+      fireEvent.keyDown(window, { key: "]" });
+      expect(screen.getByTestId("patrol-position")).toHaveTextContent("1/2");
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("cycles cabinet and pole faults locally, hides healthy markers and copies only dispatchable locations", async () => {
     const data = makeCorridorTopology(3);
     Object.assign(data.poles[2]!, { lng: 0, lat: 0, status: "unlit" });
@@ -2989,6 +3022,47 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }
   });
 
+  it("sorts all pending faults before paging and combines the top seven exact types with search", () => {
+    const data = normalizeAlarms({ clusters: [
+      { event_id: "A", kind: "cabinet", title: "甲箱", alarm_name: "支路漏电", alarm_first_at: "2027-01-01 01:00:00" },
+      { event_id: "B", kind: "lamp", title: "东杆", alarm_name: "灯杆漏电", alarm_first_at: "2026-12-01 23:00:00" },
+      { event_id: "C", kind: "lamp", title: "东杆副臂", alarm_name: "灯杆漏电预警", alarm_last_at: "2027-01-02 20:00:00" },
+      ...Array.from({ length: 30 }, (_, i) => ({ event_id: "X" + i, kind: "lamp", title: "杆" + i, alarm_name: "其他" + i })),
+      { event_id: "D", kind: "lamp", title: "西杆", alarm_name: "灯杆漏电", alarm_first_at: "2027-01-02 22:00:00" },
+      { event_id: "E", kind: "lamp", title: "已处理", alarm_name: "灯杆漏电", disposed: true },
+    ] });
+    function Panel() {
+      const [filter, setFilter] = useState<CanvasAlarmFilter>("all");
+      return <ToastProvider><AlarmsFunnelView data={data} filter={filter} onFilterChange={setFilter}
+        loading={false} onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />
+      </ToastProvider>;
+    }
+    render(<Panel />);
+    const sort = screen.getByTestId("alarms-sort-select");
+    const first = () => screen.getAllByTestId(/^alarm-cluster-/)[0]?.dataset.testid;
+    expect(sort).toHaveValue("priority");
+    expect(first()).toBe("alarm-cluster-A");
+    for (const [value, id] of [["newest", "D"], ["oldest", "B"], ["priority", "A"]]) {
+      fireEvent.change(sort, { target: { value } });
+      expect(first()).toBe("alarm-cluster-" + id);
+      if (value === "newest") expect(screen.getAllByTestId(/^alarm-cluster-/)[1]?.dataset.testid).toBe("alarm-cluster-C");
+    }
+    const pills = within(screen.getByTestId("alarms-type-pills"));
+    expect(pills.getAllByRole("button")).toHaveLength(8);
+    const leak = pills.getByRole("button", { name: /灯杆漏电\s*\(2\)/ });
+    fireEvent.click(leak);
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "东杆" } });
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(1);
+    expect(first()).toBe("alarm-cluster-B");
+    fireEvent.click(leak);
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(2);
+    fireEvent.click(leak);
+    fireEvent.click(screen.getByTestId("alarm-filter-lamp"));
+    expect(pills.getByRole("button", { name: /全部类型/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(2);
+  });
+
   it("filters exact raw types across active, noise and recovered lists and clears the previous focus", async () => {
     const data = normalizeAlarms({
       funnel: { raw_total: 6, active_clusters: 1, isolated_faults: 3, self_recovered: 1, plan_total: 1,
@@ -3484,6 +3558,16 @@ describe("SmartLight shift operations", () => {
     fireEvent.click(screen.getByRole("button", { name: "让小羲生成早班交接汇报" }));
     expect(send).toHaveBeenCalledWith(expect.stringContaining("早班交接汇报"));
     view.unmount();
+  });
+
+  it("preserves the expired list destination when normalizing the priority reminder", () => {
+    const jump = vi.fn();
+    const data = normalizeBriefing({ insights: [{ id: "insight-plans-expired", badge: "方案已全到期",
+      level: "critical", title: "全城方案到期", target_tab: "control", focus: { category: "expired_plans" } }] });
+    render(<ToastProvider><BriefingView data={data} loading={false} onSendPrompt={vi.fn()}
+      onNavigateTab={jump} onExportHandover={vi.fn()} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "查看已过期方案" }));
+    expect(jump).toHaveBeenCalledWith("control", { category: "expired_plans" });
   });
 
   it("shows zero active coverage for expired plans and opens renewal from both briefing actions", () => {

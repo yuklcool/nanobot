@@ -16,7 +16,12 @@ import httpx
 from pydantic import JsonValue
 
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
-from nanobot.smartlight.alarm_evidence import correlate, lamp_evidence, raw_alarm_breakdown
+from nanobot.smartlight.alarm_evidence import (
+    alarm_stamp,
+    correlate,
+    lamp_evidence,
+    raw_alarm_breakdown,
+)
 from nanobot.smartlight.alarm_triage import (
     NOISE_GROUPS,
     OFFLINE_RULE,
@@ -225,6 +230,12 @@ def _daylit_settings(result: dict[str, Any]) -> tuple[dict[str, int | bool | Non
 
 def _parse_arms(raw_arms: Any) -> list[dict[str, Any]]:
     return _parse_json_list(raw_arms)
+
+
+def _alarm_times(row: dict[str, Any]) -> dict[str, str]:
+    first = alarm_stamp(row.get("occur_time") or row.get("occur_date"))
+    last = alarm_stamp(row.get("last_seen_time") or row.get("last_date"))
+    return {"alarm_first_at": str(first or ""), "alarm_last_at": str(last or "")}
 
 
 def _parse_timestamp(raw_ts: Any) -> datetime | None:
@@ -2171,6 +2182,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "nature": "urgent",
                     "severity": sev,
                     "alarm_name": r.get("hitch_name") or rtu_types,
+                    **_alarm_times(r),
                     "title": (f"{cname}（{rcode}）" if rcode and rcode != cname else cname) + f" / {rtu_types}",
                     "road": valid_road,
                     "focus_road": valid_road,
@@ -2241,6 +2253,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                               else "hardware",
                     "severity": sev_item,
                     "alarm_name": hname,
+                    **_alarm_times(it),
                     **({"noise_keep": it["noise_keep"]} if it.get("noise_keep") else {}),
                     **({"noise_keep_reason": reason} if not is_rec and (reason := retention_reason(it, now)) else {}),
                     "title": f"{device} / {hname}",
@@ -2579,6 +2592,24 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "ask_prompt": "帮我梳理全城日电量异常波动的控制箱和实测功率偏离额定值的单灯清单，区分开关反馈异常和实际功率衰减",
         }
 
+        insights = [insight_crit, insight_saving, insight_subhealth]
+        if active_plans == 0 and expired_plans > 0:
+            plan_counts = checks or await self._audit_plan_checks() or {}
+            recent = plan_counts.get("recent_expired")
+            eligible = plan_counts.get("eligible")
+            recent_note = f"其中 {recent} 套为近期到期，" if recent else ""
+            gap_note = f"，或为 {eligible} 条支持单灯调光的未配方案路段补配方案" if eligible else ""
+            insights.insert(0, {
+                "id": "insight-plans-expired",
+                "level": "critical",
+                "badge": "方案已全到期",
+                "title": f"全城 {expired_plans} 套节能方案均已到期，当前无在运行调光方案",
+                "detail": f"{recent_note}夜间路灯将按满亮运行；可前往方案页一键续期{gap_note}。",
+                "target_tab": "control",
+                "focus": {"category": "expired_plans"},
+                "ask_prompt": "当前全城已无在运行节能方案，请列出已过期方案的续期优先级，并评估夜间多耗电的风险。",
+            })
+
         return {
             "source_mode": self.source_mode,
             "live_control": bool(self._config.allow_live_control),
@@ -2622,7 +2653,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "saving_potential_kwh_month": saving_kwh_month,
                 "monthly_saving_kwh": saving_kwh_month,
             },
-            "insights": [insight_crit, insight_saving, insight_subhealth],
+            "insights": insights,
         }, alarms_snap, energy_rows
 
     async def _replay_window(self) -> ReplayWindow:

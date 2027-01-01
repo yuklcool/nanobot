@@ -38,6 +38,19 @@ const ruleTitles = {
 const funnelCard = "flex min-w-0 flex-col items-start rounded-lg border bg-background px-2.5 py-2 text-left";
 
 type AlarmGroup = "lamp" | "cabinet";
+type AlarmSort = "priority" | "newest" | "oldest";
+
+function alarmTypeName(cluster: CanvasAlarmCluster) {
+  return cluster.alarm_name?.trim() || cluster.alarm_type?.trim()
+    || (cluster.title.includes(" / ") ? cluster.title.split(" / ").at(-1)?.trim() : "");
+}
+
+function compareAlarmTime(a: CanvasAlarmCluster, b: CanvasAlarmCluster, order: AlarmSort) {
+  const left = a.alarm_first_at || a.alarm_last_at;
+  const right = b.alarm_first_at || b.alarm_last_at;
+  if (!left || !right) return Number(!!right) - Number(!!left);
+  return order === "newest" ? right.localeCompare(left) : left.localeCompare(right);
+}
 
 function RawAlarmCard({ funnel, onPickAlarmType }: {
   funnel?: CanvasAlarmFunnel;
@@ -234,6 +247,8 @@ export function AlarmsFunnelView({
   const [localKeyword, setLocalKeyword] = useState(initialKeyword ?? "");
   const [focusedEvent, setFocusedEvent] = useState(initialEvent);
   const [pickedType, setPickedType] = useState<{ name: string; group: AlarmGroup }>();
+  const [sort, setSort] = useState<AlarmSort>("priority");
+  const [quickType, setQuickType] = useState("");
   const [focusKeyword, setFocusKeyword] = useState(initialKeyword);
   const keyword = focusedEvent ? focusKeyword ?? "" : savedKeyword ?? localKeyword;
   const setKeyword = onKeyword ?? setLocalKeyword;
@@ -245,6 +260,7 @@ export function AlarmsFunnelView({
     consumedFocus.current = focusSeq;
     pendingScroll.current = initialEvent;
     setPickedType(undefined);
+    setQuickType("");
     setFocusedEvent(initialEvent);
     setFocusKeyword(initialKeyword);
   }, [focusSeq, initialEvent, initialKeyword, isActive]);
@@ -309,8 +325,8 @@ export function AlarmsFunnelView({
     };
   }, [allClusters, data?.funnel.category_counts]);
 
-  const filteredClusters = useMemo(() => {
-    const query = keyword.trim().toLowerCase();
+  const pendingMode = !noiseMode && filter !== "disposed" && filter !== "recovered";
+  const categoryClusters = useMemo(() => {
     return allClusters.filter((c) => {
       const recovered = c.recovered || c.kind === "recovered";
       if (filter === "plan_false") {
@@ -325,12 +341,34 @@ export function AlarmsFunnelView({
         || c.disposed) {
         return false;
       }
+      return true;
+    });
+  }, [allClusters, filter]);
+
+  const topTypes = useMemo(() => {
+    if (!pendingMode) return [];
+    const counts = new Map<string, number>();
+    for (const cluster of categoryClusters) {
+      const name = alarmTypeName(cluster);
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([name, count]) => ({ name, count }));
+  }, [categoryClusters, pendingMode]);
+  const activeType = topTypes.some(({ name }) => name === quickType) ? quickType : "";
+  useEffect(() => { setQuickType(""); }, [filter]);
+
+  const filteredClusters = useMemo(() => {
+    const words = keyword.trim().toLowerCase().split(/\s+/);
+    const matches = categoryClusters.filter((c) => {
       if (focusedEvent) return c.event_id === focusedEvent;
       if (typeFilter) return matchesRawType(c, typeFilter.name, typeFilter.group, breakdown);
-      return !query || query.split(/\s+/).every((word) => [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
+      if (activeType && alarmTypeName(c) !== activeType) return false;
+      return !words[0] || words.every((word) => [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.alarm_name, c.evidence,
         ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(word)));
     });
-  }, [allClusters, breakdown, filter, focusedEvent, keyword, typeFilter]);
+    if (pendingMode && sort !== "priority") matches.sort((a, b) => compareAlarmTime(a, b, sort));
+    return matches;
+  }, [categoryClusters, activeType, breakdown, focusedEvent, keyword, pendingMode, sort, typeFilter]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
@@ -374,6 +412,7 @@ export function AlarmsFunnelView({
   function pickAlarmType(name: string, group: AlarmGroup) {
     const matches = allClusters.filter(c => matchesRawType(c, name, group, breakdown));
     const active = group === "cabinet" ? "cabinet" : "all";
+    setQuickType("");
     changeKeyword(name, group);
     setLedgerOpen(false);
     if (matches.some(c => c.kind === group && !c.recovered && !c.disposed)) onFilterChange(active);
@@ -709,6 +748,17 @@ export function AlarmsFunnelView({
           onChange={(event) => changeKeyword(event.target.value)}
           className="h-8 min-w-0 flex-1 basis-60 rounded-lg border border-border bg-background px-2.5"
         />
+        {pendingMode && <select data-testid="alarms-sort-select" aria-label="告警排序" value={sort}
+          onChange={event => {
+            setSort(event.target.value as AlarmSort);
+            setSelected(new Set());
+            setVisibleLimit(PAGE_SIZE);
+          }}
+          className="h-8 rounded-lg border border-border bg-background px-2 text-xs">
+          <option value="priority">按严重程度（默认）</option>
+          <option value="newest">最新发生优先</option>
+          <option value="oldest">持续最久优先</option>
+        </select>}
         {pendingIds.length > 0 && (
           <>
             <label className="inline-flex items-center gap-1.5">
@@ -734,6 +784,24 @@ export function AlarmsFunnelView({
           </>
         )}
       </div>}
+
+      {!!topTypes.length && !focusedEvent && !typeFilter && (
+        <div data-testid="alarms-type-pills" role="group" aria-label="高频告警类型" className="flex flex-wrap gap-1.5 text-xs">
+          {[{ name: "", count: 0 }, ...topTypes].map(({ name, count }) => (
+            <button key={name} type="button" aria-pressed={activeType === name}
+              onClick={() => {
+                setQuickType(activeType === name ? "" : name);
+                setSelected(new Set());
+                setVisibleLimit(PAGE_SIZE);
+              }}
+              className={cn("rounded-full px-2.5 py-1", activeType === name
+                ? "bg-primary/15 font-medium text-primary ring-1 ring-inset ring-primary/40"
+                : "bg-muted text-muted-foreground hover:bg-accent hover:text-foreground")}>
+              {name ? name + " (" + count + ")" : "全部类型"}
+            </button>
+          ))}
+        </div>
+      )}
 
       {grouped && data ? (
         <NoiseGovernancePanel data={data} keyword={keyword} onKeywordChange={changeKeyword} busy={loading || busyKey !== null}

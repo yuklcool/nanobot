@@ -231,6 +231,7 @@ async def test_raw_alarm_breakdown_counts_all_sources_before_filtering(tmp_path:
     ))
     result = await svc.get_canvas_alarms(filter="cabinet")
     funnel = result["funnel"]
+    assert next(c for c in result["clusters"] if c["alarm_name"] == "回路断路")["alarm_first_at"] == "2026-12-25 20:15:00"
     counts = funnel["raw_breakdown"]
     assert counts["lamp_types"] == [
         {"name": "进缆无电故障", "count": 52}, {"name": "单灯告警", "count": 3},
@@ -2765,9 +2766,10 @@ async def test_briefing_year_boundary_renewals_and_lit_alarms(tmp_path: Path) ->
             row = street
         elif key == "canvas-plans":
             row = dict(as_of=today + " 00:10", sunrise="06:30", sunset="18:00", expired=2 - due, disabled=0,
+                       expired_list=[dict(plan_id="one", days_expired=1 if today == "2027-01-01" else 32)] if not due else [],
                        plans=[dict(plan_id="one", name="夜间方案", end_date="2026-12-31")],
                        inventory=[dict(street_id="s", road="测试路", watts=90, effect="主道灯", lamps=1,
-                                       rated=True, poles=["p"])])
+                                       rated=True, poles=["p"], online=True, controllers=["one"])])
         else:
             return await base.handle_async_request(request)
         return httpx.Response(200, json={"ok": True, "rows": [row]})
@@ -2784,11 +2786,23 @@ async def test_briefing_year_boundary_renewals_and_lit_alarms(tmp_path: Path) ->
     today = "2027-01-01"
     after = await svc.get_canvas_briefing()
     assert after["scale"]["expiring_today"] == 0 and after["scale"]["expired_plans"] == 2
-    assert "灭灯 53 杆" in after["insights"][0]["detail"] and "接触器" in after["insights"][0]["detail"]
+    notice = after["insights"][0]
+    assert notice["id"] == "insight-plans-expired" and notice["badge"] == "方案已全到期"
+    assert notice["title"] == "全城 2 套节能方案均已到期，当前无在运行调光方案"
+    assert "其中 1 套为近期到期" in notice["detail"] and "1 条支持单灯调光" in notice["detail"]
+    assert notice["target_tab"] == "control" and notice["focus"] == {"category": "expired_plans"}
+    assert notice["level"] == "critical" and "续期" in notice["ask_prompt"]
+    outage = next(i for i in after["insights"] if i["id"] == "insight-critical-outage")
+    assert "灭灯 53 杆" in outage["detail"] and "接触器" in outage["detail"]
+    today = "2027-02-01"
+    older = (await svc.get_canvas_briefing())["insights"][0]
+    assert older["id"] == notice["id"] and "近期到期" not in older["detail"]
     svc.ledger.save_plans([dict(plan_id="one", plan_name="夜间方案", renewed_end_date="2027-12-31",
                                 conflict_resolved=None, custom_steps_json=None)], [])
     for today in ("2026-12-31", "2027-01-01"):
-        scale = (await svc.get_canvas_briefing())["scale"]
+        renewed = await svc.get_canvas_briefing()
+        assert not any(item["id"] == "insight-plans-expired" for item in renewed["insights"])
+        scale = renewed["scale"]
         assert scale["expired_plans"] == 1 and scale["expiring_today"] == scale["expiring_plans"] == 0
         assert scale["renewed"] == scale["active_plans"] == 1
     svc.ledger.close()
@@ -2894,6 +2908,7 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
 
     # 5 & 6. Alarms Funnel & Disposal Persistence across restarts!
     alarms_before = await svc.get_canvas_alarms(filter="all")
+    assert next(c for c in alarms_before["clusters"] if c["event_id"] == "LAMP-l")["alarm_first_at"] == "2026-01-01 00:00:00"
     funnel = alarms_before["funnel"]
     assert funnel["raw_total"] == brief["kpis"]["raw_alarms"] == 59
     assert funnel["daytime_or_transient_filtered"] == 2
