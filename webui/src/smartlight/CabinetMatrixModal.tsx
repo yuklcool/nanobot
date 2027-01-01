@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { triggerCsvDownload } from "./xlsx-download";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
@@ -8,6 +9,10 @@ import { cabinetGroup, cabinetLabels, cabinetReadings, type DirectoryActions } f
 
 type MatrixGroup = keyof typeof cabinetLabels;
 const states = Object.keys(cabinetLabels) as MatrixGroup[];
+const filterLabels = {
+  alarm: "箱体告警", offline: "通信离线", downstream_warn: "灯杆异常",
+  healthy: "运行正常", disabled: "已停用", unmounted: cabinetLabels.unmounted,
+};
 const tone = {
   alarm: "bg-destructive/10 text-destructive", offline: "bg-slate-700 text-white",
   downstream_warn: "bg-orange-500/15 text-orange-800 dark:text-orange-300",
@@ -40,22 +45,27 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
       });
   }, [data, filter, keyword, sort]);
 
+  function exportRows() {
+    triggerCsvDownload("全城配电箱运行总表.csv", [
+      ["箱号", "终端编号", "名称", "所属路段", "状态", "总电流(A)", "下挂灯杆", "异常灯杆", "最新采集时间"],
+      ...rows.map(c => [
+        c.cabinet_code, c.rtu_code, c.name, [...new Set([c.registered_road, ...c.roads].filter(Boolean))].join("、"),
+        filterLabels[cabinetGroup(c)], c.total_current_a, c.downstream_poles, c.downstream_faults, c.cop_date,
+      ]),
+    ]);
+  }
+
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs tabular-nums sm:max-w-[800px] sm:p-4">
-        <SheetTitle className="pr-8 text-base">全城配电箱运行总表</SheetTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+          <SheetTitle className="text-base">全城配电箱运行总表</SheetTitle>
+          <button type="button" data-testid="matrix-export-csv" disabled={!rows.length} onClick={exportRows}
+            className={cn(action, "disabled:opacity-50")}>导出 CSV</button>
+        </div>
         <SheetDescription className="text-xs">{replay
           ? label ? `昨夜回看 ${label}，电压、电流和亮灭取自历史记录，告警和箱体通信为当前信息。` : "昨夜回看，正在读取历史监测记录…"
           : "按告警和下游异常分组，巡测时间为北京时间。"}</SheetDescription>
-        {data && <div className="flex flex-wrap gap-1">
-          {(["all", ...states, "missing"] as const).map((s) => (
-            <button type="button" key={s} aria-pressed={filter === s} onClick={() => setFilter(s)}
-              className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-1.5", filter === s ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}>
-              {s !== "all" && s !== "missing" && <CabinetIcon group={s} />}
-              {s === "all" ? "全部" : s === "missing" ? "缺坐标" : cabinetLabels[s]} ({s === "all" ? data.length : data.filter((c) => s === "missing" ? !c.coord_valid : cabinetGroup(c) === s).length})
-            </button>
-          ))}
-        </div>}
         <div className="flex flex-wrap items-center gap-2">
           <input aria-label="筛选配电箱" type="search" value={keyword} onChange={(e) => setKeyword(e.target.value)}
             placeholder="箱号、终端号、名称或道路" className="h-9 min-w-0 flex-1 basis-40 rounded-lg border bg-background px-2" />
@@ -64,6 +74,19 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
             <option value="risk">异常优先</option><option value="current">按总电流从大到小</option><option value="code">按箱号从小到大</option>
           </select>
         </div>
+        {data && <div data-testid="matrix-health-filters" className="flex flex-wrap gap-1">
+          {(["all", ...states, "missing"] as const).map((s) => {
+            const count = s === "all" ? data.length : data.filter(c => s === "missing" ? !c.coord_valid : cabinetGroup(c) === s).length;
+            return (
+              <button type="button" key={s} aria-pressed={filter === s} disabled={!count} onClick={() => setFilter(s)}
+                className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 disabled:opacity-50",
+                  filter === s ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}>
+                {s !== "all" && s !== "missing" && <CabinetIcon group={s} />}
+                {s === "all" ? "全部" : s === "missing" ? "缺坐标" : filterLabels[s]} ({count})
+              </button>
+            );
+          })}
+        </div>}
         <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2 overflow-y-auto overscroll-contain pb-4">
           <p role="status" className="text-muted-foreground">{failed ? <button type="button" onClick={retry}>配电箱数据暂不可用，点击重试</button> : !data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}</p>
           {rows.map((c) => (

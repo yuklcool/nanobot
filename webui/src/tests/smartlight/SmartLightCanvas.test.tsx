@@ -705,6 +705,28 @@ beforeEach(() => {
   }));
 });
 
+async function downloadCsv(button: HTMLElement, expectedName: string) {
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:monitor");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  let filename = "";
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    filename = this.download;
+  });
+  fireEvent.click(button);
+  expect(filename).toBe(expectedName);
+  const blob = create.mock.calls[0][0] as Blob;
+  expect(blob.type).toContain("text/csv");
+  const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
+  expect([...new Uint8Array(bytes, 0, 3)]).toEqual([239, 187, 191]);
+  await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:monitor"));
+  return new TextDecoder().decode(bytes).trimEnd().split("\r\n");
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -3900,6 +3922,24 @@ describe("Cabinet trend analysis", () => {
     } finally { view.unmount(); }
   });
 
+  it("exports cabinet history with zeroes, missing readings and independent hourly peaks", async () => {
+    const days = [{ day: "2027-01-01", kwh: 0 }, { day: "2027-01-02" }, { day: "2027-01-03", invalid: 1 }];
+    const hours = [{ hour: "2027-01-03 18:00", a: 0, b: 8, c: 4.5, total: 11, outgoing: 10, leak_ma: 21 }];
+    const drawer = (data: unknown) => <CabinetHistoryDrawer data={normalizeTrends(data)} code="0012"
+      onClose={vi.fn()} onSendPrompt={vi.fn()} />;
+    const view = render(drawer({}));
+    expect(screen.queryByTestId("cabinet-history-export-csv")).toBeNull();
+    view.rerender(drawer({ hours }));
+    expect(screen.getByTestId("cabinet-history-export-csv")).toBeVisible();
+    view.rerender(drawer({ days }));
+    expect(screen.getByTestId("cabinet-history-export-csv")).toBeVisible();
+    view.rerender(drawer({ days, hours }));
+    expect(await downloadCsv(screen.getByTestId("cabinet-history-export-csv"), "0012_历史用电与电流.csv")).toEqual([
+      "日期,日用电量(kWh),状态", "2027-01-01,0,已抄表", "2027-01-02,,未抄表", "2027-01-03,,读数异常待查", "",
+      "小时,A相(A),B相(A),C相(A),总进线(A),总出线(A),最大漏电(mA)", "2027-01-03 18:00,0,8,4.5,11,10,21",
+    ]);
+  });
+
   it("shows independent outgoing readings, sampling conflicts and invalid settlements", () => {
     const data = normalizeTrends({ days: [{ day: "2026-12-22", invalid: 1 }], hours: [
       { hour: "2026-12-23 10:00", total: 0, outgoing: 16.2, feedback_mismatch: true },
@@ -4988,6 +5028,28 @@ describe("Lighting asset shortcuts", () => {
     expect(screen.getByText("回路 31")).toBeVisible();
   });
 
+  it("copies the current savings estimate with unchanged arms and hides invalid estimates", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const data = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim", {}));
+    data.selected_target.label = "东路";
+    const renderSim = (loading: boolean) => <ToastProvider><ControlSimulatorView data={data} loading={loading}
+      focus={null} focusSeq={0} loadPlans={vi.fn()} onSimulate={vi.fn()} onControlAct={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    const view = render(renderSim(true));
+    expect(screen.queryByTestId("control-copy-sim")).toBeNull();
+    view.rerender(renderSim(false));
+    const copy = screen.getByTestId("control-copy-sim");
+    expect(copy).toHaveTextContent("复制测算摘要");
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write).toHaveBeenCalledWith("【照明节电测算】目标：东路（262 杆） / 调光设置：主道 100%、辅道 50% / 预计每晚省电 142.5 度，每月省电 4275 度（约省电费 3334.5 元）");
+    fireEvent.click(screen.getByLabelText("勾选控制主道灯"));
+    expect(copy).toHaveTextContent("复制测算摘要");
+    fireEvent.click(copy);
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith(expect.stringContaining("主道 保持不变、辅道 50%")));
+    fireEvent.change(screen.getByLabelText("调光结束时间"), { target: { value: "20:00" } });
+    expect(screen.queryByTestId("control-copy-sim")).toBeNull();
+  });
+
   it("keeps the custom window in simulation only and collapses uncomplicated relay feedback", () => {
     const data = normalizeControlSim(createFixtureRpcResponder()("smartlight.canvas.control_sim", { target: "景观大道" }));
     data.relays = data.relays.filter(r => !r.protected_24h);
@@ -5133,6 +5195,35 @@ describe("Lighting asset shortcuts", () => {
     } finally { close(); }
   });
 
+  it("exports only the searched and filtered matrix rows in display order", async () => {
+    const { socket, close } = workspace();
+    try {
+      const base = socket.autoRespond!;
+      socket.autoRespond = (action, payload) => action === "smartlight.canvas.cabinet_matrix" ? {
+        cabinets: ["offline", "offline", "offline", "alarm"].map((status, i) => ({
+          cabinet_code: "C" + i, rtu_code: "R" + i, name: "箱," + i, status, total_current_a: i,
+          registered_road: i === 2 ? "北路" : "南路", downstream_poles: 8, downstream_faults: 1, cop_date: "2027-01-03 10:00",
+        })),
+      } : base(action, payload);
+      fireEvent.click(await screen.findByTestId("briefing-kpi-rtu"));
+      const modal = within(await screen.findByRole("dialog", { name: "全城配电箱运行总表" }));
+      const filters = within(await modal.findByTestId("matrix-health-filters"));
+      fireEvent.click(filters.getByRole("button", { name: "通信离线 (3)" }));
+      expect(modal.getAllByRole("article")).toHaveLength(3);
+      fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "南路" } });
+      fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
+      expect(modal.getAllByRole("article")).toHaveLength(2);
+      const button = modal.getByTestId("matrix-export-csv");
+      expect(await downloadCsv(button, "全城配电箱运行总表.csv")).toEqual([
+        "箱号,终端编号,名称,所属路段,状态,总电流(A),下挂灯杆,异常灯杆,最新采集时间",
+        'C1,R1,"箱,1",南路,通信离线,1,8,1,2027-01-03 10:00',
+        'C0,R0,"箱,0",南路,通信离线,0,8,1,2027-01-03 10:00',
+      ]);
+      fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "西路" } });
+      expect(button).toBeDisabled();
+    } finally { close(); }
+  });
+
   it("matches matrix filters and cabinet badges to the five map icons and distinguishes unmounted boxes", async () => {
     const { socket, close } = workspace();
     const groups = [
@@ -5155,7 +5246,8 @@ describe("Lighting asset shortcuts", () => {
       groups.forEach(([group, label, tone], i) => {
         const expected = document.createElement("span");
         expected.innerHTML = cabinetIconSvg(resolveCabinetVisualKind(group), 16);
-        const filter = modal.getByRole("button", { name: label + " (1)" });
+        const filterName = ["箱体告警", "通信离线", "灯杆异常", "运行正常", "箱无告警（未挂杆）", "已停用"][i];
+        const filter = modal.getByRole("button", { name: filterName + " (1)" });
         const card = modal.getByText("C" + i + " 测试箱").closest("article")!;
         expect(filter.querySelector("svg")).toEqual(expected.firstElementChild);
         expect(card.querySelector("svg")).toEqual(expected.firstElementChild);
@@ -5179,7 +5271,7 @@ describe("Lighting asset shortcuts", () => {
       expect(modal.getByText("箱无告警（未挂杆）")).toHaveClass("bg-blue-500/10");
       expect(modal.getByRole("article").parentElement).toHaveClass("pb-4");
       expect(modal.getAllByRole("article")).toHaveLength(1);
-      expect(modal.getByText("箱与下游无告警 (0)")).toBeVisible();
+      expect(modal.getByText("运行正常 (0)")).toBeVisible();
       fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "宝泉巷" } });
       fireEvent.click(modal.getByRole("button", { name: "箱体告警 (1)" }));
       expect(modal.getAllByRole("article")).toHaveLength(1);
@@ -6082,12 +6174,6 @@ describe("Lighting asset shortcuts", () => {
 
   it("downloads the selected arm's complete monitoring period as UTF-8 CSV with safe names and missing values", async () => {
     const code = '东路/1,"甲"';
-    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:monitor");
-    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    let filename = "";
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      filename = this.download;
-    });
     render(<ToastProvider><PolePatrolDrawer target={{ pole_code: code }} onLoad={vi.fn().mockResolvedValue({
       pole_code: code, hours: 24, alarms: [], past_alarms: [], verdict_tone: "ok", verdict_text: "监测正常",
       arms: [{ alone_lamp_id: "main", effect: "主道灯", points: [
@@ -6098,23 +6184,11 @@ describe("Lighting asset shortcuts", () => {
       ] }, { alone_lamp_id: "side", effect: "辅道灯", points: [] }],
     })} onArchive={vi.fn()} onRepair={vi.fn()} onClose={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
     fireEvent.click(await screen.findByText("仅调光切换与告警点"));
-    fireEvent.click(screen.getByTestId("patrol-export-csv"));
-    expect(filename).toBe("东路_1,_甲__监测记录.csv");
-    const blob = create.mock.calls[0][0] as Blob;
-    expect(blob.type).toContain("text/csv");
-    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsArrayBuffer(blob);
-    });
-    expect([...new Uint8Array(bytes, 0, 3)]).toEqual([239, 187, 191]);
-    expect(new TextDecoder().decode(bytes).trimEnd().split("\r\n")).toEqual([
+    expect(await downloadCsv(screen.getByTestId("patrol-export-csv"), "东路_1,_甲__监测记录.csv")).toEqual([
       "灯杆编号,灯臂,监测时间,状态,电压(V),电流(A),功率(W),功率因数,调光(%)",
       '"东路/1,""甲""",主道灯,2027-01-01 21:10:03,开,232.1,0.19,42.13,0.957,70',
       '"东路/1,""甲""",主道灯,2027-01-01 21:20:03,关,,0,0,,0',
     ]);
-    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:monitor"));
     fireEvent.click(screen.getByRole("button", { name: "辅道灯" }));
     expect(screen.queryByTestId("patrol-export-csv")).toBeNull();
   });

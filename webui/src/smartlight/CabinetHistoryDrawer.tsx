@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { DailyChart, metric, Trace } from "./TrendChartsPanel";
+import { triggerCsvDownload } from "./xlsx-download";
 import type { CanvasTrends, CurrentHour } from "./types";
 
 const lines = [
@@ -73,6 +74,16 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   const status = inactive ? "台账停用，历史数据不参与本次用电核查。" : data?.cabinet_state === "offline" ? "终端离线，没有数据不代表停电。" : "";
   const missing = inactive ? "无记录" : "未抄表";
   const kwh = (v?: number) => v === undefined ? missing : metric(v, " kWh");
+  function exportHistory() {
+    if (!data) return;
+    triggerCsvDownload(code + "_历史用电与电流.csv", [
+      ["日期", "日用电量(kWh)", "状态"],
+      ...data.days.map(d => [d.day, d.kwh, d.invalid ? "读数异常待查" : d.kwh === undefined ? missing : "已抄表"]),
+      [],
+      ["小时", "A相(A)", "B相(A)", "C相(A)", "总进线(A)", "总出线(A)", "最大漏电(mA)"],
+      ...data.hours.map(h => [h.hour, h.a, h.b, h.c, h.total, h.outgoing, h.leak_ma]),
+    ]);
+  }
   function analyze() {
     if (!data) return;
     const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数异常待查" : kwh(d.kwh))).join("，");
@@ -87,6 +98,8 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
         <SheetTitle className="pr-8 text-base">配电箱历史用电与电流</SheetTitle>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <SheetDescription>{code} {data?.name} {status}</SheetDescription>
+          {(day || hasPatrol) && <Button size="sm" variant="outline" data-testid="cabinet-history-export-csv"
+            onClick={exportHistory}>导出历史 CSV</Button>}
           {day && <Button size="sm" onClick={analyze}>让小羲分析该箱近期波动</Button>}
         </div>
         {!data ? <p role="status">正在读取每日用电和监测数据…</p> : !day ? <p>{data.unavailable || "暂无每日用电记录"}</p> : (

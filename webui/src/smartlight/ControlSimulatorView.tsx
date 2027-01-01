@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { AiStrategyStudioPanel, StudioSavedPlans, type Seed, type StudioCatalog, type StudioRpc } from "./AiStrategyStudioPanel";
@@ -508,6 +509,16 @@ export function ControlSimulatorView({
   const valid = (start: string, stop: string) => !!start && minute(start) >= minute(sunset) &&
     minute(start) < minute(stop || sunrise) && minute(stop || sunrise) <= minute(sunrise);
   const validWindow = valid(dimStart, dimEnd);
+  const nightly = sim?.nightly_saved_kwh;
+  const monthly = sim?.monthly_saved_kwh;
+  const costSaved = sim?.monthly_saved_cny;
+  const hasSavings = nightly != null && monthly != null && costSaved != null;
+  const summary = validWindow && !loading && affectedLamps && sel && hasSavings
+    ? `【照明节电测算】目标：${sel.label || sel.target}（${sel.poles} 杆）`
+      + ` / 调光设置：主道 ${mainEnabled ? mainDimming + "%" : "保持不变"}、辅道 ${auxEnabled ? auxDimming + "%" : "保持不变"}`
+      + ` / 预计每晚省电 ${nightly} 度，每月省电 ${monthly} 度（约省电费 ${costSaved} 元）`
+    : "";
+  const { copied, copy } = useCopyFeedback(summary);
   const windowParams = (start: string, stop: string) => ({
     ...(start !== "22:30" && { dim_start: start }), ...(stop && { dim_end: stop }),
   });
@@ -923,14 +934,17 @@ export function ControlSimulatorView({
                 data-testid="control-savings-readout"
                 className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold text-primary"
               >
-                {!validWindow ? "时段无效，暂停估算" : loading ? "正在测算..." : !affectedLamps ? "未选中可调灯臂" : sim && sim.nightly_saved_kwh !== null && sim.monthly_saved_kwh !== null && sim.monthly_saved_cny !== null ? (
+                {!validWindow ? "时段无效，暂停估算" : loading ? "正在测算..." : !affectedLamps ? "未选中可调灯臂" : hasSavings ? (
                   <>
-                    较满亮每晚省 {sim.nightly_saved_kwh.toLocaleString()} kWh | 月省{" "}
-                    {sim.monthly_saved_kwh.toLocaleString()} kWh (¥
-                    {sim.monthly_saved_cny.toLocaleString()})
+                    较满亮每晚省 {nightly.toLocaleString()} kWh | 月省{" "}
+                    {monthly.toLocaleString()} kWh (¥
+                    {costSaved.toLocaleString()})
                   </>
                 ) : "缺少功率或时段数据，暂无法估算节电量"}
               </span>
+              {summary && <Button size="sm" variant="outline" data-testid="control-copy-sim" onClick={copy}>
+                {copied ? "已复制" : "复制测算摘要"}
+              </Button>}
             </div>
 
             {validWindow && !!affectedLamps && !loading && sim && sim.incremental_saving_kwh_month !== undefined ? (

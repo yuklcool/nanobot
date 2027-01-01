@@ -22,6 +22,18 @@ export function triggerBase64XlsxDownload(payload: CanvasExportXlsxResponse): vo
   triggerBlobDownload(blob, payload.filename || "照明现场导出单.xlsx");
 }
 
+function csvCell(value: string | number | null | undefined) {
+  if (typeof value !== "string") return value ?? "";
+  const text = /^\s*[=+@-]/.test(value) ? "'" + value : value;
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+export function triggerCsvDownload(filename: string, rows: (string | number | null | undefined)[][]) {
+  const content = rows.map(row => row.map(csvCell).join(",")).join("\r\n");
+  const csv = new Blob(["\uFEFF", content], { type: "text/csv;charset=utf-8" });
+  triggerBlobDownload(csv, filename.replace(/[\\/:*?"<>|\p{Cc}]/gu, "_"));
+}
+
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
