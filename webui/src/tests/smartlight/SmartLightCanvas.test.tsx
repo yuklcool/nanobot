@@ -5588,8 +5588,8 @@ describe("Lighting asset shortcuts", () => {
       </ToastProvider>,
     );
     fireEvent.click(screen.getByTestId("drawer-pole-row-示范路034"));
-    expect(screen.getByText(/早年电参快照 2025-05-08 21:45:14（242\.8V \/ 0\.41A \/ PF 0\.96）/)).toBeVisible();
-    expect(screen.getByText(/早年电参快照 2025-05-08 21:45:14（242\.8V \/ 0\.03A \/ PF 0\.68，仅微流未达亮灯）/)).toBeVisible();
+    expect(screen.queryByText(/早年电参快照/)).toBeNull();
+    expect(screen.getAllByTestId("arm-query-last-lit-30d")).toHaveLength(2);
     expect(requestMutation).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getAllByTestId("arm-query-last-lit-30d")[0]);

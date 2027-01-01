@@ -1110,16 +1110,6 @@ function isArmCurrentlyLit(arm: CanvasPoleArm): boolean {
   return arm.voltage_v !== undefined && arm.voltage_v > 80 && arm.current_a !== undefined && arm.current_a >= 0.05;
 }
 
-function formatLegacyElecparam(legacy: { at: string; voltage_v?: number | null; current_a?: number | null; power_factor?: number | null }): string {
-  const metrics: string[] = [];
-  if (legacy.voltage_v !== undefined && legacy.voltage_v !== null) metrics.push(`${legacy.voltage_v.toFixed(1)}V`);
-  if (legacy.current_a !== undefined && legacy.current_a !== null) metrics.push(`${legacy.current_a.toFixed(2)}A`);
-  if (legacy.power_factor !== undefined && legacy.power_factor !== null) metrics.push(`PF ${legacy.power_factor.toFixed(2)}`);
-  const micro = legacy.current_a !== undefined && legacy.current_a !== null && legacy.current_a < 0.05
-    ? "，仅微流未达亮灯" : "";
-  return `早年电参快照 ${legacy.at}${metrics.length ? `（${metrics.join(" / ")}${micro}）` : ""}`;
-}
-
 function ArmHistoryFooter({
   arm,
   history,
@@ -1145,8 +1135,6 @@ function ArmHistoryFooter({
     const stamp = arm.last_lit_at || arm.last_energized_at;
     return <p className="text-muted-foreground">末次有流亮灯（北京时间）{stamp || "当前亮灯中"}</p>;
   }
-
-  const legacy = history?.legacy_elecparam ?? arm.legacy_elecparam ?? null;
 
   if (history) {
     const days = scannedDays ?? lookbackDays ?? 30;
@@ -1181,7 +1169,6 @@ function ArmHistoryFooter({
         </div>
         {loading && <p className="text-muted-foreground">正在回溯近 90 天历史巡测…</p>}
         {error && <p className="text-destructive">历史巡测回溯失败，请稍后重试。</p>}
-        {legacy && <p className="text-muted-foreground">{formatLegacyElecparam(legacy)}</p>}
       </div>
     );
   }
@@ -1208,7 +1195,6 @@ function ArmHistoryFooter({
         )}
       </div>
       {error && <p className="text-destructive">历史巡测核查超时或失败，请重试。</p>}
-      {legacy && <p className="text-muted-foreground">{formatLegacyElecparam(legacy)}</p>}
     </div>
   );
 }
