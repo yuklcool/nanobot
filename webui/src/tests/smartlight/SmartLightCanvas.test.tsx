@@ -41,6 +41,7 @@ import {
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
 import { createLabelGrid, poleStatusLabel } from "../../smartlight/map-geometry";
+import { cabinetIconSvg, poleFarIconSvg, poleNearIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind } from "../../smartlight/map-icons";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
 import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, withCoordinates, type CanvasTopologyResponse, type CoordAction } from "../../smartlight/types";
 
@@ -1487,6 +1488,65 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     }
   });
 
+  it("distinguishes five cabinet and seven pole symbols, including overrides of the base status", () => {
+    const boxes = (["online", "downstream_warn", "alarm", "offline", "disabled"] as const).map(resolveCabinetVisualKind);
+    expect(boxes).toEqual(["healthy", "downstream_warn", "alarm", "offline", "disabled"]);
+    expect(resolveCabinetVisualKind("unmounted")).toBe("healthy");
+    expect(new Set(boxes.map(k => cabinetIconSvg(k, 24))).size).toBe(5);
+    const poles = [
+      resolvePoleVisualKind({ status: "lit" }), resolvePoleVisualKind({ status: "alarm", is_lit: true }),
+      resolvePoleVisualKind({ status: "unlit" }), resolvePoleVisualKind({ status: "unlit", sub_status: "controller_offline" }),
+      resolvePoleVisualKind({ status: "lit_alarm", sub_status: "night_interrupted" }),
+      resolvePoleVisualKind({ status: "daytime_off" }),
+      resolvePoleVisualKind({ status: "daytime_off", last_night_status: "unmonitored" }),
+    ];
+    expect(poles).toEqual(["lit", "lit_alarm", "unlit", "controller_offline", "night_interrupted", "daytime_off", "unmonitored"]);
+    for (const svg of [poleNearIconSvg, poleFarIconSvg]) {
+      expect(new Set(poles.map(k => svg(k, 28))).size).toBe(7);
+      expect(poles.map(k => svg(k, 28)).join("")).not.toContain("id=");
+    }
+  });
+
+  it("clips the close-up layer, reuses icons on selection and matches the legend to zoom", () => {
+    const data = makeCorridorTopology();
+    data.poles[0].sub_status = "controller_offline";
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    const zoom = () => Number(screen.getByTestId("slippy-map-viewport").dataset.mapZoom);
+    for (let step = 0; step < 12 && zoom() < 16; step++) fireEvent.click(screen.getByTestId("map-zoom-in"));
+    expect(zoom()).toBeGreaterThanOrEqual(16);
+    const icon = screen.getByTestId("map-pole-icon-爱莲西路001");
+    expect(icon).toHaveAttribute("data-pole-visual", "controller_offline");
+    expect(icon.querySelector("svg")).toHaveAttribute("width", "28");
+    expect(icon.closest<HTMLElement>('[data-pane="poleIconPane"]')?.style.pointerEvents).toBe("none");
+    const pin = screen.getByTestId("map-pole-爱莲西路001");
+    fireEvent.click(pin);
+    expect(screen.getByTestId("map-pole-icon-爱莲西路001")).toBe(icon);
+    expect(icon.querySelector("svg")).toHaveAttribute("width", "34");
+    fireEvent.click(screen.getByTestId("map-legend-toggle"));
+    const legend = screen.getByTestId("map-legend-popover");
+    expect(legend).toHaveTextContent("单控离线");
+    expect(legend).toHaveTextContent("亮后巡测中断");
+    expect(legend.querySelectorAll("svg")).toHaveLength(12);
+    expect(legend.querySelectorAll('svg[width="22"] rect')).toHaveLength(7);
+    for (let step = 0; step < 12 && zoom() >= 16; step++) fireEvent.click(screen.getByTestId("map-zoom-out"));
+    expect(zoom()).toBeLessThan(16);
+    expect(screen.queryAllByTestId(/^map-pole-icon-/)).toHaveLength(0);
+    expect(screen.getByTestId("map-pole-爱莲西路001")).toBe(pin);
+    expect(legend.querySelectorAll('svg[width="22"]')).toHaveLength(7);
+    expect(legend.querySelectorAll('svg[width="22"] rect')).toHaveLength(0);
+  });
+
+  it("falls back to the base markers when more than 160 poles share a near viewport", () => {
+    const data = makeCorridorTopology(161);
+    for (const pole of data.poles) Object.assign(pole, { lng: 111.52, lat: 24.405 });
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    expect(Number(screen.getByTestId("slippy-map-viewport").dataset.mapZoom)).toBeGreaterThanOrEqual(16);
+    expect(screen.queryAllByTestId(/^map-pole-icon-/)).toHaveLength(0);
+    expect(screen.getByTestId("map-pole-潇贺大道西段161")).toBeInTheDocument();
+  });
+
   it("keeps Leaflet layers and lazy tooltips across zoom, selection and refreshed diagnostic data", () => {
     const tips = vi.spyOn(L.Layer.prototype, "bindTooltip");
     const fixture = makeCorridorTopology(32);
@@ -1498,6 +1558,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       const pole = screen.getByTestId("map-pole-爱莲西路001");
       const next = screen.getByTestId("map-pole-潇贺大道西段002");
       const box = screen.getByTestId("map-cabinet-07740084");
+      expect(box.querySelector("svg")).toHaveAttribute("width", "20");
       const cable = screen.getAllByTestId("map-cable-polyline")[0]!;
       const original = pole.getAttribute("data-pole-r");
       const count = tips.mock.calls.length;
@@ -1535,7 +1596,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     try {
       const view = render(<TopologySpatialView data={makeCorridorTopology()} loading={false}
         focus={null} focusSeq={0} onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
-      await new Promise(requestAnimationFrame);
+      await act(async () => { await new Promise(requestAnimationFrame); });
       const map = mapSetup.mock.contexts[0] as L.Map;
       const poles = new Map<string, L.CircleMarker>();
       map.eachLayer((layer) => {
@@ -1544,6 +1605,7 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       const healthy = poles.get("healthyPolePane")!;
       const fault = poles.get("faultPolePane")!;
       expect(healthy.options.renderer).toBeInstanceOf(L.Canvas);
+      expect(healthy.options.renderer?.options.tolerance).toBe(10);
       expect(fault.options.renderer).toBe(healthy.options.renderer);
       expect(map.getContainer().querySelectorAll('[data-pane$="PolePane"] canvas')).toHaveLength(1);
       view.unmount();
@@ -1909,6 +1971,9 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(requestMutation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText(/全城鸟瞰/));
     await screen.findByTestId("city-box-R0");
+    expect(screen.getByTestId("city-box-R0").querySelector("svg")).toHaveAttribute("width", "24");
+    expect(screen.getByTestId("city-box-R1").querySelector("svg")).toHaveAttribute("width", "28");
+    expect(screen.getByText("箱与下游无告警 123").querySelector("svg")).toHaveAttribute("width", "16");
     expect(screen.getAllByTestId(/^city-box-/)).toHaveLength(128);
     expect(screen.queryByTestId("city-box-R128")).toBeNull();
     expect(screen.getByText("箱与下游无告警 123")).toBeVisible();

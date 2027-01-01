@@ -422,49 +422,96 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
   filter: invert(0.92) hue-rotate(185deg) saturate(0.76) brightness(0.84) contrast(1.14);
 }
 
-/* Compact crisp Cabinet Pill Badge (replaces giant 42x34 pole-occluding dashed SVG box) */
-.smartlight-cabinet-icon {
-  background: transparent !important;
-  border: 0 !important;
+.smartlight-cabinet-icon,
+.smartlight-city-icon,
+.sl-pole-icon {
+  background: transparent;
+  border: 0;
+}
+
+.sl-pole-icon,
+.sl-pole-icon svg {
+  pointer-events: none;
+}
+
+.sl-pole-icon svg {
+  display: block;
+  max-width: none;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 1px 2px rgb(15 23 42 / 32%));
+}
+
+.smartlight-cabinet-pill,
+.sl-city-cabinet {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  border-radius: 9px;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sl-city-cabinet svg {
+  max-width: none;
+  filter: drop-shadow(0 1px 2px rgb(15 23 42 / 55%));
 }
 
 .smartlight-cabinet-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 9999px;
-  border: 1.5px solid #ffffff;
-  color: #ffffff;
-  font-size: 10.5px;
+  padding: 3px 8px 3px 4px;
+  gap: 5px;
+  border: 1.5px solid white;
+  background: #1d4ed8;
+  color: white;
+  font-size: 11px;
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.25;
   white-space: nowrap;
-  cursor: pointer;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
-  transform: translate(-50%, -50%);
+  box-shadow: 0 3px 10px rgb(15 23 42 / 34%);
 }
 
-.smartlight-cabinet-pill:hover {
-  transform: translate(-50%, -50%) scale(1.06);
+.smartlight-cabinet-pill[data-cabinet-status="downstream_warn"] { background: #c2410c; }
+.smartlight-cabinet-pill[data-cabinet-status="alarm"] { background: #dc2626; }
+.smartlight-cabinet-pill[data-cabinet-status="offline"] { background: #334155; }
+.smartlight-cabinet-pill[data-cabinet-status="disabled"] {
+  background: #64748b;
+  border: 1.5px dashed #cbd5e1;
 }
 
-.smartlight-cabinet-pill[data-selected="true"] {
-  box-shadow:
-    0 0 0 2px #ffffff,
-    0 0 0 4.5px #2563eb,
-    0 4px 12px rgba(15, 23, 42, 0.48);
+.sl-cab-badge {
+  background: rgb(15 23 42 / 22%);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+:is(.smartlight-cabinet-pill, .sl-city-cabinet):is(:hover, :focus-visible, [data-selected="true"]) {
+  box-shadow: 0 0 0 2px white, 0 0 0 4px #2563eb, 0 4px 12px rgb(15 23 42 / 48%);
   transform: translate(-50%, -50%) scale(1.08);
 }
 
-.smartlight-leaflet-shell[data-basemap="satellite"] .smartlight-cabinet-pill[data-selected="true"],
-.smartlight-leaflet-shell[data-basemap="patrol"] .smartlight-cabinet-pill[data-selected="true"] {
-  box-shadow:
-    0 0 0 2px #0f172a,
-    0 0 0 4.5px #fbbf24,
-    0 4px 14px rgba(0, 0, 0, 0.65);
+.smartlight-leaflet-shell:not([data-basemap="street"])
+:is(.smartlight-cabinet-pill, .sl-city-cabinet):is(:hover, :focus-visible, [data-selected="true"]) {
+  box-shadow: 0 0 0 2px #0f172a, 0 0 0 4px #fbbf24, 0 4px 14px rgb(0 0 0 / 65%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sl-cab-pulse:not([data-selected="true"])::before {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border: 2px solid #ef4444;
+    border-radius: 12px;
+    pointer-events: none;
+    animation: sl-cab-pulse 1.6s ease-out infinite;
+  }
+}
+
+@keyframes sl-cab-pulse {
+  from { opacity: 0.8; }
+  to { opacity: 0; transform: scale(1.35); }
 }
 
 /* Non-overlapping street-level pole suffix labels at zoom >= 17 */
@@ -511,22 +558,6 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 
 .smartlight-leaflet-shell .leaflet-tooltip-top.smartlight-gis-tooltip::before {
   border-top-color: rgba(15, 23, 42, 0.94);
-}
-
-.sl-city-dot {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 2px solid white;
-  border-radius: 50%;
-  box-shadow: 0 1px 4px rgb(15 23 42 / 65%);
-  cursor: pointer;
-}
-
-.sl-city-dot:hover,
-.sl-city-dot[aria-pressed="true"] {
-  outline: 3px solid #0f172a;
-  box-shadow: 0 0 0 5px white;
 }
 
 @container gis (max-width: 630px) {

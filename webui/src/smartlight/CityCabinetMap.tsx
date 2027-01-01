@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { LeafletMapCanvas, type CityPoint } from "./LeafletMapCanvas";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { type GisBasemapLayer } from "./map-geometry";
+import { cabinetIconSvg, resolveCabinetVisualKind } from "./map-icons";
 import { cabinetGroup, cabinetLabels, cabinetReadings, hasHezhouCoord } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 
@@ -46,8 +47,7 @@ export function CityCabinetMap({ client, replay, revision, layer, onLayer, isAct
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
         {(["alarm", "offline", "downstream_warn", "healthy", "unmounted", "disabled"] as const).map((status) => (
           <span key={status} className="inline-flex items-center gap-1">
-            <span className={cn("size-2 rounded-full", status === "healthy" || status === "unmounted" ? "bg-blue-600"
-              : status === "disabled" ? "bg-slate-500" : status === "downstream_warn" ? "bg-orange-500" : "bg-red-600")} />
+            <span dangerouslySetInnerHTML={{ __html: cabinetIconSvg(resolveCabinetVisualKind(status), 16) }} />
             {cabinetLabels[status]} {mapped.filter((c) => cabinetGroup(c) === status).length}
           </span>
         ))}
