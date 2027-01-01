@@ -714,7 +714,7 @@ function PinnedCabinetInspector({
   const phaseRows = useMemo(() => {
     const wiringPhases = cabinet.wiring?.phases ?? [];
     const defaults = [
-      { key: "A", label: "A相", dot: "bg-amber-500", v: cabinet.u_a, i: cabinet.i_a },
+      { key: "A", label: "A相", dot: "bg-yellow-500", v: cabinet.u_a, i: cabinet.i_a },
       { key: "B", label: "B相", dot: "bg-emerald-500", v: cabinet.u_b, i: cabinet.i_b },
       { key: "C", label: "C相", dot: "bg-rose-500", v: cabinet.u_c, i: cabinet.i_c },
     ];

@@ -47,7 +47,7 @@ export function CityCabinetMap({ client, replay, revision, layer, onLayer, isAct
         {(["alarm", "offline", "downstream_warn", "healthy", "unmounted", "disabled"] as const).map((status) => (
           <span key={status} className="inline-flex items-center gap-1">
             <span className={cn("size-2 rounded-full", status === "healthy" || status === "unmounted" ? "bg-blue-600"
-              : status === "disabled" ? "bg-slate-500" : status === "downstream_warn" ? "bg-amber-600" : "bg-red-600")} />
+              : status === "disabled" ? "bg-slate-500" : status === "downstream_warn" ? "bg-orange-500" : "bg-red-600")} />
             {cabinetLabels[status]} {mapped.filter((c) => cabinetGroup(c) === status).length}
           </span>
         ))}

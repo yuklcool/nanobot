@@ -23,7 +23,7 @@ import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import { GovernanceCenterDrawer } from "../../smartlight/GovernanceCenterDrawer";
-import type { GovernanceOverview } from "../../smartlight/types";
+import type { CanvasAlarmFilter, GovernanceOverview } from "../../smartlight/types";
 import {
   TILE_SIZE,
   buildSequentialCableRoutes,
@@ -2708,6 +2708,65 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }
   });
 
+  it("keeps smart lighting views city-neutral and free of amber utilities", () => {
+    const sources = import.meta.glob<string>("../../smartlight/*.tsx", { eager: true, query: "?raw", import: "default" });
+    expect(Object.keys(sources).length).toBeGreaterThan(0);
+    for (const [file, source] of Object.entries(sources)) {
+      expect(source.match(/贺州|(?:bg|border|text|ring)-amber-/g), file).toBeNull();
+    }
+  });
+
+  it("filters exact raw types across active, noise and recovered lists and clears the previous focus", async () => {
+    const data = normalizeAlarms({
+      funnel: { raw_total: 6, active_clusters: 1, isolated_faults: 3, self_recovered: 1, plan_total: 1,
+        raw_breakdown: {
+          lamp_total: 5, cabinet_total: 1,
+          lamp_types: ["不在线", "不在线（连续）", "灯杆漏电", "欠流报警", "灯源故障"].map(name => ({ name, count: 1 })),
+          cabinet_types: [{ name: "回路断路", count: 1 }],
+        } },
+      noise_groups: fixtureNoiseGroups(false, "dimming", 1),
+      clusters: [
+        { event_id: "PLAN-A", kind: "plan_false", title: "甲杆 / 欠流报警", rule_key: "under05", alarm_name: "欠流报警" },
+        { event_id: "LAMP-B", kind: "lamp", title: "乙杆 / 不在线" },
+        { event_id: "LAMP-C", kind: "lamp", title: "丙杆 不在线（连续）" },
+        { event_id: "LAMP-D", kind: "lamp", title: "丁杆 / 灯杆漏电", evidence: "此前不在线，仍需复核" },
+        { event_id: "CAB-E", kind: "cabinet", title: "甲箱 支路回路断路致下游连片未亮" },
+        { event_id: "REC-F", kind: "recovered", title: "戊杆 / 灯源故障" },
+      ],
+    });
+    function Panel() {
+      const [filter, setFilter] = useState<CanvasAlarmFilter>("plan_false");
+      const [keyword, setKeyword] = useState("");
+      return <ToastProvider><AlarmsFunnelView data={data} filter={filter} onFilterChange={setFilter}
+        initialEvent="PLAN-A" initialKeyword="甲杆" keyword={keyword} onKeyword={setKeyword}
+        loading={false} onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />
+      </ToastProvider>;
+    }
+    render(<Panel />);
+    expect(screen.getByText("当前仅查看指定告警")).toBeVisible();
+    async function pick(name: string, id: string) {
+      fireEvent.click(screen.getByTestId("alarm-funnel-raw-card"));
+      const popup = await screen.findByTestId("raw-alarm-breakdown-popover");
+      expect(popup).toHaveTextContent("点击任一告警类型可直接筛选明细");
+      fireEvent.click(within(popup).getByText(name).closest("button")!);
+      await waitFor(() => expect(popup).not.toBeInTheDocument());
+      expect(screen.getByLabelText("搜索告警")).toHaveValue(name);
+      expect(screen.queryByText("当前仅查看指定告警")).toBeNull();
+      expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(1);
+      expect(screen.getByTestId("alarm-cluster-" + id)).toBeVisible();
+    }
+    await pick("不在线", "LAMP-B");
+    expect(screen.getByTestId("alarm-filter-all")).toHaveAttribute("aria-pressed", "true");
+    await pick("欠流报警", "PLAN-A");
+    await pick("回路断路", "CAB-E");
+    expect(screen.getByTestId("alarm-filter-cabinet")).toHaveAttribute("aria-pressed", "true");
+    await pick("灯源故障", "REC-F");
+    expect(screen.getByTestId("alarm-filter-recovered")).toHaveAttribute("aria-pressed", "true");
+    await pick("不在线", "LAMP-B");
+    fireEvent.change(screen.getByLabelText("搜索告警"), { target: { value: "此前" } });
+    expect(screen.getByTestId("alarm-cluster-LAMP-D")).toBeVisible();
+  });
+
   it("opens the raw alarm breakdown on hover, click and focus without exposing source codes", async () => {
     const raw = {
       lamp_total: "1859", cabinet_total: 43,
@@ -2834,7 +2893,8 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
             active_clusters: 0,
             isolated_faults: 0,
           },
-          clusters: [clusters[0]!],
+          clusters: [clusters[0]!,
+            { ...clusters[0]!, event_id: "REC-X", device_code: "X-42", rtu_code: " X-42 ", sample_poles: ["关联杆"] }],
         }}
         loading={false}
         filter="recovered"
@@ -2846,6 +2906,8 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
       />,
     );
     try {
+      fireEvent.click(screen.getByTestId("alarm-locate-REC-X"));
+      expect(onNavigateTab).toHaveBeenLastCalledWith("topology", { cabinet_code: "X-42", scope_mode: "cabinet" });
       fireEvent.click(screen.getByTestId("alarm-locate-REC-07740012"));
       expect(onNavigateTab).toHaveBeenLastCalledWith("topology", {
         cabinet_code: "07740012",

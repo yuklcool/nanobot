@@ -870,7 +870,7 @@ export function SmartLightCanvasPane({
   const sourceMode = briefing?.source_mode ?? capability.source_mode;
   const scaleText = briefing
     ? `${briefing.scale.roads ?? "-"}路 / ${briefing.scale.cabinets ?? "-"}箱 / ${briefing.scale.poles.toLocaleString()}杆`
-    : "连接贺州实测台账...";
+    : "连接实时照明台账...";
   const clock = briefing?.clock;
 
   // Refresh a desk left open across sunrise, sunset or midnight using the city's calendar.
@@ -1301,7 +1301,7 @@ export function SmartLightCanvasPane({
         >
           <SheetTitle className="sr-only">小羲·AI智慧照明工作台</SheetTitle>
           <SheetDescription className="sr-only">
-            贺州实时智慧照明五合一动态工作台
+            AI 智慧照明五合一动态工作台
           </SheetDescription>
           <ToastProvider scopeKey="smartlight-sheet">
             <LocalToastViewport surface="preview" />

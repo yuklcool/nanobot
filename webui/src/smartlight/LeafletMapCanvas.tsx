@@ -1113,7 +1113,7 @@ export function LeafletMapCanvas({
             type="button"
             data-testid="map-distant-cabinet-chip"
             onClick={handleDistantCabinetClick}
-            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-amber-400/50 bg-slate-900/95 px-2.5 py-1 text-left text-[11px] font-medium text-amber-100 shadow-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+            className="pointer-events-auto inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-orange-400/50 bg-slate-900/95 px-2.5 py-1 text-left text-[11px] font-medium text-orange-100 shadow-sm transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-orange-400"
           >
             <span className="truncate">
               {isCenteredNearDistantCabinet
@@ -1305,7 +1305,7 @@ export function LeafletMapCanvas({
             <span>{cabinetLabels.healthy} / {cabinetLabels.unmounted}</span>
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-2 w-2.5 rounded-sm bg-amber-600" />
+            <span className="inline-block h-2 w-2.5 rounded-sm bg-orange-600" />
             <span>{cabinetLabels.downstream_warn}</span>
           </span>
           <span className="flex items-center gap-1">
@@ -1319,7 +1319,7 @@ export function LeafletMapCanvas({
             <span>正常点亮</span>
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-2 w-2 rounded-full bg-amber-500" />
+            <span className="inline-block h-2 w-2 rounded-full bg-orange-500" />
             <span>带告警亮灯</span>
           </span>
           <span className="flex items-center gap-1">
@@ -1342,7 +1342,7 @@ export function LeafletMapCanvas({
       {!picking && !cityPoints?.length && mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 z-[1050] flex items-center justify-center p-4 text-center">
           <span className="rounded-lg bg-slate-900/95 px-3 py-1.5 text-xs text-slate-200">
-            {loading ? "正在加载贺州空间拓扑点位..." : "当前筛选范围内暂无已录入坐标的空间点位（可在右侧列表查看无坐标台账）"}
+            {loading ? "正在加载空间拓扑点位..." : "当前筛选范围内暂无已录入坐标的空间点位（可在右侧列表查看无坐标台账）"}
           </span>
         </div>
       ) : null}

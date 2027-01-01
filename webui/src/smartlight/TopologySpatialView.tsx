@@ -876,7 +876,7 @@ export function TopologySpatialView({
               cancel: () => { setPicking(null); setCoordMessage(""); },
               save: (lng, lat) => {
                 if (lng < 110.5 || lng > 112.5 || lat < 23.5 || lat > 25.5) {
-                  setCoordMessage("请在贺州市范围内选点。");
+                  setCoordMessage("请在有效地理坐标范围内选点。");
                   return;
                 }
                 void coordinates({ action: "set_point", pole_code: pickedPole.pole_code, lng, lat });

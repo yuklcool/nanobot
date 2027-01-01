@@ -37,7 +37,12 @@ const ruleTitles = {
 
 const funnelCard = "flex min-w-0 flex-col items-start rounded-lg border bg-background px-2.5 py-2 text-left";
 
-function RawAlarmCard({ funnel }: { funnel?: CanvasAlarmFunnel }) {
+type AlarmGroup = "lamp" | "cabinet";
+
+function RawAlarmCard({ funnel, onPickAlarmType }: {
+  funnel?: CanvasAlarmFunnel;
+  onPickAlarmType?: (alarmType: string, group: AlarmGroup) => void;
+}) {
   const [open, setOpen] = useState<"preview" | "clicked" | null>(null);
   const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancelLeave = () => clearTimeout(leaveTimer.current);
@@ -91,20 +96,27 @@ function RawAlarmCard({ funnel }: { funnel?: CanvasAlarmFunnel }) {
       className="z-30 w-[340px] max-w-[calc(100vw-20px)] space-y-3 rounded-xl border border-border bg-popover p-3 text-xs leading-5 shadow-lg sm:w-[420px]">
       <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
         <h3 className="text-sm font-semibold">原始告警类型明细</h3>
-        <strong className="tabular-nums text-primary">共 {total} 条</strong>
+        <strong className="tabular-nums text-blue-700 dark:text-blue-300">共 {total} 条</strong>
       </div>
       {[
-        { title: "单灯告警", count: breakdown.lamp_total, rows: breakdown.lamp_types },
-        { title: "配电箱告警", count: breakdown.cabinet_total, rows: breakdown.cabinet_types },
+        { key: "lamp" as const, title: "单灯告警", count: breakdown.lamp_total, rows: breakdown.lamp_types },
+        { key: "cabinet" as const, title: "配电箱告警", count: breakdown.cabinet_total, rows: breakdown.cabinet_types },
       ].map(group => group.count > 0 && <section key={group.title}>
-        <h4 className="mb-1 font-semibold text-primary">{group.title}（共 {group.count.toLocaleString("zh-CN")} 条）</h4>
-        <ul className="grid grid-cols-2 gap-x-4 gap-y-1">
-          {group.rows.map(row => <li key={row.name} className="flex items-baseline justify-between gap-1">
-            <span className="min-w-0 break-words">{row.name}</span>
-            <span className="font-mono font-semibold tabular-nums">{row.count.toLocaleString("zh-CN")}</span>
+        <h4 className="mb-1 font-semibold text-blue-700 dark:text-blue-300">{group.title}（共 {group.count.toLocaleString("zh-CN")} 条）</h4>
+        <ul className="grid grid-cols-2 gap-x-2 gap-y-1 sm:gap-x-4">
+          {group.rows.map(row => <li key={row.name} className="min-w-0">
+            <button type="button" onClick={() => {
+              cancelLeave();
+              setOpen(null);
+              onPickAlarmType?.(row.name, group.key);
+            }} className="flex w-full items-baseline justify-between gap-1 rounded px-1.5 py-0.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary">
+              <span className="min-w-0 [overflow-wrap:anywhere]">{row.name}</span>
+              <span className="font-mono font-semibold tabular-nums">{row.count.toLocaleString("zh-CN")}</span>
+            </button>
           </li>)}
         </ul>
       </section>)}
+      <p className="border-t pt-2 text-[11px] text-muted-foreground">点击任一告警类型可直接筛选明细</p>
     </PopoverContent>
   </Popover>;
 }
@@ -141,8 +153,9 @@ function buildTopologyFocusForCluster(cluster: CanvasAlarmCluster): SmartLightCa
     cluster.kind === "cabinet"
     || cluster.has_pole === false
     || cluster.event_id.startsWith("CAB-")
-    || (cluster.kind === "recovered" && !cluster.sample_poles.length && Boolean(cluster.rtu_code))
-    || /^0774\d+$/.test(cluster.device_code.trim());
+    || (cluster.kind === "recovered" && !cluster.sample_poles.length &&
+      (Boolean(cluster.rtu_code) || (!cluster.has_pole && /配电箱|控制箱/.test(cluster.road))))
+    || Boolean(cluster.rtu_code && cluster.device_code.trim() === cluster.rtu_code.trim());
 
   if (isCabinetOrRtu) {
     const cabCode = (cluster.rtu_code || (cluster.has_pole === false ? "" : cluster.device_code)).trim();
@@ -158,6 +171,18 @@ function buildTopologyFocusForCluster(cluster: CanvasAlarmCluster): SmartLightCa
     ...(validRoad ? { road: validRoad } : {}),
     ...(poleCode ? { pole_code: poleCode } : {}),
   };
+}
+
+function matchesRawType(cluster: CanvasAlarmCluster, name: string, group: AlarmGroup, breakdown: CanvasAlarmFunnel["raw_breakdown"]) {
+  if ((cluster.kind === "cabinet" || cluster.kind === "lamp") && cluster.kind !== group) return false;
+  // Older snapshots only carry the alarm type in the title. Never match mentions in the evidence.
+  const type = cluster.alarm_name || cluster.alarm_type;
+  if (type) return type === name;
+  const title = cluster.title.trim();
+  if (title.includes(" / ")) return title.endsWith(" / " + name);
+  // Legacy free-form titles can include a description after the type. Prefer the more specific type.
+  const types = group === "lamp" ? breakdown?.lamp_types : breakdown?.cabinet_types;
+  return title.includes(name) && !types?.some(row => row.name !== name && row.name.includes(name) && title.includes(row.name));
 }
 
 export function AlarmsFunnelView({
@@ -208,6 +233,7 @@ export function AlarmsFunnelView({
   const beginAttempt = useToastAttempt("smartlight-alarms");
   const [localKeyword, setLocalKeyword] = useState(initialKeyword ?? "");
   const [focusedEvent, setFocusedEvent] = useState(initialEvent);
+  const [pickedType, setPickedType] = useState<{ name: string; group: AlarmGroup }>();
   const [focusKeyword, setFocusKeyword] = useState(initialKeyword);
   const keyword = focusedEvent ? focusKeyword ?? "" : savedKeyword ?? localKeyword;
   const setKeyword = onKeyword ?? setLocalKeyword;
@@ -218,6 +244,7 @@ export function AlarmsFunnelView({
     if (!isActive || focusSeq === undefined || consumedFocus.current === focusSeq) return;
     consumedFocus.current = focusSeq;
     pendingScroll.current = initialEvent;
+    setPickedType(undefined);
     setFocusedEvent(initialEvent);
     setFocusKeyword(initialKeyword);
   }, [focusSeq, initialEvent, initialKeyword, isActive]);
@@ -230,7 +257,8 @@ export function AlarmsFunnelView({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const noiseMode = filter === "plan_false";
-  const grouped = noiseMode && !focusedEvent && !!data?.noise_groups?.length;
+  const typeFilter = pickedType?.name === keyword ? pickedType : undefined;
+  const grouped = noiseMode && !focusedEvent && !typeFilter && !!data?.noise_groups?.length;
   const [movedOnly, setMovedOnly] = useState(false);
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
@@ -238,6 +266,7 @@ export function AlarmsFunnelView({
   const seededSignatureRef = useRef<string>("");
 
   const allClusters = data?.clusters ?? [];
+  const breakdown = data?.funnel.raw_breakdown;
   const calibrated = useMemo(() => new Set(data?.plan_rules?.filter((r) => r.calibrated)
     .map((r) => r.rule_key)), [data?.plan_rules]);
 
@@ -297,10 +326,11 @@ export function AlarmsFunnelView({
         return false;
       }
       if (focusedEvent) return c.event_id === focusedEvent;
+      if (typeFilter) return matchesRawType(c, typeFilter.name, typeFilter.group, breakdown);
       return !query || query.split(/\s+/).every((word) => [c.road, c.focus_road, c.device_code, c.rtu_code, c.title, c.evidence,
         ...c.sample_poles, ...(c.related_poles ?? [])].some((text) => text?.toLowerCase().includes(word)));
     });
-  }, [allClusters, filter, focusedEvent, keyword]);
+  }, [allClusters, breakdown, filter, focusedEvent, keyword, typeFilter]);
 
   const paginatedClusters = useMemo(
     () => filteredClusters.slice(0, visibleLimit),
@@ -329,15 +359,27 @@ export function AlarmsFunnelView({
     setSelected(new Set());
     setVisibleLimit(PAGE_SIZE);
     if (nextFilter === "plan_false") setLedgerOpen(false);
-    if (focusedEvent) { setFocusedEvent(undefined); setKeyword(""); }
+    if (focusedEvent || typeFilter) changeKeyword("");
     onFilterChange(nextFilter);
   }
 
-  function changeKeyword(value: string) {
+  function changeKeyword(value: string, group?: AlarmGroup) {
     setFocusedEvent(undefined);
+    setPickedType(group ? { name: value, group } : undefined);
     setKeyword(value);
     setVisibleLimit(PAGE_SIZE);
     setSelected(new Set());
+  }
+
+  function pickAlarmType(name: string, group: AlarmGroup) {
+    const matches = allClusters.filter(c => matchesRawType(c, name, group, breakdown));
+    const active = group === "cabinet" ? "cabinet" : "all";
+    changeKeyword(name, group);
+    setLedgerOpen(false);
+    if (matches.some(c => c.kind === group && !c.recovered && !c.disposed)) onFilterChange(active);
+    else if (matches.some(c => c.kind === "plan_false")) onFilterChange("plan_false");
+    else if (matches.some(c => !c.disposed)) onFilterChange("recovered");
+    else onFilterChange(matches.length ? "disposed" : active);
   }
 
   function toggleExpanded(eventId: string) {
@@ -533,7 +575,7 @@ export function AlarmsFunnelView({
 
       <section className="sl-card space-y-2 rounded-xl p-2 text-xs leading-5 tabular-nums sm:px-3">
         <div className="sl-funnel-grid" data-testid="alarms-funnel-cards">
-          <RawAlarmCard key={String(isActive)} funnel={funnel} />
+          <RawAlarmCard key={String(isActive)} funnel={funnel} onPickAlarmType={pickAlarmType} />
           <section className={funnelCard}>
             <h3 className="font-semibold text-muted-foreground">② 非当前与单独建账</h3>
             <div className="flex w-full flex-wrap items-center justify-between gap-x-1">
@@ -694,7 +736,7 @@ export function AlarmsFunnelView({
           </div>
         ) : paginatedClusters.length === 0 ? (
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground">
-            当前筛选条件下无告警记录。
+            {typeFilter ? "当前分类没有独立明细，部分原始告警已合并或单独建账。" : "当前筛选条件下无告警记录。"}
           </div>
         ) : (
           <>

@@ -122,7 +122,7 @@ export function BriefingView({
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-bold text-foreground sm:text-base">贺州全城照明值班简报</h2>
+              <h2 className="text-sm font-bold text-foreground sm:text-base">全城照明值班简报</h2>
               <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-medium text-emerald-700 dark:text-emerald-300">
                 日落 {clock.sunset} / 日出 {clock.sunrise}
               </span>
