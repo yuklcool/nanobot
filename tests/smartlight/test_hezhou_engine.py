@@ -43,6 +43,7 @@ from nanobot.smartlight.hezhou_service import (
     _convert_pole_row,
     _filter_rows_by_exact_or_fuzzy_road,
     _resolve_coord,
+    classify_pole_state,
 )
 from nanobot.smartlight.hezhou_sql import (
     Q1_1_COCKPIT_SUMMARY,
@@ -4400,7 +4401,7 @@ async def test_canvas_rejects_missing_arm_and_duplicate_or_changed_mode(tmp_path
 async def test_abnormal_pole_after_initial_window() -> None:
     def query(request: httpx.Request) -> httpx.Response:
         sql = json.loads(request.content)["sql"]
-        rows = [{"lamp_post_code": f"杆{i}", "has_coplog": True,
+        rows = [{"lamp_post_code": f"杆{i}", "has_coplog": True, "fresh_tonight": True,
                  "arms": [{"is_switch_on": int(i != 161)}]} for i in range(1, 162)]
         if "JSON_AGG" not in sql:
             rows = []
@@ -4746,6 +4747,105 @@ def test_switches_include_empty_outlets_and_fallback_only_for_unwired_boxes() ->
     assert two["title"] == "共 2 组出线开关" and two["subtitle"].startswith("0 组挂灯")
 
 
+@pytest.mark.parametrize(("changes", "status", "reason"), [
+    ({}, "unlit", "controller_offline"),
+    ({"active_hw_alarms": 1}, "unlit", "controller_offline"),
+    ({"lit_arms": 0}, "unlit", "controller_offline"),
+    ({"live_online_arms": 1}, "unlit", "old_record"),
+    ({"live_online_arms": 1, "lit_arms": 0}, "unlit", "old_record"),
+    ({"has_dark_alarm": True}, "unlit", "dark_alarm"),
+    ({"upstream_energized": False, "has_dark_alarm": True}, "unlit", "upstream_deenergized"),
+    ({"upstream_energized": False, "box_offline": True, "has_dark_alarm": True}, "unlit", "box_offline"),
+    ({"in_patrol_window": True}, "unmonitored", "patrol_pending"),
+    ({"in_patrol_window": True, "active_hw_alarms": 1}, "unlit", "hw_alarm"),
+    ({"in_patrol_window": True, "has_dark_alarm": True}, "unlit", "dark_alarm"),
+    ({"fresh_tonight": True}, "lit", "normal"),
+    ({"fresh_tonight": True, "active_hw_alarms": 1}, "lit_alarm", "hw_alarm"),
+    ({"fresh_tonight": True, "lit_arms": 0}, "unlit", "coplog_off"),
+    ({"has_coplog": False, "lit_arms": 0}, "unmonitored", "no_controller"),
+])
+def test_night_pole_evidence_matches_map_and_search(changes: dict[str, Any], status: str, reason: str) -> None:
+    import sqlite3
+
+    fields = dict(arm_count=1, has_coplog=True, lit_arms=1, live_online_arms=0, active_hw_alarms=0,
+                  has_dark_alarm=False, has_daytime_fault=False, upstream_energized=True, box_offline=False,
+                  is_daytime_cut=False, fresh_tonight=False, daytime_sample=False, daytime_live_sample=False,
+                  in_patrol_window=False, partial_arm_dark=False) | changes
+    expected = (status, status in ("lit", "lit_alarm"), status in ("unlit", "lit_alarm"), reason, status)
+    assert classify_pole_state(**fields) == expected
+    cte = build_pole_classified_cte_sql(scoped=True)
+    assert cte in build_q2_2_poles_sql(road="测试路")
+    assert cte in build_directory_sql([], "测试路")
+    classification = cte[cte.index("pole_night_eval AS ("):]
+    params = ", ".join(f":{k} AS {k}" for k in fields)
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        row = dict(db.execute(f"""WITH pole_obs_base AS (
+            SELECT {params}, FALSE AS has_watts, TRUE AS has_volts, FALSE AS uncertain_off,
+                   FALSE AS night_offline_poll
+        ), {classification} SELECT *, lit_arms AS last_lit_arms FROM pole_classified""", fields).fetchone())
+    assert (row["pole_status"], row["sub_status"], row["last_night_status"]) == (status, reason, status)
+    pole = _convert_pole_row(row, fallback_road="", is_daytime=False)
+    assert tuple(pole[k] for k in ("status", "is_lit", "is_fault", "sub_status", "last_night_status")) == expected
+    assert pole["historical_reading"] == (fields["has_coplog"] and not fields["fresh_tonight"])
+
+
+async def test_stale_night_poles_keep_history_and_skip_interruption_recovery() -> None:
+    stamp = "2026-02-02 22:15:00"
+    codes = ["光明大道267", "昌盛路001(无电）", "无电光明大道六G026"]
+    calls = []
+    rows = [
+        dict(lamp_post_code=code, street_name="测试路", rtu_code="A", has_coplog=True,
+             last_report_at=stamp, fresh_tonight=False, live_online_arms=0, last_lit_arms=int(i != 2),
+             active_hw_alarms=int(i == 1), upstream_energized=True, pole_status="unlit",
+             sub_status="controller_offline", last_energized_w=power,
+             arms=[dict(alone_lamp_id=str(i), is_switch_on=int(i != 2), active_power_w=power, cop_date=stamp)])
+        for i, (code, power) in enumerate(zip(codes, (33, 36, 0), strict=True))
+    ]
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        key = body["request_id"]
+        calls.append(key)
+        result = []
+        if key == "canvas-topo-sun":
+            result = [dict(is_daytime_cut=False)]
+        elif key == "canvas-topo-streets":
+            result = [dict(street_name="测试路", pole_count=3, live_fault_poles=3, live_unlit_poles=3)]
+        elif key.startswith("canvas-topo-road-poles"):
+            result = rows
+        elif key == "search-assets":
+            assert "p.sub_status = 'controller_offline' AND p.fresh_tonight" in body["sql"]
+            result = [dict(poles=[dict(pole_code=code, status="unlit", sub_status="controller_offline",
+                                       last_report_at=stamp, historical_reading=True, lng=111.6, lat=24.4)
+                                  for code in codes if code in body["sql"]])]
+        elif key == "search-alarms":
+            result = [_alarm_data()]
+        return httpx.Response(200, json={"ok": True, "rows": result})
+
+    svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(answer),
+                                  clock=lambda: datetime(2027, 1, 1, 22, 10))
+    topo = await svc.get_canvas_topology(road="测试路")
+    assert len(topo["poles"]) == 3
+    for pole in topo["poles"]:
+        assert pole["is_fault"] and not pole["is_lit"]
+        assert pole["arms"][0]["historical_at"] == stamp
+        hit, = (await svc.get_canvas_global_search(query=pole["pole_code"]))["poles"]
+        for key in ("pole_code", "status", "sub_status", "historical_reading", "last_report_at"):
+            assert hit[key] == pole[key]
+        assert hit["historical_reading"] and hit["sub_status"] == "controller_offline"
+    assert "topology-night-interrupted" not in calls
+
+
+def test_previous_reading_stops_being_pending_after_45_minutes() -> None:
+    row = dict(has_coplog=True, arm_count=1, last_lit_arms=1, live_online_arms=0,
+               last_report_at="2027-01-01 06:35:00", upstream_energized=True)
+    for at, expected in (("17:57", "patrol_pending"), ("18:42", "patrol_pending"), ("18:42:01", "controller_offline")):
+        pole = _convert_pole_row(row, fallback_road="", is_daytime=False, sunset_hhmm="17:57",
+                                 now_dt=datetime.fromisoformat("2027-01-01 " + at))
+        assert pole["sub_status"] == expected and pole["historical_reading"] and not pole["is_lit"]
+
+
 def test_offline_box_is_not_an_outage_during_evening_patrol() -> None:
     def observe(at: str, **fields: Any) -> dict[str, Any]:
         row = dict(lamp_post_code="建设路245", arm_count=2, last_lit_arms=2, box_offline=True,
@@ -4859,7 +4959,7 @@ def test_daytime_sql_classification_matches_topology_for_mixed_arm_reports() -> 
                    0 AS active_hw_alarms, FALSE AS has_dark_alarm, FALSE AS has_daytime_fault,
                    FALSE AS in_patrol_window, FALSE AS partial_arm_dark, FALSE AS upstream_energized,
                    TRUE AS box_offline, FALSE AS has_watts, TRUE AS has_volts, FALSE AS uncertain_off,
-                   FALSE AS night_offline_poll
+                   FALSE AS night_offline_poll, 0 AS live_online_arms
             FROM pca CROSS JOIN sw
         ), {classification} SELECT *, lit_arms AS last_lit_arms FROM pole_classified"""
     with sqlite3.connect(":memory:") as db:

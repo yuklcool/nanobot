@@ -186,7 +186,7 @@ export function offlineAlarmLabel(pole: Pick<CanvasPoleNode, "alarm_names" | "no
 }
 
 export function isOfflinePole(pole: Pick<CanvasPoleNode, "sub_status" | "alarm_names" | "non_current_alarm_names">): boolean {
-  if (pole.sub_status === "night_interrupted") return false;
+  if (pole.sub_status === "night_interrupted" || pole.sub_status === "old_record") return false;
   return pole.sub_status === "controller_offline" || Boolean(offlineAlarmLabel(pole));
 }
 
@@ -194,7 +194,13 @@ export function patrolHHMM(stamp?: string): string {
   return stamp?.match(/\d{2}:\d{2}/)?.[0] ?? "";
 }
 
-export function poleReportLabel(pole: Pick<CanvasPoleNode, "sub_status" | "historical_reading">): string {
+export function hasOfflineHistory(pole: CanvasPoleNode): boolean {
+  return pole.sub_status === "controller_offline" && pole.historical_reading === true
+    && pole.arms.some(arm => arm.historical_at || arm.has_power_reading === true);
+}
+
+export function poleReportLabel(pole: CanvasPoleNode): string {
+  if (hasOfflineHistory(pole)) return "离线前最后记录";
   if (pole.sub_status === "night_interrupted") return "末次有效";
   if (pole.sub_status === "controller_offline") return "最近一次查询（离线）";
   return pole.historical_reading ? "历史读数" : "最近一次上报";
@@ -207,7 +213,7 @@ export function uncertainPoleReading(subStatus?: string): boolean {
 
 export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): string {
   if (subStatus === "night_interrupted") return "#0284c7";
-  if (subStatus === "controller_offline") return "#64748b";
+  if (subStatus === "controller_offline" || subStatus === "old_record") return "#64748b";
   if (status === "unlit" && uncertainPoleReading(subStatus)) return "#d97706";
   if (status === "unlit" || status === "alarm") return "#ef4444";
   if (status === "lit_alarm") return "#f59e0b";
@@ -229,6 +235,7 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
 >): string {
   if (pole.sub_status === "night_interrupted") return "亮灯后半夜失联";
   if (pole.sub_status === "controller_offline") return "单灯控制器离线";
+  if (pole.sub_status === "old_record") return "仅有旧记录，亮灭待确认";
   if (pole.status === "lit_alarm") {
     if (pole.sub_status === "partial_arm_dark") return "部分灯臂关灯";
     return pole.historical_reading ? "上次亮灯有告警" : "亮灯有告警";
@@ -242,9 +249,11 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
     if (pole.sub_status === "off_with_power") return "显示关灯但仍有功率";
     if (pole.sub_status === "no_voltage") return "未测到电压";
     if (pole.sub_status === "night_off") return "昨晚回报关灯";
+    if (pole.sub_status === "dark_alarm") return "灭灯告警待核";
+    if (pole.sub_status === "hw_alarm") return "有告警，亮灭待确认";
     if (pole.historical_reading || pole.recent_controllers === 0) return "只有历史记录，需确认";
     if (pole.sub_status === "coplog_off") return "实测关灯";
-    return pole.sub_status === "dark_alarm" ? "灭灯告警待核" : "未亮或待核";
+    return "未亮或待核";
   }
   if (pole.status === "alarm") {
     return pole.is_lit ? "亮灯有告警" : "灯未亮或设备故障";

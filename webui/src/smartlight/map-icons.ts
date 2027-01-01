@@ -10,7 +10,7 @@ export function resolveCabinetVisualKind(status: CabinetVisualKind | "online" | 
 
 export function resolvePoleVisualKind(pole: Pick<CanvasPoleNode, "status" | "sub_status" | "last_night_status" | "is_lit">): PoleVisualKind {
   if (pole.sub_status === "night_interrupted" || pole.sub_status === "controller_offline") return pole.sub_status;
-  if (isUnmonitoredPole(pole)) return "unmonitored";
+  if (pole.sub_status === "old_record" || isUnmonitoredPole(pole)) return "unmonitored";
   if (pole.status === "alarm") return pole.is_lit ? "lit_alarm" : "unlit";
   return pole.status;
 }

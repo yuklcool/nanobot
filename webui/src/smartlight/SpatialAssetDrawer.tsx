@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   extractPoleOrder,
+  hasOfflineHistory,
   hasValidCoord,
   isOfflinePole,
   isPoleFaultStatus,
@@ -47,7 +48,7 @@ function poleSeverityRank(pole: CanvasPoleNode): number {
 
 function poleDotColorClass(pole: CanvasPoleNode): string {
   if (pole.sub_status === "night_interrupted") return "bg-sky-500";
-  if (pole.sub_status === "controller_offline") return "bg-slate-600 dark:bg-slate-300";
+  if (pole.sub_status === "controller_offline" || pole.sub_status === "old_record") return "bg-slate-600 dark:bg-slate-300";
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) return "bg-red-500";
   if (pole.status === "lit_alarm" || pole.status === "alarm") return "bg-orange-500";
@@ -60,7 +61,7 @@ function poleDotColorClass(pole: CanvasPoleNode): string {
 
 function poleBadgeClass(pole: CanvasPoleNode): string {
   if (pole.sub_status === "night_interrupted") return "bg-sky-500/15 text-sky-800 dark:text-sky-200";
-  if (pole.sub_status === "controller_offline") return "bg-slate-500/15 text-slate-800 dark:text-slate-200";
+  if (pole.sub_status === "controller_offline" || pole.sub_status === "old_record") return "bg-slate-500/15 text-slate-800 dark:text-slate-200";
   if (uncertainPoleReading(pole.sub_status)) return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
   if (pole.sub_status === "patrol_pending") return "bg-cyan-500/15 text-cyan-800 dark:text-cyan-200";
   if (pole.status === "unlit" || (pole.status === "alarm" && !pole.is_lit)) {
@@ -552,6 +553,7 @@ export function SpatialAssetDrawer({
                 && (selectedEntity.item.pole_id || selectedEntity.item.pole_code) === key;
               const mapped = hasValidCoord(pole.lng, pole.lat);
               const offlinePoll = pole.sub_status === "controller_offline";
+              const showReportTime = offlinePoll || pole.sub_status === "old_record";
               const interruption = pole.patrol_interruption;
               return (
                 <button
@@ -561,7 +563,7 @@ export function SpatialAssetDrawer({
                   onClick={() => onSelectPole(pole, { flyTo: mapped })}
                   className={cn(
                     "flex w-full items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors",
-                    (offlinePoll || interruption || statusFilter === "offline") && "flex-wrap",
+                    (showReportTime || interruption || statusFilter === "offline") && "flex-wrap",
                     isSelected
                       ? "border-primary bg-secondary/75"
                       : "border-border/60 bg-card hover:border-primary/40",
@@ -592,7 +594,7 @@ export function SpatialAssetDrawer({
                     ) : null}
                   </div>
                   <div className="ml-auto flex shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] tabular-nums">
-                    {!offlinePoll && <span className="text-muted-foreground">
+                    {!showReportTime && <span className="text-muted-foreground">
                       {(pole.historical_reading || interruption) && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "缺少电压电流数据" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
                     </span>}
@@ -600,7 +602,7 @@ export function SpatialAssetDrawer({
                       {poleStatusLabel(pole)}
                     </span>
                   </div>
-                  {offlinePoll && pole.last_report_at && (
+                  {showReportTime && pole.last_report_at && (
                     <span className="basis-full pl-3.5 text-[11px] tabular-nums text-muted-foreground">
                       {poleReportLabel(pole)} {pole.last_report_at}
                     </span>
@@ -1116,19 +1118,19 @@ function cabinetContext(cab: CanvasCabinetNode) {
 
 function poleContext(pole: CanvasPoleNode) {
   const status = poleStatusLabel(pole);
-  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names].filter(Boolean).join("，")).join("；");
+  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm, pole.historical_reading), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names].filter(Boolean).join("，")).join("；");
   return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
-    + (pole.sub_status === "controller_offline" ? `${poleReportLabel(pole)} ${pole.last_report_at || "时间待核"}，无有效电压电流读数，亮灭未知。`
+    + (pole.sub_status === "controller_offline" && !hasOfflineHistory(pole) ? `${poleReportLabel(pole)} ${pole.last_report_at || "时间待核"}，无有效电压电流读数，亮灭未知。`
       : pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
     + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "")
     + (pole.non_current_alarm_names?.length ? "。历史未消除告警：" + pole.non_current_alarm_names.join("、") : "");
 }
 
-function armMeasurement(arm: CanvasPoleArm) {
+function armMeasurement(arm: CanvasPoleArm, historical = false) {
   const rated = arm.power_config?.applied ? arm.power_config.calibrated_w + "W（工作台校准，原台账 " + arm.rated_w + "W）"
     : arm.rated_w > 0 ? arm.rated_w + "W" : "暂无";
   const measured = arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W";
-  return `额定 ${rated}，实测 ${measured}`;
+  return `额定 ${rated}，${historical ? "历史功率" : "实测"} ${measured}`;
 }
 
 function armState(arm: CanvasPoleArm) {
@@ -1155,6 +1157,7 @@ function isArmCurrentlyLit(arm: CanvasPoleArm): boolean {
 
 function ArmHistoryFooter({
   arm,
+  historical,
   history,
   loading,
   error,
@@ -1165,6 +1168,7 @@ function ArmHistoryFooter({
   onExpand90d,
 }: {
   arm: CanvasPoleArm;
+  historical: boolean;
   history?: CanvasPoleLastLitArm;
   loading: boolean;
   error: boolean;
@@ -1179,7 +1183,7 @@ function ArmHistoryFooter({
       昨晚 {patrolHHMM(arm.last_lit_at)} 正常亮灯，后半夜 {patrolHHMM(arm.missed_poll_at)} 查询无响应
     </p>;
   }
-  if (isArmCurrentlyLit(arm)) {
+  if (isArmCurrentlyLit(arm) && (!historical || arm.last_lit_at)) {
     const stamp = arm.last_lit_at || arm.last_energized_at;
     return <p className="text-muted-foreground">最近一次亮灯时间（北京时间）{stamp || "当前亮灯中"}</p>;
   }
@@ -1221,7 +1225,7 @@ function ArmHistoryFooter({
     );
   }
 
-  const currentHint = arm.voltage_v !== undefined && arm.voltage_v > 80
+  const currentHint = historical ? "仅有历史记录，当前亮灭待确认" : arm.voltage_v !== undefined && arm.voltage_v > 80
     ? "当前有电但无电流（未亮灯）"
     : "当前无有效亮灯电参";
 
@@ -1247,8 +1251,9 @@ function ArmHistoryFooter({
   );
 }
 
-function ArmReadings({ arm, verify, power, pole, history, historyLoading, historyError, scannedDays, lookbackDays, partial, onQuery30d, onExpand90d }: {
+function ArmReadings({ arm, historical, verify, power, pole, history, historyLoading, historyError, scannedDays, lookbackDays, partial, onQuery30d, onExpand90d }: {
   arm: CanvasPoleArm;
+  historical: boolean;
   verify?: (name: string) => void;
   power?: PowerActions;
   pole: string;
@@ -1281,12 +1286,12 @@ function ArmReadings({ arm, verify, power, pole, history, historyLoading, histor
   const dimmed = arm.dimming_measured !== false && arm.switch_on && arm.dimming > 0 && arm.dimming < 100;
   const rated = arm.reference_w ?? arm.rated_w;
   const reference = dimmed && rated > 0 ? rated * arm.dimming / 100 : null;
-  const low = arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
+  const low = !historical && arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
   return (
     <div className="min-w-0 space-y-1 rounded-lg border border-border/70 bg-background p-2 text-[11px] leading-4 tabular-nums">
       <div className="flex flex-wrap justify-between gap-x-1 font-medium">
         <span>{arm.effect}（{arm.reference_w ? "台账" : "额定"} {arm.rated_w > 0 ? arm.rated_w + "W" : "暂无"}）</span>
-        <span className="text-xs font-bold text-primary">实测 {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
+        <span className="text-xs font-bold text-primary">{historical ? "历史功率" : "实测"} {arm.has_power_reading === false ? "暂无" : arm.active_w.toFixed(1) + "W"}</span>
       </div>
       {config?.applied ? <p className="font-medium text-primary">
         {config.calibrated_w}W（已校准，原台账 {arm.rated_w}W）
@@ -1304,8 +1309,8 @@ function ArmReadings({ arm, verify, power, pole, history, historyLoading, histor
           <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-mono font-semibold">{value}</dd></div>
         ))}
       </dl>
-      <p>{armState(arm)}</p>
-      {reference !== null ? (
+      <p>{arm.historical_at && <span>{arm.historical_at} </span>}{armState(arm)}</p>
+      {!historical && (reference !== null ? (
         <p className="text-muted-foreground">按调光比例估算约 {Number(reference.toFixed(1))}W</p>
       ) : arm.dimming_measured !== false && arm.switch_on && (
       <div className="flex items-center gap-2">
@@ -1316,9 +1321,9 @@ function ArmReadings({ arm, verify, power, pole, history, historyLoading, histor
         <span className={low ? "text-destructive" : "text-muted-foreground"}>
           偏差 {delta === undefined ? "暂无" : (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"}
         </span>
-      </div>)}
+      </div>))}
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
-      <ArmHistoryFooter arm={arm} history={history} loading={historyLoading} error={historyError}
+      <ArmHistoryFooter arm={arm} historical={historical} history={history} loading={historyLoading} error={historyError}
         scannedDays={scannedDays} lookbackDays={lookbackDays} partial={partial}
         onQuery30d={onQuery30d} onExpand90d={onExpand90d} />
       {arm.alarm_names?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
@@ -1407,6 +1412,7 @@ function PinnedPoleInspector({
     return map;
   }, [lastLit]);
 
+  const historical = pole.historical_reading === true && pole.status === "unlit";
   const interruption = pole.patrol_interruption;
   const first = patrolHHMM(interruption?.first_missed_at);
   const last = patrolHHMM(interruption?.last_missed_at);
@@ -1424,7 +1430,7 @@ function PinnedPoleInspector({
       <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
         <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
         <span>{pole.sub_status === "controller_offline" ? "单灯控制器离线，亮灭待核" : pole.has_coplog === false ? "暂无巡测"
-          : pole.sub_status === "invalid_reading" ? "缺少电压电流数据" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
+          : pole.sub_status === "invalid_reading" ? "缺少电压电流数据" : (historical ? "历史整杆 " : "整杆 ") + pole.power_w.toFixed(1) + " W"}</span>
         {pole.last_report_at && <span>{poleReportLabel(pole)} {pole.last_report_at}</span>}
       </div>
 
@@ -1477,13 +1483,16 @@ function PinnedPoleInspector({
           {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}查询无响应（原系统不计离线，建议关注后半夜通信或箱体供电）。
         </p>
       )}
+      {hasOfflineHistory(pole) && (
+        <p className="text-xs font-medium text-muted-foreground">单灯控制器离线，以下为离线前最后记录，当前亮灭待确认。</p>
+      )}
       {pole.arms.length > 0 ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-1.5">
           {pole.arms.map((arm, index) => {
             const hist = (arm.alone_lamp_id ? historyByArm.get(arm.alone_lamp_id) : undefined)
               ?? historyByArm.get(`effect:${arm.effect}`);
             return (
-              <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} power={power} pole={pole.pole_code}
+              <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} historical={historical} power={power} pole={pole.pole_code}
                 history={hist} historyLoading={historyLoading} historyError={historyError}
                 scannedDays={lastLit?.scanned_days} lookbackDays={lastLit?.lookback_days} partial={lastLit?.partial}
                 onQuery30d={onLoadLastLit ? () => { fetchHistory(30); } : undefined}

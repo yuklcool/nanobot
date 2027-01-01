@@ -467,6 +467,9 @@ def build_pole_classified_cte_sql(disposed_alarm_ids: Iterable[str] = (), *, sco
         "JOIN sl.l_alonelamp head ON head.alone_lamp_id = lc.alone_lamp_id "
         "JOIN target_poles tp ON tp.lamp_post_id = head.lamp_post_id"
     ) if scoped else ""
+    # An energized cabinet cannot establish the state of a lamp that never reported tonight.
+    stale_night = ("NOT pob.is_daytime_cut AND NOT pob.fresh_tonight "
+                   "AND NOT pob.in_patrol_window AND pob.has_coplog") if not replay else "FALSE"
     sun_window = f"""{_SUN_CTES},
 sun_window AS (
     SELECT st.*, sun.is_daytime_cut,
@@ -635,12 +638,14 @@ pole_night_eval AS (
                     AND (NOT pob.has_coplog OR (pob.is_daytime_cut AND NOT pob.fresh_tonight)) THEN 'unmonitored'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'unmonitored'
-               WHEN pob.lit_arms > 0 AND (pob.upstream_energized OR pob.fresh_tonight) THEN
+               WHEN {stale_night} THEN 'unlit'
+               WHEN pob.lit_arms > 0 AND (pob.fresh_tonight OR (pob.is_daytime_cut AND pob.upstream_energized)) THEN
                    CASE
                        WHEN pob.active_hw_alarms > 0 OR pob.partial_arm_dark THEN 'lit_alarm'
                        ELSE 'lit'
                    END
                WHEN NOT pob.upstream_energized OR pob.has_dark_alarm THEN 'unlit'
+               WHEN pob.in_patrol_window AND pob.active_hw_alarms > 0 THEN 'unlit'
                WHEN pob.has_coplog AND pob.lit_arms = 0 THEN 'unlit'
                WHEN NOT pob.has_coplog AND pob.active_hw_alarms > 0 THEN 'unlit'
                ELSE 'unmonitored'
@@ -650,7 +655,15 @@ pole_night_eval AS (
                WHEN NOT pob.has_coplog AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm THEN 'no_controller'
                WHEN pob.in_patrol_window AND pob.active_hw_alarms = 0 AND NOT pob.has_dark_alarm
                     AND (pob.lit_arms > 0 OR pob.upstream_energized) THEN 'patrol_pending'
-               WHEN pob.lit_arms > 0 AND (pob.upstream_energized OR pob.fresh_tonight) THEN
+               WHEN {stale_night} THEN
+                   CASE
+                       WHEN NOT pob.upstream_energized THEN
+                           CASE WHEN pob.box_offline THEN 'box_offline' ELSE 'upstream_deenergized' END
+                       WHEN pob.has_dark_alarm THEN 'dark_alarm'
+                       WHEN COALESCE(pob.live_online_arms, 0) = 0 THEN 'controller_offline'
+                       ELSE 'old_record'
+                   END
+               WHEN pob.lit_arms > 0 AND (pob.fresh_tonight OR (pob.is_daytime_cut AND pob.upstream_energized)) THEN
                    CASE
                        WHEN pob.active_hw_alarms > 0 THEN 'hw_alarm'
                        WHEN pob.partial_arm_dark THEN 'partial_arm_dark'
@@ -666,6 +679,7 @@ pole_night_eval AS (
                WHEN pob.box_offline THEN 'box_offline'
                WHEN NOT pob.upstream_energized THEN 'upstream_deenergized'
                WHEN pob.has_dark_alarm THEN 'dark_alarm'
+               WHEN pob.in_patrol_window AND pob.active_hw_alarms > 0 THEN 'hw_alarm'
                WHEN pob.has_coplog AND pob.lit_arms = 0 THEN 'coplog_off'
                ELSE 'no_controller'
            END AS base_sub_status
@@ -1063,7 +1077,7 @@ streets AS (
                  AND la.alarm_state = 1 {la_alarm_filter}
            ) AS non_current_alarms,
            p.sub_status, p.active_hw_alarms AS alarm_count, p.max_cop_date::text AS last_report_at,
-           CASE WHEN p.sub_status = 'controller_offline' THEN ARRAY(
+           CASE WHEN p.sub_status = 'controller_offline' AND p.fresh_tonight THEN ARRAY(
                SELECT a.alone_lamp_id FROM sl.l_alonelamp a WHERE a.lamp_post_id = p.lamp_post_id
            ) END AS alone_lamp_ids,
            p.has_coplog, p.has_coplog AND p.sub_status NOT IN ('daytime_energized', 'daytime_off')
@@ -1490,6 +1504,8 @@ SELECT tp.*,
        pc.is_daytime_cut, pc.daytime_sample, pc.daytime_live_sample,
        COALESCE(pc.fresh_tonight, FALSE) AS fresh_tonight,
        COALESCE(pc.partial_arm_dark, FALSE) AS partial_arm_dark,
+       pc.has_coplog AND pc.sub_status NOT IN ('daytime_energized', 'daytime_off')
+           AND (pc.is_daytime_cut OR NOT pc.fresh_tonight) AS historical_reading,
        COALESCE(pc.pole_status, 'unmonitored') AS pole_status,
        COALESCE(pc.sub_status, 'no_controller') AS sub_status,
        COALESCE(pc.last_night_status, 'unmonitored') AS last_night_status,

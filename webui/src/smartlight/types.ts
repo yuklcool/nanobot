@@ -252,6 +252,7 @@ export interface CanvasPoleLastLitResponse {
 }
 
 export interface CanvasPoleArm {
+  historical_at?: string;
   missed_poll_at?: string;
   missed_polls?: number;
   first_missed_at?: string;
@@ -1257,6 +1258,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         has_power_reading: asBool(a.has_power_reading, asOptNum(a.active_w) !== undefined),
         alarm_names: asStr(a.alarm_names),
         ...(nonCurrentAlarms ? { non_current_alarms: nonCurrentAlarms } : {}),
+        historical_at: asStr(a.historical_at) || undefined,
         last_energized_at: asStr(a.last_energized_at),
         last_lit_at: asStr(a.last_lit_at) || undefined,
         missed_poll_at: asStr(a.missed_poll_at) || undefined,

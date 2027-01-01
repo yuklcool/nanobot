@@ -51,7 +51,7 @@ const cabinetLegend: [CabinetVisualKind, string][] = [
 ];
 const poleLegend: [PoleVisualKind, string][] = [
   ["lit", "正常亮灯"], ["lit_alarm", "亮灯有告警"], ["unlit", "未亮或待核"], ["controller_offline", "单灯控制器离线"],
-  ["night_interrupted", "亮灯后半夜失联"], ["daytime_off", "白天正常关灯 / 白天通电"], ["unmonitored", "未接监测 / 昨夜无数据"],
+  ["night_interrupted", "亮灯后半夜失联"], ["daytime_off", "白天正常关灯 / 白天通电"], ["unmonitored", "未接监测 / 昨夜无数据 / 仅旧记录"],
 ];
 const MAX_NEAR_ICONS = 160;
 
@@ -154,7 +154,7 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
   const offlinePoll = pole.sub_status === "controller_offline";
   const interruption = pole.patrol_interruption;
   const armsHtml =
-    !offlinePoll && pole.arms.length > 0
+    !offlinePoll && pole.sub_status !== "old_record" && pole.arms.length > 0
       ? pole.arms
           .map(
             (a) => a.has_power_reading === false
@@ -166,7 +166,7 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
   return [
     `<div style="font-weight:700">${escapeHtml(pole.pole_code)} <span style="opacity:0.8">[${escapeHtml(statusText)}]</span></div>`,
     `<div style="font-family:monospace;opacity:0.9">${escapeHtml(pole.road || "未标路段")} | 箱${escapeHtml((pole.cabinet_code || "未绑").slice(-4))}</div>`,
-    offlinePoll ? "<div>单灯控制器离线（暂无有效电压电流读数）</div>"
+    offlinePoll || pole.sub_status === "old_record" ? "<div>暂无当晚有效读数，亮灭待确认</div>"
       : pole.has_coplog === false ? "<div>暂无巡测，亮灭待核实</div>"
       : pole.sub_status === "invalid_reading" ? "<div>暂无有效电压电流读数</div>"
       : `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,

@@ -280,7 +280,15 @@ def classify_pole_state(
     ):
         last_night = "unmonitored"
         base_sub = "patrol_pending"
-    elif lit_arms > 0 and (upstream_energized or fresh_tonight):
+    elif not is_daytime_cut and not fresh_tonight and not in_patrol_window and has_coplog:
+        last_night = "unlit"
+        if not upstream_energized:
+            base_sub = "box_offline" if box_offline else "upstream_deenergized"
+        elif has_dark_alarm:
+            base_sub = "dark_alarm"
+        else:
+            base_sub = "controller_offline" if live_online_arms == 0 else "old_record"
+    elif lit_arms > 0 and (fresh_tonight or (is_daytime_cut and upstream_energized)):
         if active_hw_alarms > 0 or (is_daytime_cut and (has_dark_alarm or has_daytime_fault)):
             last_night = "lit_alarm"
             base_sub = "hw_alarm"
@@ -302,6 +310,9 @@ def classify_pole_state(
     elif has_dark_alarm:
         last_night = "unlit"
         base_sub = "dark_alarm"
+    elif in_patrol_window and active_hw_alarms > 0:
+        last_night = "unlit"
+        base_sub = "hw_alarm"
     elif has_coplog and lit_arms == 0:
         last_night = "unlit"
         base_sub = "coplog_off"
@@ -397,7 +408,7 @@ def _convert_pole_row(
     if "last_lit_arms" not in p and raw_arms:
         last_lit = sum(1 for a in raw_arms if _to_int(a.get("is_switch_on")) > 0)
     live_online = _to_int(p.get("live_online_arms"))
-    if live_online == 0 and raw_arms:
+    if p.get("live_online_arms") is None and raw_arms:
         live_online = sum(1 for a in raw_arms if _to_int(a.get("is_online")) == 1)
 
     active_alarms = _to_int(
@@ -487,6 +498,8 @@ def _convert_pole_row(
         arms_out.append(
             {
                 "effect": str(arm.get("lamp_effect_name") or "未分类"),
+                **({"historical_at": str(arm["cop_date"])[:19]}
+                   if not is_daytime and not fresh_tonight and arm.get("cop_date") else {}),
                 **arm_readings(
                     rated=arm.get("reference_w", arm.get("rated_w")),
                     power=arm.get("active_power_w") if arm.get("has_power", True) else None,
@@ -1267,6 +1280,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     switch_str = "关（与方案一致）"
                 if converted["sub_status"] == "patrol_pending":
                     switch_str += "（历史读数，巡测回传中）"
+                elif not is_daytime and converted["historical_reading"]:
+                    switch_str = "亮灭待核（仅有历史读数）"
                 total_matching += 1
                 if len(records) < cap:
                     records.append(
@@ -2947,7 +2962,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                             historical_reading=node["has_coplog"], is_lit=status in {"lit", "lit_alarm"},
                             is_fault=status in {"unlit", "lit_alarm"})
         else:
-            candidates = [p for p in poles_out if p["sub_status"] == "controller_offline"]
+            candidates = [p for p, raw in zip(poles_out, pole_rows, strict=True)
+                          if p["sub_status"] == "controller_offline" and raw.get("fresh_tonight")]
             if candidates:
                 await self._recover_interrupted(candidates, sun_row, now_dt)
 
@@ -3532,7 +3548,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         faults = [p for p in poles if p["status"] in {"unlit", "lit_alarm", "alarm"}]
         no_report = sum(p.get("has_coplog") is False for p in faults)
-        stale = sum(p.get("has_coplog") is True and p.get("recent_controllers") == 0 for p in faults)
+        stale = sum(p.get("sub_status") == "old_record" or (
+            p.get("has_coplog") is True and p.get("recent_controllers") == 0
+        ) for p in faults)
         offline_ctrl = sum(p.get("sub_status") == "controller_offline" for p in faults)
         interrupted = sum(p.get("sub_status") == "night_interrupted" for p in poles)
         invalid = sum(p.get("sub_status") == "invalid_reading" for p in faults)
@@ -3623,7 +3641,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             verdict_detail = "未发现本路灯杆告警。"
 
         if undercurrent_only_poles and undercurrent_only_poles * 2 >= fault_poles:
-            remaining = "需另行核实" if offline_ctrl or invalid or conflict else "为灭灯或硬件/安全异常"
+            remaining = "需另行核实" if stale or offline_ctrl or invalid or conflict else "为灭灯或硬件/安全异常"
             verdict_detail += (f"其中 {undercurrent_only_poles} 杆仅报调光欠流且实际亮灯，"
                                f"其余 {fault_poles - undercurrent_only_poles} 杆{remaining}。")
 
@@ -4661,7 +4679,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._active_search_clusters(),
         )
         poles = _parse_json_list(assets.get("poles"))[:limit]
-        candidates = [p for p in poles if p.get("sub_status") == "controller_offline"]
+        candidates = [p for p in poles if p.get("sub_status") == "controller_offline" and p.get("alone_lamp_ids")]
         if candidates:
             await asyncio.gather(self._locate_poles(poles), self._recover_interrupted(candidates, assets, self._now()))
         else:

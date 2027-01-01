@@ -1309,6 +1309,39 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(panel).not.toHaveTextContent(/暂无有效电压电流读数|查历史巡测末次亮灯|当前离线/);
   });
 
+  it("labels stale night readings as historical in the offline filter and pole inspector", () => {
+    const data = makeCorridorTopology(3);
+    const stamp = "2026-02-02 22:15:00";
+    const [offline, old] = data.poles;
+    for (const pole of [offline, old]) {
+      Object.assign(pole, { status: "unlit", sub_status: pole === offline ? "controller_offline" : "old_record",
+        historical_reading: true, last_report_at: stamp, has_coplog: true, power_w: 33, is_fault: true, is_lit: false });
+      Object.assign(pole.arms[0], { active_w: 33, switch_on: true, voltage_v: 221, current_a: 0.16,
+        energized: true, historical_at: stamp, last_lit_at: stamp, has_power_reading: true, power_deviation_pct: -78 });
+    }
+    render(<TopologySpatialView data={normalizeTopology(data)} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    expect(screen.getByTestId("pole-filter-unlit")).toHaveTextContent("未亮或待核 2");
+    expect(screen.getByTestId("pole-filter-offline")).toHaveTextContent("离线 1");
+    expect(resolvePoleVisualKind(offline)).toBe("controller_offline");
+    expect(poleStatusLabel(old)).toBe("仅有旧记录，亮灭待确认");
+    expect(poleFillColor(old.status, old.sub_status)).toBe("#64748b");
+    for (const pole of [old, offline]) {
+      if (pole === offline) fireEvent.click(screen.getByTestId("pole-filter-offline"));
+      const row = screen.getByTestId("drawer-pole-row-" + pole.pole_code);
+      expect(row).toHaveTextContent(stamp);
+      fireEvent.click(row);
+      const panel = screen.getByTestId("drawer-pinned-inspector");
+      expect(panel).toHaveTextContent(pole === offline ? "单灯控制器离线，以下为离线前最后记录" : "仅有旧记录，亮灭待确认");
+      expect(panel).toHaveTextContent(stamp);
+      expect(panel).toHaveTextContent("历史功率 33.0W");
+      if (pole === offline) expect(panel).toHaveTextContent("离线前最后记录 " + stamp);
+      expect(panel).not.toHaveTextContent(/实测 33|当前亮灯中|功率偏低|正常亮灯/);
+      fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    }
+  });
+
   it("filters silent offline polls alongside current and non-current offline alarms without losing retained readings", () => {
     const data = makeCorridorTopology(5);
     const [silent, current, previous, missing, retained] = data.poles;
@@ -4332,6 +4365,7 @@ describe("Lighting asset shortcuts", () => {
     const { socket, close } = workspace();
     const states = [
       ["unlit", "controller_offline", "单灯控制器离线"],
+      ["unlit", "old_record", "仅有旧记录，亮灭待确认"],
       ["daytime_off", "night_interrupted", "亮灯后半夜失联"],
       ["lit_alarm", "night_interrupted", "亮灯后半夜失联"],
       ["daytime_off", "daytime_lit", "白天正常关灯"],
