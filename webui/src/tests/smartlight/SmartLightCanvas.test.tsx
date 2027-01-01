@@ -27,6 +27,7 @@ import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import { GovernanceCenterDrawer } from "../../smartlight/GovernanceCenterDrawer";
+import { LeafletMapCanvas } from "../../smartlight/LeafletMapCanvas";
 import { normalizeWorkBoard, type CanvasAlarmFilter, type GovernanceOverview } from "../../smartlight/types";
 import {
   TILE_SIZE,
@@ -6021,5 +6022,57 @@ describe("Lighting asset shortcuts", () => {
     expect(await screen.findByText(/近 90 天历史巡测无有效电参，无亮灯记录/)).toBeVisible();
     expect(requestMutation).toHaveBeenCalledWith("smartlight.canvas.pole_last_lit", { pole_code: "示范路034", lookback_days: 90 });
     view.unmount();
+  });
+
+  it("prevents inner scroll container jumping when clicking map container or cabinet pills", () => {
+    const onSelectCabinet = vi.fn();
+    const protoFocus = vi.spyOn(HTMLElement.prototype, "focus");
+    const view = render(
+      <LeafletMapCanvas
+        layer="street"
+        expanded={false}
+        loading={false}
+        showCables={false}
+        fitTriggerKey="scroll-guard"
+        flyTarget={null}
+        cabinets={[{
+          cabinet_id: "CAB-70", rtu_id: "RTU-70", rtu_code: "900070", cabinet_code: "0070", name: "建材批发市场对面",
+          road: "示范西路", lng: 111.533, lat: 24.414, status: "downstream_warn", alarm_count: 0,
+          downstream_poles: 99, downstream_faults: 9, cop_date: "2027-01-01 17:00:01",
+        }]}
+        poles={[{
+          pole_id: "P-1", pole_code: "示范西路255", road: "示范西路", cabinet_code: "0070",
+          lng: 111.532, lat: 24.415, status: "lit", is_lit: true,
+          sub_status: "normal", alarm_count: 0, alarm_names: [],
+          voltage: 230, current_a: 0.65, power_w: 148, arms: [],
+        }]}
+        selectedKind={null}
+        selectedId=""
+        onSelectLayer={vi.fn()}
+        onToggleCables={vi.fn()}
+        onToggleExpand={vi.fn()}
+        onSelectPole={vi.fn()}
+        onSelectCabinet={onSelectCabinet}
+      />,
+    );
+    try {
+      const mapEl = screen.getByTestId("slippy-map-viewport");
+      protoFocus.mockClear();
+      mapEl.focus();
+      expect(protoFocus).toHaveBeenCalledWith({ preventScroll: true });
+
+      const cabBtn = screen.getByTestId("map-cabinet-900070");
+      protoFocus.mockClear();
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      cabBtn.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+      expect(protoFocus).toHaveBeenCalledWith({ preventScroll: true });
+
+      fireEvent.click(cabBtn);
+      expect(onSelectCabinet).toHaveBeenCalledTimes(1);
+    } finally {
+      protoFocus.mockRestore();
+      view.unmount();
+    }
   });
 });

@@ -547,6 +547,23 @@ export function LeafletMapCanvas({
     const hasCanvas2D = supportsCanvas2D();
     hasCanvas2DRef.current = hasCanvas2D;
 
+    // Leaflet 1.9 Keyboard._onMouseDown and Control._refocusOnMap call container.focus()
+    // without preventScroll and only restore window scroll, yanking inner overflow-y:auto
+    // containers so the map jumps to the middle of the viewport on pole/cabinet clicks.
+    const origFocus = container.focus.bind(container);
+    container.focus = (options?: FocusOptions) => {
+      origFocus({ preventScroll: true, ...options });
+    };
+    const preventButtonFocusScroll = (ev: MouseEvent) => {
+      const target = ev.target instanceof Element
+        ? ev.target.closest<HTMLButtonElement>(".smartlight-cabinet-pill, .sl-city-cabinet")
+        : null;
+      if (!target) return;
+      ev.preventDefault();
+      target.focus({ preventScroll: true });
+    };
+    container.addEventListener("mousedown", preventButtonFocusScroll);
+
     const map = L.map(container, {
       attributionControl: false,
       zoomControl: false,
@@ -697,6 +714,8 @@ export function LeafletMapCanvas({
       tileLayersRef.current = { base: null, overlay: null };
       panesReadyRef.current = null;
       mapRef.current = null;
+      container.removeEventListener("mousedown", preventButtonFocusScroll);
+      delete (container as { focus?: unknown }).focus;
       map.remove();
     };
   }, [scheduleLabels, syncDistance]);
