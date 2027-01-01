@@ -5438,4 +5438,167 @@ describe("Lighting asset shortcuts", () => {
     expect(onPatrol).toHaveBeenCalledWith({ pole_code: "新兴北路055", event: "欠流报警" });
     topoView.unmount();
   });
+
+  it("queries real l_his_coplog last-lit records on demand and distinguishes micro-current snapshots", async () => {
+    const requestMutation = vi.fn().mockImplementation(async (action: string, payload: Record<string, unknown>) => {
+      if (action === "smartlight.canvas.pole_last_lit" && payload.lookback_days === 30) {
+        return {
+          pole_code: "示范路034",
+          lookback_days: 30,
+          scanned_days: 30,
+          partial: false,
+          arms: [
+            {
+              alone_lamp_id: "arm-main",
+              effect: "主道灯",
+              status: "lit",
+              last_lit_at: "2026-12-26 21:30:12",
+              last_lit_v: 234.6,
+              last_lit_a: 0.39,
+              last_lit_w: 87.8,
+              last_lit_pf: 0.96,
+              last_lit_dimming: 80,
+              last_energized_at: "2026-12-26 21:30:12",
+              max_voltage_v: 236.5,
+              max_current_a: 0.41,
+              sample_count: 100,
+              valid_sample_count: 100,
+              legacy_elecparam: null,
+            },
+            {
+              alone_lamp_id: "arm-aux",
+              effect: "辅道灯",
+              status: "energized_no_load",
+              last_lit_at: "",
+              last_lit_v: null,
+              last_lit_a: null,
+              last_lit_w: null,
+              last_lit_pf: null,
+              last_lit_dimming: null,
+              last_energized_at: "2027-01-01 06:00:00",
+              max_voltage_v: 238.0,
+              max_current_a: 0,
+              sample_count: 100,
+              valid_sample_count: 100,
+              legacy_elecparam: { at: "2025-05-08 21:45:14", voltage_v: 242.8, current_a: 0.03, power_factor: 0.68 },
+            },
+          ],
+        };
+      }
+      if (action === "smartlight.canvas.pole_last_lit" && payload.lookback_days === 90) {
+        return {
+          pole_code: "示范路034",
+          lookback_days: 90,
+          scanned_days: 90,
+          partial: false,
+          arms: [
+            {
+              alone_lamp_id: "arm-main",
+              effect: "主道灯",
+              status: "lit",
+              last_lit_at: "2026-12-26 21:30:12",
+              last_lit_v: 234.6,
+              last_lit_a: 0.39,
+              last_lit_w: 87.8,
+              last_lit_pf: 0.96,
+              last_lit_dimming: 80,
+              last_energized_at: "2026-12-26 21:30:12",
+              max_voltage_v: 236.5,
+              max_current_a: 0.41,
+              sample_count: 100,
+              valid_sample_count: 100,
+              legacy_elecparam: null,
+            },
+            {
+              alone_lamp_id: "arm-aux",
+              effect: "辅道灯",
+              status: "no_valid_reading",
+              last_lit_at: "",
+              last_lit_v: null,
+              last_lit_a: null,
+              last_lit_w: null,
+              last_lit_pf: null,
+              last_lit_dimming: null,
+              last_energized_at: "",
+              max_voltage_v: null,
+              max_current_a: null,
+              sample_count: 0,
+              valid_sample_count: 0,
+              legacy_elecparam: { at: "2025-05-08 21:45:14", voltage_v: 242.8, current_a: 0.03, power_factor: 0.68 },
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const topoData = normalizeTopology({
+      selected: { road: "示范路", scope_mode: "road" },
+      streets: [{ street_id: "s1", street_name: "示范路", pole_count: 1, lamp_count: 2, open_rate_pct: 0 }],
+      cabinets: [{ cabinet_id: "c1", cabinet_code: "0004", rtu_code: "0004", name: "示范箱", road: "示范路", status: "online" }],
+      poles: [{
+        pole_id: "p34",
+        pole_code: "示范路034",
+        road: "示范路",
+        cabinet_code: "0004",
+        status: "unlit",
+        sub_status: "invalid_reading",
+        is_lit: false,
+        voltage: 0,
+        current_a: 0,
+        power_w: 0,
+        arms: [
+          {
+            alone_lamp_id: "arm-main",
+            effect: "主道灯",
+            rated_w: 150,
+            active_w: 0,
+            has_power_reading: false,
+            switch_on: false,
+            dimming: 0,
+            legacy_elecparam: { at: "2025-05-08 21:45:14", voltage_v: 242.8, current_a: 0.41, power_factor: 0.96 },
+          },
+          {
+            alone_lamp_id: "arm-aux",
+            effect: "辅道灯",
+            rated_w: 150,
+            active_w: 0,
+            has_power_reading: false,
+            switch_on: false,
+            dimming: 0,
+            legacy_elecparam: { at: "2025-05-08 21:45:14", voltage_v: 242.8, current_a: 0.03, power_factor: 0.68 },
+          },
+        ],
+      }],
+      causal_chain: { verdict_level: "isolated_lamp", verdict_title: "单灯异常", verdict_detail: "", nodes: [] },
+    });
+
+    const view = render(
+      <ToastProvider>
+        <TopologySpatialView
+          data={topoData}
+          client={{ status: "open", requestMutation } as unknown as NanobotClient}
+          loading={false}
+          focus={null}
+          focusSeq={0}
+          onQuery={vi.fn()}
+          onNavigateTab={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByTestId("drawer-pole-row-示范路034"));
+    expect(screen.getByText(/早年电参快照 2025-05-08 21:45:14（242\.8V \/ 0\.41A \/ PF 0\.96）/)).toBeVisible();
+    expect(screen.getByText(/早年电参快照 2025-05-08 21:45:14（242\.8V \/ 0\.03A \/ PF 0\.68，仅微流未达亮灯）/)).toBeVisible();
+    expect(requestMutation).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByTestId("arm-query-last-lit-30d")[0]);
+    expect(await screen.findByText(/末次有流亮灯（历史巡测）2026-12-26 21:30:12（234\.6V \/ 0\.39A \/ 87\.8W \/ PF 0\.96）/)).toBeVisible();
+    expect(screen.getByText(/近 30 天历史巡测仅通电无流/)).toBeVisible();
+
+    fireEvent.click(screen.getByTestId("arm-expand-last-lit-90d"));
+    expect(await screen.findByText(/近 90 天历史巡测无有效电参，无亮灯记录/)).toBeVisible();
+    expect(requestMutation).toHaveBeenCalledWith("smartlight.canvas.pole_last_lit", { pole_code: "示范路034", lookback_days: 90 });
+    view.unmount();
+  });
 });

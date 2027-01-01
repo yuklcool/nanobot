@@ -21,6 +21,7 @@ import {
 } from "./map-geometry";
 import type {
   CanvasCabinetNode,
+  CanvasPoleLastLitResponse,
   PowerActions,
   CanvasPoleNode,
   CanvasStreetOption,
@@ -378,6 +379,17 @@ export function TopologySpatialView({
       }
     },
     [activeRoadName, allCabinets, diagnosticCabinet, onQuery, scopeMode, triggerFlyTo],
+  );
+
+  const loadPoleLastLit = useCallback(
+    (poleCode: string, lookbackDays: 30 | 90 = 30) => {
+      if (!client) return Promise.reject(new Error("no client"));
+      return client.requestMutation<CanvasPoleLastLitResponse>("smartlight.canvas.pole_last_lit", {
+        pole_code: poleCode,
+        lookback_days: lookbackDays,
+      });
+    },
+    [client],
   );
 
   const handleSelectCabinet = useCallback(
@@ -955,6 +967,7 @@ export function TopologySpatialView({
             onRepair={onRepair}
             onHistory={onHistory}
             onPatrol={onPatrol}
+            onLoadLastLit={client ? loadPoleLastLit : undefined}
             power={power}
             onAskAi={prompt => onSendPrompt(replayLabel ? `正在复盘 ${replayLabel} 的历史电参与亮灭，请与当前告警、实时运行分开判断。\n${prompt}` : prompt)}
           />

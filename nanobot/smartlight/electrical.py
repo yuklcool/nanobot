@@ -21,25 +21,58 @@ def reading(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _local_stamp(value: Any) -> str:
+    if not value:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except ValueError:
+        return ""
+    # Naive Hezhou patrol times are already local, irrespective of the container's time zone.
+    return (dt.astimezone(_BEIJING) if dt.tzinfo else dt).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def arm_readings(
-    *, rated: Any, power: Any, voltage: Any, current: Any, factor: Any, last_at: Any, alarms: str,
+    *,
+    rated: Any,
+    power: Any,
+    voltage: Any,
+    current: Any,
+    factor: Any,
+    last_at: Any,
+    alarms: str,
+    last_lit_at: Any = None,
+    legacy_at: Any = None,
+    legacy_v: Any = None,
+    legacy_a: Any = None,
+    legacy_pf: Any = None,
 ) -> dict[str, Any]:
     watts, actual, volts = reading(rated), reading(power), reading(voltage)
+    amps = reading(current)
     deviation = round((actual / watts - 1) * 100, 1) if watts and watts > 0 and actual is not None else None
-    stamp = ""
-    if last_at:
-        try:
-            dt = datetime.fromisoformat(str(last_at))
-        except ValueError:
-            dt = None
-        if dt:
-            # Naive Hezhou patrol times are already local, irrespective of the container's time zone.
-            stamp = (dt.astimezone(_BEIJING) if dt.tzinfo else dt).strftime("%Y-%m-%d %H:%M:%S")
+    stamp = _local_stamp(last_at)
+    lit_stamp = _local_stamp(last_lit_at)
+    if not lit_stamp and stamp and volts is not None and volts > 80 and amps is not None and amps >= 0.05:
+        lit_stamp = stamp
+    legacy_stamp = _local_stamp(legacy_at)
+    legacy = (
+        {
+            "at": legacy_stamp,
+            "voltage_v": reading(legacy_v),
+            "current_a": reading(legacy_a),
+            "power_factor": reading(legacy_pf),
+        }
+        if legacy_stamp
+        else None
+    )
     return {
-        "voltage_v": volts, "current_a": reading(current), "power_factor": reading(factor),
+        "voltage_v": volts, "current_a": amps, "power_factor": reading(factor),
         "power_deviation_pct": deviation, "has_power_reading": actual is not None,
         "energized": volts > 0 if volts is not None else None,
-        "last_energized_at": stamp, "alarm_names": alarms,
+        "last_energized_at": stamp,
+        **({"last_lit_at": lit_stamp} if lit_stamp else {}),
+        **({"legacy_elecparam": legacy} if legacy else {}),
+        "alarm_names": alarms,
     }
 
 

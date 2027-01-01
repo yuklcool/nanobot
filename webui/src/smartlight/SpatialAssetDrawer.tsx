@@ -2,7 +2,7 @@ import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import type { CoordinateActions } from "./CoordGovernanceDrawer";
 import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ListFilter, Search, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,8 @@ import {
 } from "./map-geometry";
 import type {
   CanvasCabinetNode,
+  CanvasPoleLastLitArm,
+  CanvasPoleLastLitResponse,
   PowerActions,
   CanvasPoleArm,
   CanvasPoleNode,
@@ -94,6 +96,7 @@ export function SpatialAssetDrawer({
   onRepair,
   onHistory,
   onPatrol,
+  onLoadLastLit,
   power,
   onSwitchToCabinetScope,
   onSendCabinetToControl,
@@ -125,6 +128,7 @@ export function SpatialAssetDrawer({
   onRepair?: CreateRepair;
   onHistory?: (code: string) => void;
   onPatrol?: (target: PatrolTarget) => void;
+  onLoadLastLit?: (poleCode: string, lookbackDays?: 30 | 90) => Promise<CanvasPoleLastLitResponse>;
   power?: PowerActions;
   onSwitchToCabinetScope: (cabinet: CanvasCabinetNode) => void;
   onSendCabinetToControl: (cabinet: CanvasCabinetNode) => void;
@@ -600,7 +604,7 @@ export function SpatialAssetDrawer({
               <PinnedCabinetInspector cabinet={cabinet} poles={coveragePoles} activeRoadName={activeRoadName}
                 scopeMode={scopeMode} onSwitchToCabinetScope={() => onSwitchToCabinetScope(cabinet)} />
             ) : pole ? (
-              <PinnedPoleInspector coordinates={coordinates} pole={pole} onPatrol={onPatrol} power={power} />
+              <PinnedPoleInspector coordinates={coordinates} pole={pole} onPatrol={onPatrol} onLoadLastLit={onLoadLastLit} power={power} />
             ) : <p className="py-3 text-center text-muted-foreground">请从清单或地图选择配电箱或单灯杆。</p>}
           </div>
           {selectedEntity && <div className="shrink-0 space-y-1.5 border-t bg-card p-2">
@@ -1102,8 +1106,126 @@ function armValues(arm: CanvasPoleArm) {
   ];
 }
 
-function ArmReadings({ arm, verify, power, pole }: {
-  arm: CanvasPoleArm; verify?: (name: string) => void; power?: PowerActions; pole: string;
+function isArmCurrentlyLit(arm: CanvasPoleArm): boolean {
+  return arm.voltage_v !== undefined && arm.voltage_v > 80 && arm.current_a !== undefined && arm.current_a >= 0.05;
+}
+
+function formatLegacyElecparam(legacy: { at: string; voltage_v?: number | null; current_a?: number | null; power_factor?: number | null }): string {
+  const metrics: string[] = [];
+  if (legacy.voltage_v !== undefined && legacy.voltage_v !== null) metrics.push(`${legacy.voltage_v.toFixed(1)}V`);
+  if (legacy.current_a !== undefined && legacy.current_a !== null) metrics.push(`${legacy.current_a.toFixed(2)}A`);
+  if (legacy.power_factor !== undefined && legacy.power_factor !== null) metrics.push(`PF ${legacy.power_factor.toFixed(2)}`);
+  const micro = legacy.current_a !== undefined && legacy.current_a !== null && legacy.current_a < 0.05
+    ? "，仅微流未达亮灯" : "";
+  return `早年电参快照 ${legacy.at}${metrics.length ? `（${metrics.join(" / ")}${micro}）` : ""}`;
+}
+
+function ArmHistoryFooter({
+  arm,
+  history,
+  loading,
+  error,
+  scannedDays,
+  lookbackDays,
+  partial,
+  onQuery30d,
+  onExpand90d,
+}: {
+  arm: CanvasPoleArm;
+  history?: CanvasPoleLastLitArm;
+  loading: boolean;
+  error: boolean;
+  scannedDays?: number;
+  lookbackDays?: number;
+  partial?: boolean;
+  onQuery30d?: () => void;
+  onExpand90d?: () => void;
+}) {
+  if (isArmCurrentlyLit(arm)) {
+    const stamp = arm.last_lit_at || arm.last_energized_at;
+    return <p className="text-muted-foreground">末次有流亮灯（北京时间）{stamp || "当前亮灯中"}</p>;
+  }
+
+  const legacy = history?.legacy_elecparam ?? arm.legacy_elecparam ?? null;
+
+  if (history) {
+    const days = scannedDays ?? lookbackDays ?? 30;
+    if (history.status === "lit" && history.last_lit_at) {
+      const parts: string[] = [];
+      if (history.last_lit_v !== null) parts.push(`${history.last_lit_v.toFixed(1)}V`);
+      if (history.last_lit_a !== null) parts.push(`${history.last_lit_a.toFixed(2)}A`);
+      if (history.last_lit_w !== null) parts.push(`${history.last_lit_w.toFixed(1)}W`);
+      if (history.last_lit_pf !== null) parts.push(`PF ${history.last_lit_pf.toFixed(2)}`);
+      return (
+        <p data-testid="arm-last-lit-record" className="font-medium text-emerald-700 dark:text-emerald-300">
+          末次有流亮灯（历史巡测）{history.last_lit_at}{parts.length ? `（${parts.join(" / ")}）` : ""}
+        </p>
+      );
+    }
+
+    const summary = history.status === "energized_no_load"
+      ? `近 ${days} 天历史巡测仅通电无流（末次通电 ${history.last_energized_at}${history.max_voltage_v !== null ? `，最高 ${history.max_voltage_v.toFixed(1)}V / ${(history.max_current_a ?? 0).toFixed(2)}A` : ""}），无亮灯记录`
+      : `近 ${days} 天历史巡测无有效电参，无亮灯记录`;
+
+    return (
+      <div data-testid="arm-last-lit-record" className="space-y-0.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="text-orange-800 dark:text-orange-200">{summary}{partial ? "（历史分区较慢，仅核查近期）" : ""}</span>
+          {onExpand90d && (lookbackDays ?? 30) < 90 && !loading && (
+            <button type="button" data-testid="arm-expand-last-lit-90d"
+              onClick={onExpand90d}
+              className="font-medium text-blue-800 underline underline-offset-2 hover:opacity-80 dark:text-blue-200">
+              继续查近 90 天
+            </button>
+          )}
+        </div>
+        {loading && <p className="text-muted-foreground">正在回溯近 90 天历史巡测…</p>}
+        {error && <p className="text-destructive">历史巡测回溯失败，请稍后重试。</p>}
+        {legacy && <p className="text-muted-foreground">{formatLegacyElecparam(legacy)}</p>}
+      </div>
+    );
+  }
+
+  const currentHint = arm.voltage_v !== undefined && arm.voltage_v > 80
+    ? "当前有电无流（未亮灯）"
+    : "当前无有效亮灯电参";
+
+  return (
+    <div className="space-y-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="text-muted-foreground">
+          {loading ? "正在从历史巡测核查近 30 天末次有流亮灯…"
+            : arm.last_lit_at ? `末次有流亮灯（北京时间）${arm.last_lit_at}`
+              : onQuery30d ? currentHint
+                : `末次带电（北京时间）${arm.last_energized_at || "暂无记录"}`}
+        </span>
+        {onQuery30d && !loading && (
+          <button type="button" data-testid="arm-query-last-lit-30d"
+            onClick={onQuery30d}
+            className="font-medium text-blue-800 underline underline-offset-2 hover:opacity-80 dark:text-blue-200">
+            查历史巡测末次亮灯
+          </button>
+        )}
+      </div>
+      {error && <p className="text-destructive">历史巡测核查超时或失败，请重试。</p>}
+      {legacy && <p className="text-muted-foreground">{formatLegacyElecparam(legacy)}</p>}
+    </div>
+  );
+}
+
+function ArmReadings({ arm, verify, power, pole, history, historyLoading, historyError, scannedDays, lookbackDays, partial, onQuery30d, onExpand90d }: {
+  arm: CanvasPoleArm;
+  verify?: (name: string) => void;
+  power?: PowerActions;
+  pole: string;
+  history?: CanvasPoleLastLitArm;
+  historyLoading: boolean;
+  historyError: boolean;
+  scannedDays?: number;
+  lookbackDays?: number;
+  partial?: boolean;
+  onQuery30d?: () => void;
+  onExpand90d?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -1162,7 +1284,9 @@ function ArmReadings({ arm, verify, power, pole }: {
         </span>
       </div>)}
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
-      <p className="text-muted-foreground">末次带电（北京时间）{arm.last_energized_at || "暂无记录"}</p>
+      <ArmHistoryFooter arm={arm} history={history} loading={historyLoading} error={historyError}
+        scannedDays={scannedDays} lookbackDays={lookbackDays} partial={partial}
+        onQuery30d={onQuery30d} onExpand90d={onExpand90d} />
       {arm.alarm_names?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
         <button type="button" key={name} disabled={!verify} className="mr-1 rounded bg-destructive/10 px-1 font-medium text-destructive hover:underline"
           onClick={() => verify?.(name)}>告警 {name}</button>
@@ -1177,20 +1301,77 @@ function ArmReadings({ arm, verify, power, pole }: {
   );
 }
 
+const poleLastLitCache = new Map<string, CanvasPoleLastLitResponse>();
+
 function PinnedPoleInspector({
   coordinates,
   pole,
   onPatrol,
+  onLoadLastLit,
   power,
 }: {
   pole: CanvasPoleNode;
   coordinates?: CoordinateActions;
   onPatrol?: (target: PatrolTarget) => void;
+  onLoadLastLit?: (poleCode: string, lookbackDays?: 30 | 90) => Promise<CanvasPoleLastLitResponse>;
   power?: PowerActions;
 }) {
   const mapped = hasValidCoord(pole.lng, pole.lat);
   const local = pole.coord_source === "interpolated" || pole.coord_source === "map_picked";
   const point = pole.suggested_coord;
+  const [lastLit, setLastLit] = useState<CanvasPoleLastLitResponse | null>(() =>
+    poleLastLitCache.get(`${pole.pole_code}:90`) ?? poleLastLitCache.get(`${pole.pole_code}:30`) ?? null,
+  );
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const historySeqRef = useRef(0);
+
+  const fetchHistory = useCallback((days: 30 | 90) => {
+    if (!onLoadLastLit) return;
+    const key = `${pole.pole_code}:${days}`;
+    const hit = poleLastLitCache.get(key);
+    if (hit) {
+      setLastLit(hit);
+      setHistoryLoading(false);
+      setHistoryError(false);
+      return;
+    }
+    const seq = ++historySeqRef.current;
+    setHistoryLoading(true);
+    setHistoryError(false);
+    void onLoadLastLit(pole.pole_code, days)
+      .then((res) => {
+        if (seq !== historySeqRef.current) return;
+        if (res && Array.isArray(res.arms)) {
+          if (!res.partial) poleLastLitCache.set(key, res);
+          setLastLit(res);
+        }
+      })
+      .catch(() => {
+        if (seq === historySeqRef.current) setHistoryError(true);
+      })
+      .finally(() => {
+        if (seq === historySeqRef.current) setHistoryLoading(false);
+      });
+  }, [onLoadLastLit, pole.pole_code]);
+
+  useEffect(() => {
+    const seqRef = historySeqRef;
+    const cached = poleLastLitCache.get(`${pole.pole_code}:90`) ?? poleLastLitCache.get(`${pole.pole_code}:30`) ?? null;
+    setLastLit(cached);
+    setHistoryLoading(false);
+    setHistoryError(false);
+    return () => { seqRef.current += 1; };
+  }, [pole.pole_code]);
+
+  const historyByArm = useMemo(() => {
+    const map = new Map<string, CanvasPoleLastLitArm>();
+    for (const item of lastLit?.arms ?? []) {
+      if (item.alone_lamp_id) map.set(item.alone_lamp_id, item);
+      map.set(`effect:${item.effect}`, item);
+    }
+    return map;
+  }, [lastLit]);
 
   return (
     <div className="space-y-1.5">
@@ -1251,8 +1432,18 @@ function PinnedPoleInspector({
 
       {pole.arms.length > 0 ? (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-1.5">
-          {pole.arms.map((arm, index) => <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} power={power} pole={pole.pole_code}
-            verify={onPatrol && ((event) => onPatrol({ pole_code: pole.pole_code, event, effect: arm.effect }))} />)}
+          {pole.arms.map((arm, index) => {
+            const hist = (arm.alone_lamp_id ? historyByArm.get(arm.alone_lamp_id) : undefined)
+              ?? historyByArm.get(`effect:${arm.effect}`);
+            return (
+              <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} power={power} pole={pole.pole_code}
+                history={hist} historyLoading={historyLoading} historyError={historyError}
+                scannedDays={lastLit?.scanned_days} lookbackDays={lastLit?.lookback_days} partial={lastLit?.partial}
+                onQuery30d={onLoadLastLit ? () => { fetchHistory(30); } : undefined}
+                onExpand90d={onLoadLastLit ? () => { fetchHistory(90); } : undefined}
+                verify={onPatrol && ((event) => onPatrol({ pole_code: pole.pole_code, event, effect: arm.effect }))} />
+            );
+          })}
         </div>
       ) : <p className="text-muted-foreground">暂无分臂巡测数据</p>}
 

@@ -1702,6 +1702,15 @@ class LiveSmartLightService(LocalMaintenance, GovernanceCenter):
         # This adapter exposes only the latest state. Never repeat it as historical samples.
         return assemble_patrol(pole, arms, cluster_alarms(alarms, pole_code), [], end - timedelta(hours=hours), end)
 
+    async def get_canvas_pole_last_lit(self, *, pole_code: str, lookback_days: int = 30) -> dict[str, Any]:
+        return {
+            "pole_code": pole_code.strip(),
+            "lookback_days": lookback_days,
+            "scanned_days": lookback_days,
+            "partial": True,
+            "arms": [],
+        }
+
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         # The legacy endpoint only returns a partial page of meters and no hourly patrols.
         return {"days": [], "hours": [], "unavailable": "当前数据源未提供完整历史，暂无法展示趋势。"}

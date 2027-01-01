@@ -59,6 +59,7 @@ from nanobot.smartlight.errors import (
     SmartLightConflictError,
     SmartLightError,
     SmartLightNotFoundError,
+    SmartLightUnavailableError,
 )
 from nanobot.smartlight.governance_center import GovernanceCenter
 from nanobot.smartlight.hezhou_sql import (
@@ -86,6 +87,9 @@ from nanobot.smartlight.hezhou_sql import (
     build_hourly_current_sql,
     build_past_undercurrent_sql,
     build_plans_overview_sql,
+    build_pole_arms_meta_sql,
+    build_pole_last_lit_detail_sql,
+    build_pole_last_lit_window_sql,
     build_pole_live_alarms_sql,
     build_pole_patrol_sql,
     build_q1_1_cockpit_summary_sql,
@@ -470,6 +474,11 @@ def _convert_pole_row(
                     voltage=arm.get("measured_v", arm.get("voltage_v")),
                     current=arm.get("measured_a", arm.get("current_a")), factor=arm.get("power_factor"),
                     last_at=arm.get("last_energized_at"), alarms=str(arm.get("alarm_names") or ""),
+                    last_lit_at=arm.get("last_lit_at"),
+                    legacy_at=arm.get("legacy_elecparam_at"),
+                    legacy_v=arm.get("legacy_elecparam_v"),
+                    legacy_a=arm.get("legacy_elecparam_a"),
+                    legacy_pf=arm.get("legacy_elecparam_pf"),
                 ),
                 **({"non_current_alarms": nc_arm} if nc_arm else {}),
                 "rated_w": round(_to_float(arm.get("rated_w")), 1),
@@ -600,6 +609,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         self._line_read_lock = asyncio.Lock()
         self._power_lock = asyncio.Lock()
         self._power_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._pole_last_lit_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
         self._smartweb_transport = smartweb_transport
         self._ledger = SmartLightOpsLedger(data_dir, display_zone=timezone(timedelta(hours=8)))
 
@@ -611,6 +621,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._brief_health = None
         if action in {"governance_overview", "topology", "briefing", "audit", "alarms"}:
             self._line_cache = None
+        if action in {"topology", "briefing"}:
+            self._pole_last_lit_cache.clear()
         if action in {"governance_overview", "briefing"}:
             self._power_cache = None
 
@@ -4546,6 +4558,172 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             pole, arms, alarms, _parse_json_list(samples.get("samples")),
             start, end, alarm_params=param_rows, undercurrent_params=snapshot.get("undercurrent_params"),
         )
+
+    @staticmethod
+    def _month_slices(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+        """Split [start, end] into reverse-chronological single-month slices for PG partition pruning."""
+        slices: list[tuple[datetime, datetime]] = []
+        cursor_end = end
+        while cursor_end >= start:
+            month_start = cursor_end.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            slice_start = max(start, month_start)
+            slices.append((slice_start, cursor_end))
+            if slice_start <= start:
+                break
+            cursor_end = month_start - timedelta(seconds=1)
+        return slices
+
+    async def get_canvas_pole_last_lit(self, *, pole_code: str, lookback_days: int = 30) -> dict[str, Any]:
+        """Look up each arm's most recent energized-with-current (lit) record directly in sl.l_his_coplog."""
+        code = pole_code.strip()
+        if not code or lookback_days not in (30, 90):
+            raise SmartLightError("请核对灯杆号和历史巡测回溯天数。")
+        now_mono = time.monotonic()
+        cached = self._pole_last_lit_cache.get((code, lookback_days))
+        if cached and now_mono - cached[0] < 1800:
+            return cached[1]
+
+        meta_rows = await self._sql.query(build_pole_arms_meta_sql(code), max_rows=20, request_id="pole-last-lit-meta")
+        if not meta_rows:
+            raise SmartLightNotFoundError("未能唯一定位灯杆，请核对完整杆号。")
+
+        arms_meta = [r for r in meta_rows if r.get("alone_lamp_id")]
+        end = self._now().astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None, microsecond=0)
+        start = end - timedelta(days=lookback_days)
+        if not arms_meta:
+            result = {
+                "pole_code": code,
+                "lookback_days": lookback_days,
+                "scanned_days": lookback_days,
+                "partial": False,
+                "arms": [],
+            }
+            self._pole_last_lit_cache[(code, lookback_days)] = (now_mono, result)
+            return result
+
+        # Track per-arm discoveries across reverse-chronological single-month slices.
+        by_id: dict[str, dict[str, Any]] = {
+            str(r["alone_lamp_id"]): {
+                "alone_lamp_id": str(r["alone_lamp_id"]),
+                "effect": str(r.get("lamp_effect_name") or "未分类"),
+                "last_lit_at": "",
+                "last_energized_at": "",
+                "max_voltage_v": None,
+                "max_current_a": None,
+                "sample_count": 0,
+                "valid_sample_count": 0,
+                "legacy_elecparam": (
+                    {
+                        "at": str(r["legacy_elecparam_at"])[:19],
+                        "voltage_v": reading(r.get("legacy_elecparam_v")),
+                        "current_a": reading(r.get("legacy_elecparam_a")),
+                        "power_factor": reading(r.get("legacy_elecparam_pf")),
+                    }
+                    if r.get("legacy_elecparam_at")
+                    else None
+                ),
+            }
+            for r in arms_meta
+        }
+
+        remaining = set(by_id.keys())
+        partial = False
+        scanned_start = end
+        budget_s = 14.0 if lookback_days == 90 else 10.0
+        t_begin = time.monotonic()
+
+        for slice_start, slice_end in self._month_slices(start, end):
+            if not remaining:
+                break
+            if time.monotonic() - t_begin > budget_s:
+                partial = True
+                break
+            try:
+                rows = await self._sql.query(
+                    build_pole_last_lit_window_sql(sorted(remaining), slice_start, slice_end),
+                    max_rows=len(remaining) + 4,
+                    request_id=f"pole-last-lit-{slice_start:%Y%m}",
+                )
+            except SmartLightUnavailableError:
+                partial = True
+                break
+            scanned_start = slice_start
+            for row in rows:
+                aid = str(row.get("alone_lamp_id") or "")
+                slot = by_id.get(aid)
+                if not slot:
+                    continue
+                slot["sample_count"] += _to_int(row.get("sample_count"))
+                slot["valid_sample_count"] += _to_int(row.get("valid_sample_count"))
+                v_max = reading(row.get("max_voltage_v"))
+                a_max = reading(row.get("max_current_a"))
+                if v_max is not None and (slot["max_voltage_v"] is None or v_max > slot["max_voltage_v"]):
+                    slot["max_voltage_v"] = round(v_max, 1)
+                if a_max is not None and (slot["max_current_a"] is None or a_max > slot["max_current_a"]):
+                    slot["max_current_a"] = round(a_max, 2)
+                if not slot["last_energized_at"] and row.get("last_energized_at"):
+                    slot["last_energized_at"] = str(row["last_energized_at"])[:19]
+                if not slot["last_lit_at"] and row.get("last_lit_at"):
+                    slot["last_lit_at"] = str(row["last_lit_at"])
+                    remaining.discard(aid)
+
+        # Fetch exact electrical readings for arms where a real lit timestamp was found.
+        lit_pairs = [(aid, slot["last_lit_at"]) for aid, slot in by_id.items() if slot["last_lit_at"]]
+        details: dict[str, dict[str, Any]] = {}
+        if lit_pairs:
+            try:
+                detail_rows = await self._sql.query(
+                    build_pole_last_lit_detail_sql(lit_pairs),
+                    max_rows=len(lit_pairs) + 4,
+                    request_id="pole-last-lit-detail",
+                )
+                details = {str(r["alone_lamp_id"]): r for r in detail_rows if r.get("alone_lamp_id")}
+            except SmartLightUnavailableError:
+                details = {}
+
+        scanned_days = lookback_days if not partial else max(1, (end - scanned_start).days)
+        arms_out: list[dict[str, Any]] = []
+        for r in arms_meta:
+            aid = str(r["alone_lamp_id"])
+            slot = by_id[aid]
+            det = details.get(aid) or {}
+            lit_ts = str(slot["last_lit_at"])[:19] if slot["last_lit_at"] else ""
+            if lit_ts:
+                status = "lit"
+            elif slot["last_energized_at"]:
+                status = "energized_no_load"
+            else:
+                status = "no_valid_reading"
+            arms_out.append(
+                {
+                    "alone_lamp_id": aid,
+                    "effect": slot["effect"],
+                    "status": status,
+                    "last_lit_at": lit_ts,
+                    "last_lit_v": round(reading(det.get("voltage_v")), 1) if reading(det.get("voltage_v")) is not None else None,
+                    "last_lit_a": round(reading(det.get("current_a")), 2) if reading(det.get("current_a")) is not None else None,
+                    "last_lit_w": round(reading(det.get("active_w")), 1) if reading(det.get("active_w")) is not None else None,
+                    "last_lit_pf": round(reading(det.get("power_factor")), 2) if reading(det.get("power_factor")) is not None else None,
+                    "last_lit_dimming": det.get("dimming"),
+                    "last_energized_at": slot["last_energized_at"],
+                    "max_voltage_v": slot["max_voltage_v"],
+                    "max_current_a": slot["max_current_a"],
+                    "sample_count": slot["sample_count"],
+                    "valid_sample_count": slot["valid_sample_count"],
+                    "legacy_elecparam": slot["legacy_elecparam"],
+                }
+            )
+
+        result = {
+            "pole_code": code,
+            "lookback_days": lookback_days,
+            "scanned_days": scanned_days,
+            "partial": partial,
+            "arms": arms_out,
+        }
+        if not partial:
+            self._pole_last_lit_cache[(code, lookback_days)] = (now_mono, result)
+        return result
 
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         days = await self._sql.query(build_trend_days_sql(cabinet_code), max_rows=14, request_id="canvas-trend-days")

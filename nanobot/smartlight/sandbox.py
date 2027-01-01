@@ -2536,6 +2536,41 @@ class DemoSmartLightService(LocalMaintenance, GovernanceCenter):
         data["verdict_text"] = "模拟巡测。" + data["verdict_text"]
         return data
 
+    async def get_canvas_pole_last_lit(self, *, pole_code: str, lookback_days: int = 30) -> dict[str, Any]:
+        code = pole_code.strip()
+        lamps = [lamp for lamp in self._lamps if lamp.pole_code == code]
+        if not lamps:
+            raise SmartLightNotFoundError("未找到该灯杆。")
+        end = self._now().replace(tzinfo=None, microsecond=0)
+        stamp = (end - timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S")
+        arms_out: list[dict[str, Any]] = []
+        for lamp in lamps:
+            lit = lamp.status != "fault" and lamp.current_a >= 0.05
+            arms_out.append({
+                "alone_lamp_id": lamp.lamp_id,
+                "effect": lamp.effect,
+                "status": "lit" if lit else "energized_no_load",
+                "last_lit_at": stamp if lit else "",
+                "last_lit_v": round(lamp.voltage_v, 1) if lit else None,
+                "last_lit_a": round(lamp.current_a, 2) if lit else None,
+                "last_lit_w": round(lamp.active_power_w, 1) if lit else None,
+                "last_lit_pf": 0.96 if lit else None,
+                "last_lit_dimming": lamp.dimming_pct if lit else None,
+                "last_energized_at": stamp,
+                "max_voltage_v": round(lamp.voltage_v, 1) if lamp.voltage_v > 0 else None,
+                "max_current_a": round(lamp.current_a, 2),
+                "sample_count": 24,
+                "valid_sample_count": 24,
+                "legacy_elecparam": None,
+            })
+        return {
+            "pole_code": code,
+            "lookback_days": lookback_days,
+            "scanned_days": lookback_days,
+            "partial": False,
+            "arms": arms_out,
+        }
+
     async def get_canvas_trends(self, *, cabinet_code: str | None = None) -> dict[str, Any]:
         end = self._now().replace(minute=0, second=0, microsecond=0)
         targets = [c for c in self._cabinets.values() if not cabinet_code or cabinet_code in {c.cabinet_code, c.rtu_code}]

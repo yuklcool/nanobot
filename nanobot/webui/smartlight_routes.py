@@ -217,6 +217,13 @@ class CanvasPolePatrolRequest(BaseModel):
     hours: Literal[24, 48] = 24
 
 
+class CanvasPoleLastLitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    pole_code: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\x00]+$")]
+    lookback_days: Literal[30, 90] = 30
+
+
 class CanvasSearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
@@ -492,6 +499,13 @@ async def _dispatch_validated(service: Any, action: str, payload: dict[str, Any]
             raise SmartLightUnavailableError("当前未开通单灯巡测核验。")
         return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), patrol.model_dump())
 
+    if action == "smartlight.canvas.pole_last_lit":
+        req = CanvasPoleLastLitRequest.model_validate(payload)
+        method = getattr(service, "get_canvas_pole_last_lit", None)
+        if not callable(method):
+            raise SmartLightUnavailableError("当前未开通历史巡测末次亮灯查询。")
+        return await _invoke_service_method(cast("Callable[..., Awaitable[Any]]", method), req.model_dump())
+
     if action == "smartlight.canvas.trends":
         req = CanvasTrendsRequest.model_validate(payload)
         method = getattr(service, "get_canvas_trends", None)
@@ -539,6 +553,7 @@ CANVAS_ACTIONS: frozenset[str] = frozenset(
         "smartlight.canvas.cabinet_matrix",
         "smartlight.canvas.trends",
         "smartlight.canvas.pole_patrol",
+        "smartlight.canvas.pole_last_lit",
         "smartlight.canvas.audit",
         "smartlight.canvas.export_xlsx",
     }

@@ -213,6 +213,44 @@ export interface PatrolAlarm {
   trigger_points: PatrolPoint[];
 }
 
+export interface LegacyElecparam {
+  at: string;
+  voltage_v?: number;
+  current_a?: number;
+  power_factor?: number;
+}
+
+export interface CanvasPoleLastLitArm {
+  alone_lamp_id: string;
+  effect: string;
+  status: "lit" | "energized_no_load" | "no_valid_reading";
+  last_lit_at: string;
+  last_lit_v: number | null;
+  last_lit_a: number | null;
+  last_lit_w: number | null;
+  last_lit_pf: number | null;
+  last_lit_dimming: number | null;
+  last_energized_at: string;
+  max_voltage_v: number | null;
+  max_current_a: number | null;
+  sample_count: number;
+  valid_sample_count: number;
+  legacy_elecparam: {
+    at: string;
+    voltage_v: number | null;
+    current_a: number | null;
+    power_factor: number | null;
+  } | null;
+}
+
+export interface CanvasPoleLastLitResponse {
+  pole_code: string;
+  lookback_days: number;
+  scanned_days: number;
+  partial: boolean;
+  arms: CanvasPoleLastLitArm[];
+}
+
 export interface CanvasPoleArm {
   voltage_v?: number;
   current_a?: number;
@@ -226,6 +264,8 @@ export interface CanvasPoleArm {
   alarm_names?: string;
   non_current_alarms?: string;
   last_energized_at?: string;
+  last_lit_at?: string;
+  legacy_elecparam?: LegacyElecparam;
   effect: string;
   rated_w: number;
   reference_w?: number;
@@ -1199,6 +1239,15 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
         alarm_names: asStr(a.alarm_names),
         ...(nonCurrentAlarms ? { non_current_alarms: nonCurrentAlarms } : {}),
         last_energized_at: asStr(a.last_energized_at),
+        last_lit_at: asStr(a.last_lit_at) || undefined,
+        legacy_elecparam: asStr(asRecord(a.legacy_elecparam).at)
+          ? {
+              at: asStr(asRecord(a.legacy_elecparam).at),
+              voltage_v: asOptNum(asRecord(a.legacy_elecparam).voltage_v),
+              current_a: asOptNum(asRecord(a.legacy_elecparam).current_a),
+              power_factor: asOptNum(asRecord(a.legacy_elecparam).power_factor),
+            }
+          : undefined,
         rated_w: asNum(a.rated_w, 0),
         reference_w: asOptNum(a.reference_w),
         alone_lamp_id: asStr(a.alone_lamp_id),

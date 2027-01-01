@@ -1495,6 +1495,11 @@ SELECT tp.*,
                    'non_current_alarms', anc.names,
                    'last_energized_at', (CASE WHEN lc.voltage > 0 THEN lc.cop_date
                                               {"" if replay else "WHEN le.voltage > 0 THEN le.cop_date"} END)::text,
+                   'last_lit_at', (CASE WHEN lc.voltage > 80 AND lc.lamp_isp >= 0.05 THEN lc.cop_date END)::text,
+                   'legacy_elecparam_at', {"NULL" if replay else "le.cop_date::text"},
+                   'legacy_elecparam_v', {"NULL" if replay else "le.voltage::float8"},
+                   'legacy_elecparam_a', {"NULL" if replay else "le.lamp_isp::float8"},
+                   'legacy_elecparam_pf', {"NULL" if replay else "le.power_factor::float8"},
                    'cop_date', lc.cop_date::text,
                    'controller_no', ctrl.product_number,
                    'protocol', ctrl.networking_way,
@@ -2640,6 +2645,68 @@ def build_pole_patrol_sql(post_id: str, windows: list[tuple[datetime, datetime]]
 SELECT COALESCE(JSON_AGG(x ORDER BY x.cop_date), '[]') AS samples FROM (
     {" UNION ALL ".join(queries)}
 ) x
+"""
+
+
+def build_pole_arms_meta_sql(pole_code: str) -> str:
+    """Resolve one pole's lamp arms and legacy last-elecparam snapshots."""
+    return f"""
+SELECT lp.lamp_post_id, lp.lamp_post_code,
+       al.alone_lamp_id, al.alone_lamp_number,
+       COALESCE(eff.lamp_effect_name, '未分类') AS lamp_effect_name,
+       le.cop_date::text AS legacy_elecparam_at,
+       le.voltage::float8 AS legacy_elecparam_v,
+       le.lamp_isp::float8 AS legacy_elecparam_a,
+       le.power_factor::float8 AS legacy_elecparam_pf
+FROM sl.l_lamppost lp
+LEFT JOIN sl.l_alonelamp al ON al.lamp_post_id = lp.lamp_post_id
+LEFT JOIN sl.b_alonelamp_effect eff ON eff.lamp_effect_id = al.lamp_effect_id
+LEFT JOIN sl.l_alonelamp_last_elecparam le ON le.alone_lamp_id = al.alone_lamp_id
+WHERE lp.lamp_post_code = {sql_quote(pole_code)}
+ORDER BY al.alone_lamp_number NULLS LAST, al.alone_lamp_code
+"""
+
+
+def build_pole_last_lit_window_sql(alone_lamp_ids: list[str], start: datetime, end: datetime) -> str:
+    """Scan one month-bounded slice of sl.l_his_coplog using the alone_lamp_id index."""
+    ids = ", ".join(sql_quote(x) for x in alone_lamp_ids)
+    return f"""
+SELECT h.alone_lamp_id,
+       MAX(h.cop_date) FILTER (WHERE h.voltage > 80 AND h.lamp_isp >= 0.05)::text AS last_lit_at,
+       MAX(h.cop_date) FILTER (WHERE h.voltage > 80)::text AS last_energized_at,
+       MAX(NULLIF(h.voltage, -1))::float8 AS max_voltage_v,
+       MAX(NULLIF(h.lamp_isp, -1))::float8 AS max_current_a,
+       COUNT(*)::int AS sample_count,
+       COUNT(*) FILTER (WHERE NULLIF(h.voltage, -1) IS NOT NULL OR NULLIF(h.lamp_isp, -1) IS NOT NULL)::int AS valid_sample_count
+FROM sl.l_his_coplog h
+WHERE h.alone_lamp_id IN ({ids})
+  AND h.cop_date >= TIMESTAMP '{start:%Y-%m-%d %H:%M:%S}'
+  AND h.cop_date <= TIMESTAMP '{end:%Y-%m-%d %H:%M:%S}'
+GROUP BY h.alone_lamp_id
+"""
+
+
+def build_pole_last_lit_detail_sql(pairs: list[tuple[str, str]]) -> str:
+    """Fetch exact electrical readings at each arm's discovered last-lit timestamp."""
+    conds = " OR ".join(
+        f"(h.alone_lamp_id = {sql_quote(aid)} AND h.cop_date = TIMESTAMP {sql_quote(ts)})"
+        for aid, ts in pairs
+    )
+    stamps = [ts for _, ts in pairs]
+    return f"""
+SELECT DISTINCT ON (h.alone_lamp_id COLLATE "C")
+       h.alone_lamp_id,
+       h.cop_date::text AS cop_date,
+       NULLIF(h.voltage, -1)::float8 AS voltage_v,
+       NULLIF(h.lamp_isp, -1)::float8 AS current_a,
+       NULLIF(h.active_power, -1)::float8 AS active_w,
+       NULLIF(h.power_factor, -1)::float8 AS power_factor,
+       NULLIF(h.dimming_value, -1)::int AS dimming
+FROM sl.l_his_coplog h
+WHERE h.cop_date >= TIMESTAMP {sql_quote(min(stamps))}
+  AND h.cop_date <= TIMESTAMP {sql_quote(max(stamps))}
+  AND ({conds})
+ORDER BY h.alone_lamp_id COLLATE "C", h.cop_date DESC, h.his_coplog_id DESC
 """
 
 
