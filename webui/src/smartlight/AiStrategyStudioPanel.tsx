@@ -72,7 +72,12 @@ function recommendations(roads: Road[]) {
 function PoleMatrix({ preview, index }: { preview: Preview; index: number }) {
   const [filter, setFilter] = useState("");
   const groups = new Map<string, Map<string, Arm[]>>();
+  let lit = 0, off = 0, skipped = 0;
   for (const arm of preview.arms) {
+    const value = arm.values[index];
+    if (value == null) skipped++;
+    else if (value === 0) off++;
+    else if (value > 0) lit++;
     if (filter && ![arm.road, arm.pole, arm.effect, arm.special].some(v => v?.includes(filter))) continue;
     const key = arm.road + " / " + arm.side;
     const poles = groups.get(key) ?? new Map<string, Arm[]>();
@@ -82,7 +87,9 @@ function PoleMatrix({ preview, index }: { preview: Preview; index: number }) {
   return <>
     <div className={wrap}><input className={cn(input, "grow")} placeholder="查杆号、用途或保护标记" aria-label="查找灯杆"
       value={filter} onChange={e => setFilter(e.target.value)} />
-      <span className={muted}>按侧顺序编号 / 未参与 {preview.skipped} 盏</span></div>
+      <span data-testid="studio-pole-slot-summary" className="font-medium text-foreground">
+        亮灯 {lit} 盏 / 关灯 {off} 盏 / 跳过 {skipped} 盏
+      </span></div>
     <div className="grid max-h-80 items-start gap-2 overflow-auto rounded-xl bg-slate-950 p-3 text-slate-100" data-testid="studio-poles">
       {[...groups].map(([key, poles]) => <section key={key}>
         <h4 className="mb-2 flex items-center gap-2 text-sky-200">{key} / {poles.size} 杆<span className="grow border-t border-dashed border-slate-600" /></h4>
@@ -142,6 +149,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
   const [busy, setBusy] = useState(false);
   const [checks, setChecks] = useState<Check[]>();
   const [checkFilter, setCheckFilter] = useState("");
+  const [diffOnly, setDiffOnly] = useState(false);
   const [recovery, setRecovery] = useState("next");
   const [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
@@ -204,7 +212,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
   function verify() {
     void perform(async () => {
       setChecks((await rpc<{ rows: Check[] }>({ action: "verify", spec })).rows);
-      setCheckFilter(""); setNotice("");
+      setCheckFilter(""); setDiffOnly(false); setNotice("");
     });
   }
   function commit() {
@@ -234,7 +242,11 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
   const selected = catalog.roads.filter(r => spec?.roads.includes(r.road));
   const effects = unique(selected.flatMap(r => r.effects));
   const arms = preview?.arms ?? [];
-  const different = checks?.filter(c => c.state === "有差异" && c.controller).length ?? 0;
+  const differences = checks?.filter(c => c.state === "有差异") ?? [];
+  const sameCount = checks?.filter(c => c.state === "相符").length ?? 0;
+  const resendCount = differences.filter(c => c.controller).length;
+  const visibleChecks = (diffOnly ? differences : checks ?? []).filter(c =>
+    [c.pole, c.controller, c.state, c.effect].some(v => v?.includes(checkFilter)));
   const sun = catalog.solar[season];
   const presets = <section className={cn(card, "border-primary/30 bg-gradient-to-r from-primary/10 to-transparent")}>
     <div className={wrap}><h2 className={title}>AI 策略总工</h2><span className={muted}>描述道路、时段与亮度，生成可编辑的预演草案</span></div>
@@ -278,7 +290,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
           </> : <p>{spec.roads.join("、")}</p>}
           {preview && <div className="space-y-1.5 rounded-lg bg-muted/60 p-2.5">
             <b>硬件体检 / {new Set(arms.map(a => a.pole)).size} 杆，{arms.length} 盏，{(arms.reduce((s,a) => s+a.watts,0)/1000).toFixed(2)} kW，关联 {unique(arms.map(a => a.cabinet)).length} 箱</b>
-            <p>近 48 小时应答 {(100*arms.filter(a => a.online).length/arms.length).toFixed(1)}% / 最近一小时在线 {arms.filter(a => a.live).length} 盏</p>
+            <p>近 48 小时应答 {arms.length ? (100 * arms.filter(a => a.online).length / arms.length).toFixed(1) + "%" : "暂无"} / 最近一小时在线 {arms.filter(a => a.live).length} 盏</p>
             <p>路口及保护灯 {arms.filter(a => a.special === "保护").length} 盏 / 故障或指定关灯 {arms.filter(a => a.special && a.special !== "保护").length} 盏</p>
             <p className={muted}>{effects.map(e => e+" "+arms.filter(a => a.effect === e).length).join(" / ")}</p>
             {!effects.includes("辅道灯") && <p className={warning}>没有辅道灯，请按实际用途编排。</p>}
@@ -405,18 +417,38 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
     </fieldset>}
     {checks && <Sheet open onOpenChange={open => { if (!open) setChecks(undefined); }}>
       <SheetContent className="w-[96vw] overflow-y-auto bg-card p-4 text-xs sm:max-w-[760px]">
-        <SheetTitle>单灯指令与昨夜巡测核验</SheetTitle>
+        <SheetTitle className="pr-9">单灯指令与昨夜巡测核验</SheetTitle>
         <SheetDescription>以昨夜最后一次采样时刻回放草案。历史指令回执独立展示，不表示本草案已下发。</SheetDescription>
-        <div className={wrap}><input aria-label="筛选核验记录" placeholder="杆号、控制器或核验结果" className={input} value={checkFilter} onChange={e => setCheckFilter(e.target.value)} />
-          <Button size="sm" disabled={!different || busy || pending || !!preview?.errors.length || relay} onClick={() => void perform(async () => {
+        <p className="rounded-lg bg-muted/60 px-3 py-2 font-medium tabular-nums">
+          共 {checks.length} 盏（相符 {sameCount} / 有差异 {differences.length} / 待核 {checks.length - sameCount - differences.length}）
+        </p>
+        <div className={wrap}><input aria-label="筛选核验记录" placeholder="杆号、控制器或核验结果" className={cn(input, "grow")} value={checkFilter} onChange={e => setCheckFilter(e.target.value)} />
+          <div role="group" aria-label="核验状态" data-testid="studio-verify-filter" className={wrap}>
+            {[false, true].map(diff => <button key={String(diff)} type="button" aria-pressed={diffOnly === diff}
+              className={cn(pill, "rounded-full aria-pressed:text-blue-800 dark:aria-pressed:text-blue-200")}
+              onClick={() => setDiffOnly(diff)}>
+              {diff ? "仅看有差异" : "全部"} ({diff ? differences.length : checks.length})
+            </button>)}
+          </div>
+          <Button size="sm" disabled={!resendCount || busy || pending || !!preview?.errors.length || relay} onClick={() => void perform(async () => {
             const result = await rpc<{ receipt: string; count: number }>({ action: "resend", spec });
             setNotice(`补发预演回执 ${result.receipt}，差异 ${result.count} 盏，未下发。`);
-          })}>增量补发预演（{different} 盏）</Button></div>
+          })}>增量补发预演（{resendCount} 盏）</Button></div>
         {notice && <p className="text-primary">{notice}</p>}
-        {checks.filter(c => [c.pole,c.controller,c.state,c.effect].some(v => v?.includes(checkFilter))).map((c,i) =>
-          <article key={i} className="space-y-1 border-b py-2">
-            <p><b>{c.pole} / {c.side} / {c.effect}</b> / 控制器 {c.controller || "待核"} / <strong className={c.state === "有差异" ? warning : "text-primary"}>{c.state}</strong></p>
-            <p>{c.stamp || "昨夜缺测"} / 目标 {c.target == null ? "待核" : c.target+"%"} / 实测 {c.watts == null ? "待核" : c.watts+" W"}，调光 {c.pct == null ? "待核" : c.pct+"%"}</p>
+        {!visibleChecks.length && <p className={muted}>{diffOnly ? "当前无差异记录" : "没有匹配的核验记录"}</p>}
+        {visibleChecks.map((c,i) =>
+          <article key={i} className="space-y-1 border-b py-2 [overflow-wrap:anywhere]">
+            <p className="flex flex-wrap items-center gap-x-2">
+              <b>{c.pole} / {c.side} / {c.effect}</b>
+              <strong className={cn("whitespace-nowrap", c.state === "有差异" ? warning : "text-primary")}>{c.state}</strong>
+              <span className="max-sm:w-full">控制器 {c.controller || "待核"}</span>
+            </p>
+            <p className="flex flex-wrap gap-x-2">
+              <span className="max-sm:w-full">{c.stamp || "昨夜缺测"}</span>
+              <span>目标 {c.target == null ? "待核" : c.target+"%"}</span>
+              <span>实测 {c.watts == null ? "待核" : c.watts+" W"}</span>
+              <span>调光 {c.pct == null ? "待核" : c.pct+"%"}</span>
+            </p>
             <p className={muted}>{c.sent ? "末次发令 "+c.sent+" / 回执 "+(c.received || "未返回") : "暂无历史指令记录"}</p>
           </article>)}
       </SheetContent>

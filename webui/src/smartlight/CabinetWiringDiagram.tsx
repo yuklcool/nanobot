@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { balanceText, currentText, type CabinetWiring, type CanvasCabinetNode, type WiringRelay } from "./types";
@@ -103,8 +103,15 @@ export function CabinetWiringDiagram({
   onSwitchToCabinetScope?: (selection?: WiringSelection | null) => void;
 }) {
   const [expanded, setExpanded] = useState("");
+  const [alarmOnly, setAlarmOnly] = useState(false);
   const wiring = cabinet.wiring;
+  const alarmRelays = wiring?.relays.filter(r => r.alarm || r.circuits.some(c => c.alarm)) ?? [];
+  const hasAlarms = alarmRelays.length > 0;
+  useEffect(() => { setAlarmOnly(false); }, [cabinet.rtu_code, hasAlarms]);
   if (!wiring) return null;
+  const focused = alarmOnly && hasAlarms;
+  const relays = focused ? alarmRelays : wiring.relays;
+  const protectedRelayCount = wiring.relays.filter(r => r.protected_24h).length;
   const code = cabinet.cabinet_code || cabinet.rtu_code;
   const name = cabinet.name.startsWith(code) ? cabinet.name : code + " " + cabinet.name;
   const count = wiring.relays.reduce((n, r) => n + r.circuits.length, 0);
@@ -133,7 +140,7 @@ export function CabinetWiringDiagram({
     : `他路 ${otherWiredCount} 杆`;
   const fullBoxPoles = Math.max(cabinet.total_poles ?? 0, allWiredCodes.size);
 
-  const folded = new Set(wiring.relays.flatMap(r => r.circuits.filter(c =>
+  const folded = new Set(relays.flatMap(r => focused && !r.alarm ? [] : r.circuits.filter(c =>
     !c.pole_count && !c.lamp_count && !c.alarm && !c.alarm_labels?.length
     && c.current_a != null && c.current_a >= 0 && c.current_a <= 0.35 && (c.peak_a ?? 0) <= 0.35
     && !(selection?.relay === r.relay_no && (!selection.circuit ||
@@ -145,7 +152,7 @@ export function CabinetWiringDiagram({
     ? "满亮复盘 " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，窗口内缺测")
     : (cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 ")
       + (cabinet.cop_date || "时间未知");
-  const singleRelayHorizontal = wiring.relays.length === 1;
+  const singleRelayHorizontal = relays.length === 1;
   return (
     <section aria-label="配电箱模拟接线图" className="sl-card min-w-0 space-y-3 rounded-xl p-3.5 text-xs tabular-nums sm:p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -181,7 +188,7 @@ export function CabinetWiringDiagram({
               onClick={() => onSwitchToCabinetScope(null)}
               className="shrink-0 font-semibold text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              切换全箱 {fullBoxPoles} 杆视角 -&gt;
+              切换全箱 {fullBoxPoles} 杆视角 →
             </button>
           )}
         </p>
@@ -192,12 +199,20 @@ export function CabinetWiringDiagram({
           {inRoadWiredCodes.size} 杆，另有 {unboundRoadPoles} 杆未绑定具体回路。
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {configure && <Button size="sm" data-testid="circuit-open" onClick={configure} disabled={loading}>回路与未绑灯具一键配置</Button>}
+        {hasAlarms && <Button type="button" size="sm" variant="outline" data-testid="wiring-alarm-only"
+          aria-pressed={alarmOnly} onClick={() => setAlarmOnly(!alarmOnly)}
+          className="h-auto max-w-full whitespace-normal py-1.5 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-blue-800 dark:aria-pressed:text-blue-200">
+          仅看告警支路/回路 ({alarmRelays.length} 支路)
+        </Button>}
         {folded.size > 0 && <Button size="sm" variant="outline" aria-expanded={showAll}
           onClick={() => setExpanded(showAll ? "" : cabinet.rtu_code)}>
           {showAll ? "收起" : "展开其余"} {folded.size} 条 0 杆空载回路
         </Button>}
+        {protectedRelayCount > 0 && <span className="ml-auto rounded-full bg-primary/10 px-2.5 py-1 font-medium text-blue-800 dark:text-blue-200">
+          含 {protectedRelayCount} 路 24h 外接电保护
+        </span>}
       </div>
       {wiring.time_based_rating && <RatingPeriods wiring={wiring} />}
       <div className="grid grid-cols-3 gap-1.5">
@@ -219,7 +234,7 @@ export function CabinetWiringDiagram({
       </div>
       {wiring.relays.length === 0 && <p className="text-muted-foreground">暂无支路接线记录</p>}
       <div className={cn(!singleRelayHorizontal && "grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))]")}>
-        {wiring.relays.map((r) => {
+        {relays.map((r) => {
           const isSelected = selection?.relay === r.relay_no;
           const containsPole = (codes: string[]) => !!selectedPole && codes.includes(selectedPole);
           const hasPoles = r.circuits.some((c) => c.pole_count > 0);
@@ -234,7 +249,8 @@ export function CabinetWiringDiagram({
           const sum = r.circuits.reduce((total, c) => total + (c.current_a ?? 0), 0);
           const inconsistent = measured && r.current_a !== undefined && Math.abs(sum - r.current_a) > 0.005;
           const key = { cabinet: cabinet.rtu_code, relay: r.relay_no };
-          const visible = showAll ? r.circuits : r.circuits.filter(c => !folded.has(c));
+          const visible = focused && !r.alarm ? r.circuits.filter(c => c.alarm)
+            : showAll ? r.circuits : r.circuits.filter(c => !folded.has(c));
           const relayButton = (
             <button
               type="button" disabled={loading || !hasPoles}
@@ -374,7 +390,7 @@ export function CabinetWiringDiagram({
                   </span>
                   {otherOnly && onSwitchToCabinetScope && (
                     <span className="mt-1 block text-[11px] font-semibold text-primary">
-                      他路挂杆，点此切全箱查看 -&gt;
+                      他路挂杆，点此切全箱查看 →
                     </span>
                   )}
                   {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (

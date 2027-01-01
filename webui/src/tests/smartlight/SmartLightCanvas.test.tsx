@@ -19,6 +19,7 @@ import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
 import { PolePatrolDrawer } from "../../smartlight/PolePatrolDrawer";
 import { BriefingView } from "../../smartlight/BriefingView";
 import { CabinetHistoryDrawer } from "../../smartlight/CabinetHistoryDrawer";
+import { CabinetWiringDiagram } from "../../smartlight/CabinetWiringDiagram";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
@@ -4057,11 +4058,20 @@ describe("Lighting asset shortcuts", () => {
       if (payload.action === "catalog") return { solar: { today: sun, summer: sun, winter: sun }, saved: [],
         roads: [{ road: "江北路", plans: [], count: 1, online: 1, effects: ["主道灯"] }] } as T;
       if (payload.action === "draft") return { spec, notes: [] } as T;
-      if (payload.action === "verify") return { rows: [{ pole: "江北路001", controller: "控制器一", state: "有差异",
-        target: 100, pct: 60, watts: 36 }] } as T;
-      return { errors: [], silent: [], conflicts: [], ratings: [], branches: [], targets: [], skipped: 0, blocked: 0,
+      if (payload.action === "verify") return { rows: [
+        { pole: "江北路001", controller: "控制器一", state: "有差异", target: 100, pct: 60, watts: 36 },
+        { pole: "乙杆", controller: null, state: "有差异" },
+        { pole: "丙杆", controller: "控制器三", state: "相符" },
+        { pole: "丁杆", controller: null, state: "待核实" },
+      ] } as T;
+      return { errors: [], silent: [], conflicts: [], ratings: [], branches: [], targets: [], skipped: 1, blocked: 0,
         rated: 0.06, curve: [{ time: "18:00", minute: 360, kw: 0.06 }, { time: "06:00", minute: 1080, kw: 0 }],
-        arms: [{ id: "1", pole: "江北路001", road: "江北路", side: "东侧", effect: "主道灯", watts: 60, values: [100,0] }] } as T;
+        arms: payload.season === "summer" ? [] : [
+          { id: "1", pole: "江北路001", road: "江北路", side: "东侧", effect: "主道灯", watts: 60, online: true, values: [100,0] },
+          { id: "2", pole: "乙杆", watts: 0, online: true, values: [70,0] },
+          { id: "3", pole: "丙杆", watts: 0, online: true, values: [0,0] },
+          { id: "4", pole: "丁杆", watts: 0, online: false, values: [null,null] },
+        ] } as T;
     };
     const control = vi.fn();
     const view = render(<ToastProvider><ControlSimulatorView data={null} loading={false}
@@ -4072,18 +4082,72 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.getByTestId("smartlight-view-control")).toHaveClass("pb-20");
       expect(matrix).toHaveTextContent("江北路001");
       expect(matrix).toHaveTextContent("100%");
+      expect(screen.getByText(/近 48 小时应答 75.0%/)).toBeVisible();
+      const summary = screen.getByTestId("studio-pole-slot-summary");
+      expect(summary).toHaveTextContent("亮灯 2 盏 / 关灯 1 盏 / 跳过 1 盏");
+      fireEvent.change(screen.getByLabelText("查找灯杆"), { target: { value: "001" } });
       fireEvent.click(screen.getByRole("button", { name: "06:00" }));
       expect(matrix).toHaveTextContent("0%");
+      expect(summary).toHaveTextContent("亮灯 0 盏 / 关灯 3 盏 / 跳过 1 盏");
       fireEvent.click(screen.getByRole("button", { name: "夏至" }));
       await waitFor(() => expect(actions.at(-1)?.season).toBe("summer"));
+      expect(await screen.findByText(/近 48 小时应答 暂无/)).toBeVisible();
+      expect(screen.getByTestId("strategy-studio")).not.toHaveTextContent("NaN%");
       expect(screen.getByText("保存并启用工作台方案")).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "当前" }));
       await waitFor(() => expect(screen.getByText("单灯指令与昨夜巡测核验")).toBeEnabled());
       fireEvent.click(screen.getByText("单灯指令与昨夜巡测核验"));
-      expect(await screen.findByText("有差异")).toBeVisible();
+      const sheet = within(await screen.findByRole("dialog"));
+      expect(sheet.getByText("共 4 盏（相符 1 / 有差异 2 / 待核 1）")).toBeVisible();
+      expect(sheet.getByText("增量补发预演（1 盏）")).toBeVisible();
+      const filter = within(sheet.getByTestId("studio-verify-filter"));
+      expect(filter.getByText("全部 (4)")).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(filter.getByText("仅看有差异 (2)"));
+      expect(sheet.getAllByText("有差异")).toHaveLength(2);
+      expect(sheet.queryByText("相符")).toBeNull();
+      expect(sheet.queryByText("待核实")).toBeNull();
+      fireEvent.change(sheet.getByLabelText("筛选核验记录"), { target: { value: "丙杆" } });
+      expect(sheet.getByText("当前无差异记录")).toBeVisible();
+      fireEvent.click(filter.getByText("全部 (4)"));
+      expect(sheet.getByText("相符")).toBeVisible();
       expect(actions.map(r => r.action)).not.toContain("save");
       expect(control).not.toHaveBeenCalled();
     } finally { view.unmount(); }
+  });
+
+  it("focuses alarming relays and individual circuits without changing totals or carrying focus to another cabinet", () => {
+    const circuit = (no: string, alarm = false) => ({ circuit_no: no, pole_codes: [no], alarm, current_a: 1 });
+    function diagram(code: string, alarm = true) {
+      const cabinet = normalizeTopology({ cabinets: [{ rtu_code: code, wiring: { phases: [], relays: [
+        { relay_no: "1", alarm, circuits: [circuit("11")] },
+        { relay_no: "2", current_a: 2, circuits: [circuit("21"), circuit("22", alarm)] },
+        { relay_no: "3", protected_24h: true, circuits: [circuit("31")] },
+      ] } }] }).cabinets[0]!;
+      return <CabinetWiringDiagram cabinet={cabinet} selection={null} loading={false} onSelect={vi.fn()} />;
+    }
+    const view = render(diagram("A"));
+    const toggle = screen.getByTestId("wiring-alarm-only");
+    expect(toggle).toHaveTextContent("仅看告警支路/回路 (2 支路)");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("含 1 路 24h 外接电保护")).toBeVisible();
+    expect(screen.getByText("回路 11")).toBeVisible();
+    expect(screen.getByText("回路 22")).toBeVisible();
+    expect(screen.queryByText("回路 21")).toBeNull();
+    expect(screen.queryByText("支路 3")).toBeNull();
+    expect(screen.queryByText(/读数不符/)).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText("回路 21")).toBeVisible();
+    fireEvent.click(toggle);
+    view.rerender(diagram("B"));
+    expect(screen.getByTestId("wiring-alarm-only")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("支路 3")).toBeVisible();
+    view.rerender(diagram("A"));
+    expect(screen.getByText("回路 31")).toBeVisible();
+    fireEvent.click(screen.getByTestId("wiring-alarm-only"));
+    view.rerender(diagram("A", false));
+    expect(screen.queryByTestId("wiring-alarm-only")).toBeNull();
+    expect(screen.getByText("回路 31")).toBeVisible();
   });
 
   it("keeps the custom window in simulation only and collapses uncomplicated relay feedback", () => {
@@ -4395,6 +4459,8 @@ describe("Lighting asset shortcuts", () => {
       expect(wiringSection.getByText("本路 5 盏 / 全回路 28 盏")).toBeInTheDocument();
       expect(wiringSection.getByText("本路 0 杆（他路 2 杆）")).toBeInTheDocument();
       expect(wiringSection.getByText("他路 2 盏")).toBeInTheDocument();
+      expect(wiringSection.getByTestId("wiring-switch-full-cabinet")).toHaveTextContent("切换全箱 30 杆视角 →");
+      expect(wiringSection.getByText("他路挂杆，点此切全箱查看 →")).toBeVisible();
 
       // Clicking other-road circuit 3 switches directly to full-cabinet scope instead of filtering road list to 0 poles
       fireEvent.click(wiringSection.getByRole("button", { name: /A 相 回路 3/ }));
