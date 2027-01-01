@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { cn } from "@/lib/utils";
 import type { CanvasExportXlsxResponse, GovernanceDomain, GovernanceOverview } from "./types";
 import { triggerBase64XlsxDownload } from "./xlsx-download";
@@ -24,6 +25,13 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const target = useRef<HTMLElement>(null);
+  const { copied, copy } = useCopyFeedback(data ? [
+    "【智慧照明配置治理汇总】",
+    `可一键配置 ${data.totals.automatic} 项，已生效 ${data.totals.applied} 项，需人工 ${data.totals.manual} 项`,
+    ...data.comparisons.map(c => `${c.title}：原系统 ${c.before ?? "待评"}，工作台 ${c.after ?? "待评"}`),
+    ...data.domains.map(d => `${d.title}${d.domain === "alarms" ? "（按规则计）" : ""}：原有 ${d.original}，`
+      + `待处理 ${d.automatic + d.manual}，可自动 ${d.automatic}，已生效 ${d.applied}，需人工 ${d.manual}`),
+  ].join("\n") : "");
   const ready = !!data;
   useEffect(() => {
     if (ready) target.current?.scrollIntoView?.({ block: "center" });
@@ -81,6 +89,7 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
             <Button size="sm" className="h-auto whitespace-normal py-2" disabled={!data.totals.automatic}
               onClick={() => void change(false)}>一键应用全部已确认可靠的配置</Button>
             <Button size="sm" variant="outline" onClick={() => void exportList()}>导出配置治理清单 Excel</Button>
+            <Button type="button" size="sm" variant="outline" onClick={copy}>{copied ? "已复制" : "复制治理汇总"}</Button>
             {!!data.totals.saved && <Button size="sm" variant="outline" onClick={() => void change(true)}>全部撤销恢复原值</Button>}
           </div>
         </section>

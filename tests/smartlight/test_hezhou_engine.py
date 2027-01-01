@@ -24,6 +24,7 @@ from nanobot.smartlight import (
     XLSX_MIME_TYPE,
     HezhouSmartLightService,
     SmartLightCanvasFocus,
+    SmartLightConfigError,
     SmartLightConflictError,
     build_multi_sheet_xlsx_bytes,
     build_xlsx_bytes,
@@ -2654,6 +2655,13 @@ def test_sql_literal_escaping_blocks_injection() -> None:
     assert ilike == "'%100\\%\\_箱''变\\\\A%' ESCAPE '\\'"
 
 
+def test_lighting_data_service_errors_use_generic_wording() -> None:
+    with pytest.raises(SmartLightConfigError, match="^照明数据服务尚未配置。$"):
+        HezhouSqlClient(query_url="")
+    with pytest.raises(SmartLightConfigError, match="^照明数据服务尚未授权。$"):
+        HezhouSqlClient(query_url="https://local.invalid", login_id="")
+
+
 async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
     sql_transport, sql_calls = _make_sql_mock()
     diag_transport, _ = _make_diag_mock()
@@ -2679,7 +2687,18 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
         ("smartlight_schedule", await svc.schedule(road="景观大道")),
     ]
 
-    schedule = dict(checks)["smartlight_schedule"]
+    results = dict(checks)
+    overview = results["smartlight_overview"]
+    assert overview.summary.startswith("智慧照明实时总览：")
+    assert overview.records[0]["说明"].startswith("覆盖全市")
+    assert "RTU" not in str(overview.records)
+    assert results["smartlight_alarm_summary"].summary.startswith("全城共统计")
+    assert "条照明报警明细" in results["smartlight_alarm_list"].summary
+    rates = results["smartlight_lighting_rate"]
+    assert {r["区域"] for r in rates.records} == {"全市本级"}
+    assert "条道路亮灯率与在线率" in rates.summary
+    schedule = results["smartlight_schedule"]
+    assert schedule.summary.startswith("今日当地日落")
     assert "仅作参考" in schedule.summary and "日落开灯" not in schedule.summary
     assert all(r["今日开灯"] in ("待核", "不适用") for r in schedule.records)
     health = dict(checks)["smartlight_data_health"]
@@ -2703,6 +2722,7 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
         {"scope": "street", "street": "景观大道", "lamp_effect": "辅道灯", "action": "dim", "dimming": 50},
     )
     assert prop_lamp.source_mode == "live"
+    assert prop_lamp.summary.startswith("拟对「")
     res_exec = await svc.execute_operation(prop_lamp)
     assert res_exec.status == "applied"
     assert res_exec.receipt_code is not None and res_exec.receipt_code.startswith("REHEARSAL-")
@@ -2714,6 +2734,7 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
         {"rtu_code": "07740001", "action": "off", "exclude_ext_power": True},
     )
     assert prop_rtu.params["relays"] == [1]
+    assert prop_rtu.summary.startswith("拟对「")
     assert any("24小时外接电" in w for w in prop_rtu.warnings)
 
     assert len(sql_calls) > 10
@@ -2962,6 +2983,7 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     )
     assert live_conf["stage"] == "applied"
     assert live_conf["rehearsal"] is False
+    assert live_conf["result"]["message"] == "已向现场下发指令，覆盖1盏灯具。"
     assert live_conf["result"]["receipt_code"].startswith("LIVE-")
     assert smartweb_writes[-1][0] == "/singlelamp/switch"
     assert smartweb_writes[-1][1]["controlMode"] == "LAMPPOST"
@@ -5743,6 +5765,10 @@ def test_canvas_focus_handles_scoped_queries_without_picking_the_first_row() -> 
     assert focus("diagnose_dark_area", cabinet_code="0085")["scope_mode"] == "cabinet"
     assert focus("query_poles", lamp_post_code="建设路009")["pole_code"] == "建设路009"
     assert focus("rtu_status")["category"] == "city_map"
+    for code in ("01234567", "98765432", "0012", "CAB-12", "RTU-12"):
+        assert focus("rtu_status", device=code)["cabinet_code"] == code
+    for code in ("1234567", "123456789", "东路12345678"):
+        assert focus("query_poles", device=code)["pole_code"] == code
     assert focus("query_poles", pole_codes=["A", "B"])["category"] == "city_map"
     assert focus("data_health", node="x")["health_node"] == "x"
     assert focus("alarm_list", source="rtu", alarm_type="缺相", event_id="C") == {

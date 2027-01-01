@@ -36,13 +36,16 @@ export function HealthScoreBanner({ report, filter, onFilter }: {
         </div>
         <div className="min-w-0 flex-1 basis-60 space-y-2">
           {report.dimensions.map((d) => (
-            <div key={d.category} className="grid grid-cols-[auto_minmax(2rem,1fr)_3rem] items-center gap-2">
+            <button key={d.category} type="button" aria-pressed={filter === d.category}
+              onClick={() => onFilter(filter === d.category ? "all" : d.category)}
+              className={cn("grid w-full grid-cols-[auto_minmax(2rem,1fr)_3rem] items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors",
+                filter === d.category ? "border-primary bg-primary/5 hover:bg-primary/10" : "border-transparent hover:bg-muted/60")}>
               <span>{d.title}{d.checked < d.total ? " *" : ""}</span>
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div className={cn("h-full rounded-full bg-current", tone(d.score))} style={{ width: (d.score ?? 0) + "%" }} />
-              </div>
+              <span className="h-2 overflow-hidden rounded-full bg-muted">
+                <span className={cn("block h-full rounded-full bg-current", tone(d.score))} style={{ width: (d.score ?? 0) + "%" }} />
+              </span>
               <strong className={cn("text-right", tone(d.score))}>{d.score === undefined ? "待评" : d.score + " 分"}</strong>
-            </div>
+            </button>
           ))}
         </div>
       </div>

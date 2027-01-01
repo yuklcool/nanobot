@@ -124,9 +124,9 @@ class HezhouSqlClient:
         url = query_url.strip()
         login = login_id.strip()
         if not url:
-            raise SmartLightConfigError("贺州照明数据服务尚未配置。")
+            raise SmartLightConfigError("照明数据服务尚未配置。")
         if not login:
-            raise SmartLightConfigError("贺州照明数据服务尚未授权。")
+            raise SmartLightConfigError("照明数据服务尚未授权。")
         self._query_url = url
         self._login_id = login
         self._api_token = api_token.strip()

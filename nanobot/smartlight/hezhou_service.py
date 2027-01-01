@@ -908,9 +908,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             else "夜间巡测期，供电状态以实测为准"
         )
         road_note = (
-            f"覆盖贺州{active_streets}条在管有杆道路（总登记{reg_streets}条）、{rtu_total}台配电箱/RTU，共{lamps}盏灯具"
+            f"覆盖全市{active_streets}条在管有杆道路（总登记{reg_streets}条）、{rtu_total}台配电箱，共{lamps}盏灯具"
             if reg_streets > active_streets
-            else f"覆盖贺州{active_streets}条道路、{rtu_total}台配电箱/RTU，共{lamps}盏灯具"
+            else f"覆盖全市{active_streets}条道路、{rtu_total}台配电箱，共{lamps}盏灯具"
         )
 
         raw_rows = [
@@ -933,7 +933,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "说明": f"夜间在线控制器{online_ctrl}/{total_ctrl}台",
             },
             {
-                "指标": "RTU在线率",
+                "指标": "配电箱在线率",
                 "数值": rtu_online_rate,
                 "单位": "%",
                 "说明": f"在用在线{rtu_online}/{active_rtu_denom}台（另停用{rtu_disabled}台，离线{rtu_offline}台）",
@@ -942,7 +942,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 "指标": "未处置报警总数",
                 "数值": undisposed_total,
                 "单位": "条",
-                "说明": f"RTU现存未消告警{active_rtu_alarms}条、单灯去重未办结告警{raw_lamp_alarms}条",
+                "说明": f"配电箱现存未消告警{active_rtu_alarms}条、单灯去重未办结告警{raw_lamp_alarms}条",
             },
             {
                 "指标": "最新日结已抄电量",
@@ -953,7 +953,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         ]
         records = [make_record("smartlight_overview", r) for r in raw_rows]
         summary = (
-            f"贺州照明实时总览：共纳管{active_streets}条有杆道路、{rtu_total}台配电箱（在线{rtu_online}、离线{rtu_offline}、停用{rtu_disabled}）、"
+            f"智慧照明实时总览：共纳管{active_streets}条有杆道路、{rtu_total}台配电箱（在线{rtu_online}、离线{rtu_offline}、停用{rtu_disabled}）、"
             f"{poles}杆/{lamps}盏灯具；单灯亮灯率{open_pct}%、单灯在线率{online_pct}%、"
             f"未处置告警{undisposed_total}条、日用电量{yesterday_kwh}kWh。{period_note}。"
         )
@@ -1005,7 +1005,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         ]
         total_cnt = sum(v[0] for v in grouped.values())
         undisp_cnt = sum(v[1] for v in grouped.values())
-        summary = f"贺州共统计{len(grouped)}类报警，合计{total_cnt}条，其中未处置{undisp_cnt}条。"
+        summary = f"全城共统计{len(grouped)}类报警，合计{total_cnt}条，其中未处置{undisp_cnt}条。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1064,7 +1064,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             )
         real_total = sql_total if sql_total is not None else len(filtered)
         records = filtered[:cap]
-        summary = f"查询到{real_total}条贺州照明报警明细，展示前{len(records)}条。"
+        summary = f"查询到{real_total}条照明报警明细，展示前{len(records)}条。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1082,7 +1082,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         sql = Q1_2_STREET_RATES if int(days) <= 1 else Q5_1_MULTI_DAY_RATES
         rows = await self._sql.query(sql, max_rows=150, request_id="tool-lighting-rate")
         rows = _filter_rows_by_exact_or_fuzzy_road(rows, road, key="street_name")
-        area_label = "贺州市本级"
+        area_label = "全市本级"
         matched: list[dict[str, Any]] = []
         for r in rows:
             sname = str(r.get("street_name") or "")
@@ -1112,7 +1112,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         low_note = f"其中重点偏低道路：{'、'.join(low_roads)}。" if low_roads else ""
         report_date = next((r["report_date"] for r in rows if r.get("report_date")), None)
         period = f"最新日报日期为{report_date}。" if report_date else "日报日期待核实。"
-        summary = f"{period}查询到{len(matched)}条贺州道路亮灯率与在线率（展示前{len(records)}条）。{low_note}"
+        summary = f"{period}查询到{len(matched)}条道路亮灯率与在线率（展示前{len(records)}条）。{low_note}"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1505,7 +1505,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if not raw_records:
             raw_records.append(
                 {
-                    "对象": f"{road or '贺州全城常规回路'}",
+                    "对象": road or "全城常规回路",
                     "今日开灯": "待核",
                     "今日关灯": "待核",
                     "控制方式": "未匹配调光方案",
@@ -1514,7 +1514,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             )
 
         records = [make_record("smartlight_schedule", r) for r in raw_records[:MAX_RECORDS]]
-        summary = (f"今日贺州日落{sunset}、日出{sunrise}，仅作参考。"
+        summary = (f"今日当地日落{sunset}、日出{sunrise}，仅作参考。"
                    f"匹配{len(by_plan)}个方案名称、{len(ext_cabs)}座含外接电保护的箱。计划时刻不代表实测开关时间。")
         return SmartLightReadResult(
             records=records,
@@ -1566,7 +1566,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             )
             if not lamps:
                 target_desc = cab_code if scope == "cabinet" else (street or ",".join(pole_codes))
-                raise SmartLightNotFoundError(f"未在贺州照明设施中找到匹配的目标灯具：{target_desc}。")
+                raise SmartLightNotFoundError(f"未在照明设施中找到匹配的目标灯具：{target_desc}。")
 
             norm: dict[str, JsonValue] = {
                 "scope": scope,
@@ -1631,7 +1631,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 operation_id=uuid.uuid4().hex,
                 kind=kind,
                 title=clip(f"{scope_label}{eff_part} {action_text}", 80),
-                summary=clip(f"拟对贺州「{scope_label}{eff_part}」共{len(lamps)}盏灯具执行{action_text}。", 300),
+                summary=clip(f"拟对「{scope_label}{eff_part}」共{len(lamps)}盏灯具执行{action_text}。", 300),
                 params=norm,
                 targets=targets,
                 target_count=len(lamps),
@@ -1713,7 +1713,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 operation_id=uuid.uuid4().hex,
                 kind=kind,
                 title=clip(f"{cname} 支路{action_cn}", 80),
-                summary=clip(f"拟对贺州「{cname}（{rcode}）」共{len(switchable)}条支路执行{action_cn}。", 300),
+                summary=clip(f"拟对「{cname}（{rcode}）」共{len(switchable)}条支路执行{action_cn}。", 300),
                 params=norm_rtu,
                 targets=targets,
                 target_count=len(switchable),
@@ -1778,7 +1778,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 operation_id=uuid.uuid4().hex,
                 kind=kind,
                 title=clip(f"批量处置{len(resolved)}条报警", 80),
-                summary=clip(f"拟将贺州照明{len(resolved)}条未处置报警标记为已处置（备注：{remark}）。", 300),
+                summary=clip(f"拟将照明{len(resolved)}条未处置报警标记为已处置（备注：{remark}）。", 300),
                 params=norm_a,
                 targets=targets,
                 target_count=len(resolved),
@@ -1873,7 +1873,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 return OperationResult(status="failed", message="现场控制未成功，请核查设备通信。", receipt_code=None, executed_at=time.time(), affected=0)
             result = OperationResult(
                 status="applied",
-                message=clip(f"已向贺州现场下发控灯指令，覆盖{len(lamps)}盏灯具。", 300),
+                message=clip(f"已向现场下发控灯指令，覆盖{len(lamps)}盏灯具。", 300),
                 receipt_code=receipt,
                 executed_at=time.time(),
                 affected=len(lamps),
@@ -4407,7 +4407,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if resp is not True and str(resp).strip().lower() != "true":
             return OperationResult(status="failed", message="未收到成功回执，请核对现场。", executed_at=time.time())
         return OperationResult(
-            status="applied", message=f"已向贺州现场下发指令，覆盖{len(selected)}盏灯具。",
+            status="applied", message=f"已向现场下发指令，覆盖{len(selected)}盏灯具。",
             receipt_code=f"LIVE-{proposal.operation_id[:8].upper()}", executed_at=time.time(), affected=len(selected),
         )
 

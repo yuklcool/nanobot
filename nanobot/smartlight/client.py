@@ -1617,7 +1617,7 @@ class LiveSmartLightService(LocalMaintenance, GovernanceCenter):
                 "event_id": eid,
                 "kind": "cabinet" if row["source"] == "rtu" else "lamp",
                 "severity": "medium",
-                "title": f"{row['device']} · {row['type']}",
+                "title": f"{row['device']} / {row['type']}",
                 "road": row["road"], "device_code": row["device"], "raw_count": 1,
                 "evidence": row["info"], "sample_poles": [row["device"]] if row["source"] == "lamp" else [],
                 "recovered": False,

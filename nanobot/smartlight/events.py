@@ -39,7 +39,7 @@ _TOOL_TO_TAB: dict[str, tuple[SmartLightCanvasTab, str]] = {
     "smartlight_data_health": ("audit", "subhealth"),
 }
 
-_CAB_OR_RTU_RE = re.compile(r"^(?:0774\d{4}|\d{4}|CAB-[A-Za-z0-9_-]+|RTU-[A-Za-z0-9_-]+)$", re.IGNORECASE)
+_CAB_OR_RTU_RE = re.compile(r"^(?:\d{8}|\d{4}|CAB-[A-Za-z0-9_-]+|RTU-[A-Za-z0-9_-]+)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)

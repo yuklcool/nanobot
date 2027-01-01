@@ -254,6 +254,8 @@ async def test_rtu_switch_protects_ext_power_and_heals_dark_area() -> None:
 
 async def test_alarm_dispose_updates_summary_and_rejects_stale_replay() -> None:
     svc = DemoSmartLightService(clock=lambda: NIGHT_NOW)
+    clusters = (await svc.get_canvas_alarms())["clusters"]
+    assert clusters and all(c["title"].startswith(c["device_code"] + " / ") for c in clusters)
     before_list = await svc.alarm_list(status="未处置", limit=50)
     before_count = len(before_list.records)
 

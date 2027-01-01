@@ -1,6 +1,9 @@
+import { Download } from "lucide-react";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { CanvasTrends, TrendDay } from "./types";
+import { triggerCsvDownload } from "./xlsx-download";
 
 export function metric(value: number | undefined, unit = "") {
   return value === undefined ? "暂无" : Number(value.toFixed(2)) + unit;
@@ -103,14 +106,25 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
     return a === undefined || b === undefined ? "暂无对比" : change(Number((a - b).toFixed(2)), unit);
   };
   const week = data.week_change;
+  function exportTrends() {
+    triggerCsvDownload(`全城运行趋势-近${span}日.csv`, [
+      ["日期", "亮灯率(%)", "在线率(%)", "已抄电量(kWh)", "未抄表箱数", "读数异常待查箱数"],
+      ...days.map(d => [d.day, d.open_pct, d.online_pct, d.kwh, d.missing, d.invalid]),
+    ]);
+  }
   return (
     <section aria-label="全城运行趋势" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 text-xs tabular-nums">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">全城运行趋势</h3>
-        <div className="flex rounded-lg bg-muted p-0.5">
-          {[7, 14].map((n) => <button type="button" key={n} aria-pressed={span === n}
-            onClick={() => { setSpan(n); setDay(""); }}
-            className={cn("rounded-md px-3 py-1", span === n && "bg-background font-semibold shadow-sm")}>{n}日</button>)}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-lg bg-muted p-0.5">
+            {[7, 14].map((n) => <button type="button" key={n} aria-pressed={span === n}
+              onClick={() => { setSpan(n); setDay(""); }}
+              className={cn("rounded-md px-3 py-1", span === n && "bg-background font-semibold shadow-sm")}>{n}日</button>)}
+          </div>
+          <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={exportTrends}>
+            <Download className="size-3.5" aria-hidden />导出趋势 CSV
+          </Button>
         </div>
       </div>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">

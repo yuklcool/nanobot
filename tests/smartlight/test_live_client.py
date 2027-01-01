@@ -190,6 +190,8 @@ async def test_live_reads_request_shaping_and_record_normalization() -> None:
         ("smartlight_data_health", await svc.data_health()),
         ("smartlight_schedule", await svc.schedule()),
     ]
+    alarms = await svc.get_canvas_alarms()
+    assert [c["title"] for c in alarms["clusters"]] == ["RTU-01 / 支路漏电警告", "人民路001 / 灯源故障"]
     topology = await svc.get_canvas_topology(cabinet_code="CAB-01")
     pole, = topology["poles"]
     assert [a["effect"] for a in pole["arms"]] == ["主道灯", "辅道灯"]

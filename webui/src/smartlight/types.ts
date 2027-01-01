@@ -1926,7 +1926,7 @@ export function normalizeAudit(raw: unknown): CanvasAuditResponse {
 export function normalizeExportXlsx(raw: unknown): CanvasExportXlsxResponse {
   const data = asRecord(raw);
   return {
-    filename: asStr(data.filename, "贺州照明现场导出单.xlsx"),
+    filename: asStr(data.filename, "智慧照明现场导出单.xlsx"),
     mime_type: asStr(
       data.mime_type,
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

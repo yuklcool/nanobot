@@ -30,7 +30,7 @@ import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel"
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import { GovernanceCenterDrawer } from "../../smartlight/GovernanceCenterDrawer";
 import { LeafletMapCanvas } from "../../smartlight/LeafletMapCanvas";
-import { normalizeWorkBoard, type CanvasAlarmFilter, type GovernanceOverview } from "../../smartlight/types";
+import { normalizeExportXlsx, normalizeWorkBoard, type CanvasAlarmFilter, type GovernanceOverview } from "../../smartlight/types";
 import {
   TILE_SIZE,
   buildSequentialCableRoutes,
@@ -598,7 +598,7 @@ function createFixtureRpcResponder() {
           health_summary: {
             score: 78, grade: "良好", checked: 27, total: 28, rule: "四维等权平均",
             dimensions: ["safety", "hardware", "meter", "records"].map((category) => ({
-              category, title: category, score: 78, total: 7, checked: category === "safety" ? 6 : 7,
+              category, title: category === "safety" ? "安全与供电隐患" : category, score: 78, total: 7, checked: category === "safety" ? 6 : 7,
             })),
           },
           health_cards: [
@@ -814,6 +814,7 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
   it("opens focused governance from audit, applies and restores locally, exports and opens coordinate details", async () => {
     const { client, socket } = setupLiveSmartLightClient();
     vi.spyOn(window, "confirm").mockReturnValue(true);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:governance");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
@@ -835,6 +836,16 @@ describe("SmartLightCanvasPane 5-Tab Split-Pane Workspace & Cross-Tab Invariants
       await waitFor(() => expect(card).toHaveTextContent("1 条"));
       expect(socket.sent.find(f => f.action === "smartlight.canvas.governance_act")?.payload)
         .toEqual({ action: "apply_all_recommended", domain: "coords" });
+      const copy = drawer.getByRole("button", { name: "复制治理汇总" });
+      await waitFor(() => expect(copy).toBeEnabled());
+      fireEvent.click(copy);
+      await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+      expect(write).toHaveBeenCalledWith([
+        "【智慧照明配置治理汇总】",
+        "可一键配置 0 项，已生效 2 项，需人工 1 项",
+        "待定位灯杆：原系统 3，工作台 1",
+        "灯杆坐标补录：原有 3，待处理 1，可自动 0，已生效 2，需人工 1",
+      ].join("\n"));
       fireEvent.click(drawer.getByText("导出配置治理清单 Excel"));
       await waitFor(() => expect(download).toHaveBeenCalledOnce());
       expect(socket.sent.find(f => f.action === "smartlight.canvas.export_xlsx")?.payload)
@@ -4916,6 +4927,16 @@ describe("Lighting asset shortcuts", () => {
       const score = within(await screen.findByRole("region", { name: "全城照明健康综合评分" }));
       expect(score.getByText("78")).toBeVisible();
       expect(score.getByText(/部分评分/)).toBeVisible();
+      const safety = score.getByRole("button", { name: /安全与供电隐患/ });
+      expect(safety).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(safety);
+      expect(safety).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByTestId("health-card-power_deviation")).toBeNull();
+      expect(screen.getByTestId("health-card-dimming_zero")).toBeVisible();
+      fireEvent.click(safety);
+      expect(safety).toHaveAttribute("aria-pressed", "false");
+      expect(score.getByText("全部检查项")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("health-card-power_deviation")).toBeVisible();
       fireEvent.click(score.getByText("安全与供电"));
       expect(screen.queryByTestId("health-card-power_deviation")).toBeNull();
       expect(screen.getByTestId("health-card-dimming_zero")).toHaveTextContent("获取失败");
@@ -5710,6 +5731,25 @@ describe("Lighting asset shortcuts", () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it("uses a city-neutral export filename only when the server omits it", () => {
+    expect(normalizeExportXlsx({}).filename).toBe("智慧照明现场导出单.xlsx");
+    expect(normalizeExportXlsx({ filename: "本地报表.xlsx" }).filename).toBe("本地报表.xlsx");
+  });
+
+  it.each([7, 14])("exports the displayed %i days of trends with blanks distinct from zero", async (span) => {
+    const days = Array.from({ length: 14 }, (_, i) => ({
+      day: "2027-01-" + String(i + 1).padStart(2, "0"), open_pct: 97.5, online_pct: 98,
+      kwh: i === 13 ? null : i, missing: 0, invalid: i === 13 ? 1 : 0,
+    }));
+    render(<TrendChartsPanel data={normalizeTrends({ days })} />);
+    if (span === 14) fireEvent.click(screen.getByRole("button", { name: "14日" }));
+    const rows = await downloadCsv(screen.getByRole("button", { name: "导出趋势 CSV" }), `全城运行趋势-近${span}日.csv`);
+    expect(rows).toHaveLength(span + 1);
+    expect(rows[0]).toBe("日期,亮灯率(%),在线率(%),已抄电量(kWh),未抄表箱数,读数异常待查箱数");
+    expect(rows[1]).toBe(span === 7 ? "2027-01-08,97.5,98,7,0,0" : "2027-01-01,97.5,98,0,0,0");
+    expect(rows.at(-1)).toBe("2027-01-14,97.5,98,,0,1");
   });
 
   it("shows the month at the start of the trend and across New Year", () => {

@@ -2371,7 +2371,7 @@ class DemoSmartLightService(LocalMaintenance, GovernanceCenter):
                     "event_id": eid,
                     "kind": kind_val,
                     "severity": "recovered" if a.disposed else ("critical" if a.source == "rtu" else "medium"),
-                    "title": f"{a.device_code} · {a.alarm_type}",
+                    "title": f"{a.device_code} / {a.alarm_type}",
                     "road": a.road_name,
                     "device_code": a.device_code,
                     "raw_count": 3 if a.source == "rtu" else 1,
