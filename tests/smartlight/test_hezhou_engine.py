@@ -55,6 +55,7 @@ from nanobot.smartlight.hezhou_sql import (
     build_directory_sql,
     build_night_interrupted_recovery_sql,
     build_plans_overview_sql,
+    build_pole_classified_cte_sql,
     build_q2_2_poles_sql,
     build_q2_3_causal_topology_sql,
     build_q3_1_target_effects_sql,
@@ -3719,6 +3720,13 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     assert "正常亮灯记录 1 杆 / 异常 2 杆" in poles_node["subtitle"]
     assert "无巡测 1 杆，仅旧记录 1 杆，亮灭待核实" in poles_node["subtitle"]
     assert "无远传/待回传 1 杆（不计入异常）" in poles_node["subtitle"]
+    mixed = svc._build_9_layer_causal_chain(
+        road_name="测试路", cabinets=[cab_79_road], causal_rows=[], is_daytime_cut=True,
+        poles=[dict(sample[0], sub_status="daytime_off"), sample[1],
+               dict(sample[1], has_coplog=True, sub_status="daytime_unmonitored")],
+    )
+    assert mixed["fault_poles"] == 0 and mixed["unmonitored_poles"] == 2
+    assert "正常巡测记录 1 杆 / 异常 0 杆 / 昨夜无巡测 1 杆 / 无远传/待回传 1 杆" in mixed["nodes"][6]["subtitle"]
     assert controllers["title"] == "台账登记单控 5 台"
     assert controllers["subtitle"] == "有巡测记录 3 台（近24小时 2 台，仅旧记录 1 台） / 无巡测记录 2 台"
     diag = await svc.diagnose_dark_area(road="宝泉巷", cabinet_code="07740079")
@@ -4517,7 +4525,7 @@ def test_offline_box_is_not_an_outage_during_evening_patrol() -> None:
 def test_sunrise_preserves_last_night_evidence_until_sunset() -> None:
     sql = build_q2_2_poles_sql(road="建设路")
     assert "stamp::time >= sunrise_t AND stamp::time < sunset_t" in sql
-    assert "st.stamp::time < st.sunset_t" in sql and "lc.cop_date < sw.sunrise_ts" in sql
+    assert "st.stamp::time < st.sunset_t" in sql and "sw.sunrise_ts + INTERVAL '60 minutes'" in sql
     for at, expected in (
         ("06:30", "normal"), ("07:00", "normal"), ("07:15:59", "normal"),
         ("07:16", "daytime_lit"), ("07:30", "daytime_lit"), ("08:47", "daytime_lit"),
@@ -4545,6 +4553,84 @@ def test_sunrise_preserves_last_night_evidence_until_sunset() -> None:
             for reason in ("controller_offline", "invalid_reading", "off_with_power", "no_voltage", "night_off"):
                 off = observe(last_lit_arms=0, fresh_tonight=True, pole_status="unlit", sub_status=reason)
                 assert off["is_fault"] and off["sub_status"] == reason and off["historical_reading"]
+
+
+@pytest.mark.parametrize(("sample", "lit", "reason"), [
+    ("2026-12-29 07:16:00", 0, "daytime_off"),
+    ("2026-12-29 07:16:00", 1, "daytime_lit"),
+    ("2026-12-29 07:41:21", 1, "daytime_lit"),
+    ("2026-12-29 08:16:00", 1, "daytime_lit"),
+    ("2026-12-29 08:16:01", 1, "daytime_energized"),
+    ("2026-12-29 16:30:00", 1, "daytime_energized"),
+    ("2026-12-29 16:30:00", 0, "daytime_off"),
+    ("2026-12-28 17:54:59", 1, "daytime_unmonitored"),
+    ("2026-12-28 17:54:59", 0, "daytime_unmonitored"),
+    (None, 0, "daytime_unmonitored"),
+])
+def test_daytime_patrol_evidence(sample: str | None, lit: int, reason: str) -> None:
+    row = dict(last_telemetry_time=sample, has_coplog=bool(sample), last_lit_arms=lit, arm_count=1,
+               upstream_energized=False, box_offline=True)
+    now = datetime(2026, 12, 29, 16, 45)
+    pole = _convert_pole_row(row, fallback_road="", is_daytime=True, now_dt=now,
+                             sunrise_hhmm="07:16", sunset_hhmm="17:55")
+    assert (pole["status"], pole["sub_status"], pole["is_fault"]) == ("daytime_off", reason, False)
+    assert pole["last_night_status"] == ("unmonitored" if reason == "daytime_unmonitored" else "lit")
+    assert pole["has_coplog"] == bool(sample)
+    assert pole["historical_reading"] == (bool(sample) and reason in ("daytime_lit", "daytime_unmonitored"))
+
+
+def test_daytime_patrol_never_masks_hardware_or_daytime_faults() -> None:
+    for at in ("07:41", "16:30"):
+        for lit in (0, 1):
+            row = dict(last_telemetry_time="2026-12-29 " + at, last_lit_arms=lit, active_hw_alarms=1,
+                       has_daytime_fault=True, has_coplog=True)
+            pole = _convert_pole_row(row, fallback_road="", is_daytime=True, now_dt=datetime(2026, 12, 29, 17))
+            assert pole["is_fault"] and pole["status"] == ("lit_alarm" if lit else "unlit")
+            assert pole["last_night_status"] == pole["status"]
+
+
+def test_daytime_sql_classification_matches_topology_for_mixed_arm_reports() -> None:
+    import sqlite3
+
+    # Run the generated observation, arm counts and classification with times in seconds from sunrise.
+    sql = build_pole_classified_cte_sql()
+    observation = sql.split(") obs\n")[0].rsplit("CROSS JOIN LATERAL (", 1)[1]
+    observation = observation.replace("INTERVAL '60 minutes'", "3600")
+    counts = sql.split("AS live_online_arms,")[1].split("AS night_lit,")[0]
+    counts = counts.replace("BOOL_OR", "MAX").replace("obs.", "lc.").replace("al.alone_lamp_id", "*")
+    lit = sql.split("AS live_online_arms,")[2].split("AS lit_arms,")[0]
+    classification = sql[sql.index("pole_night_eval AS ("):]
+    query = f"""WITH sw AS (SELECT -50000 AS sunset_ts, 0 AS sunrise_ts, 36000 AS stamp, TRUE AS is_daytime_cut),
+        observations AS ({observation}, lc.* FROM samples lc CROSS JOIN sw),
+        pca AS (SELECT {counts} AS night_lit FROM observations lc),
+        pole_obs_base AS (
+            SELECT {lit} AS lit_arms, sw.is_daytime_cut, TRUE AS has_coplog,
+                   pca.max_cop_date BETWEEN sw.sunrise_ts AND sw.stamp AS daytime_sample,
+                   pca.daytime_live_sample, pca.night_samples > 0 AS fresh_tonight,
+                   0 AS active_hw_alarms, FALSE AS has_dark_alarm, FALSE AS has_daytime_fault,
+                   FALSE AS in_patrol_window, FALSE AS partial_arm_dark, FALSE AS upstream_energized,
+                   TRUE AS box_offline, FALSE AS has_watts, TRUE AS has_volts, FALSE AS uncertain_off,
+                   FALSE AS night_offline_poll
+            FROM pca CROSS JOIN sw
+        ), {classification} SELECT *, lit_arms AS last_lit_arms FROM pole_classified"""
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE samples (cop_date, is_switch_on)")
+        for samples, expected in [
+            ([(-50001, 0)], "daytime_unmonitored"),
+            ([(-50001, 1), (0, 0)], "daytime_off"),
+            ([(3600, 1), (0, 0)], "daytime_lit"),
+            ([(-300, 0), (3601, 1)], "daytime_energized"),
+            ([(3600, 1), (3601, 0)], "daytime_off"),
+            ([(-300, 0)], "night_off"),
+        ]:
+            db.execute("DELETE FROM samples")
+            db.executemany("INSERT INTO samples VALUES (?, ?)", samples)
+            row = dict(db.execute(query).fetchone())
+            pole = _convert_pole_row(row, fallback_road="", is_daytime=True)
+            assert row["sub_status"] == pole["sub_status"] == expected
+            assert row["pole_status"] == pole["status"]
+            assert row["last_night_status"] == pole["last_night_status"]
 
 
 @pytest.mark.parametrize("replay", [None, ReplayWindow(datetime(2026, 12, 28, 20), datetime(2026, 12, 28, 22))])

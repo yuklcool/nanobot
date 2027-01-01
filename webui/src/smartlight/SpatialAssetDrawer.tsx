@@ -178,6 +178,8 @@ export function SpatialAssetDrawer({
     let offline = 0;
     let interrupted = 0;
     let unmonitored = 0;
+    let hasMissingNight = false;
+    let hasDaytimeOff = false;
     let unmapped = 0;
     for (const p of poles) {
       const isUnlit = p.status === "unlit" || (p.status === "alarm" && !p.is_lit);
@@ -189,7 +191,11 @@ export function SpatialAssetDrawer({
         litAlarm += 1;
         fault += 1;
       }
-      if (isUnmonitoredPole(p)) unmonitored += 1;
+      if (isUnmonitoredPole(p)) {
+        unmonitored += 1;
+        if (p.has_coplog && p.sub_status !== "patrol_pending") hasMissingNight = true;
+      }
+      if (p.sub_status === "daytime_off") hasDaytimeOff = true;
       if (isOfflinePole(p)) offline += 1;
       if (p.sub_status === "night_interrupted") interrupted += 1;
       if (!hasValidCoord(p.lng, p.lat)) unmapped += 1;
@@ -202,6 +208,8 @@ export function SpatialAssetDrawer({
       offline,
       interrupted,
       unmonitored,
+      hasMissingNight,
+      hasDaytimeOff,
       unmapped,
       normal: poles.length - fault - unmonitored,
     };
@@ -331,11 +339,11 @@ export function SpatialAssetDrawer({
               {(
                 [
                   { id: "all", label: `全部 ${poleCounts.total}` },
-                  { id: "normal", label: `正常亮灯记录 ${poleCounts.normal}` },
+                  { id: "normal", label: `${poleCounts.hasDaytimeOff ? "正常巡测记录" : "正常亮灯记录"} ${poleCounts.normal}` },
                   { id: "fault", label: `仅异常 ${poleCounts.fault}` },
                   { id: "offline", label: `离线 ${poleCounts.offline}` },
                   { id: "interrupted", label: `巡测中断 ${poleCounts.interrupted}` },
-                  { id: "unmonitored", label: `无远传/待回传 ${poleCounts.unmonitored}` },
+                  { id: "unmonitored", label: `${poleCounts.hasMissingNight ? "无远传/昨夜无巡测" : "无远传/待回传"} ${poleCounts.unmonitored}` },
                   { id: "unmapped", label: `无坐标 ${poleCounts.unmapped}` },
                   { id: "unlit", label: `未亮或待核 ${poleCounts.unlit}` },
                   { id: "lit_alarm", label: `带病亮灯 ${poleCounts.litAlarm}` },

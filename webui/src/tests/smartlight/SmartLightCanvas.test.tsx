@@ -40,7 +40,7 @@ import {
   worldPxToLat,
   worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
-import { createLabelGrid, poleStatusLabel } from "../../smartlight/map-geometry";
+import { createLabelGrid, isUnmonitoredPole, poleStatusLabel } from "../../smartlight/map-geometry";
 import { cabinetIconSvg, poleFarIconSvg, poleNearIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind } from "../../smartlight/map-icons";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
 import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, withCoordinates, type CanvasTopologyResponse, type CoordAction } from "../../smartlight/types";
@@ -1217,6 +1217,45 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       },
     };
   }
+
+  it("distinguishes daylight reports, missing night samples and poles with no telemetry on the map and in the drawer", () => {
+    const data = makeCorridorTopology(5);
+    const cases = [
+      ["daytime_energized", true, "白天带电上报"], ["daytime_off", true, "白天静默"],
+      ["daytime_lit", true, "白天静默（昨晚亮灯记录）"], ["daytime_unmonitored", true, "昨夜无巡测"],
+      ["daytime_unmonitored", false, "无远传/待回传"],
+    ] as const;
+    cases.forEach(([sub_status, has_coplog, label], i) => {
+      const pole = data.poles[i];
+      Object.assign(pole, { status: "daytime_off", sub_status, has_coplog,
+        last_night_status: i < 3 ? "lit" : "unmonitored", historical_reading: i === 2 || i === 3 });
+      expect(poleStatusLabel(pole)).toBe(label);
+      expect(resolvePoleVisualKind(pole)).toBe(i < 3 ? "daytime_off" : "unmonitored");
+      if (i < 2) expect(isUnmonitoredPole({ ...pole, last_night_status: "unmonitored" })).toBe(false);
+    });
+    expect(poleStatusLabel({ status: "unmonitored", has_coplog: true, sub_status: "patrol_pending" })).toBe("巡测回传中");
+    expect(poleStatusLabel({ status: "unmonitored" })).toBe("无远传/待回传");
+    render(<TopologySpatialView data={normalizeTopology(data)} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    cases.forEach(([, , label], i) => {
+      const code = data.poles[i].pole_code;
+      const row = screen.getByTestId("drawer-pole-row-" + code);
+      expect(row).toHaveTextContent(label);
+      const marker = screen.getByTestId("map-pole-" + code);
+      expect(marker).toHaveAttribute("data-pole-fill", i < 3 ? "#0ea5e9" : "#64748b");
+      if (i === 0) {
+        expect(within(row).getByText(label)).toHaveClass("bg-sky-500/15");
+        fireEvent.mouseOver(marker);
+        expect(screen.getByText(/\[白天带电上报\]/)).toBeInTheDocument();
+        fireEvent.mouseOut(marker);
+      }
+    });
+    expect(screen.getByTestId("pole-filter-normal")).toHaveTextContent("正常巡测记录 3");
+    expect(screen.getByTestId("pole-filter-unmonitored")).toHaveTextContent("无远传/昨夜无巡测 2");
+    fireEvent.click(screen.getByTestId("pole-filter-unmonitored"));
+    expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(2);
+  });
 
   it("separates interrupted patrols from offline poles and shows the recovered arm measurements", () => {
     const data = makeCorridorTopology(3);
@@ -4245,6 +4284,8 @@ describe("Lighting asset shortcuts", () => {
       ["daytime_off", "night_interrupted", "亮后巡测中断"],
       ["lit_alarm", "night_interrupted", "亮后巡测中断"],
       ["daytime_off", "daytime_lit", "白天静默"],
+      ["daytime_off", "daytime_energized", "白天带电上报"],
+      ["daytime_off", "daytime_unmonitored", "昨夜无巡测"],
       ["unmonitored", "no_controller", "无远传 / 待回传"],
       ["unlit", "", "未亮或待核"],
       ["lit_alarm", "hw_alarm", "带告警亮灯"],
@@ -4254,16 +4295,20 @@ describe("Lighting asset shortcuts", () => {
       const base = socket.autoRespond!;
       socket.autoRespond = (action, payload) => action === "smartlight.canvas.global_search" ? {
         cabinets: [{ cabinet_code: "A1", name: "测试箱", status: "offline" }],
-        poles: states.map(([status, sub_status], i) => ({ pole_code: "测试杆" + i, status, sub_status })),
+        poles: states.map(([status, sub_status], i) => ({ pole_code: "测试杆" + i, status, sub_status,
+          has_coplog: sub_status !== "no_controller" })),
       } : base(action, payload);
       fireEvent.keyDown(await screen.findByTestId("briefing-kpi-rtu"), { key: "k", ctrlKey: true });
       fireEvent.change(await screen.findByLabelText("搜索道路、配电箱、灯杆或告警"), { target: { value: "测试" } });
       const dialog = within(screen.getByRole("dialog", { name: "全域搜索" }));
       const box = await dialog.findByText("A1 测试箱");
       expect(box.closest("button")?.querySelector('svg[width="16"] rect')).toHaveAttribute("fill", "#334155");
-      states.forEach(([, , label], i) => {
+      states.forEach(([, subStatus, label], i) => {
         const row = dialog.getByText("测试杆" + i).closest("button")!;
-        expect(within(row).getByText(new RegExp(label))).toHaveClass("rounded-full");
+        const badge = within(row).getByText(new RegExp(label));
+        expect(badge).toHaveClass("rounded-full");
+        if (subStatus === "daytime_energized") expect(badge).toHaveClass("bg-blue-500/10");
+        if (subStatus === "daytime_unmonitored") expect(badge).toHaveClass("bg-muted");
       });
     } finally { close(); }
   });

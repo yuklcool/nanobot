@@ -219,6 +219,7 @@ export function poleFillColor(status: CanvasPoleStatus, subStatus?: string): str
 }
 
 export function isUnmonitoredPole(pole: Pick<CanvasPoleNode, "status" | "last_night_status" | "sub_status">): boolean {
+  if (pole.sub_status === "daytime_energized" || pole.sub_status === "daytime_off") return false;
   return pole.status === "unmonitored" || (pole.status === "daytime_off"
     && (pole.last_night_status === "unmonitored" || pole.sub_status === "daytime_unmonitored"));
 }
@@ -249,8 +250,11 @@ export function poleStatusLabel(pole: Pick<CanvasPoleNode,
     return pole.is_lit ? "带告警亮灯" : "异常未亮/故障";
   }
   if (isUnmonitoredPole(pole)) {
-    return pole.sub_status === "patrol_pending" ? "巡测回传中" : "无远传/待回传";
+    if (pole.sub_status === "patrol_pending") return "巡测回传中";
+    return pole.has_coplog === true ? "昨夜无巡测" : "无远传/待回传";
   }
+  if (pole.sub_status === "daytime_energized") return "白天带电上报";
+  if (pole.sub_status === "daytime_off") return "白天静默";
   if (pole.status === "daytime_off") return pole.sub_status === "daytime_lit" ? "白天静默（昨晚亮灯记录）" : "白天静默";
   return pole.historical_reading ? "上次亮灯" : "正常点亮";
 }

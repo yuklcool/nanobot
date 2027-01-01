@@ -51,7 +51,7 @@ const cabinetLegend: [CabinetVisualKind, string][] = [
 ];
 const poleLegend: [PoleVisualKind, string][] = [
   ["lit", "正常亮灯"], ["lit_alarm", "带告警亮灯"], ["unlit", "未亮或待核"], ["controller_offline", "单控离线"],
-  ["night_interrupted", "亮后巡测中断"], ["daytime_off", "白天静默"], ["unmonitored", "无远传 / 待回传"],
+  ["night_interrupted", "亮后巡测中断"], ["daytime_off", "白天静默 / 带电上报"], ["unmonitored", "无远传 / 昨夜无巡测"],
 ];
 const MAX_NEAR_ICONS = 160;
 

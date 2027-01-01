@@ -253,6 +253,7 @@ def classify_pole_state(
     is_daytime_cut: bool = False,
     fresh_tonight: bool = False,
     daytime_sample: bool = False,
+    daytime_live_sample: bool = False,
     in_patrol_window: bool = False,
     partial_arm_dark: bool = False,
 ) -> tuple[PoleStatus, bool, bool, str, NightPoleStatus]:
@@ -260,11 +261,17 @@ def classify_pole_state(
 
     Returns ``(status, is_lit, is_fault, sub_status, last_night_status)``.
     """
-    if (
-        not active_hw_alarms and not has_dark_alarm
-        and (not has_coplog or (is_daytime_cut and not fresh_tonight and (lit_arms > 0 or daytime_sample)))
-    ):
-        last_night: NightPoleStatus = "unmonitored"
+    no_alarm = not active_hw_alarms and not has_dark_alarm and not has_daytime_fault
+    daytime_report = (
+        is_daytime_cut and no_alarm and has_coplog and daytime_sample
+        and (daytime_live_sample or not fresh_tonight)
+    )
+    if daytime_report:
+        # Keep daytime reports in the normal bucket without claiming a night outage.
+        last_night: NightPoleStatus = "lit"
+        base_sub = "normal"
+    elif no_alarm and (not has_coplog or (is_daytime_cut and not fresh_tonight)):
+        last_night = "unmonitored"
         base_sub = "no_controller"
     elif (
         in_patrol_window and not is_daytime_cut and not fresh_tonight and has_coplog
@@ -273,7 +280,7 @@ def classify_pole_state(
         last_night = "unmonitored"
         base_sub = "patrol_pending"
     elif lit_arms > 0 and (upstream_energized or fresh_tonight):
-        if active_hw_alarms > 0:
+        if active_hw_alarms > 0 or (is_daytime_cut and (has_dark_alarm or has_daytime_fault)):
             last_night = "lit_alarm"
             base_sub = "hw_alarm"
         elif partial_arm_dark:
@@ -310,7 +317,10 @@ def classify_pole_state(
             sub_status = base_sub
         else:
             status = "daytime_off"
-            sub_status = f"daytime_{last_night}"
+            if daytime_report:
+                sub_status = "daytime_energized" if daytime_live_sample and lit_arms > 0 else "daytime_off"
+            else:
+                sub_status = f"daytime_{last_night}"
         is_lit = bool((live_online_arms > 0 and lit_arms > 0) or (has_daytime_fault and lit_arms > 0))
     else:
         status = last_night
@@ -399,7 +409,7 @@ def _convert_pole_row(
     else:
         has_coplog = bool(
             last_lit > 0
-            or str(p.get("last_telemetry_time") or "").strip()
+            or str(p.get("last_telemetry_time") or p.get("last_report_at") or "").strip()
             or any(str(a.get("cop_date") or "").strip() or _to_int(a.get("is_switch_on")) > 0 for a in raw_arms)
         )
 
@@ -421,6 +431,7 @@ def _convert_pole_row(
 
     is_daytime = bool(p.get("is_daytime_cut", is_daytime))
     daytime_sample = bool(p.get("daytime_sample"))
+    daytime_live_sample = bool(p.get("daytime_live_sample"))
     if now_dt is not None and "pole_status" not in p:
         sunrise_min = _hhmm_to_minutes(sunrise_hhmm, 7 * 60 + 15)
         sunrise_dt = now_dt.replace(hour=sunrise_min // 60, minute=sunrise_min % 60, second=0, microsecond=0)
@@ -428,10 +439,13 @@ def _convert_pole_row(
         sunset_dt = now_dt.replace(hour=sunset_min // 60, minute=sunset_min % 60, second=0, microsecond=0)
         if now_dt < sunset_dt:
             sunset_dt -= timedelta(days=1)
-        cop_ts = _parse_timestamp(p.get("last_telemetry_time"))
+        cop_ts = _parse_timestamp(p.get("last_telemetry_time") or p.get("last_report_at"))
         if cop_ts is not None:
             daytime_sample = is_daytime and sunrise_dt <= cop_ts <= now_dt
-            fresh_tonight = sunset_dt <= cop_ts <= now_dt and not daytime_sample
+            daytime_live_sample = daytime_sample and cop_ts > sunrise_dt + timedelta(minutes=60)
+            fresh_tonight = sunset_dt <= cop_ts <= now_dt and (
+                not daytime_sample or (last_lit > 0 and not daytime_live_sample)
+            )
         if (
             sunset_dt <= now_dt <= sunset_dt + timedelta(minutes=45) and has_coplog
             and cop_ts is not None and now_dt - timedelta(hours=24) <= cop_ts < sunset_dt
@@ -454,6 +468,7 @@ def _convert_pole_row(
         is_daytime_cut=is_daytime,
         fresh_tonight=fresh_tonight,
         daytime_sample=daytime_sample,
+        daytime_live_sample=daytime_live_sample,
         in_patrol_window=in_patrol_window,
         partial_arm_dark=partial_arm_dark,
     )
@@ -520,7 +535,10 @@ def _convert_pole_row(
         "sub_status": sub_status,
         "last_night_status": last_night_status,
         "has_coplog": has_coplog,
-        "historical_reading": has_coplog and (is_daytime or not fresh_tonight),
+        "historical_reading": (
+            has_coplog and sub_status not in {"daytime_energized", "daytime_off"}
+            and (is_daytime or not fresh_tonight)
+        ),
         "last_report_at": str(p.get("last_report_at") or p.get("last_telemetry_time") or "")[:19] if has_coplog else "",
         "registered_controllers": p.get("registered_controllers"),
         "reporting_controllers": p.get("reporting_controllers"),
@@ -3356,6 +3374,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if p["status"] == "unmonitored"
             or (p["status"] == "daytime_off" and p.get("last_night_status") == "unmonitored")
         )
+        missing_night = sum(
+            1 for p in poles if p.get("has_coplog") and p.get("sub_status") == "daytime_unmonitored"
+        )
+        normal_label = "正常巡测记录" if any(p.get("sub_status") == "daytime_off" for p in poles) else "正常亮灯记录"
 
         # In multi-cabinet road mode, ONLY allow a cabinet to claim road power-outage root-cause if it actually feeds >=1 UNLIT pole on this road
         # (a lit_alarm pole like 星光路三G001 on 0037 is energized & lit, so 0037's loop alarm on another street cannot explain 星光路's unlit poles!).
@@ -3578,19 +3600,19 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             elif unmonitored_poles:
                 verdict_title = f"{cab_scope_title}，{unmonitored_poles} 杆待回传"
                 tot_i = _to_float(primary_cab.get("total_current_a"))
-                verdict_detail = f"正常亮灯记录 {lit_poles} 杆。"
+                verdict_detail = f"{normal_label} {lit_poles} 杆。"
                 if tot_i > 0.5:
                     verdict_detail += f"进线 {tot_i:.1f}A，不能仅凭电流确认亮灯。"
             else:
-                verdict_title = f"{cab_scope_title}，下游 {total_poles} 杆有正常亮灯记录"
+                verdict_title = f"{cab_scope_title}，下游 {total_poles} 杆有{normal_label}"
                 verdict_detail = "白天显示末次巡测记录。" if is_daytime_cut else "未发现箱体和下游灯杆告警。"
         elif unmonitored_poles and unmonitored_poles < total_poles:
             verdict_level = "daytime_cut" if is_daytime_cut else "healthy"
-            verdict_title = f"{road_name or '当前路段'}正常亮灯记录 {lit_poles} 杆，{unmonitored_poles} 杆待回传"
+            verdict_title = f"{road_name or '当前路段'}{normal_label} {lit_poles} 杆，{unmonitored_poles} 杆待回传"
             verdict_detail = "待回传灯杆亮灭待核实，不计入异常。"
         elif is_daytime_cut and not unmonitored_poles:
             verdict_level = "daytime_cut"
-            verdict_title = f"白天静默期，{road_name or '当前路段'}末次巡测 {lit_poles}/{total_poles} 杆有亮灯记录"
+            verdict_title = f"白天静默期，{road_name or '当前路段'} {lit_poles}/{total_poles} 杆有{normal_label}"
             verdict_detail = "末次巡测不代表当前供电。"
         elif total_poles > 0 and unmonitored_poles == total_poles:
             verdict_level = "healthy"
@@ -3667,11 +3689,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             terminal_summary += " / 有告警" if single_cab_mode else f"，其中 {alarming} 台有告警"
 
         active_alarm_count = sum(_to_int(p.get("alarm_count")) for p in poles)
-        layer7_sub = f"正常亮灯记录 {lit_poles} 杆 / 异常 {fault_poles} 杆"
+        layer7_sub = f"{normal_label} {lit_poles} 杆 / 异常 {fault_poles} 杆"
         if no_report or stale:
             layer7_sub += f"（其中无巡测 {no_report} 杆，仅旧记录 {stale} 杆，亮灭待核实）"
         if unmonitored_poles:
-            layer7_sub += f" / 无远传/待回传 {unmonitored_poles} 杆（不计入异常）"
+            if missing_night:
+                layer7_sub += f" / 昨夜无巡测 {missing_night} 杆"
+            if unmonitored_poles > missing_night:
+                layer7_sub += f" / 无远传/待回传 {unmonitored_poles - missing_night} 杆"
+            layer7_sub += "（不计入异常）"
 
         # One controller may drive several arms. Count registered devices, never poles or lamp rows.
         if all(p.get("registered_controllers") is not None for p in poles):
