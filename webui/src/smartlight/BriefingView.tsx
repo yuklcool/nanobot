@@ -22,10 +22,10 @@ const INSIGHT_BADGE_CLASS: Record<CanvasInsight["level"], string> = {
 
 const INSIGHT_ACTION_LABEL: Record<SmartLightCanvasTab, string> = {
   briefing: "查看值班总览",
-  topology: "定位拓扑根因",
-  control: "仿真调光曲线",
+  topology: "地图定位查看",
+  control: "试算调光节电",
   alarms: "进入告警处置",
-  audit: "查看体检清单",
+  audit: "查看异常清单",
 };
 
 function resolveInsightFocus(insight: CanvasInsight): SmartLightCanvasFocusTarget {
@@ -91,7 +91,7 @@ export function BriefingView({
   if (!data) {
     return (
       <div className="p-4 text-xs text-muted-foreground">
-        暂未获取到值班总览态势数据，请点击右上角刷新按钮重试。
+        暂未获取到值班总览数据，请点击右上角刷新按钮重试。
       </div>
     );
   }
@@ -109,7 +109,7 @@ export function BriefingView({
     [`${kpis.report_date || "最新日报"} 哪些路考核未亮盏数最多？`, "audit", { chart_mode: "rate" }],
     [`请汇总 ${kpis.root_cause_clusters} 项配电箱待办，按箱列出核查步骤与备件`, "alarms", { category: "cabinet" }],
     ["哪些高耗能道路未匹配有效节能方案？", "control", { category: "plan_gaps" }],
-    [expiring ? `列出 ${expiring} 套临期节能方案续期清单`
+    [expiring ? `列出 ${expiring} 套即将到期的节能方案续期清单`
       : expired ? `列出 ${expired} 套已过期节能方案续期清单与影响道路` : "核查未来 7 天节能方案续期清单",
       "control", { category: !expiring && expired ? "expired_plans" : "plans_overview" }],
   ];
@@ -135,7 +135,7 @@ export function BriefingView({
               </span>
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              实时告警、夜间亮灯监测与硬件体检
+              实时告警、夜间亮灯监测与设备巡检
             </p>
           </div>
         </div>
@@ -145,9 +145,9 @@ export function BriefingView({
             type="button" size="sm" variant="outline" className="h-8 gap-1.5 border-primary/30 bg-primary/5 px-3 text-xs font-semibold text-primary hover:bg-primary/10"
             onClick={() => onSendPrompt(
               `请生成 ${clock.date} ${clock.is_daytime_cut ? "早班" : "夜间值班"}交接汇报。亮灯率（${kpis.report_date || "日期待核"}）${kpis.open_rate_pct == null ? "暂无" : kpis.open_rate_pct + "%"}，`
-              + `上线率（${kpis.online_report_date || kpis.report_date || "日期待核"}）${kpis.online_rate_pct == null ? "暂无" : kpis.online_rate_pct + "%"}，`
+              + `在线率（${kpis.online_report_date || kpis.report_date || "日期待核"}）${kpis.online_rate_pct == null ? "暂无" : kpis.online_rate_pct + "%"}，`
               + `待办 ${actionableEvents} 项（配电箱 ${kpis.root_cause_clusters}，独立单灯 ${kpis.isolated_faults}）。`
-              + "请核对工单、交接备忘和电表日结日期，分别列出用电异动与缺抄。预演不算实控，缺测标明待核。",
+              + "请核对工单、交接备忘和电表抄表日期，分别列出用电异常与未抄表情况。模拟操作不计入现场控灯，缺少数据时标明待核实。",
             )}
           >
             <MessageSquare className="h-3.5 w-3.5" aria-hidden />
@@ -173,7 +173,7 @@ export function BriefingView({
         >
           <span className="absolute inset-x-0 top-0 h-1 bg-emerald-500" aria-hidden />
           <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
-            <span>在用配电箱在线 / 健康矩阵</span>
+            <span>在用配电箱在线 / 全部清单</span>
             <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden />
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
@@ -206,7 +206,7 @@ export function BriefingView({
             <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(100, kpis.open_rate_pct ?? 0)}%` }} />
           </div>
           <div className="mt-1.5 text-xs text-muted-foreground">
-            上线率 {kpis.online_report_date && kpis.online_report_date !== kpis.report_date && kpis.online_report_date + " "}{kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(2) + "%"}<br />共 {scale.lamps.toLocaleString()} 盏灯
+            在线率 {kpis.online_report_date && kpis.online_report_date !== kpis.report_date && kpis.online_report_date + " "}{kpis.online_rate_pct === null ? "暂无数据" : kpis.online_rate_pct.toFixed(2) + "%"}<br />共 {scale.lamps.toLocaleString()} 盏灯
           </div>
         </button>
 
@@ -228,7 +228,7 @@ export function BriefingView({
             <div className="h-full rounded-full bg-destructive" style={{ width: `${Math.max(12, alarmRatio)}%` }} />
           </div>
           <div className="mt-1.5 text-xs text-muted-foreground">
-            去重后 {kpis.raw_alarms.toLocaleString()} 条<br />配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项
+            合并重复告警后 {kpis.raw_alarms.toLocaleString()} 条<br />配电箱 {kpis.root_cause_clusters} 项 + 独立单灯 {kpis.isolated_faults} 项
           </div>
         </button>
 
@@ -240,7 +240,7 @@ export function BriefingView({
         >
           <span className={cn("absolute inset-x-0 top-0 h-1", planColor)} aria-hidden />
           <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
-            <span>节能方案 / {allExpired ? "查看续期清单" : "查看时间轴"}</span>
+            <span>节能方案 / {allExpired ? "查看续期清单" : "查看有效期"}</span>
             <span className={cn("h-2 w-2 shrink-0 rounded-full", planColor)} aria-hidden />
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
@@ -252,14 +252,14 @@ export function BriefingView({
           </div>
           <div className="mt-1.5 text-xs text-muted-foreground">
             {expired > 0 && <strong className="block text-destructive">已过期 {expired} 套，{allExpired ? "待续期" : "请及时续期"}</strong>}
-            {expiring === undefined ? "临期情况待核实" : expiring > 0 ? (
+            {expiring === undefined ? "即将到期的方案数量待核实" : expiring > 0 ? (
               <strong className="text-orange-800 dark:text-orange-300">7 天内到期 {expiring} 套</strong>
-            ) : allExpired ? "无临期方案" : "7 天内无到期方案"}
+            ) : allExpired ? "无即将到期的方案" : "7 天内无到期方案"}
             {(scale.expiring_today ?? 0) > 0 && (
               <span className="font-semibold text-destructive">（含今日到期 {scale.expiring_today} 套）</span>
             )}
             {!!(scale.renewed || scale.configured) && <span className="block">
-              原台账临期 {scale.native_expiring ?? 0} 套，工作台续期 {scale.renewed} 套、新配 {scale.configured} 条路
+              原台账即将到期 {scale.native_expiring ?? 0} 套，工作台续期 {scale.renewed} 套、新配 {scale.configured} 条路
             </span>}
           </div>
         </button>
@@ -284,7 +284,7 @@ export function BriefingView({
             <div className="h-full rounded-full bg-emerald-500" style={{ width: "68%" }} />
           </div>
           <div className="mt-1.5 text-xs text-muted-foreground">
-            含空白道路，辅道 22:30 至日出调至 50%，对比满亮 30 晚
+            含未配方案道路，辅道 22:30 至日出调至 50%，对比满亮 30 晚
           </div>
         </button>
 
@@ -296,7 +296,7 @@ export function BriefingView({
         >
           <span className="absolute inset-x-0 top-0 h-1 bg-primary" aria-hidden />
           <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
-            <span>全城鸟瞰地图</span>
+            <span>全城总览地图</span>
             <span className="h-2 w-2 shrink-0 rounded-full bg-primary" aria-hidden />
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
@@ -348,18 +348,18 @@ export function BriefingView({
             />
           </div>
           <div className="mt-1.5 text-xs text-muted-foreground">
-            {health && (health.checked < health.total ? `暂评 ${health.checked}/${health.total} 项 / ` : `${health.total} 项 / `)}
-            查看四维体检
+            {health && (health.checked < health.total ? `已查 ${health.checked}/${health.total} 项 / ` : `${health.total} 项 / `)}
+            查看分项检查
           </div>
         </button>
       </div>
 
       {governance && <button type="button" onClick={onGovernance} data-testid="governance-summary"
         className="sl-card flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border-primary/30 bg-primary/5 p-3 text-left text-xs transition-colors hover:bg-primary/10">
-        <strong className="text-primary">一键配置治理 →</strong>
-        <span>待核销噪声 {governance.pending_noise ?? "待核"} 条</span>
+        <strong className="text-primary">一键修正配置 →</strong>
+        <span>可清理无效告警 {governance.pending_noise ?? "待核"} 条</span>
         {governance.domains.filter(d => d.domain !== "alarms").map(d => <span key={d.domain}>
-          {({ alarms: "告警", coords: "坐标", circuits: "回路整定", bindings: "灯具补绑", plans: "方案", power: "灯臂瓦数" })[d.domain]}
+          {({ alarms: "告警", coords: "坐标", circuits: "回路配置", bindings: "灯具关联", plans: "方案", power: "灯臂瓦数" })[d.domain]}
           可配 <strong>{d.automatic}</strong>
         </span>)}
       </button>}
@@ -367,9 +367,9 @@ export function BriefingView({
       {/* Scheme 1 Bento 2-Column Split: Left AI Insights & Quick Prompts + Right Shift Handover Memo */}
       <div className="sl-bento-briefing">
         <div className="sl-card space-y-4 rounded-xl p-3.5 sm:p-4">
-          <section aria-label="小羲 AI 一键问诊" className="space-y-2">
+          <section aria-label="小羲 AI 快捷提问" className="space-y-2">
             <h3 className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-              <Sparkles aria-hidden className="size-3.5 text-primary" />小羲 AI 一键问诊
+              <Sparkles aria-hidden className="size-3.5 text-primary" />小羲 AI 快捷提问
             </h3>
             <div className="flex flex-wrap gap-1.5">
               {questions.map(([question, tab, focus]) => (
@@ -386,7 +386,7 @@ export function BriefingView({
             <div className="flex items-center justify-between text-xs font-bold">
               <span className="flex items-center gap-1.5 text-foreground">
                 <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden />
-                <span>小羲 AI 巡航研判</span>
+                <span>小羲 AI 重点提醒</span>
               </span>
               <span className="font-normal text-muted-foreground">按紧急度排序</span>
             </div>
@@ -446,7 +446,7 @@ export function BriefingView({
                             className="h-7 gap-1 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary"
                           >
                             <MessageSquare className="h-3 w-3" aria-hidden />
-                            <span>让小羲研判</span>
+                            <span>让小羲分析</span>
                           </Button>
                         ) : null}
                       </div>

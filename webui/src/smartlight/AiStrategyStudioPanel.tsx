@@ -46,7 +46,7 @@ export function StudioSavedPlans({ catalog, launch, restore }: {
     {catalog.saved.map(p => <article key={p.id} className="space-y-2 border-t pt-2">
       <div className={wrap}><b>{p.name}</b><span className="text-primary">{p.active ? "生效期内" : "生效期外"}</span>
         {p.holiday && "临时优先"} {p.start} 至 {p.end}
-        <Button size="sm" variant="outline" onClick={() => launch({ plan_id: p.id })}>载入 AI 编排舱</Button>
+        <Button size="sm" variant="outline" onClick={() => launch({ plan_id: p.id })}>去 AI 方案页编辑与预览</Button>
         <Button size="sm" variant="outline" onClick={() => restore(p.id)}>撤销工作台方案</Button></div>
       <p>{p.roads.join("、")} / 分时负荷 {p.curve.map(v => v.time + " " + v.kw + " kW").join(" → ")}</p>
       <p className={muted}>{p.branches > 0 && `支路 ${p.branches} 路，${p.close} 合闸至 ${p.open} 分闸 / `}分时电流基准 {p.ratings} 条</p>
@@ -62,9 +62,9 @@ function recommendations(roads: Road[]) {
   const fix = sorted.find(r => r.unmatched && r.online && r.effects.length === 1);
   const offline = roads.filter(r => !r.online).sort((a,b) => b.poles - a.poles)[0];
   return [
-    { r: gap, label: "空白道路节能", text: "日落提前10分钟全亮，22:00调光70%，00:00双侧梅花隔一亮一调光60%，日出关灯" },
+    { r: gap, label: "未配方案道路节能", text: "日落提前10分钟全亮，22:00调光70%，00:00双侧梅花隔一亮一调光60%，日出关灯" },
     { r: festival, label: "节假日迎检", text: "节假日临时优先，日落全亮，23:30调光80%，日出关灯" },
-    { r: fix, label: "单臂纠偏", text: "日落全亮，23:00" + fix?.effects[0] + "调光70%，日出关灯" },
+    { r: fix, label: "修正灯臂匹配", text: "日落全亮，23:00" + fix?.effects[0] + "调光70%，日出关灯" },
     { r: offline, label: "接触器半夜灯", text: "配电箱接触器日落合闸，00:00分闸" },
   ];
 }
@@ -197,7 +197,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
     setBusy(true);
     const attempt = begin();
     try { await fn(); } catch (error) {
-      const reason = error instanceof Error && /^(生效期内天文时间|生效日期内的天文时刻|结束日期已经过去|请选择台账中的道路|请补充开关灯时刻)/.test(error.message)
+      const reason = error instanceof Error && /^(生效期内的日出日落时间|日出日落时间不完整|结束日期已经过去|请选择台账中的道路|请补充开关灯时间|相对日出或日落的提前和推迟时间|调光比例请填|请检查钟点的分钟数|请按傍晚到次日清晨的顺序排列)/.test(error.message)
         ? error.message : "操作未完成，请核对道路、时段和灯具范围后重试。";
       attempt.show?.({ tone: "error", message: reason });
     } finally { setBusy(false); }
@@ -216,10 +216,10 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
     });
   }
   function commit() {
-    if (!spec || !preview || pending || !window.confirm(`${transfer ? "确认临时预演" : "确认保存到工作台"}《${spec.name}》？涉及 ${spec.roads.join("、")}。不会下发到现场设备。`)) return;
+    if (!spec || !preview || pending || !window.confirm(`${transfer ? "确认模拟临时调光" : "确认保存到工作台"}《${spec.name}》？涉及 ${spec.roads.join("、")}。不会下发到现场设备。`)) return;
     void perform(async () => {
       const result = await rpc<{ receipt?: string; count?: number; until?: string }>({ action: transfer ? "simulate" : "save", spec, confirmed: true, recovery });
-      if (transfer) setNotice(`临时预演回执 ${result.receipt}，参与 ${result.count} 盏，预计 ${result.until} 恢复，未下发。`);
+      if (transfer) setNotice(`临时调光模拟记录 ${result.receipt}，参与 ${result.count} 盏，预计 ${result.until} 恢复，未下发。`);
       else onSaved();
     });
   }
@@ -249,11 +249,11 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
     [c.pole, c.controller, c.state, c.effect].some(v => v?.includes(checkFilter)));
   const sun = catalog.solar[season];
   const presets = <section className={cn(card, "border-primary/30 bg-gradient-to-r from-primary/10 to-transparent")}>
-    <div className={wrap}><h2 className={title}>AI 策略总工</h2><span className={muted}>描述道路、时段与亮度，生成可编辑的预演草案</span></div>
+    <div className={wrap}><h2 className={title}>AI 智能定制控灯方案</h2><span className={muted}>描述道路、时段与亮度，生成可编辑的模拟方案</span></div>
     <div className={wrap}>
-      <textarea rows={2} className={cn(input, "grow basis-80 resize-y")} aria-label="控灯意图" value={intent} onChange={e => setIntent(e.target.value)}
+      <textarea rows={2} className={cn(input, "grow basis-80 resize-y")} aria-label="控灯需求描述" value={intent} onChange={e => setIntent(e.target.value)}
         placeholder={`例如：${fallback?.road ?? "所选道路"}日落提前10分钟全亮，22:00东侧主道灯70%，00:00双侧梅花隔一亮一50%，日出关灯`} />
-      <Button disabled={!intent.trim() || busy} onClick={() => generate(intent)}>解析并生成草案</Button>
+      <Button disabled={!intent.trim() || busy} onClick={() => generate(intent)}>生成控灯方案</Button>
     </div>
     <div className={wrap}>{scenes.map(({ r, label, text }) => r && <button type="button" className={pill} key={label} disabled={busy}
       onClick={() => generate(r.road + text, [r.road])}>{label} / {r.road}</button>)}</div>
@@ -283,18 +283,18 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
                       u.effect && !available.includes(u.effect) && available.length === 1 ? { ...u, effect: available[0] } : u) }));
                     if (JSON.stringify(nodes) !== JSON.stringify(spec.nodes)) setNotes(["原灯臂未匹配，已改为" + available[0] + "，请复核"]);
                     update({ roads, nodes });
-                  }}>{checked ? "✓ " : ""}{r.road} <small className={muted}>{!r.online ? "无在线单控" : r.unmatched ? "未匹配待修" : r.plans.length ? "在运行" : "空白"}</small></button>;
+                  }}>{checked ? "✓ " : ""}{r.road} <small className={muted}>{!r.online ? "无在线单灯控制器" : r.unmatched ? "未匹配灯具" : r.plans.length ? "在运行" : "未配方案"}</small></button>;
               })}
             </div>
             <p className="text-primary">已选 {spec.roads.join("、")}</p>
           </> : <p>{spec.roads.join("、")}</p>}
           {preview && <div className="space-y-1.5 rounded-lg bg-muted/60 p-2.5">
-            <b>硬件体检 / {new Set(arms.map(a => a.pole)).size} 杆，{arms.length} 盏，{(arms.reduce((s,a) => s+a.watts,0)/1000).toFixed(2)} kW，关联 {unique(arms.map(a => a.cabinet)).length} 箱</b>
+            <b>设备情况 / {new Set(arms.map(a => a.pole)).size} 杆，{arms.length} 盏，{(arms.reduce((s,a) => s+a.watts,0)/1000).toFixed(2)} kW，关联 {unique(arms.map(a => a.cabinet)).length} 箱</b>
             <p>近 48 小时应答 {arms.length ? (100 * arms.filter(a => a.online).length / arms.length).toFixed(1) + "%" : "暂无"} / 最近一小时在线 {arms.filter(a => a.live).length} 盏</p>
             <p>路口及保护灯 {arms.filter(a => a.special === "保护").length} 盏 / 故障或指定关灯 {arms.filter(a => a.special && a.special !== "保护").length} 盏</p>
             <p className={muted}>{effects.map(e => e+" "+arms.filter(a => a.effect === e).length).join(" / ")}</p>
             {!effects.includes("辅道灯") && <p className={warning}>没有辅道灯，请按实际用途编排。</p>}
-            {!relay && preview.silent.length > 0 && <button className={cn(pill, warning)} onClick={() => channel(true)}>单控无应答，转为接触器半夜灯计划</button>}
+            {!relay && preview.silent.length > 0 && <button className={cn(pill, warning)} onClick={() => channel(true)}>单灯控制器没有回复，改用配电箱定时开关</button>}
           </div>}
         </section>
         {!transfer && <section className={card}>
@@ -323,18 +323,18 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
               update({ nodes }); setIndex(i);
             }}>＋ 添加时段</button>
           </div>
-          <p className={muted}>从正午排到次日正午，未指定灯臂延续上一段。隔杆按同侧杆序计算，梅花交错时西侧和北侧错开一位。</p>
+          <p className={muted}>请按傍晚到次日清晨的顺序排列。未设置的灯臂沿用上一时段的亮度。隔杆按同侧杆序计算，梅花交错时西侧和北侧错开一位。</p>
           {spec.nodes.map((node, i) => <article key={i} className={cn("space-y-2 rounded-lg border p-2", i === index ? "border-primary/60 bg-primary/5" : "border-border")}
             onFocus={() => setIndex(i)} onClick={() => setIndex(i)}>
             <div className={wrap}>
               <button className="font-bold text-primary">第 {i+1} 段</button>
               <select aria-label="时间基准" className={input} value={node.kind} onChange={e => patchNode(i, { kind: e.target.value })}>
-                <option value="sunset">天文日落</option><option value="fixed">固定钟点</option><option value="sunrise">天文日出</option>
+                <option value="sunset">按日落时间</option><option value="fixed">固定钟点</option><option value="sunrise">按日出时间</option>
               </select>
               {node.kind === "fixed" ? <input aria-label="固定钟点" type="time" className={input} value={node.clock} onChange={e => patchNode(i, { clock: e.target.value })} />
-                : <label><input className={cn(input, "w-20")} aria-label="偏移分钟" type="number" min="-180" max="180" value={node.offset}
-                    onChange={e => patchNode(i, { offset: +e.target.value })} /> 分钟，负数提前</label>}
-              <button className="text-primary" onClick={() => patchNode(i, { units: [...node.units, fresh()] })}>＋ 单元</button>
+                : <label><input className={cn(input, "w-20")} aria-label="相对日出或日落的提前和推迟时间（分钟）" type="number" min="-180" max="180" value={node.offset}
+                    onChange={e => patchNode(i, { offset: +e.target.value })} /> 分钟，负数提前，正数推迟</label>}
+              <button className="text-primary" onClick={() => patchNode(i, { units: [...node.units, fresh()] })}>＋ 添加灯具规则</button>
               <button className={muted} disabled={spec.nodes.length === 1} onClick={e => {
                 e.stopPropagation(); setIndex(0); update({ nodes: spec.nodes.filter((_,j) => j !== i) });
               }}>移除时段</button>
@@ -359,7 +359,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
                 </select>
                 {!relay && unit.mode !== "off" && <label><input className={cn(input,"w-16")} aria-label="调光百分比" type="number" min={0} max={100}
                   value={unit.pct} onChange={e => edit({ pct: Math.min(100,Math.max(0,+e.target.value)) })} />%</label>}
-                {node.units.length > 1 && <button className={muted} onClick={() => patchNode(i, { units: node.units.filter((_, k) => k !== j) })}>删除单元</button>}
+                {node.units.length > 1 && <button className={muted} onClick={() => patchNode(i, { units: node.units.filter((_, k) => k !== j) })}>删除规则</button>}
                 {!!unit.roads?.length && <small>{unit.roads.join("、")}</small>}
                 {!!unit.numbers?.length && <small>限定杆号 {unit.numbers.join("、")}</small>}
               </div>;
@@ -385,18 +385,18 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
         {preview && <>
           <Savings data={preview} />
           <section className={card}>
-            <h3 className={title}>{transfer ? "临时预演确认" : "跨设备协同预检"}</h3>
+            <h3 className={title}>{transfer ? "确认模拟临时调光" : "冲突与联动检查"}</h3>
             {pending && <p className={warning}>请填全方案属性，等待最新测算。</p>}
             {preview.errors.map(e => <p className={warning} key={e}>{e}</p>)}
-            {preview.conflicts.length ? <p className={warning}>共路方案：{preview.conflicts.join("、")}。{spec.holiday ? "临时优先，结束后恢复" : "同级按新草案覆盖预演，请确认范围"}</p>
-              : <p className="text-primary">未检出共路方案，可平滑接入。</p>}
+            {preview.conflicts.length ? <p className={warning}>同路段已有方案：{preview.conflicts.join("、")}。{spec.holiday ? "临时优先，结束后恢复" : "同级方案按新方案模拟，请确认范围"}</p>
+              : <p className="text-primary">该路段没有其他方案，可直接应用。</p>}
             {!transfer && <>
               <label className="block"><input type="checkbox" checked={spec.sync_relay || relay} disabled={relay} onChange={e => update({ sync_relay: e.target.checked })} />
-                同步接触器时间包络 / {preview.close} 合闸，{preview.open} 分闸</label>
-              <details><summary className="cursor-pointer text-primary">涉及 {preview.targets.length} 路，可选 {preview.branches.length} 路 / 跳过 {preview.blocked} 路，含共路、停用及 24h 外接电保护</summary>
+                同步调整配电箱接触器开关时间 / {preview.close} 合闸，{preview.open} 分闸</label>
+              <details><summary className="cursor-pointer text-primary">涉及 {preview.targets.length} 路，可选 {preview.branches.length} 路 / 跳过 {preview.blocked} 路，含共路、停用及 24小时常供电保护（禁断电）</summary>
                 <p>{preview.targets.join("、") || "无安全独立支路"}</p></details>
               <label className="block"><input type="checkbox" checked={spec.sync_rating} onChange={e => update({ sync_rating: e.target.checked })} />
-                同步分时回路额定电流基准 / {preview.ratings.length} 条</label>
+                同步更新各时段回路正常电流标准 / {preview.ratings.length} 条</label>
               <details><summary className="cursor-pointer text-primary">按额定电流和分时功率比折算，仅计归属与功率完整的回路</summary>
                 <div className="max-h-36 overflow-auto">{preview.ratings.map(r => <p key={r.line}>{r.rtu} / {r.addr}：{r.amps.join(" / ")} A</p>)}</div>
               </details>
@@ -406,9 +406,9 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
             </select></label>}
             <p className={muted}>仅保存在工作台，不向现场下发。季节切换仅供比较，保存与核验请切回当前。</p>
             <div className={wrap}>
-              <Button onClick={commit} disabled={pending || !!preview.errors.length || season !== "today"}>{transfer ? "确认临时预演" : "保存并启用工作台方案"}</Button>
-              {!relay && <Button variant="outline" disabled={pending || season !== "today"} onClick={verify}>单灯指令与昨夜巡测核验</Button>}
-              {transfer && <button className={pill} onClick={() => transfer({ spec: { ...spec, holiday: false } })}>送入 AI 编排舱固化为常态方案</button>}
+              <Button onClick={commit} disabled={pending || !!preview.errors.length || season !== "today"}>{transfer ? "确认模拟临时调光" : "保存并启用工作台方案"}</Button>
+              {!relay && <Button variant="outline" disabled={pending || season !== "today"} onClick={verify}>昨夜实际亮灯核对</Button>}
+              {transfer && <button className={pill} onClick={() => transfer({ spec: { ...spec, holiday: false } })}>转为长期自动方案（用 AI 细化）</button>}
             </div>
             {notice && <p className="text-primary">{notice}</p>}
           </section>
@@ -417,8 +417,8 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
     </fieldset>}
     {checks && <Sheet open onOpenChange={open => { if (!open) setChecks(undefined); }}>
       <SheetContent className="w-[96vw] overflow-y-auto bg-card p-4 text-xs sm:max-w-[760px]">
-        <SheetTitle className="pr-9">单灯指令与昨夜巡测核验</SheetTitle>
-        <SheetDescription>以昨夜最后一次采样时刻回放草案。历史指令回执独立展示，不表示本草案已下发。</SheetDescription>
+        <SheetTitle className="pr-9">昨夜实际亮灯核对</SheetTitle>
+        <SheetDescription>按昨夜最后一次巡检数据对比本方案。历史回执仅供参考，不代表本方案已下发。</SheetDescription>
         <p className="rounded-lg bg-muted/60 px-3 py-2 font-medium tabular-nums">
           共 {checks.length} 盏（相符 {sameCount} / 有差异 {differences.length} / 待核 {checks.length - sameCount - differences.length}）
         </p>
@@ -432,8 +432,8 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
           </div>
           <Button size="sm" disabled={!resendCount || busy || pending || !!preview?.errors.length || relay} onClick={() => void perform(async () => {
             const result = await rpc<{ receipt: string; count: number }>({ action: "resend", spec });
-            setNotice(`补发预演回执 ${result.receipt}，差异 ${result.count} 盏，未下发。`);
-          })}>增量补发预演（{resendCount} 盏）</Button></div>
+            setNotice(`模拟补发记录 ${result.receipt}，涉及 ${result.count} 盏有差异的灯具，未下发到现场。`);
+          })}>模拟补发差异灯具（{resendCount} 盏）</Button></div>
         {notice && <p className="text-primary">{notice}</p>}
         {!visibleChecks.length && <p className={muted}>{diffOnly ? "当前无差异记录" : "没有匹配的核验记录"}</p>}
         {visibleChecks.map((c,i) =>

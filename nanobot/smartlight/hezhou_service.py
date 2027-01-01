@@ -1505,7 +1505,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         is_daytime = bool(sun_row.get("is_daytime_cut"))
         warnings: list[str] = []
         if not self._config.allow_live_control:
-            warnings.append("当前实控开关未开启，确认后生成安全预演回执，不动现场电闸")
+            warnings.append("未开启现场控灯权限，确认后只生成模拟记录，不操作现场设备")
 
         if kind in ("lamp.control", "lamp.cancel_override"):
             raw_poles = params.get("pole_codes") or params.get("pole_code")
@@ -1572,7 +1572,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 action_text = "解除临时控制恢复原方案"
 
             if is_daytime:
-                warnings.append("白天静默期，请在送电后核对现场状态")
+                warnings.append("白天非亮灯时段，请在送电后核对现场状态")
             if effect:
                 warnings.append(clip(f"双臂独立保护：仅控制「{effect}」，同杆其他灯臂保持原状态不变", 120))
 
@@ -1802,7 +1802,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 affected = proposal.target_count
             result = OperationResult(
                 status="applied",
-                message=clip(f"预演回执（实控开关未开启，未动现场电闸）：已记录「{proposal.title}」，覆盖{affected}项。", 300),
+                message=clip(f"模拟记录已生成（未开启现场控灯权限，未操作现场设备）：已记录「{proposal.title}」，覆盖{affected}项。", 300),
                 receipt_code=receipt,
                 executed_at=ts,
                 affected=affected,
@@ -2548,14 +2548,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         meter_notes = [
             f"{meter_counts[key]} 台{label}"
-            for key, label in (("MISSING_METER_UPLOAD", "待补抄"), ("INVALID_METER_READING", "读数待核"))
+            for key, label in (("MISSING_METER_UPLOAD", "未抄表"), ("INVALID_METER_READING", "读数异常待查"))
             if meter_counts[key]
         ]
         missing_note = "另有 " + "、".join(meter_notes) + "。" if meter_notes else ""
         insight_subhealth = {
             "id": "insight-subhealth-audit",
             "level": "subhealth",
-            "badge": "亚健康预测",
+            "badge": "设备隐患提醒",
             "title": (f"检出 {meter_counts['DROP_GT_50PCT']} 台配电箱日电量下降至少 50%，"
                       f"{meter_counts['SPIKE_GT_50PCT']} 台上升至少 50%"),
             "detail": f"{power_note}{missing_note}",
@@ -4207,9 +4207,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
             warnings: list[str] = []
             if not self._config.allow_live_control:
-                warnings.append("安全预演模式（实控开关未开启）：确认后写入本地审计账本，不会动作现场电闸")
+                warnings.append("未开启现场控灯权限，确认后只生成模拟记录，不操作现场设备")
             if bool(sun_row.get("is_daytime_cut")):
-                warnings.append("白天静默期，请核实支路供电状态")
+                warnings.append("白天非亮灯时段，请核实支路供电状态")
             if not (main_enabled and aux_enabled):
                 locked_arm = "辅道灯" if main_enabled else "主道灯"
                 warnings.append(f"双臂防误关保护：未勾选的「{locked_arm}」及其他灯臂保持原状态不变")
@@ -4250,7 +4250,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 kind="lamp.control",
                 title=clip(f"{target_prefix} {action_summary}", 80),
                 summary=clip(
-                    f"拟对贺州「{target_prefix}」共{pole_cnt}杆/{len(selected_lamps)}盏受控灯具执行临时调光：{action_summary}。",
+                    f"拟对「{target_prefix}」共{pole_cnt}杆/{len(selected_lamps)}盏受控灯具执行临时调光：{action_summary}。",
                     300,
                 ),
                 params=norm_params,
@@ -4293,7 +4293,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 res = OperationResult(
                     status="applied",
                     message=clip(
-                        f"预演回执（实控开关未开启，未动现场电闸）：已记录「{stored.proposal.title}」，覆盖{stored.proposal.target_count}盏灯具。",
+                        f"模拟记录已生成（未开启现场控灯权限，未操作现场设备）：已记录「{stored.proposal.title}」，覆盖{stored.proposal.target_count}盏灯具。",
                         300,
                     ),
                     receipt_code=receipt,
@@ -4320,7 +4320,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         if stored.rehearsal:
             receipt = f"REHEARSAL-REV-{operation_id[:8].upper()}"
-            message = f"已记录「{stored.target}」解除临时控制预演，未下发现场。"
+            message = f"已取消「{stored.target}」的临时调光模拟，未向现场下发指令。"
         else:
             result = await self._dispatch_live_canvas_control(stored.proposal, cancel=True)
             if result.status != "applied":
@@ -5115,7 +5115,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 briefing, _, energy = handover
                 return export_shift_handover(
                     day=briefing["clock"]["date"], briefing=briefing, repair_columns=columns, repairs=rows,
-                    readings=[_format_energy_anomaly_row(r) for r in energy], ledger=self._ledger, city="贺州",
+                    readings=[_format_energy_anomaly_row(r) for r in energy], ledger=self._ledger,
                 )
             moved = [[r["cabinet"], r["road"], r["pole"], r["effect"], r["name"], r["since"], r["hours"]]
                      for r in snapshot.get("offline_ledger", []) if r["moved"]]
@@ -5140,34 +5140,34 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 _, roads = _health_checks([_format_energy_anomaly_row(r) for r in energy], cabinets, pages, native)
                 page = pages.get(spec.node)
                 if page is None or len(page[0]) != page[1]:
-                    raise SmartLightError("体检数据不完整，请稍后重试。")
+                    raise SmartLightError("检查数据不完整，请稍后重试。")
                 d_rows = page[0]
                 if not d_rows:
-                    raise SmartLightError("当前体检项没有可导出的异常记录。")
+                    raise SmartLightError("当前检查项没有可导出的异常记录。")
                 for row in d_rows:
                     if not row.get("所属道路"):
                         row["所属道路"] = roads.get(str(row.get("RTU编号")), "")
                 return encode_xlsx_export_payload(
-                    filename=f"贺州照明亚健康整改台账_{today_str}.xlsx", sheet_title=spec.title,
+                    filename=f"照明设备隐患整改台账_{today_str}.xlsx", sheet_title=spec.title,
                     columns=_detail_columns(d_rows), rows=d_rows,
                 )
             if spec is not None:
                 all_paged = await self._diag.get_all_paged(spec.path, page_size=5000)
                 if all_paged is None or len(all_paged[0]) != all_paged[1]:
-                    raise SmartLightError("体检数据不完整，已停止导出，请稍后重试。")
+                    raise SmartLightError("检查数据不完整，已停止导出，请稍后重试。")
                 if not all_paged[0]:
-                    raise SmartLightError("当前体检项没有可导出的异常记录。")
+                    raise SmartLightError("当前检查项没有可导出的异常记录。")
                 d_rows = all_paged[0]
                 if len({json.dumps(row, sort_keys=True) for row in d_rows}) != len(d_rows):
                     raise SmartLightError("明细重复，请刷新后重试。")
                 cols = _detail_columns(d_rows)
                 return encode_xlsx_export_payload(
-                    filename=f"贺州照明亚健康整改台账_{today_str}.xlsx",
+                    filename=f"照明设备隐患整改台账_{today_str}.xlsx",
                     sheet_title=spec.title,
                     columns=cols,
                     rows=d_rows,
                 )
-            raise SmartLightError("未知体检项，无法导出对应明细。")
+            raise SmartLightError("找不到该检查项，无法导出排查明细。")
 
         # kind == "energy_audit" -> ALL 131 cabinets lossless!
         raw_energy = await self._sql.query(
@@ -5176,23 +5176,23 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             request_id="export-energy-all",
         )
         e_rows = [_format_energy_anomaly_row(r) for r in raw_energy]
-        columns = ["RTU编号", "控制箱名称", "所属道路", "抄表日期", "前7日日均电量(kWh)", "最新日电量(kWh)", "波动幅度(%)", "稽核标记"]
+        columns = ["终端编号", "控制箱名称", "所属道路", "抄表日期", "前7日日均电量(kWh)", "最新日电量(kWh)", "波动幅度(%)", "核查结果"]
         rows = [
             {
-                "RTU编号": r["rtu_code"],
+                "终端编号": r["rtu_code"],
                 "控制箱名称": r["name"],
                 "所属道路": r["road"],
                 "抄表日期": r["target_date"],
                 "前7日日均电量(kWh)": r["prev_avg_kwh"] if r["prior_days"] else "",
                 "最新日电量(kWh)": "" if not r["has_reading"] else r["latest_kwh"],
                 "波动幅度(%)": "" if not r["comparable"] else r["delta_pct"],
-                "稽核标记": r["status_label"],
+                "核查结果": r["status_label"],
             }
             for r in e_rows
         ]
         return encode_xlsx_export_payload(
-            filename=f"贺州照明能耗稽核报表_{today_str}.xlsx",
-            sheet_title="配电箱日用电异动稽核",
+            filename=f"照明用电排查表_{today_str}.xlsx",
+            sheet_title="配电箱日用电异常排查",
             columns=columns,
             rows=rows,
         )
@@ -5292,8 +5292,8 @@ def _health_checks(
             pending = card["count"]
             done = max(0, original - pending)
             card.update(governance_domain=domains[key], original_count=original, configured=done)
-            card["summary"] = (f"原生台账缺失 {original} 杆，工作台已补录 {done} 杆，剩余未定位 {pending} 杆"
-                               if key == "pole_coords" else f"原生 {original} 项，工作台已配置 {done} 项，当前 {pending} 项")
+            card["summary"] = (f"原台账缺失 {original} 杆，工作台已补录 {done} 杆，剩余未定位 {pending} 杆"
+                               if key == "pole_coords" else f"原系统有 {original} 项，工作台已配置 {done} 项，当前 {pending} 项")
     return health_cards, roads
 
 
@@ -5302,7 +5302,7 @@ def _format_energy_anomaly_row(r: dict[str, Any]) -> dict[str, Any]:
     has_reading = bool(r.get("has_target_reading", anom != "MISSING_METER_UPLOAD"))
     if anom == "MISSING_METER_UPLOAD":
         flag = "missing_upload"
-        label = "缺抄，待补抄"
+        label = "未抄表，需补抄"
     elif anom == "DROP_GT_50PCT":
         flag = "drop"
         label = "电量骤降（≥50%）"
@@ -5312,8 +5312,8 @@ def _format_energy_anomaly_row(r: dict[str, Any]) -> dict[str, Any]:
     else:
         flag = "normal"
         label = {
-            "ZERO_METER_READING": "回传零电量", "DISABLED": "停用，不参与稽核",
-            "INVALID_METER_READING": "日结读数待核", "INSUFFICIENT_HISTORY": "历史样本不足",
+            "ZERO_METER_READING": "回传零电量", "DISABLED": "停用，不参与核查",
+            "INVALID_METER_READING": "电表读数异常，需现场核实", "INSUFFICIENT_HISTORY": "历史数据不足",
             "LOW_BASELINE": "历史基数偏低",
         }.get(anom, "正常")
     return {

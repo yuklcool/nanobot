@@ -45,6 +45,10 @@ def test_noon_clock_parsing_and_energy():
     assert evaluate(spec(), [arm()], {"sunset": "19:00", "sunrise": "05:00"})["saving"] == .25
     with pytest.raises(SmartLightError):
         spec("日落调光120%")
+    with pytest.raises(SmartLightError, match="相对日出或日落的提前和推迟时间不能超过 3 小时"):
+        spec("日落提前181分钟全亮，日出关灯")
+    errors = evaluate(spec("日落全亮，02:00调光50%，23:00调光70%，日出关灯"), [arm()], SUN)["errors"]
+    assert any(e.startswith("请按傍晚到次日清晨的顺序排列") for e in errors)
 
 
 def test_stagger_protection_and_no_fabricated_load():
@@ -57,7 +61,7 @@ def test_stagger_protection_and_no_fabricated_load():
     assert evaluate(spec(), [arm(online=False)], SUN)["errors"]
     draft = spec()
     draft.nodes[1].units.append(Unit(pct=80))
-    assert any("同灯" in e for e in evaluate(draft, group, SUN)["errors"])
+    assert any("同一盏灯在同一时间有两条冲突指令" in e for e in evaluate(draft, group, SUN)["errors"])
 
 
 def test_external_shared_and_pole_cannot_disconnect_branch():

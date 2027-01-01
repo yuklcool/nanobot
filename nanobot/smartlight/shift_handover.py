@@ -30,7 +30,7 @@ def export_shift_handover(
     counts = board["counts"]
     overview: list[list[Any]] = [
         ["交接日期", day],
-        ["今日天文时刻", f"日出 {clock['sunrise']}，日落 {clock['sunset']}"],
+        ["今日日出日落时间", f"日出 {clock['sunrise']}，日落 {clock['sunset']}"],
         ["亮灯考核日期", kpis.get("report_date") or "暂无"],
         ["设施规模", "，".join(
             f"{scale[key]} {unit}" for key, unit in (
@@ -39,15 +39,15 @@ def export_shift_handover(
             ) if scale.get(key) is not None
         )],
         ["亮灯率（%）", kpis.get("open_rate_pct")],
-        ["单灯上线考核日期", kpis.get("online_report_date") or "暂无"],
-        ["单灯上线率（%）", kpis.get("online_rate_pct")],
+        ["单灯在线考核日期", kpis.get("online_report_date") or "暂无"],
+        ["单灯在线率（%）", kpis.get("online_rate_pct")],
         ["在用配电箱在线率（%）" if disabled is not None else "终端在线率（%）", round(online * 100 / active, 1) if active else None],
         ["配电箱（台）", f"在线 {online}，离线 {scale['rtus_offline']}"
          + (f"，停用 {disabled}" if disabled is not None else "")],
         ["告警待办（项）", len(repairs)],
         ["抢修工单待办（张）", counts["pending"] + counts["in_progress"]],
         ["待派单 / 抢修中（张）", f"{counts['pending']} / {counts['in_progress']}"],
-        ["台账范围", f"{mode}模式，控灯与消警各取最近 10 条，按更新时间倒序排列"],
+        ["台账范围", f"{mode}模式，控灯与告警处理各取最近 10 条，按更新时间倒序排列"],
     ]
     active_plans, expiring = scale.get("active_plans"), scale.get("expiring_plans")
     today, expired = scale.get("expiring_today"), scale.get("expired_plans")
@@ -64,7 +64,7 @@ def export_shift_handover(
         overview.append(["节能方案（套）", "，".join(plans)])
     if funnel := kpis.get("alarm_funnel"):
         overview.extend([
-            ["去重后告警（条）", funnel["raw_total"]],
+            ["合并重复告警后（条）", funnel["raw_total"]],
             ["非当前 / 停用箱排除 / 离线不足72小时（条）",
              f"{funnel['self_recovered']} / {funnel['disabled_excluded']} / {funnel['recent_offline']}"],
             ["离线满72小时（条，按首次告警时间）", funnel["chronic_comm_offline"]],
@@ -73,7 +73,7 @@ def export_shift_handover(
             ["配电箱待办 / 独立单灯待办（项）", f"{funnel['active_clusters']} / {funnel['isolated_faults']}"],
         ])
     for insight in briefing["insights"]:
-        overview.append(["AI 主动研判", f"{insight['title']}。{insight['detail']}"])
+        overview.append(["AI 重点提醒", f"{insight['title']}。{insight['detail']}"])
 
     overview.append(["值班备忘", "最近 7 天及全部置顶事项，时间按北京时间显示"])
     for item in board["notes"]:
@@ -101,10 +101,10 @@ def export_shift_handover(
         for o in board["orders"]
     ]
 
-    flags = {"drop": "电量骤降", "spike": "电量偏高", "missing_upload": "抄表缺失待补抄"}
+    flags = {"drop": "电量骤降", "spike": "电量偏高", "missing_upload": "未抄表，需补抄"}
     anomalies: list[list[Any]] = []
     if readings is None:
-        anomalies.append(["当前未提供日结电表数据，需另行核查"])
+        anomalies.append(["暂无电表日用电数据，需另行核查"])
     for meter in readings or []:
         flag = meter["flag"]
         if flag not in flags:
@@ -116,7 +116,7 @@ def export_shift_handover(
         ])
 
     if readings is not None:
-        overview.append(["电量骤降 / 偏高 / 缺抄表（台）", " / ".join(
+        overview.append(["电量骤降 / 偏高 / 未抄表（台）", " / ".join(
             str(sum(meter["flag"] == flag for meter in readings)) for flag in flags
         )])
 
@@ -131,12 +131,12 @@ def export_shift_handover(
         for item in ledger.recent_disposals(rehearsal=rehearsal)
     )
     records.sort(key=lambda row: row[0], reverse=True)
-    return encode_workbook(f"{city}照明早班值班交接单_{day.replace('-', '')}.xlsx", [
+    return encode_workbook(f"{city}照明值班交接单_{day.replace('-', '')}.xlsx", [
         ("值班总览与研判", ["交接项目", "值班记录"], overview),
         ("待处置配电箱与单灯", repair_columns, repairs),
-        ("能耗异动与缺抄表", ["稽核结果", "RTU编号", "控制箱名称", "所属道路", "抄表日期",
+        ("用电异常与未抄表", ["异常类型", "终端编号", "控制箱名称", "所属道路", "抄表日期",
                        "前7日均电量(kWh)", "最新日电量(kWh)", "变化率(%)"], anomalies),
-        ("本班操作与消警台账", ["更新时间", "模式", "操作", "处置内容", "状态", "回执", "操作单或告警编号"], records),
+        ("本班控灯与告警处理记录", ["更新时间", "模式", "操作", "处置内容", "状态", "回执", "操作单或告警编号"], records),
         ("抢修工单全量台账", ["工单号", "状态", "紧急度", "标题", "班组", "道路", "箱号或终端号", "灯杆号",
-                         "经度", "纬度", "根因说明", "建议备件", "现场备注与验收说明", "来源", "关联对象", "创建时间", "更新时间"], orders),
+                         "经度", "纬度", "故障原因说明", "建议备件", "现场备注与验收说明", "来源", "关联对象", "创建时间", "更新时间"], orders),
     ])

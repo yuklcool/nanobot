@@ -222,7 +222,7 @@ class PlanGovernance:
                 if updating:
                     names = [req.road] if req.road and req.road in roads else []
                 if not names or data["as_of"][:10] > END:
-                    raise SmartLightError("没有可配置的在线空白道路，请核对单控通信和方案有效期。")
+                    raise SmartLightError("没有可配单灯调光的未配方案路段，请核对控制器在线情况和方案有效期。")
                 for name in names:
                     additions[name] = dict(road_name=name, plan_name=name + "分时节能", end_date=END,
                                            template_key="custom" if req.steps else req.template_key, steps_json=_template(req, data),
@@ -248,7 +248,7 @@ class PlanGovernance:
                         if req.action == "resolve_conflict":
                             keep, note = _resolve(active)
                             if not note or not plan["conflicts"]:
-                                raise SmartLightError("没有能按相同灯具范围安全合并的冲突。")
+                                raise SmartLightError("未找到可安全合并的冲突指令，请核对灯具范围。")
                             record["conflict_resolved"] = note
                             for s in active:
                                 if s not in keep:
@@ -274,6 +274,6 @@ class PlanGovernance:
             if req.action in {"resolve_conflict", "update_plan_steps"} and any(
                 p["conflicts"] for p in result["plans"] if p["plan_id"] in updates
             ):
-                raise SmartLightError("仍有同灯同刻指令冲突，请调整时间。")
+                raise SmartLightError("同一盏灯在同一时间仍有冲突指令，请调整时间。")
             self._ledger.save_plans(list(updates.values()), list(additions.values()))
             return result

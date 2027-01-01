@@ -17,12 +17,12 @@ export function ShiftNotesCard({ board, changeNote, busy, highlight }: {
     if (highlight) card.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlight]);
   return (
-    <section ref={card} aria-label="当班值班交接备忘录" className={cn("sl-card space-y-3 rounded-xl p-3.5 text-xs", highlight && "ring-2 ring-primary")}>
+    <section ref={card} aria-label="值班交接备忘录" className={cn("sl-card space-y-3 rounded-xl p-3.5 text-xs", highlight && "ring-2 ring-primary")}>
       <div className="space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-bold text-foreground">
             <FileText className="size-4 text-primary" aria-hidden />
-            <span>当班值班交接备忘录</span>
+            <span>值班交接备忘录</span>
           </h3>
           <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
             自动汇入交接单

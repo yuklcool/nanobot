@@ -2338,7 +2338,7 @@ class DemoSmartLightService(LocalMaintenance, GovernanceCenter):
                 raise SmartLightConflictError("该操作单已执行，请重新预览。")
             res = OperationResult(
                 status="applied",
-                message=clip(f"预演回执（实控开关未开启，未动现场电闸）：已记录模拟控灯「{stored.proposal.title}」。", 300),
+                message=clip(f"模拟记录已生成（未开启现场控灯权限，未操作现场设备）：已记录模拟控灯「{stored.proposal.title}」。", 300),
                 receipt_code=f"DEMO-{operation_id[:8].upper()}",
                 executed_at=time.time(),
                 affected=stored.proposal.target_count,

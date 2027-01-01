@@ -7,7 +7,7 @@ export function metric(value: number | undefined, unit = "") {
 }
 
 function change(value: number | undefined, unit: string) {
-  if (value === undefined) return "样本不足";
+  if (value === undefined) return "数据不足";
   return value === 0 ? "持平" : (value > 0 ? "+" : "") + metric(value, unit);
 }
 
@@ -30,7 +30,7 @@ export function Trace({ values, low = 0, high, color }: {
   );
 }
 
-export function DailyChart({ days, selected, onSelect, city = false, baseline, missingLabel = "缺抄表" }: {
+export function DailyChart({ days, selected, onSelect, city = false, baseline, missingLabel = "未抄表" }: {
   days: TrendDay[]; selected: number; onSelect: (index: number) => void; city?: boolean; baseline?: number; missingLabel?: string;
 }) {
   const step = 700 / days.length;
@@ -116,18 +116,18 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <strong>{point.day}</strong>
         <span className={colors[0]}>亮灯率 {metric(point.open_pct, "%")}</span>
-        <span className={colors[1]}>上线率 {metric(point.online_pct, "%")}</span>
+        <span className={colors[1]}>在线率 {metric(point.online_pct, "%")}</span>
         <span className="text-sky-700 dark:text-sky-300">已抄电量 {metric(point.kwh, " kWh")}</span>
-        <span>缺抄 {metric(point.missing, " 箱")}</span>
-        {!!point.invalid && <span className="text-destructive">读数待核 {point.invalid} 箱</span>}
+        <span>未抄表 {metric(point.missing, " 箱")}</span>
+        {!!point.invalid && <span className="text-destructive">读数异常待查 {point.invalid} 箱</span>}
       </div>
       <DailyChart days={days} selected={index} onSelect={(i) => setDay(days[i].day)} city />
       <div className="space-y-1 rounded-lg bg-muted/50 p-2 text-[11px] leading-relaxed">
-        {prev && <p>较前一日，亮灯率 {delta("open_pct", " 个百分点")}，上线率 {delta("online_pct", " 个百分点")}，电量 {delta("kwh", " kWh")}。</p>}
-        <p>近 7 日均值较前 7 日，亮灯率 {change(week.open_pct, " 个百分点")}，上线率 {change(week.online_pct, " 个百分点")}，电量 {change(week.kwh, " kWh")}，缺抄 {change(week.missing, " 箱")}。</p>
+        {prev && <p>较前一日，亮灯率 {delta("open_pct", " 个百分点")}，在线率 {delta("online_pct", " 个百分点")}，电量 {delta("kwh", " kWh")}。</p>}
+        <p>近 7 日均值较前 7 日，亮灯率 {change(week.open_pct, " 个百分点")}，在线率 {change(week.online_pct, " 个百分点")}，电量 {change(week.kwh, " kWh")}，未抄表 {change(week.missing, " 箱")}。</p>
         {data.days.some((d) => d.open_pct === undefined || d.online_pct === undefined) &&
           <p className="text-muted-foreground">部分日期尚缺考核数据，曲线留空，均值只计已出报日期。</p>}
-        <p className="text-muted-foreground">电量只计在用箱有效日结，缺抄或读数待核会影响合计。</p>
+        <p className="text-muted-foreground">电量只统计在用配电箱的正常每日抄表记录，未抄表或读数异常待查会影响合计。</p>
       </div>
     </section>
   );

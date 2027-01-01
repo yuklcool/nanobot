@@ -90,7 +90,7 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
   }
 
   return (
-    <section className="min-w-0 space-y-2 text-xs" data-testid="control-relay-panel" aria-label="关联配电箱支路安全锁">
+    <section className="min-w-0 space-y-2 text-xs" data-testid="control-relay-panel" aria-label="关联配电箱支路与供电保护">
       {compact ? <button type="button" className="w-full rounded-lg bg-muted px-2 py-2 text-left"
         data-testid="control-relays-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         关联支路 {relays.length} 路（{RELAY_STATES.flatMap((s, i) => {
@@ -98,9 +98,9 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
           return n || i < 2 ? [s.replace("当前", "") + " " + n] : [];
         }).join(" / ")}）<span className="font-medium text-primary">{expanded ? "收起" : "展开"}支路明细</span>
       </button> : <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <h3 className="whitespace-nowrap font-semibold">关联配电箱支路安全锁</h3>
+        <h3 className="whitespace-nowrap font-semibold">关联配电箱支路与供电保护</h3>
         <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-primary">
-          <ShieldCheck className="size-3.5" aria-hidden />24h 外接电支路自动保护（台账 {protectedCount} 路）
+          <ShieldCheck className="size-3.5" aria-hidden />24小时常供电支路保护（台账 {protectedCount} 路）
         </span>
       </div>}
       {unbound > 0 && <p className="text-muted-foreground">目标中 {unbound} 盏未匹配本箱支路</p>}
@@ -115,7 +115,7 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
               </button>
             )}
           </div>
-          <p className="text-[11px] leading-4 text-muted-foreground">显示近 2 小时巡测。反馈分闸仍测得电流时，需核对现场。</p>
+          <p className="text-[11px] leading-4 text-muted-foreground">以下是近 2 小时的监测数据。显示分闸却仍有电流时，请到现场核查。</p>
           {Array.from(groups, ([code, rows]) => {
             const first = rows[0]!;
             const shown = expanded ? rows : rows.filter((r) => visible.has(r));
@@ -154,8 +154,8 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
                         {state === "分闸反馈待核" && <span className="text-orange-800 dark:text-orange-300">
                           有电流{relay.current_a != null ? " " + relay.current_a + " A" : ""}，核对开关反馈
                         </span>}
-                        {relay.protected_24h && <span className="whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
-                          🔒 24h 外接电保护
+                        {relay.protected_24h && <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+                          🔒 24小时常供电保护（禁断电）
                         </span>}
                       </div>
                     );
@@ -466,7 +466,7 @@ export function ControlSimulatorView({
         attempt.show?.({
           tone: "success",
           message: response.rehearsal
-            ? `已生成安全预演回执 ${response.result.receipt_code ?? ""}（实控开关未开启，未动现场电闸）`
+            ? `模拟记录已生成（未开启现场控灯权限，未操作现场设备） ${response.result.receipt_code ?? ""}`
             : `控灯指令已正式下发，回执 ${response.result.receipt_code ?? ""}`,
         });
       } else if (response.stage === "reverted") {
@@ -552,8 +552,8 @@ export function ControlSimulatorView({
   const viewSwitch = (
     <div ref={tabsRef} className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl p-2.5">
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="控灯与策略视图">
-        {([["studio","🧠 AI 智能方案编排与逐杆预览舱"], ["plans","🗓️ 全城在运行节能策略时间轴"],
-          ["sandbox","🎛️ 实时控灯与仿真沙盘"]] as const).map(([key,label]) => (
+        {([["studio","🧠 AI 定制调光方案"], ["plans","🗓️ 全城现行控灯方案"],
+          ["sandbox","🎛️ 临时调光与节电测算"]] as const).map(([key,label]) => (
           <button type="button" key={key} aria-pressed={view === key} disabled={busyStep !== null}
             className={cn("rounded-full px-3 py-2 text-xs font-medium", view === key
               ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent")}
@@ -570,8 +570,8 @@ export function ControlSimulatorView({
     <div className="min-w-0 space-y-3 px-3.5 pb-20 pt-3.5 [overflow-wrap:anywhere] sm:px-4 sm:pt-4" data-testid="smartlight-view-control">
       {viewSwitch}
       {catalog && strategy ? <AiStrategyStudioPanel key={focusSeq} rpc={strategy} catalog={catalog} seed={focus?.category === "strategy_studio" && !seed.plan_id && !seed.intent && !seed.spec && focus.road ? { roads: [focus.road] } : seed} onSaved={saved} />
-        : catalogFailed ? <button className="text-xs text-primary" onClick={() => setReload(v => v+1)}>重新加载道路与天文时刻</button>
-        : <p className="text-xs text-muted-foreground">正在加载道路与天文时刻…</p>}
+        : catalogFailed ? <button className="text-xs text-primary" onClick={() => setReload(v => v+1)}>重新加载道路与日出日落时间</button>
+        : <p className="text-xs text-muted-foreground">正在加载道路与日出日落时间…</p>}
     </div>
   );
   if (view === "plans") return (
@@ -594,10 +594,10 @@ export function ControlSimulatorView({
       {viewSwitch}
       <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl p-3">
         <div>
-          <h2 className="text-sm font-bold text-foreground">夜间调光仿真</h2>
+          <h2 className="text-sm font-bold text-foreground">夜间临时调光与节电试算</h2>
         </div>
         <span className="rounded-full border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary">
-          {data?.live_control ? "实控授权已开启，确认后临时调光" : "安全预演，不改变现场亮度"}
+          {data?.live_control ? "已开启现场控灯权限，确认后临时调光" : "仅模拟控灯，不改变现场亮度"}
         </span>
       </div>
 
@@ -606,9 +606,9 @@ export function ControlSimulatorView({
       {catalog && sel && strategy && <section className="space-y-3">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button className="rounded-lg border border-primary/40 px-3 py-2 text-primary" disabled={!!busyStep}
-            aria-expanded={fine} onClick={() => setFine(!fine)}>{fine ? "收起精细预演" : "临时隔杆、路侧与多灯源预演"}</button>
+            aria-expanded={fine} onClick={() => setFine(!fine)}>{fine ? "收起详细设置" : "模拟隔杆亮灯，选择路侧和灯具用途"}</button>
           <button className="rounded-lg bg-primary/10 px-3 py-2 text-primary" disabled={!!busyStep}
-            onClick={() => launch(targetSeed)}>送入 AI 编排舱固化为常态方案</button>
+            onClick={() => launch(targetSeed)}>转为长期自动方案（用 AI 细化）</button>
         </div>
         {fine && <AiStrategyStudioPanel key={JSON.stringify(targetSeed)} rpc={strategy} seed={targetSeed} catalog={catalog} transfer={launch} onSaved={saved} />}
       </section>}
@@ -623,7 +623,7 @@ export function ControlSimulatorView({
                 </label>
                 <div
                   role="group"
-                  aria-label="控灯目标粒度"
+                  aria-label="选择控灯范围方式"
                   className="inline-flex flex-wrap rounded-md border border-border/70 bg-background p-0.5 text-[11px]"
                 >
                   <button
@@ -689,7 +689,7 @@ export function ControlSimulatorView({
                 data-testid="control-cabinet-scope-note"
                 className="rounded-md border border-primary/35 bg-primary/10 px-2 py-1 text-[11px] text-foreground"
               >
-                按本箱全辖范围控灯（来源道路：{contextRoad}）
+                按本箱全部供电范围控灯（来源道路：{contextRoad}）
               </div>
             ) : null}
 
@@ -854,7 +854,7 @@ export function ControlSimulatorView({
                 </label>
                 <span className="font-mono font-semibold tabular-nums text-foreground">
                   {auxEnabled
-                    ? `${auxDimming}%（${auxDimming === 0 ? "关闭" : auxDimming === 100 ? "全亮" : "下半夜节能"}）`
+                    ? `${auxDimming}%（${auxDimming === 0 ? "关闭" : auxDimming === 100 ? "全亮" : "降亮节能"}）`
                     : sel?.aux_lamps ? "保持原状" : "无辅道灯"}
                 </span>
               </div>
@@ -905,7 +905,7 @@ export function ControlSimulatorView({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
               <span className="font-semibold text-foreground">
-                调光生效时段（仅仿真）
+                调光生效时段（仅用于试算）
               </span>
               <fieldset disabled={busyStep !== null || stage.kind !== "draft"} className="flex min-w-0 w-full flex-wrap items-center gap-1.5">
                 <input aria-label="调光开始时间" type="time" value={dimStart} className="rounded border bg-background p-1"
@@ -917,8 +917,8 @@ export function ControlSimulatorView({
               </fieldset>
               <p>{validWindow ? "每晚 " + Number(hours.toFixed(2)) + " 小时，按 30 晚估算" : "请在日落至次日日出之间选择起止时间"}</p>
               {sel?.online_lamps !== undefined && (sel.online_lamps === 0
-                ? <p className="w-full text-orange-700 dark:text-orange-300">近 48 小时无应答单控，建议按配电箱支路时控管理。</p>
-                : <p className="text-muted-foreground">近 48 小时单控有效应答覆盖 {sel.online_lamps} 盏灯</p>)}
+                ? <p className="w-full text-orange-700 dark:text-orange-300">近 48 小时没有单灯控制器在线回复，建议改用配电箱定时开关管理。</p>
+                : <p className="text-muted-foreground">近 48 小时有在线回复的单灯控制器覆盖 {sel.online_lamps} 盏灯</p>)}
               <span
                 data-testid="control-savings-readout"
                 className="rounded bg-secondary px-2 py-0.5 font-mono font-semibold text-primary"
@@ -1020,13 +1020,13 @@ export function ControlSimulatorView({
                     <span>第 1 步：预览控灯影响范围</span>
                   </span>
                   <span className="font-mono text-muted-foreground">
-                    目标范围 {sel?.poles ?? 0} 杆 / 预计命中 {affectedLamps} 盏灯
+                    目标范围 {sel?.poles ?? 0} 杆 / 涉及 {affectedLamps} 盏灯
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {data?.live_control
-                    ? "预览不下发指令。确认后临时调光，解除后恢复既有分时方案。"
-                    : "确认仅生成预演回执，不改变现场亮度或方案。"}
+                    ? "预览不下发指令。确认后临时调光，解除后恢复原有分时方案。"
+                    : "确认后仅生成模拟记录，不改变现场亮度或方案。"}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -1045,7 +1045,7 @@ export function ControlSimulatorView({
                     disabled={loading || busyStep !== null}
                     onClick={() =>
                       onSendPrompt(
-                        `请评估${targetType === "street" ? "道路" : targetType === "cabinet" ? "配电箱" : "灯杆"} ${effectiveTarget} 的仿真草案，${affectedLamps} 盏，${dimStart} 至${dimEnd || "日出"}，`
+                        `请评估${targetType === "street" ? "道路" : targetType === "cabinet" ? "配电箱" : "灯杆"} ${effectiveTarget} 的调光方案，${affectedLamps} 盏，${dimStart} 至${dimEnd || "日出"}，`
                         + [mainEnabled && `主道灯 ${mainDimming}%`, auxEnabled && `辅道灯 ${auxDimming}%`].filter(Boolean).join("、")
                         + (sim?.monthly_saved_kwh != null ? `，按 30 晚比全亮预计省 ${sim.monthly_saved_kwh} kWh` : "，节电量待核")
                         + (inactive ? "。配电箱停用" : sel?.cabinet_state === "offline" ? "。终端离线" : "")
@@ -1082,13 +1082,13 @@ export function ControlSimulatorView({
                 ) : null}
                 <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
                   <li>
-                    命中范围：<strong className="text-foreground">{stage.proposal.target_count} 项受控目标</strong>
+                    涉及范围：<strong className="text-foreground">{stage.proposal.target_count} 项受控目标</strong>
                     （{mainEnabled ? `主道调至 ${mainDimming}%` : "主道锁定不动"}；
                     {auxEnabled ? `辅道调至 ${auxDimming}%` : "辅道锁定不动"}）
                   </li>
-                  <li>{data?.live_control ? "确认后下发临时调光指令，不更改分时计划" : "确认后只记录预演，不改变现场照明"}</li>
+                  <li>{data?.live_control ? "确认后下发临时调光指令，不更改分时计划" : "确认后只记录模拟操作，不改变现场照明"}</li>
                   {sim?.is_daytime_cut ? (
-                    <li>白天静默期（{sim.sunrise} 至 {sim.sunset}），请先核实现场供电</li>
+                    <li>白天非亮灯时段（{sim.sunrise} 至 {sim.sunset}），请先核实现场供电</li>
                   ) : null}
                   {stage.proposal.warnings.map((w, idx) => (
                     <li key={idx}>{w}</li>
@@ -1121,7 +1121,7 @@ export function ControlSimulatorView({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    ✓ {stage.rehearsal ? "预演回执（实控开关未开启，未动现场电闸）" : "实控回执（已下发至现场）"}
+                    ✓ {stage.rehearsal ? "模拟记录已生成（未开启现场控灯权限，未操作现场设备）" : "实控回执（已下发至现场）"}
                   </span>
                   {stage.result.receipt_code ? (
                     <span className="font-mono text-foreground">{stage.result.receipt_code}</span>
@@ -1136,10 +1136,10 @@ export function ControlSimulatorView({
                   variant="outline"
                   disabled={busyStep !== null}
                   onClick={() => { void runStep("revert", stage.operationId); }}
-                  className="h-8 w-full gap-1.5 text-xs font-medium"
+                  className="h-auto min-h-8 w-full gap-1.5 whitespace-normal text-xs font-medium"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden />
-                  <span>{busyStep === "revert" ? "正在解除临时控制..." : "↺ 解除临时控制（恢复既有自主方案）"}</span>
+                  <span>{busyStep === "revert" ? "正在取消临时调光..." : "↺ 取消临时调光（恢复原有自动控灯方案）"}</span>
                 </Button>
               </>
             )}
@@ -1166,13 +1166,13 @@ export function ControlSimulatorView({
                 type="button"
                 size="sm"
                 variant="outline"
-                aria-label={"解除临时控制 " + op.target}
+                aria-label={"取消临时调光 " + op.target}
                 disabled={busyStep !== null || loading}
                 onClick={() => { void runStep("revert", op.operation_id, op); }}
                 className="h-7 gap-1 text-xs"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden />
-                解除临时控制
+                取消临时调光
               </Button>
             )}
           </div>

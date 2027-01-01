@@ -300,9 +300,9 @@ export function EnergyAuditView({
       {/* Header & Chart Mode Switcher */}
       <div className="sl-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl p-3.5">
         <div>
-          <h2 className="text-sm font-bold text-foreground">能耗稽核与硬件亚健康体检</h2>
+          <h2 className="text-sm font-bold text-foreground">用电异常排查与设备隐患巡检</h2>
           <p className="text-xs text-muted-foreground">
-            考核日报 {data?.rate_ranking[0]?.report_date || "待发布"} / 电表日结 {data?.energy_anomalies[0]?.target_date || "待回传"}
+            考核日报 {data?.rate_ranking[0]?.report_date || "待发布"} / 电表日用电 {data?.energy_anomalies[0]?.target_date || "待回传"}
           </p>
         </div>
 
@@ -318,7 +318,7 @@ export function EnergyAuditView({
                 : "border border-border/70 bg-card text-foreground hover:bg-accent",
             )}
           >
-            道路亮灯率与上线率
+            道路亮灯率与在线率
           </button>
           <button
             type="button"
@@ -331,7 +331,7 @@ export function EnergyAuditView({
                 : "border border-border/70 bg-card text-foreground hover:bg-accent",
             )}
           >
-            配电箱日用电异动稽核
+            配电箱日用电异常排查
           </button>
           <Button
             type="button"
@@ -342,7 +342,7 @@ export function EnergyAuditView({
             className="h-7 gap-1 px-2 text-xs"
           >
             <Download className="h-3 w-3" aria-hidden />
-            <span>{exportingKey?.startsWith("energy_audit") ? "导出中..." : "导出能耗稽核"}</span>
+            <span>{exportingKey?.startsWith("energy_audit") ? "导出中..." : "导出用电排查表"}</span>
           </Button>
         </div>
       </div>
@@ -354,29 +354,29 @@ export function EnergyAuditView({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-foreground">
             {chartMode === "rate"
-              ? rateSort === "unlit" ? "按日报未亮盏数从多到少排列" : rateSort === "open" ? "按亮灯率从低到高排列" : "按上线率从低到高排列"
-              : "与前 7 日有效日均电量比，变化达 50% 标记异动"}
+              ? rateSort === "unlit" ? "按日报未亮盏数从多到少排列" : rateSort === "open" ? "按亮灯率从低到高排列" : "按在线率从低到高排列"
+              : "与前 7 日有效日均电量比，变化达 50% 标记异常"}
           </span>
 
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {chartMode === "energy" ? (
               <FilterPills label="电表状态筛选" testId="energy-filter-group" value={energyFilter} onChange={setEnergyFilter}
                 options={[
-                  ["all", "全部", energyGroups.all.length], ["abnormal", "仅看异动与缺抄", energyGroups.abnormal.length],
-                  ["swing", "剧烈波动 ≥50%", energyGroups.swing.length], ["meter_issue", "缺抄与读数待核", energyGroups.meter_issue.length],
+                  ["all", "全部", energyGroups.all.length], ["abnormal", "仅看异常与未抄表", energyGroups.abnormal.length],
+                  ["swing", "剧烈波动 ≥50%", energyGroups.swing.length], ["meter_issue", "未抄表与读数异常", energyGroups.meter_issue.length],
                 ]} />
             ) : (
               <>
                 <FilterPills label="道路亮灯状态筛选" value={rateFilter} onChange={setRateFilter}
                   options={[
                     ["all", "全部", rateGroups.all.length], ["unlit", "存在未亮", rateGroups.unlit.length],
-                    ["offline", "上线率 < 95%", rateGroups.offline.length],
+                    ["offline", "在线率 < 95%", rateGroups.offline.length],
                   ]} />
                 <select aria-label="道路排行排序" value={rateSort} onChange={e => setRateSort(e.target.value)}
                   className="h-8 rounded-md border bg-background px-2">
                   <option value="unlit">未亮盏数最多</option>
                   <option value="open">亮灯率最低</option>
-                  <option value="online">上线率最低</option>
+                  <option value="online">在线率最低</option>
                 </select>
               </>
             )}
@@ -433,7 +433,7 @@ export function EnergyAuditView({
                         >
                           {row.report_date?.slice(5) || "最新日报"} 亮灯 {row.open_rate_pct.toFixed(2)}%
                         </span>
-                        <span className="text-muted-foreground">上线 {row.online_rate_pct.toFixed(2)}%</span>
+                        <span className="text-muted-foreground">在线率 {row.online_rate_pct.toFixed(2)}%</span>
                         {row.unlit_count > 0 ? (
                           <span className="text-destructive">日报考核未亮 {row.unlit_count} 盏</span>
                         ) : null}
@@ -441,7 +441,7 @@ export function EnergyAuditView({
                           type="button"
                           onClick={() =>
                             onSendPrompt(
-                              `请核查 ${row.road} ${row.report_date || "最近一期"} 日报，${row.poles} 杆，上线率 ${row.online_rate_pct.toFixed(2)}%，亮灯率 ${row.open_rate_pct.toFixed(2)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
+                              `请核查 ${row.road} ${row.report_date || "最近一期"} 日报，${row.poles} 杆，在线率 ${row.online_rate_pct.toFixed(2)}%，亮灯率 ${row.open_rate_pct.toFixed(2)}%（日报考核未亮 ${row.unlit_count} 盏），请按末次巡测核对未亮或待核的灯杆及配电箱`,
                             )
                           }
                           className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
@@ -478,10 +478,10 @@ export function EnergyAuditView({
         ) : filteredEnergyRows.length === 0 ? (
           <div className="py-4 text-xs text-muted-foreground">
             {loading
-              ? "正在加载配电箱日用电异动稽核..."
+              ? "正在加载配电箱日用电异常排查..."
               : normalizedSearch && !matchingEnergyRows.length
                 ? "无匹配配电箱记录"
-                : energyFilter === "abnormal" ? "当前无异动或缺抄配电箱" : "暂无符合条件的电表记录"}
+                : energyFilter === "abnormal" ? "当前没有用电异常或未抄表的配电箱" : "暂无符合条件的电表记录"}
           </div>
         ) : (
           <div className="space-y-2 pt-1">
@@ -496,11 +496,11 @@ export function EnergyAuditView({
               const comparable = !noReading && !disabled && item.comparable !== false;
               const prevWidth = Math.min(100, (item.prev_avg_kwh / maxKwh) * 100);
               const currWidth = noReading ? 0 : Math.min(100, (item.latest_kwh / maxKwh) * 100);
-              const prior = item.prior_days === 0 ? "无历史日结" : `前 7 日均值 ${item.prev_avg_kwh} kWh`;
+              const prior = item.prior_days === 0 ? "没有历史用电记录" : `前 7 日均值 ${item.prev_avg_kwh} kWh`;
               const evidence = [
-                item.target_date || "最新日结", prior,
+                item.target_date || "最新日用电", prior,
                 isMissingUpload ? "抄表缺失，需补抄并检查采集链路" : !noReading && `当日 ${item.latest_kwh} kWh`,
-                invalid ? "读数待核" : comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
+                invalid ? "电表读数异常，需现场核实" : comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
               ].filter(Boolean).join("，");
 
               return (
@@ -544,8 +544,8 @@ export function EnergyAuditView({
                                 : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
                       >
-                        {invalid ? "读数待核" : isMissingUpload
-                          ? "抄表未回传/待补抄"
+                        {invalid ? "电表读数异常，需现场核实" : isMissingUpload
+                          ? "未抄表，需补抄"
                           : !comparable ? item.status_label || "暂不比较"
                           : item.delta_pct > 0
                             ? `+${item.delta_pct.toFixed(1)}%`
@@ -557,14 +557,14 @@ export function EnergyAuditView({
                       {!disabled && repairButton({
                         source_kind: "subhealth",
                         source_ref: (isMissingUpload ? "missing_upload/" : item.flag === "normal" ? "meter_check/" : "rtu_energy/") + item.rtu_code,
-                        title: (item.name + " / " + (isMissingUpload ? "电表缺抄待补抄" : isDrop ? "电量骤降核查" : isSpike ? "电量激增核查" : "表计核查")).slice(0, 240),
+                        title: (item.name + " / " + (isMissingUpload ? "未抄表，需补抄" : isDrop ? "电量骤降核查" : isSpike ? "电量激增核查" : "表计核查")).slice(0, 240),
                         cabinet_code: item.rtu_code, road: item.road, suggested_parts: meterParts,
                         severity: item.flag === "drop" || item.flag === "spike" ? "high" : "medium",
                         diagnosis: evidence,
                       }, "建表计核查单")}
                       <button
                         type="button"
-                        onClick={() => onSendPrompt(`请核查配电箱 ${item.name}（${item.rtu_code}）的日结记录。${evidence}`)}
+                        onClick={() => onSendPrompt(`请核查配电箱 ${item.name}（${item.rtu_code}）的每日用电记录。${evidence}`)}
                         className="relative z-10 rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
                       >
                         问小羲
@@ -619,9 +619,9 @@ export function EnergyAuditView({
       {/* Sub-health cards */}
       <div ref={healthRef} className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-          <span className="text-foreground">硬件亚健康体检</span>
-          <FilterPills label="体检项显示范围" value={showAllChecks ? "all" : "issues"}
-            options={[["issues", "仅看有异常项", issueCards.length], ["all", "全部体检项", categoryCards.length]]}
+          <span className="text-foreground">设备隐患巡检</span>
+          <FilterPills label="检查项显示范围" value={showAllChecks ? "all" : "issues"}
+            options={[["issues", "仅看有异常项", issueCards.length], ["all", "全部检查项", categoryCards.length]]}
             onChange={key => {
               setAllChecks(key === "all");
               if (key === "issues" && activeCard?.count === 0) onSelectHealthNode(null);
@@ -629,18 +629,18 @@ export function EnergyAuditView({
         </div>
 
         {data?.plan_checks ? <section className="grid gap-2 text-xs sm:grid-cols-2" aria-label="节能方案检查">
-          <p className="sl-card rounded-xl border-l-4 border-l-orange-500 p-3">临期方案 <strong>{data.plan_checks.expiring} 套</strong>
+          <p className="sl-card rounded-xl border-l-4 border-l-orange-500 p-3">即将到期方案 <strong>{data.plan_checks.expiring} 套</strong>
             {data.plan_checks.expired > 0 && <button type="button"
               className="ml-2 inline-flex gap-1 rounded-md bg-destructive/10 px-2 py-1 font-semibold text-destructive hover:underline"
               onClick={() => onNavigateTab("control", { category: "expired_plans" })}>
               <span>已过期 {data.plan_checks.expired} 套</span>查看续期
             </button>}
             <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span></p>
-          <p className="sl-card rounded-xl border-l-4 border-l-primary p-3">空白道路 <strong>{data.plan_checks.gaps} 条</strong>
+          <p className="sl-card rounded-xl border-l-4 border-l-primary p-3">未配方案道路 <strong>{data.plan_checks.gaps} 条</strong>
             <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
         </section> : <p className="text-xs text-muted-foreground">暂未取得节能方案检查结果</p>}
         {governance && <section aria-label="台账配置进度" className="space-y-2">
-          <p className="text-xs text-muted-foreground">台账配置进度，独立列示。仅体检实核减少的异常影响评分。</p>
+          <p className="text-xs text-muted-foreground">以下是配置进度。复查确认异常减少后，评分才会提高。</p>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {governance.domains.map(d => <button key={d.domain} type="button" onClick={() => onGovernance?.(d.domain)}
               data-testid={"audit-governance-" + d.domain}
@@ -648,9 +648,9 @@ export function EnergyAuditView({
               <span className="block font-semibold text-foreground">{d.title}</span>
               <span className="block text-muted-foreground">{d.note}</span>
               <span className="block">{d.domain === "alarms"
-                ? `原生 ${d.original} 类规则，工作台已启用 ${d.applied} 类`
-                : `原生 ${d.original} 项，工作台已配置 ${d.applied} 项`}</span>
-              <span className="font-semibold text-primary">一键配置治理 →</span>
+                ? `原系统已有 ${d.original} 类规则，本地新增启用 ${d.applied} 类`
+                : `原系统有 ${d.original} 项，工作台已配置 ${d.applied} 项`}</span>
+              <span className="font-semibold text-primary">去批量处理 →</span>
             </button>)}
           </div>
         </section>}
@@ -685,7 +685,7 @@ export function EnergyAuditView({
                   <div className="font-semibold text-foreground">{card.title}</div>
                   {card.summary && card.summary !== card.advice && <p className="text-muted-foreground">{card.summary}</p>}
                   {card.advice && <p className="text-muted-foreground">{card.advice}</p>}
-                  {!!card.deduction && <p className="font-medium">本维度扣 {card.deduction} 分</p>}
+                  {!!card.deduction && <p className="font-medium">此项扣 {card.deduction} 分</p>}
                 </div>
                 <span
                   className={cn(
@@ -693,12 +693,12 @@ export function EnergyAuditView({
                     severityBadgeClass(card.severity),
                   )}
                 >
-                  {card.available === false ? "未取到" : card.count.toLocaleString() + " 条"}
+                  {card.available === false ? "获取失败" : card.count.toLocaleString() + " 条"}
                 </span>
               </button>
               {card.governance_domain && onGovernance && <Button size="sm" variant="outline"
                 className="mt-1 text-primary" onClick={() => { if (card.governance_domain) onGovernance(card.governance_domain); }}>
-                一键配置治理
+                去批量处理
               </Button>}
               </article>
             );
@@ -713,7 +713,7 @@ export function EnergyAuditView({
             className="flex items-center gap-2 rounded-xl border border-primary/40 bg-card p-4 text-xs text-muted-foreground"
           >
             <RefreshCw className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden />
-            <span data-testid="health-detail-loading">正在读取体检明细...</span>
+            <span data-testid="health-detail-loading">正在读取排查明细...</span>
           </div>
         ) : currentDetail ? (
           <div
@@ -749,7 +749,7 @@ export function EnergyAuditView({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    onSendPrompt(`体检项“${currentDetail.title}”本次检出 ${currentDetail.total_count} 条。`
+                    onSendPrompt(`检查项“${currentDetail.title}”本次检出 ${currentDetail.total_count} 条。`
                       + (detailPreviewRows[0] ? "首条样例：" + currentDetail.columns
                         .filter((key) => detailPreviewRows[0][key] != null && !/生产编号|识别码/.test(key))
                         .map((key) => key + " " + formatCellValue(detailPreviewRows[0][key])).join("，") + "。" : "")
@@ -764,7 +764,7 @@ export function EnergyAuditView({
             </div>
 
             {detailPreviewRows.length > 0 && <div className="flex flex-wrap items-center gap-2">
-              <input type="search" data-testid="health-detail-search" aria-label="搜索体检预览明细"
+              <input type="search" data-testid="health-detail-search" aria-label="搜索排查明细"
                 className="h-8 min-w-0 flex-1 basis-52 rounded-md border bg-background px-2"
                 placeholder="搜本表杆号、箱号、道路或关键字..." value={detailSearch}
                 onChange={e => setDetailSearch(e.target.value)} />
@@ -773,7 +773,7 @@ export function EnergyAuditView({
                 className="rounded-md border px-2 py-1 text-primary hover:bg-accent">清空</button>}
             </div>}
             {detailPreviewRows.length === 0 ? (
-              <div className="py-3 text-muted-foreground">{activeCard?.available === false ? "暂未取到检查结果，请刷新重试。" : "当前体检项暂无异常明细。"}</div>
+              <div className="py-3 text-muted-foreground">{activeCard?.available === false ? "检查结果获取失败，请刷新重试。" : "当前检查项暂无异常明细。"}</div>
             ) : !detailRows.length ? (
               <p className="py-3 text-muted-foreground">当前预览中没有匹配记录，可导出完整台账核对。</p>
             ) : (
@@ -821,7 +821,7 @@ export function EnergyAuditView({
                             <td className="sl-health-actions sticky right-0 w-32 min-w-32 bg-card px-1.5 py-1.5 text-center shadow-[-2px_0_4px_#0001] [&_button]:my-0.5">
                               {repairButton({
                                 source_kind: "subhealth", source_ref: ref,
-                                title: (currentDetail.title + " / " + (rowFocus ? targetId : "体检复核")).slice(0, 240),
+                                title: (currentDetail.title + " / " + (rowFocus ? targetId : "隐患复核")).slice(0, 240),
                                 road: rowFocus?.road, cabinet_code: findRowField(row, CAB_COL_KEYS),
                                 pole_code: rowFocus?.pole_code, severity: activeCard?.severity ?? "medium",
                                 diagnosis: [evidence, activeCard?.advice].filter(Boolean).join("。").slice(0, 2000),

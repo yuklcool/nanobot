@@ -19,7 +19,7 @@ from nanobot.smartlight.xlsx_export import Sheet, encode_workbook
 Row = dict[str, Any]
 BJ = timezone(timedelta(hours=8))
 NAMES = {"alarms": "告警误报筛选规则", "coords": "灯杆坐标补录", "circuits": "空回路屏蔽与额定电流调整",
-         "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与空白道路", "power": "单灯额定瓦数校准"}
+         "bindings": "单灯供电回路补绑", "plans": "方案续期、冲突与未配方案道路", "power": "单灯额定瓦数校准"}
 RULE_NAMES = {
     "early_shutoff": "配电箱提前拉闸校时", "sunrise_daylit": "清晨异常亮灯延时", "orphan_ledger": "未绑灯杆的单控台账清理",
     OFFLINE_RULE: "长期离线单独跟进", "contactor_timing": "配电箱与单灯关灯时间缓冲",
@@ -114,7 +114,7 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
     add("bindings", lamps["original"], lamps["automatic"], lamps["original"]-lamps["unbound"],
         f"有 {lamps['manual']} 盏灯需手动指定有负载的回路")
     add("plans", plan_done + len(renew) + clashes + len(city["gaps"]), len(renew)+len(conflicts)+len(gaps),
-        plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，空白道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条"
+        plan_done, f"待续期 {len(renew)} 套，冲突 {clashes} 套，未配方案道路 {len(city['gaps'])} 条，可新配 {len(gaps)} 条"
         + (f"；另有已过期可续期 {len(city['expired_plans'])} 套" if city.get("expired_plans") else ""))
     power = data["power"]
     applied = sum(p["applied"] for p in power)
@@ -131,7 +131,7 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
                         ("待处理误报", noise, remaining), ("待定位灯杆", coords["original"], coords["remaining"]),
                         ("未绑灯具", lamps["original"], lamps["unbound"]),
                         ("即将到期方案", checks["native_expiring"], checks["expiring"]),
-                        ("同刻冲突", clashes+resolved, clashes), ("空白道路", checks["native_gaps"], checks["gaps"]),
+                        ("同刻冲突", clashes+resolved, clashes), ("未配方案道路", checks["native_gaps"], checks["gaps"]),
                         ("健康分", health.get("original_score", health.get("score")), health.get("score")),
                     )
                 ])

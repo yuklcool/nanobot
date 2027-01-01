@@ -106,7 +106,7 @@ def _draft(req: StrategyRequest, data: Row, today: str, saved: dict[str, Row]) -
     name = data["names"].get(req.plan_id, "")
     steps: list[Row] = [s for s in data["steps"] if req.plan_id and s["plan_id"] == req.plan_id]
     if req.plan_id and not steps:
-        raise SmartLightError("原方案已变化，请刷新时间轴。")
+        raise SmartLightError("原方案已变化，请刷新现行控灯方案。")
     if steps:
         roads = sorted({data["streets"][k] for s in steps for k in s["streets"] or () if k in data["streets"]})
     if req.cabinet or req.pole:
@@ -156,7 +156,7 @@ def _draft(req: StrategyRequest, data: Row, today: str, saved: dict[str, Row]) -
         for unit in node.units:
             if unit.effect and unit.effect not in effects and len(effects) == 1:
                 if any(other.effect in effects or not other.effect for other in node.units):
-                    notes.append(f"{unit.effect}未匹配，保留已有动作，请移除多余单元")
+                    notes.append(f"{unit.effect}未匹配，保留已有动作，请删除多余规则")
                 else:
                     notes.append(f"{unit.effect}未匹配，已改为{next(iter(effects))}，请复核")
                     unit.effect = next(iter(effects))
@@ -228,7 +228,7 @@ async def strategy(req: StrategyRequest, now: datetime, ledger: SmartLightOpsLed
         dates = dict(today=today, winter=today[:4]+"-12-22", summer=today[:4]+"-06-21",
                      yesterday=(now.date()-timedelta(days=1)).isoformat())
         if not all(day in days for day in dates.values()):
-            raise SmartLightError("天文日出落时刻不完整，请先核对。")
+            raise SmartLightError("日出日落时间不完整，请先核对。")
         return dict(arms=arms, solar={k: days[d] for k, d in dates.items()}, flags=raw["flags"] or [],
                     streets=streets, names=names, steps=steps, effects=data["effects"], sides=data["sides"])
 
@@ -258,7 +258,7 @@ async def strategy(req: StrategyRequest, now: datetime, ledger: SmartLightOpsLed
             return dict(rows=rows)
         targets = [r for r in rows if r["state"] == "有差异" and r["controller"]]
         if preview["errors"] or not targets or spec.channel != "lamp":
-            raise SmartLightError("没有可补发的单灯档位差异。")
+            raise SmartLightError("没有需要补发的灯具亮度差异。")
         payload["targets"] = targets
         ledger.save_lighting(key, payload, receipt=True)
         return dict(receipt=key[:8], count=len(targets))
@@ -282,7 +282,7 @@ async def strategy(req: StrategyRequest, now: datetime, ledger: SmartLightOpsLed
             ORDER BY sunrise_set_date""", request_id="studio-calendar")
         payload["calendar"] = {r["day"]: dict(sunrise=r["sunrise"], sunset=r["sunset"]) for r in days}
         if len(payload["calendar"]) != (spec.end - spec.start).days + 1:
-            raise SmartLightError("生效日期内的天文时刻不完整，请缩短日期范围。")
+            raise SmartLightError("生效期内的日出日落时间不完整，请缩短日期范围。")
     payload.update(curve=preview["curve"], close=preview["close"], open=preview["open"],
                    branches=preview["targets"] if spec.sync_relay or spec.channel == "relay" else [],
                    ratings=preview["ratings"] if spec.sync_rating else [])
@@ -290,6 +290,6 @@ async def strategy(req: StrategyRequest, now: datetime, ledger: SmartLightOpsLed
     for sun in {(s["sunset"], s["sunrise"]) for s in calendar.values()}:
         ticks = [minute(n, dict(sunset=sun[0], sunrise=sun[1])) for n in spec.nodes]
         if ticks != sorted(set(ticks)):
-            raise SmartLightError("生效期内天文时间与固定时段交叉，请调整时段。")
+            raise SmartLightError("生效期内的日出日落时间与固定时段冲突，请调整时段。")
     ledger.save_lighting(key, payload)
     return dict(saved=True, id=key)

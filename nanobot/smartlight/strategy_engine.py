@@ -110,7 +110,7 @@ def parse_intent(text: str, effects: list[str]) -> list[Node]:
         if match[1]:
             offset = int(match[3] or 0) * (-1 if match[2] in ("前", "提前") else 1)
             if abs(offset) > 180:
-                raise SmartLightError("日出落偏移最多三小时。")
+                raise SmartLightError("相对日出或日落的提前和推迟时间不能超过 3 小时。")
             units = parse_units(part, effects)
             if match[1] == "日出" and not re.search("亮|调光|%|％|开灯", part):
                 units = [Unit(mode="off")]
@@ -122,7 +122,7 @@ def parse_intent(text: str, effects: list[str]) -> list[Node]:
             nodes.append(Node(kind="fixed", clock=f"{int(match[4]):02}:{m:02}", units=parse_units(part, effects)))
     if not times:
         if text.strip() and not re.search("百分|亮|关灯|调光|%|％|分闸|合闸|开启", text):
-            raise SmartLightError("请补充开关灯时刻或亮度。")
+            raise SmartLightError("请补充开关灯时间或亮度。")
         nodes.append(Node(kind="fixed", clock="23:00", units=parse_units(text or "调光70%", effects)))
     if nodes[0].kind == "fixed":
         nodes.insert(0, Node(kind="sunset", units=[Unit()]))
@@ -165,7 +165,7 @@ def evaluate(spec: Draft, arms: list[Row], sun: Row) -> Row:
     relay = spec.channel == "relay"
     silent = set(spec.roads) - {a["road"] for a in selected if a["online"]}
     if silent and not relay:
-        errors.append("无近期单控应答：" + "、".join(sorted(silent)))
+        errors.append("近期没有单灯控制器回复的道路：" + "、".join(sorted(silent)))
     shared = {a["branch"] for a in arms if a["road"] not in spec.roads}
     blocked = {a["branch"] for a in selected if a["locked"] or a["branch"] in shared}
     if spec.pole:
@@ -177,7 +177,7 @@ def evaluate(spec: Draft, arms: list[Row], sun: Row) -> Row:
         errors.append("没有可独立控制的安全支路，请核对供电归属")
     times = [minute(n, sun) for n in spec.nodes]
     if times != sorted(set(times)):
-        errors.append("请按正午到次日正午顺序排列时段，合并同刻动作")
+        errors.append("请按傍晚到次日清晨的顺序排列，并合并同一时间的动作")
     duration = [max(0, end-start) for start, end in zip(times, [*times[1:], 1440], strict=True)]
     loads = [0.0] * len(times)
     rated = 0.0
@@ -198,7 +198,7 @@ def evaluate(spec: Draft, arms: list[Row], sun: Row) -> Row:
                 matched.add((i, j))
                 hits.add(level(u, arm, spec.stagger))
             if len(hits) > 1:
-                errors.append(f"{clock(times[i])} 同灯有不同动作")
+                errors.append(f"{clock(times[i])} 同一盏灯在同一时间有两条冲突指令")
             if hits:
                 value = max(hits)
             if spec.protect and arm["special"] == "保护" and i < len(times)-1:
@@ -217,7 +217,7 @@ def evaluate(spec: Draft, arms: list[Row], sun: Row) -> Row:
     for i, node in enumerate(spec.nodes):
         for j, u in enumerate(node.units):
             if (i, j) not in matched:
-                errors.append(f"第{i+1}段第{j+1}单元未匹配灯具")
+                errors.append(f"第 {i+1} 段的第 {j+1} 条规则未匹配到灯具")
             if relay and (u.side or u.effect or u.numbers or u.pct != 100 or u.mode not in ("all", "off")):
                 errors.append("接触器只能整路合闸或分闸")
     if not relay and (not rated or any(a["watts"] <= 0 and a["values"][0] is not None for a in outputs)):
@@ -234,7 +234,7 @@ def evaluate(spec: Draft, arms: list[Row], sun: Row) -> Row:
             if actions[-1] != "off":
                 errors.append(f"{branch}缺少分闸动作")
     if relay and any(u.roads for n in spec.nodes for u in n.units):
-        errors.append("接触器请按整条支路编排，不可单独限制道路")
+        errors.append("接触器请按整条支路设置，不可单独限制道路")
     if not relay and any(u.branch for n in spec.nodes for u in n.units):
         errors.append("单灯方案不能指定接触器支路")
     if len(times) < 2 or (not relay and (loads[-1] or not loads[0])):

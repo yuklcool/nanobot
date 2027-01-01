@@ -2658,7 +2658,7 @@ async def test_hezhou_all_12_agent_tools_exact_columns_and_live_data() -> None:
     res_exec = await svc.execute_operation(prop_lamp)
     assert res_exec.status == "applied"
     assert res_exec.receipt_code is not None and res_exec.receipt_code.startswith("REHEARSAL-")
-    assert "预演回执（实控开关未开启，未动现场电闸）" in res_exec.message
+    assert "模拟记录已生成（未开启现场控灯权限，未操作现场设备）" in res_exec.message
 
     # RTU switch protects 24h external_power_flag relay 4
     prop_rtu = await svc.propose_operation(
@@ -2692,7 +2692,7 @@ def test_shift_handover_plan_summary(plans: dict[str, int], expected: str | None
         )
     finally:
         ledger.close()
-    assert exported["filename"] == "示例市照明早班值班交接单_20270101.xlsx"
+    assert exported["filename"] == "示例市照明值班交接单_20270101.xlsx"
     book = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
     assert len(book.worksheets) == 5
     overview = dict(book["值班总览与研判"].values)
@@ -2835,7 +2835,7 @@ async def test_hezhou_all_8_canvas_rpcs_ops_ledger_persistence_and_live_dispatch
     conf = await svc.act_canvas_control(step="confirm", operation_id=op_id, target="景观大道")
     assert conf["stage"] == "applied"
     assert conf["rehearsal"] is True
-    assert "预演回执（实控开关未开启，未动现场电闸）" in conf["result"]["message"]
+    assert "模拟记录已生成（未开启现场控灯权限，未操作现场设备）" in conf["result"]["message"]
     assert smartweb_writes == []  # Hardware untouched!
 
     with pytest.raises(SmartLightConflictError):
@@ -4177,7 +4177,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     assert briefing["scale"]["expiring_plans"] == 13
     insight = next(i for i in briefing["insights"] if i["id"] == "insight-subhealth-audit")
     assert insight["ask_prompt"].startswith("帮我梳理全城")
-    assert "3 台待补抄、6 台读数待核" in insight["detail"]
+    assert "3 台未抄表、6 台读数异常待查" in insight["detail"]
     alm_all = await svc.get_canvas_alarms(filter="all")
     alm_cab = await svc.get_canvas_alarms(filter="cabinet")
     alm_lamp = await svc.get_canvas_alarms(filter="lamp")
@@ -4220,6 +4220,7 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
     # 6) Audit MISSING_METER_UPLOAD (0116/0117/0119 not -100% drop), :5100 paged_total == detail total_count, & lossless XLSX!
     audit = await svc.get_canvas_audit(chart_mode="energy", health_node="power_deviation")
     assert briefing["health_summary"] == audit["health_summary"]
+    assert "获取失败的检查项不扣分" in audit["health_summary"]["rule"]
     assert len(audit["energy_anomalies"]) == 131
     by_rtu = {r["rtu_code"]: r for r in audit["energy_anomalies"]}
     for code in ("07740116", "07740117", "07740119"):
@@ -4238,10 +4239,16 @@ async def test_v3_exact_street_plans_alarms_badge_control_pagination_energy_and_
 
     xlsx_energy = await svc.export_canvas_xlsx(kind="energy_audit")
     assert xlsx_energy["row_count"] == 131
+    energy_sheet = openpyxl.load_workbook(io.BytesIO(base64.b64decode(xlsx_energy["base64"]))).worksheets[0]
+    assert energy_sheet.title == "配电箱日用电异常排查"
+    assert energy_sheet["A1"].value == "终端编号" and energy_sheet["H1"].value == "核查结果"
+    assert {r[0] for r in energy_sheet.values if r[-1] == "未抄表，需补抄"} == {
+        code for code, row in by_rtu.items() if row["flag"] == "missing_upload"
+    }
     handover = await svc.export_canvas_xlsx(kind="shift_handover")
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(handover["base64"])))
     assert wb.worksheets[1].max_row == 6
-    missing = [r for r in wb.worksheets[2].values if r[0] == "抄表缺失待补抄"]
+    missing = [r for r in wb.worksheets[2].values if r[0] == "未抄表，需补抄"]
     assert {r[1] for r in missing} == {"07740116", "07740117", "07740119"}
     assert all(r[-2:] == (None, None) for r in missing)
     xlsx_subhealth = await svc.export_canvas_xlsx(kind="subhealth_sheet", node="power_deviation")
@@ -4539,19 +4546,22 @@ async def test_handover_and_control_ledger_reopen(tmp_path: Path) -> None:
     await svc.act_canvas_shift_note(CreateNote(action="create", content="复核夜间抢修", pinned=True))
     await svc.act_canvas_work_order(CreateOrder(action="create", title="补换驱动", road="桃源路"))
     exported = await svc.export_canvas_xlsx(kind="shift_handover")
-    assert exported["filename"] == "贺州照明早班值班交接单_20261226.xlsx"
+    assert exported["filename"] == "照明值班交接单_20261226.xlsx"
     assert not any(call["request_id"] in {"canvas-brief-cabs", "canvas-handover-cabs"} for call in calls)
     for request_id in ("canvas-alarms", "canvas-handover-q52"):
         assert sum(call["request_id"] == request_id for call in calls) == 1
     wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
-    assert wb.sheetnames == ["值班总览与研判", "待处置配电箱与单灯", "能耗异动与缺抄表", "本班操作与消警台账", "抢修工单全量台账"]
+    assert wb.sheetnames == ["值班总览与研判", "待处置配电箱与单灯", "用电异常与未抄表", "本班控灯与告警处理记录", "抢修工单全量台账"]
     overview, repairs, energy, logs, orders = wb.worksheets
+    assert "今日日出日落时间" in dict(overview.values)
+    assert (energy["A1"].value, energy["B1"].value) == ("异常类型", "终端编号")
+    assert "故障原因说明" in next(orders.values)
     assert "复核夜间抢修" in dict(overview.values)["重点 / 交接提醒"]
     for ws in wb:
         assert ws["A2"].alignment.wrap_text and ws.print_title_rows and ws.page_setup.fitToWidth == 1
     assert dict(overview.values)["抢修工单待办（张）"] == 1
     assert "在用配电箱在线率（%）" in dict(overview.values)
-    assert "单灯上线率（%）" in dict(overview.values)
+    assert "单灯在线率（%）" in dict(overview.values)
     assert orders["B2"].value == "待派单" and orders["D2"].value == "补换驱动"
     assert dict(overview.values)["告警待办（项）"] == repairs.max_row - 1
     assert dict(overview.values)["亮灯率（%）"] == 98.52

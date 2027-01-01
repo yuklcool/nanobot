@@ -97,7 +97,7 @@ DIAGNOSIS_NODE_BY_KEY: dict[str, DiagnosisNodeSpec] = {spec.node: spec for spec 
 
 DIMENSIONS = {
     "safety": "安全与供电隐患", "hardware": "光源与硬件衰减",
-    "meter": "计量与电表健康", "records": "通信与台账完整性",
+    "meter": "计量与电表健康", "records": "通信与档案完整性",
 }
 
 
@@ -132,8 +132,8 @@ def health_summary(cards: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "score": overall, "original_score": original_score, "grade": grade, "dimensions": dimensions,
         "checked": sum(d["checked"] for d in dimensions), "total": len(cards),
-        "rule": "每维从100分起，按紧急、高、中、低风险每档扣8、6、4、2分。单项达到1、10、50、200条各扣一档，最低0分。"
-                "已核实治理的体检项按原扣分乘剩余比例，与当前档取较低值。四维等权平均保留一位小数，90分起优秀，75分起良好，60分起需关注，低于60分为高风险。各项独立计分，未取到的数据不参与扣分。",
+        "rule": "每类检查从 100 分起，最低 0 分。每个检查项的异常数达到 1、10、50、200 条时各扣一档。紧急、高、中、低风险每档分别扣 8、6、4、2 分。"
+                "异常减少后，按剩余比例折算原扣分，与当前档位扣分取较小值。综合分取四类评分的平均值，保留一位小数。90 分起为优秀，75 分起为良好，60 分起为需关注，低于 60 分为高风险。获取失败的检查项不扣分。",
     }
 
 

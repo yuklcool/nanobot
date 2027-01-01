@@ -200,7 +200,7 @@ async def test_live_reads_request_shaping_and_record_normalization() -> None:
     assert briefing["scale"]["rtus_online"] == 9
     assert briefing["kpis"]["saving_potential_kwh_month"] is None
     handover = await svc.export_canvas_xlsx(kind="shift_handover")
-    assert handover["filename"] == "照明早班值班交接单_20261225.xlsx"
+    assert handover["filename"] == "照明值班交接单_20261225.xlsx"
     for tool_name, res in checks:
         assert res.source_mode == "live"
         assert len(res.records) > 0
