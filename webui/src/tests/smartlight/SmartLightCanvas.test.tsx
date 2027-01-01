@@ -3022,6 +3022,47 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }
   });
 
+  it("filters only pending alarms with open linked orders and copies a verdict or raw evidence", async () => {
+    const data = normalizeAlarms({ clusters: [
+      { event_id: "A", kind: "cabinet", title: "甲箱停电" },
+      { event_id: "B", kind: "lamp", title: "乙杆漏电" },
+      { event_id: "C", kind: "lamp", title: "丙杆灭灯" },
+      { event_id: "D", kind: "lamp", title: "丁杆灭灯", road: "东路", evidence: "有电无功率",
+        evidence_detail: { verdict: "主道灯未亮" } },
+      { event_id: "E", kind: "lamp", title: "戊杆离线", road: "西路", evidence: "连续离线" },
+    ] });
+    const board = normalizeWorkBoard({ notes: [], orders: [
+      ...["pending", "in_progress", "verified", "closed"].map((status, i) => ({
+        source_kind: "alarm_cluster", source_ref: "ABCD"[i], order_id: "R" + i, status,
+      })),
+      { source_kind: "pole", source_ref: "E", order_id: "R5", status: "pending" },
+    ] });
+    const panel = (filter: CanvasAlarmFilter, linked = true) => <ToastProvider>
+      <AlarmsFunnelView data={data} board={linked ? board : undefined} filter={filter} loading={false}
+        onFilterChange={vi.fn()} onDispose={vi.fn()} onNavigateTab={vi.fn()} onExportRepairXlsx={vi.fn()} onSendPrompt={vi.fn()} />
+    </ToastProvider>;
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const view = render(panel("all"));
+    const toggle = screen.getByTestId("alarms-unassigned-toggle");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(2);
+    expect(screen.getByTestId("alarm-filter-all")).toHaveTextContent("(5)");
+    const card = within(screen.getByTestId("alarm-cluster-D"));
+    fireEvent.click(card.getByTestId("alarm-copy-summary"));
+    expect(await card.findByText("已复制")).toBeVisible();
+    expect(write).toHaveBeenCalledWith("【路灯故障】丁杆灭灯 / 道路：东路 / 结论：主道灯未亮");
+    fireEvent.click(within(screen.getByTestId("alarm-cluster-E")).getByText("复制故障"));
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith("【路灯故障】戊杆离线 / 道路：西路 / 结论：连续离线"));
+    fireEvent.click(toggle);
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(5);
+    for (const mode of ["disposed", "recovered", "plan_false", "all"] as const) {
+      view.rerender(panel(mode, mode !== "all"));
+      expect(screen.queryByTestId("alarms-unassigned-toggle")).toBeNull();
+    }
+  });
+
   it("sorts all pending faults before paging and combines the top seven exact types with search", () => {
     const data = normalizeAlarms({ clusters: [
       { event_id: "A", kind: "cabinet", title: "甲箱", alarm_name: "支路漏电", alarm_first_at: "2027-01-01 01:00:00" },
@@ -4486,6 +4527,41 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByTestId("briefing-kpi-health"));
       await screen.findByRole("region", { name: "全城照明健康综合评分" });
       expect(socket.sent.some((x) => x.action === "smartlight.canvas.control_act")).toBe(false);
+    } finally { close(); }
+  });
+
+  it("remembers six confirmed searches, repeats a recent keyword and clears local history", async () => {
+    const key = "smartlight_recent_searches";
+    localStorage.setItem(key, JSON.stringify(["甲路", "乙路", "丙路", "丁路", "戊路", "己路"]));
+    const { socket, close } = workspace();
+    const search = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: /搜索道路、配电箱、灯杆或告警/ }));
+      return within(await screen.findByRole("dialog", { name: "全局搜索" }));
+    };
+    try {
+      const first = await search();
+      const input = first.getByRole("searchbox");
+      fireEvent.change(input, { target: { value: "  测试路  " } });
+      await first.findByText(/53 条告警/);
+      expect(localStorage.getItem(key)).not.toContain("测试路");
+      fireEvent.click(first.getByText(/53 条告警/));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const second = await search();
+      const recent = within(second.getByTestId("global-search-recent"));
+      expect(recent.getByText("最近搜索")).toBeVisible();
+      expect(recent.queryByText("己路")).toBeNull();
+      fireEvent.click(recent.getByText("丙路"));
+      expect(second.getByRole("searchbox")).toHaveValue("丙路");
+      await second.findByText(/53 条告警/);
+      expect(socket.sent.filter(r => r.action === "smartlight.canvas.global_search").at(-1)?.payload).toMatchObject({ query: "丙路" });
+      fireEvent.keyDown(second.getByRole("searchbox"), { key: "Enter" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(["丙路", "测试路", "甲路", "乙路", "丁路", "戊路"]);
+      const third = await search();
+      fireEvent.click(within(third.getByTestId("global-search-recent")).getByText("清空"));
+      expect(third.queryByTestId("global-search-recent")).toBeNull();
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(third.getByTestId("search-quick-chips")).toBeVisible();
     } finally { close(); }
   });
 
@@ -6002,6 +6078,45 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByText("让小羲深度诊断此杆巡测"));
       expect(send).toHaveBeenCalledWith(expect.stringContaining(verdict));
     } finally { view.unmount(); }
+  });
+
+  it("downloads the selected arm's complete monitoring period as UTF-8 CSV with safe names and missing values", async () => {
+    const code = '东路/1,"甲"';
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:monitor");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    let filename = "";
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download;
+    });
+    render(<ToastProvider><PolePatrolDrawer target={{ pole_code: code }} onLoad={vi.fn().mockResolvedValue({
+      pole_code: code, hours: 24, alarms: [], past_alarms: [], verdict_tone: "ok", verdict_text: "监测正常",
+      arms: [{ alone_lamp_id: "main", effect: "主道灯", points: [
+        { cop_date: "2027-01-01 21:10:03", switch_on: true, voltage_v: 232.1, current_a: 0.19,
+          active_w: 42.13, power_factor: 0.957, dimming: 70, event_kind: "normal" },
+        { cop_date: "2027-01-01 21:20:03", switch_on: false, voltage_v: null, current_a: 0,
+          active_w: 0, power_factor: null, dimming: 0, event_kind: "switch" },
+      ] }, { alone_lamp_id: "side", effect: "辅道灯", points: [] }],
+    })} onArchive={vi.fn()} onRepair={vi.fn()} onClose={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    fireEvent.click(await screen.findByText("仅调光切换与告警点"));
+    fireEvent.click(screen.getByTestId("patrol-export-csv"));
+    expect(filename).toBe("东路_1,_甲__监测记录.csv");
+    const blob = create.mock.calls[0][0] as Blob;
+    expect(blob.type).toContain("text/csv");
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob);
+    });
+    expect([...new Uint8Array(bytes, 0, 3)]).toEqual([239, 187, 191]);
+    expect(new TextDecoder().decode(bytes).trimEnd().split("\r\n")).toEqual([
+      "灯杆编号,灯臂,监测时间,状态,电压(V),电流(A),功率(W),功率因数,调光(%)",
+      '"东路/1,""甲""",主道灯,2027-01-01 21:10:03,开,232.1,0.19,42.13,0.957,70',
+      '"东路/1,""甲""",主道灯,2027-01-01 21:20:03,关,,0,0,,0',
+    ]);
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:monitor"));
+    fireEvent.click(screen.getByRole("button", { name: "辅道灯" }));
+    expect(screen.queryByTestId("patrol-export-csv")).toBeNull();
   });
 
   it("expands arm timelines independently and keeps ambiguous alarms off both curves", async () => {

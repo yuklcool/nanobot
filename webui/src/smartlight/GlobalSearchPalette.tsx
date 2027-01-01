@@ -7,6 +7,20 @@ import { cabinetGroup, cabinetLabels, cabinetReadings, normalizeSearch, type Can
 import { poleStatusLabel } from "./map-geometry";
 import { cabinetIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind, type PoleVisualKind } from "./map-icons";
 
+const recentKey = "smartlight_recent_searches";
+const recentLimit = 6;
+
+function readRecent(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(recentKey) ?? "[]");
+    if (!Array.isArray(saved)) return [];
+    const words = saved.filter((word): word is string => typeof word === "string" && word.length <= 80);
+    return [...new Set(words.map(word => word.trim()).filter(Boolean))].slice(0, recentLimit);
+  } catch {
+    return [];
+  }
+}
+
 const searchHint = "输入道路、箱号、灯杆号或告警类型";
 const searchExamples = "（如 0085、漏电、过流）";
 
@@ -83,6 +97,7 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
   const [{ input, immediate }, setQuery] = useState({ input: "", immediate: false });
   const [results, setResults] = useState<Hit[] | null>(null);
   const [index, setIndex] = useState(0);
+  const [recent, setRecent] = useState(readRecent);
   const [failed, setFailed] = useState(false);
   const active = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -117,7 +132,23 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
     active.current?.scrollIntoView?.({ block: "nearest" });
   }, [index, results]);
 
+  function saveRecent(words: string[]) {
+    setRecent(words);
+    try {
+      if (words.length) localStorage.setItem(recentKey, JSON.stringify(words));
+      else localStorage.removeItem(recentKey);
+    } catch {
+      // Storage may be disabled. Keep the current search usable.
+    }
+  }
+
+  function remember() {
+    const word = input.trim();
+    if (word) saveRecent([word, ...recent.filter(value => value !== word)].slice(0, recentLimit));
+  }
+
   function choose(item: Hit) {
+    remember();
     onNavigate(item.focus.event_id ? "alarms" : "topology", item.focus);
   }
 
@@ -133,7 +164,15 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
             placeholder={searchHint + searchExamples}
             onChange={(e) => updateQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || !results?.length) return;
+              if (e.nativeEvent.isComposing || !input.trim()) return;
+              if (!results?.length) {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  remember();
+                  if (!immediate) updateQuery(input, true);
+                }
+                return;
+              }
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
                 setIndex((index + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length);
@@ -147,6 +186,20 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
           </span>}
         </div>
         <div className="min-h-0 overflow-y-auto overscroll-contain text-xs">
+          {!input.trim() && recent.length > 0 && (
+            <section data-testid="global-search-recent" className="space-y-1.5 border-b pb-2">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold">最近搜索</h3>
+                <button type="button" className="px-2 py-1 text-muted-foreground hover:text-primary"
+                  onClick={() => saveRecent([])}>清空</button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {recent.map(word => <button key={word} type="button" title={word}
+                  className="max-w-full truncate rounded-full bg-muted px-2.5 py-1.5 hover:bg-accent"
+                  onClick={() => updateQuery(word, true)}>{word}</button>)}
+              </div>
+            </section>
+          )}
           {!input.trim() && (
             <section data-testid="search-quick-chips" className="space-y-2 pt-2">
               <h3 className="font-semibold">高频安全与故障快捷搜索</h3>
@@ -177,12 +230,12 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
                   <span className="mt-0.5 block whitespace-pre-line leading-5 text-muted-foreground">{item.detail}</span>
                 </button>
                 {item.code && <div className="flex gap-1 py-1">
-                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onHistory(item.code!)}>历史曲线</button>
+                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => { remember(); onHistory(item.code!); }}>历史曲线</button>
                   <button className="rounded-md border bg-card px-2 py-1.5" type="button"
-                    onClick={() => onNavigate("control", { target_type: "cabinet", target: item.code, cabinet_code: item.code })}>模拟控灯</button>
+                    onClick={() => { remember(); onNavigate("control", { target_type: "cabinet", target: item.code, cabinet_code: item.code }); }}>模拟控灯</button>
                 </div>}
                 {item.poleCode && onPatrol && <div className="flex gap-1 py-1">
-                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onPatrol(item.poleCode!)}>监测核查</button>
+                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => { remember(); onPatrol(item.poleCode!); }}>监测核查</button>
                 </div>}
               </div>
             </div>

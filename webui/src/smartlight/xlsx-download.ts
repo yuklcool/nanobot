@@ -19,10 +19,14 @@ export function triggerBase64XlsxDownload(payload: CanvasExportXlsxResponse): vo
   const blob = new Blob([bytes], {
     type: payload.mime_type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
+  triggerBlobDownload(blob, payload.filename || "照明现场导出单.xlsx");
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = payload.filename || "贺州照明现场导出单.xlsx";
+  anchor.download = filename;
   anchor.rel = "noopener";
   anchor.style.display = "none";
   document.body.appendChild(anchor);

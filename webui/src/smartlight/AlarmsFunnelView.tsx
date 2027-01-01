@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Wrench, Zap 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { cn } from "@/lib/utils";
 import type {
   AlarmCalibration,
@@ -160,6 +161,16 @@ function resolveClusterValidRoad(cluster: CanvasAlarmCluster): string | undefine
   return road;
 }
 
+function CopyFaultSummary({ cluster }: { cluster: CanvasAlarmCluster }) {
+  const road = resolveClusterValidRoad(cluster) || cluster.road || "待核实";
+  const verdict = cluster.evidence_detail?.verdict || cluster.evidence || "待现场核实";
+  const { copied, copy } = useCopyFeedback(`【路灯故障】${cluster.title} / 道路：${road} / 结论：${verdict}`);
+  return <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+    data-testid="alarm-copy-summary" onClick={() => void copy()}>
+    {copied ? "已复制" : "复制故障"}
+  </Button>;
+}
+
 function buildTopologyFocusForCluster(cluster: CanvasAlarmCluster): SmartLightCanvasFocusTarget {
   const validRoad = resolveClusterValidRoad(cluster);
   const isCabinetOrRtu =
@@ -249,6 +260,7 @@ export function AlarmsFunnelView({
   const [pickedType, setPickedType] = useState<{ name: string; group: AlarmGroup }>();
   const [sort, setSort] = useState<AlarmSort>("priority");
   const [quickType, setQuickType] = useState("");
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
   const [focusKeyword, setFocusKeyword] = useState(initialKeyword);
   const keyword = focusedEvent ? focusKeyword ?? "" : savedKeyword ?? localKeyword;
   const setKeyword = onKeyword ?? setLocalKeyword;
@@ -261,6 +273,7 @@ export function AlarmsFunnelView({
     pendingScroll.current = initialEvent;
     setPickedType(undefined);
     setQuickType("");
+    setUnassignedOnly(false);
     setFocusedEvent(initialEvent);
     setFocusKeyword(initialKeyword);
   }, [focusSeq, initialEvent, initialKeyword, isActive]);
@@ -326,6 +339,8 @@ export function AlarmsFunnelView({
   }, [allClusters, data?.funnel.category_counts]);
 
   const pendingMode = !noiseMode && filter !== "disposed" && filter !== "recovered";
+  const canCheckOrders = pendingMode && !!(board || onRepair || onOrders);
+  const filterUnassigned = canCheckOrders && unassignedOnly;
   const categoryClusters = useMemo(() => {
     return allClusters.filter((c) => {
       const recovered = c.recovered || c.kind === "recovered";
@@ -341,9 +356,10 @@ export function AlarmsFunnelView({
         || c.disposed) {
         return false;
       }
-      return true;
+      const order = filterUnassigned && orders.get(c.event_id);
+      return !order || order.status === "closed";
     });
-  }, [allClusters, filter]);
+  }, [allClusters, filter, filterUnassigned, orders]);
 
   const topTypes = useMemo(() => {
     if (!pendingMode) return [];
@@ -759,6 +775,15 @@ export function AlarmsFunnelView({
           <option value="newest">最新发生优先</option>
           <option value="oldest">持续最久优先</option>
         </select>}
+        {canCheckOrders && <button type="button" data-testid="alarms-unassigned-toggle" aria-pressed={unassignedOnly}
+          disabled={board === null} title={board === null ? "工单列表暂不可用" : "隐藏已关联未关闭工单的告警"}
+          className="h-8 rounded-lg border border-border px-2.5 hover:bg-accent aria-pressed:border-primary/50 aria-pressed:bg-primary/10 aria-pressed:text-primary disabled:opacity-50"
+          onClick={() => {
+            if (focusedEvent) changeKeyword("");
+            setUnassignedOnly(!unassignedOnly);
+            setSelected(new Set());
+            setVisibleLimit(PAGE_SIZE);
+          }}>仅看未转工单</button>}
         {pendingIds.length > 0 && (
           <>
             <label className="inline-flex items-center gap-1.5">
@@ -934,6 +959,7 @@ export function AlarmsFunnelView({
                     </div>
 
                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                      {pendingMode && <CopyFaultSummary cluster={cluster} />}
                       {onPatrol && target.pole_code && (
                         <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
                           onClick={() => onPatrol({ pole_code: target.pole_code!, event: cluster.event_id })}>

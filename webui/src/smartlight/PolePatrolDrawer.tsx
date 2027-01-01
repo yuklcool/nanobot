@@ -4,6 +4,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { hasValidCoord } from "./map-geometry";
+import { triggerBlobDownload } from "./xlsx-download";
 import type { CreateRepair, PatrolAlarm as Alarm, PatrolPoint } from "./types";
 
 export type PatrolTarget = { pole_code: string; hours?: 24 | 48; event?: string; effect?: string };
@@ -22,6 +23,22 @@ const time = (date: string) => Date.parse(date.replace(" ", "T") + "+08:00");
 const factor = (p: PatrolPoint) => p.power_factor?.toFixed(2) ?? "-";
 const switchText = (p: PatrolPoint) => p.switch_on == null ? "未知" : p.switch_on ? "开" : "关";
 const pill = "rounded-md border border-border px-2 py-1.5 hover:bg-muted aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary";
+
+function csvCell(value: string | number | null | undefined) {
+  if (typeof value !== "string") return value ?? "";
+  const text = /^\s*[=+@-]/.test(value) ? "'" + value : value;
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+function exportPatrolCsv(code: string, effect: string, points: PatrolPoint[]) {
+  const rows = points.map(p => [
+    code, effect, p.cop_date, switchText(p), p.voltage_v, p.current_a, p.active_w, p.power_factor, p.dimming,
+  ].map(csvCell).join(","));
+  const header = "灯杆编号,灯臂,监测时间,状态,电压(V),电流(A),功率(W),功率因数,调光(%)";
+  const csv = new Blob(["\uFEFF", [header, ...rows].join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const name = code.replace(/[\\/:*?"<>|\p{Cc}]/gu, "_");
+  triggerBlobDownload(csv, name + "_监测记录.csv");
+}
 
 function Trace({ points, index, rated, events, select }: {
   points: PatrolPoint[]; index: number; rated: number | null; events: Alarm[]; select: (i: number) => void;
@@ -462,7 +479,14 @@ function Verification({ data, target, archive, busy, repair }: {
         events={related} select={i => setStamp(points[i].cop_date)} /> : !alarm && <p>暂无对应巡测记录</p>}
     </section>
     <section className="space-y-2">
-      <h3 className="font-semibold">③ 原始巡测记录明细表</h3>
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <h3 className="font-semibold">③ 监测记录明细表</h3>
+        {points.length > 0 && <button type="button" data-testid="patrol-export-csv" className={pill}
+          title="导出当前灯臂在所选时段的全部采样"
+          onClick={() => exportPatrolCsv(data.pole_code, arm?.effect || alarm?.effect || "待核实", points)}>
+          导出监测 CSV
+        </button>}
+      </div>
       <div className="flex flex-wrap gap-1">
         <button type="button" className={pill} aria-pressed={!onlyEvents} onClick={() => setOnlyEvents(false)}>全部采样 ({points.length})</button>
         <button type="button" className={pill} aria-pressed={onlyEvents} onClick={() => setOnlyEvents(true)}>仅调光切换与告警点</button>
