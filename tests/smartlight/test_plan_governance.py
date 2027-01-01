@@ -112,6 +112,7 @@ async def test_expired_plans_reactivate_with_steps_and_restore(tmp_path: Path) -
     svc.date = "2028-01-01"
     expired_again = await svc.get_canvas_plans_overview()
     assert expired_again["plans"] == [] and len(expired_again["expired_plans"]) == 2
+    assert [state["plan_checks"]["expired"] for state in (initial, single, batch, expired_again)] == [2, 1, 0, 2]
     svc.date = "2027-01-01"
     assert await svc.act(action="restore", scope="renewals") == initial
     for day, target in [("2031-11-30", "2031-12-31"), ("2031-12-01", "2032-12-31")]:

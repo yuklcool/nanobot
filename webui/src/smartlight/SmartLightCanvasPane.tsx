@@ -433,7 +433,7 @@ export function SmartLightCanvasPane({
   const [matrixRevision, setMatrixRevision] = useState(0);
   const [plansRevision, setPlansRevision] = useState(0);
   const [lastOtherTabSeq, setLastOtherTabSeq] = useState(-1);
-  const isPlanFocus = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
+  const isPlanFocus = focus?.category === "plans_overview" || focus?.category === "plan_gaps" || focus?.category === "expired_plans";
   const strategy = useCallback(<T,>(payload: Record<string, unknown>) =>
     client.requestMutation<T>("smartlight.canvas.strategy", payload), [client]);
   const forcePlans = useRef(false);

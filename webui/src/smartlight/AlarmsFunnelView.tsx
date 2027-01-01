@@ -640,11 +640,20 @@ export function AlarmsFunnelView({
         <p className="text-muted-foreground">按首次告警从早到晚排序，时长从首次告警算起。</p>
         {!ledgerRows.length && <p>没有匹配的离线记录。</p>}
         <ul key={ledgerQuery} className="max-h-64 divide-y overflow-y-auto">
-          {ledgerRows.map((r) => <li className="flex flex-wrap justify-between gap-1 py-2" key={r.id}>
-            <span className="break-words">{r.cabinet || "箱号待核"} / {r.road && !r.pole.startsWith(r.road) ? r.road + " " : ""}
+          {ledgerRows.map((r) => <li className="flex flex-wrap items-center gap-2 py-2" key={r.id}>
+            <span className="min-w-0 flex-1 basis-48 break-words">{r.cabinet || "箱号待核"} / {r.road && !r.pole.startsWith(r.road) ? r.road + " " : ""}
               {r.moved ? "【已转维保】" : r.movable ? "【可转维保】" : ""}{r.pole || "杆号待核"} {r.effect} {r.name === "不在线" ? "" : r.name}</span>
             <span className="tabular-nums text-muted-foreground">首次 {r.since}
               {r.hours != null && <strong> / {Math.floor(r.hours / 24)}天{r.hours % 24}小时</strong>}</span>
+            {(r.pole || r.cabinet) && <div className="ml-auto flex gap-1">
+              {r.pole && onPatrol && <button type="button" className="rounded-md border px-2 py-1 text-primary hover:bg-accent"
+                onClick={() => onPatrol({ pole_code: r.pole })}>核验巡测</button>}
+              <button type="button" className="rounded-md border px-2 py-1 hover:bg-accent"
+                onClick={() => onNavigateTab("topology", {
+                  ...(r.road ? { road: r.road } : {}),
+                  ...(r.pole ? { pole_code: r.pole } : { cabinet_code: r.cabinet, scope_mode: "cabinet" }),
+                })}>定位拓扑</button>
+            </div>}
           </li>)}
         </ul>
       </section>}

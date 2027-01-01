@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { TrendChartsPanel } from "./TrendChartsPanel";
 import type {
   CanvasAuditResponse,
+  CanvasEnergyAnomalyRow,
   CanvasTrends,
   CanvasExportXlsxResponse,
   CanvasHealthCard,
@@ -75,6 +76,30 @@ const parts: Record<string, string> = {
   records: "通信卡、天线、备用控制器",
 };
 
+function meterIssue(item: CanvasEnergyAnomalyRow) {
+  return item.flag === "missing_upload" || item.status_code === "MISSING_METER_UPLOAD"
+    || item.status_code === "INVALID_METER_READING";
+}
+
+function FilterPills<T extends string>({ label, testId, options, value, onChange }: {
+  label: string;
+  testId?: string;
+  options: [T, string, number][];
+  value: T;
+  onChange: (key: T) => void;
+}) {
+  return <div role="group" aria-label={label} data-testid={testId}
+    className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1 tabular-nums">
+    {options.map(([key, title, count]) => (
+      <button key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}
+        className={cn("rounded-full px-2.5 py-1.5 font-medium transition-colors",
+          value === key ? "bg-primary text-primary-foreground dark:bg-blue-700 dark:text-white" : "text-foreground hover:bg-card")}>
+        {title} ({count})
+      </button>
+    ))}
+  </div>;
+}
+
 export function EnergyAuditView({
   board,
   onViewOrder,
@@ -122,7 +147,11 @@ export function EnergyAuditView({
   const searchQuery = search ?? localSearch;
   const setSearchQuery = onSearch ?? setLocalSearch;
   const [showAllRows, setShowAllRows] = useState<boolean>(false);
-  const [abnormalOnly, setAbnormalOnly] = useState(false);
+  const [energyFilter, setEnergyFilter] = useState<"all" | "abnormal" | "swing" | "meter_issue">("all");
+  const [rateFilter, setRateFilter] = useState<"all" | "unlit" | "offline">("all");
+  const [rateSort, setRateSort] = useState("unlit");
+  const [allChecks, setAllChecks] = useState(false);
+  const [detailSearch, setDetailSearch] = useState("");
   const [localFilter, setLocalFilter] = useState("all");
   const filter = dimension ?? localFilter;
   const setFilter = onDimension ?? setLocalFilter;
@@ -150,7 +179,9 @@ export function EnergyAuditView({
 
   useEffect(() => {
     setShowAllRows(false);
-  }, [chartMode, abnormalOnly]);
+  }, [chartMode, energyFilter, rateFilter, rateSort]);
+
+  useEffect(() => { setDetailSearch(""); }, [selectedHealthNode]);
 
   useEffect(() => {
     if (selectedHealthNode && data?.health_detail?.node === selectedHealthNode && detailPanelRef.current?.scrollIntoView) {
@@ -186,8 +217,11 @@ export function EnergyAuditView({
   const activeHealthNode = selectedHealthNode;
 
   const activeCard = data?.health_cards.find((c) => c.node === activeHealthNode);
-  const cards = (data?.health_cards ?? []).filter((c) => filter === "all" || filter === c.category)
+  const categoryCards = (data?.health_cards ?? []).filter((c) => filter === "all" || filter === c.category)
     .sort((a, b) => (b.deduction ?? 0) - (a.deduction ?? 0));
+  const issueCards = categoryCards.filter(c => c.count > 0 || c.available === false);
+  const showAllChecks = allChecks || activeCard?.count === 0 || categoryCards.every(c => !c.count);
+  const cards = showAllChecks ? categoryCards : issueCards;
   const detailVisible = filter === "all" || filter === activeCard?.category;
 
   useEffect(() => {
@@ -201,11 +235,16 @@ export function EnergyAuditView({
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
 
-  const filteredRateRows = useMemo(() => {
-    const all = data?.rate_ranking ?? [];
-    if (!normalizedSearch) return all;
-    return all.filter((r) => r.road.toLowerCase().includes(normalizedSearch));
+  const rateGroups = useMemo(() => {
+    const all = (data?.rate_ranking ?? []).filter(r => r.road.toLowerCase().includes(normalizedSearch));
+    return { all, unlit: all.filter(r => r.unlit_count > 0), offline: all.filter(r => r.online_rate_pct < 95) };
   }, [data?.rate_ranking, normalizedSearch]);
+  const filteredRateRows = useMemo(() => {
+    const rows = rateGroups[rateFilter];
+    if (rateSort === "unlit") return rows;
+    const key = rateSort === "open" ? "open_rate_pct" : "online_rate_pct";
+    return [...rows].sort((a, b) => a[key] - b[key]);
+  }, [rateGroups, rateFilter, rateSort]);
 
   const matchingEnergyRows = useMemo(() => {
     const all = data?.energy_anomalies ?? [];
@@ -218,10 +257,13 @@ export function EnergyAuditView({
     );
   }, [data?.energy_anomalies, normalizedSearch]);
 
-  const abnormalEnergyRows = useMemo(() => matchingEnergyRows.filter(item =>
-    item.flag !== "normal" || item.status_code === "ZERO_METER_READING" || item.status_code === "MISSING_METER_UPLOAD"
-  ), [matchingEnergyRows]);
-  const filteredEnergyRows = abnormalOnly ? abnormalEnergyRows : matchingEnergyRows;
+  const energyGroups = useMemo(() => ({
+    all: matchingEnergyRows,
+    abnormal: matchingEnergyRows.filter(item => item.flag !== "normal" || item.status_code === "ZERO_METER_READING" || meterIssue(item)),
+    swing: matchingEnergyRows.filter(item => item.flag === "drop" || item.flag === "spike"),
+    meter_issue: matchingEnergyRows.filter(meterIssue),
+  }), [matchingEnergyRows]);
+  const filteredEnergyRows = energyGroups[energyFilter];
   const visibleRateRows = showAllRows ? filteredRateRows : filteredRateRows.slice(0, 10);
   const visibleEnergyRows = showAllRows ? filteredEnergyRows : filteredEnergyRows.slice(0, 10);
 
@@ -244,6 +286,9 @@ export function EnergyAuditView({
     () => (currentDetail?.rows ?? []).slice(0, 50),
     [currentDetail?.rows],
   );
+  const detailQuery = detailSearch.trim().toLowerCase();
+  const detailRows = detailQuery ? detailPreviewRows.filter(row =>
+    currentDetail?.columns.some(col => formatCellValue(row[col]).toLowerCase().includes(detailQuery))) : detailPreviewRows;
 
   const anyLocatableDetailRow = useMemo(
     () => detailPreviewRows.some((r) => resolveHealthRowFocus(r) !== null),
@@ -309,23 +354,31 @@ export function EnergyAuditView({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-foreground">
             {chartMode === "rate"
-              ? "按日报未亮盏数从多到少排列"
+              ? rateSort === "unlit" ? "按日报未亮盏数从多到少排列" : rateSort === "open" ? "按亮灯率从低到高排列" : "按上线率从低到高排列"
               : "与前 7 日有效日均电量比，变化达 50% 标记异动"}
           </span>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {chartMode === "energy" && (
-              <div role="group" aria-label="电表状态筛选" data-testid="energy-filter-group"
-                className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1 tabular-nums">
-                {[false, true].map(only => (
-                  <button key={String(only)} type="button" aria-pressed={abnormalOnly === only}
-                    onClick={() => setAbnormalOnly(only)}
-                    className={cn("rounded-full px-2.5 py-1.5 font-medium transition-colors",
-                      abnormalOnly === only ? "bg-primary text-primary-foreground dark:bg-blue-700" : "text-foreground hover:bg-card")}>
-                    {only ? `仅看异动与缺抄 (${abnormalEnergyRows.length})` : `全部 (${matchingEnergyRows.length})`}
-                  </button>
-                ))}
-              </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {chartMode === "energy" ? (
+              <FilterPills label="电表状态筛选" testId="energy-filter-group" value={energyFilter} onChange={setEnergyFilter}
+                options={[
+                  ["all", "全部", energyGroups.all.length], ["abnormal", "仅看异动与缺抄", energyGroups.abnormal.length],
+                  ["swing", "剧烈波动 ≥50%", energyGroups.swing.length], ["meter_issue", "缺抄与读数待核", energyGroups.meter_issue.length],
+                ]} />
+            ) : (
+              <>
+                <FilterPills label="道路亮灯状态筛选" value={rateFilter} onChange={setRateFilter}
+                  options={[
+                    ["all", "全部", rateGroups.all.length], ["unlit", "存在未亮", rateGroups.unlit.length],
+                    ["offline", "上线率 < 95%", rateGroups.offline.length],
+                  ]} />
+                <select aria-label="道路排行排序" value={rateSort} onChange={e => setRateSort(e.target.value)}
+                  className="h-8 rounded-md border bg-background px-2">
+                  <option value="unlit">未亮盏数最多</option>
+                  <option value="open">亮灯率最低</option>
+                  <option value="online">上线率最低</option>
+                </select>
+              </>
             )}
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -345,7 +398,7 @@ export function EnergyAuditView({
         {chartMode === "rate" ? (
           filteredRateRows.length === 0 ? (
             <div className="py-4 text-xs text-muted-foreground">
-              {loading ? "正在加载道路亮灯率排行..." : normalizedSearch ? "无匹配道路记录" : "暂无道路亮灯率排行数据"}
+              {loading ? "正在加载道路亮灯率排行..." : normalizedSearch || rateFilter !== "all" ? "无匹配道路记录" : "暂无道路亮灯率排行数据"}
             </div>
           ) : (
             <div className="space-y-2 pt-1">
@@ -428,17 +481,18 @@ export function EnergyAuditView({
               ? "正在加载配电箱日用电异动稽核..."
               : normalizedSearch && !matchingEnergyRows.length
                 ? "无匹配配电箱记录"
-                : abnormalOnly ? "当前无异动或缺抄配电箱" : "近期配电箱日用电平稳，未检出显著突增或骤降"}
+                : energyFilter === "abnormal" ? "当前无异动或缺抄配电箱" : "暂无符合条件的电表记录"}
           </div>
         ) : (
           <div className="space-y-2 pt-1">
             <p className="text-xs text-muted-foreground">停用箱不参与。前 7 天中用电大于零不足 4 天或日均低于 5 kWh 时，不计算变化率。</p>
             {visibleEnergyRows.map((item) => {
-              const isMissingUpload = item.flag === "missing_upload";
+              const isMissingUpload = item.flag === "missing_upload" || item.status_code === "MISSING_METER_UPLOAD";
+              const invalid = item.status_code === "INVALID_METER_READING";
               const isDrop = item.flag === "drop";
               const isSpike = item.flag === "spike";
               const disabled = item.status_code === "DISABLED";
-              const noReading = isMissingUpload || item.has_target_reading === false;
+              const noReading = isMissingUpload || invalid || item.has_target_reading === false;
               const comparable = !noReading && !disabled && item.comparable !== false;
               const prevWidth = Math.min(100, (item.prev_avg_kwh / maxKwh) * 100);
               const currWidth = noReading ? 0 : Math.min(100, (item.latest_kwh / maxKwh) * 100);
@@ -446,7 +500,7 @@ export function EnergyAuditView({
               const evidence = [
                 item.target_date || "最新日结", prior,
                 isMissingUpload ? "抄表缺失，需补抄并检查采集链路" : !noReading && `当日 ${item.latest_kwh} kWh`,
-                comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
+                invalid ? "读数待核" : comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
               ].filter(Boolean).join("，");
 
               return (
@@ -481,7 +535,7 @@ export function EnergyAuditView({
                         data-testid={`energy-badge-${item.rtu_code}`}
                         className={cn(
                           "rounded px-1.5 py-0.5 text-[11px] font-semibold",
-                          !comparable
+                          invalid ? "bg-orange-500/20 font-sans text-orange-800 dark:text-orange-200" : !comparable
                             ? "bg-sky-500/15 font-sans text-sky-700 dark:text-sky-300"
                             : isDrop
                               ? "bg-destructive/15 text-destructive"
@@ -490,7 +544,7 @@ export function EnergyAuditView({
                                 : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
                         )}
                       >
-                        {isMissingUpload
+                        {invalid ? "读数待核" : isMissingUpload
                           ? "抄表未回传/待补抄"
                           : !comparable ? item.status_label || "暂不比较"
                           : item.delta_pct > 0
@@ -566,11 +620,21 @@ export function EnergyAuditView({
       <div ref={healthRef} className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
           <span className="text-foreground">硬件亚健康体检</span>
-          <span className="font-normal text-muted-foreground">点击体检项查看明细或导出整改台账</span>
+          <FilterPills label="体检项显示范围" value={showAllChecks ? "all" : "issues"}
+            options={[["issues", "仅看有异常项", issueCards.length], ["all", "全部体检项", categoryCards.length]]}
+            onChange={key => {
+              setAllChecks(key === "all");
+              if (key === "issues" && activeCard?.count === 0) onSelectHealthNode(null);
+            }} />
         </div>
 
         {data?.plan_checks ? <section className="grid gap-2 text-xs sm:grid-cols-2" aria-label="节能方案检查">
           <p className="sl-card rounded-xl border-l-4 border-l-orange-500 p-3">临期方案 <strong>{data.plan_checks.expiring} 套</strong>
+            {data.plan_checks.expired > 0 && <button type="button"
+              className="ml-2 inline-flex gap-1 rounded-md bg-destructive/10 px-2 py-1 font-semibold text-destructive hover:underline"
+              onClick={() => onNavigateTab("control", { category: "expired_plans" })}>
+              <span>已过期 {data.plan_checks.expired} 套</span>查看续期
+            </button>}
             <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span></p>
           <p className="sl-card rounded-xl border-l-4 border-l-primary p-3">空白道路 <strong>{data.plan_checks.gaps} 条</strong>
             <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
@@ -699,8 +763,19 @@ export function EnergyAuditView({
               </div>
             </div>
 
+            {detailPreviewRows.length > 0 && <div className="flex flex-wrap items-center gap-2">
+              <input type="search" data-testid="health-detail-search" aria-label="搜索体检预览明细"
+                className="h-8 min-w-0 flex-1 basis-52 rounded-md border bg-background px-2"
+                placeholder="搜本表杆号、箱号、道路或关键字..." value={detailSearch}
+                onChange={e => setDetailSearch(e.target.value)} />
+              <span className="tabular-nums text-muted-foreground">匹配 {detailRows.length} 条</span>
+              {detailSearch && <button type="button" onClick={() => setDetailSearch("")}
+                className="rounded-md border px-2 py-1 text-primary hover:bg-accent">清空</button>}
+            </div>}
             {detailPreviewRows.length === 0 ? (
               <div className="py-3 text-muted-foreground">{activeCard?.available === false ? "暂未取到检查结果，请刷新重试。" : "当前体检项暂无异常明细。"}</div>
+            ) : !detailRows.length ? (
+              <p className="py-3 text-muted-foreground">当前预览中没有匹配记录，可导出完整台账核对。</p>
             ) : (
               <div className="max-h-[min(26rem,60vh)] overflow-auto rounded-lg border border-border/70">
                 <table className="sl-health-details w-full border-collapse text-left text-xs">
@@ -722,7 +797,7 @@ export function EnergyAuditView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/50">
-                    {detailPreviewRows.map((row, rIdx) => {
+                    {detailRows.map((row, rIdx) => {
                       const rowFocus = anyLocatableDetailRow ? resolveHealthRowFocus(row) : null;
                       const targetId =
                         rowFocus?.pole_code || rowFocus?.cabinet_code || rowFocus?.road || String(rIdx);

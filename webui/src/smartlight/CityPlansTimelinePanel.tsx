@@ -166,18 +166,20 @@ function Timeline({ plan, sunset, sunrise, save, launch }: { launch?: Launch; pl
   );
 }
 
-export function CityPlansTimelinePanel({ load, act, launch, revision, initialGaps = false, onImport, onSendPrompt }: {
+export function CityPlansTimelinePanel({ load, act, launch, revision, initialView, initialGaps = false, onImport, onSendPrompt }: {
   launch?: Launch;
   act?: (request: PlanRequest) => Promise<unknown>;
   revision?: number;
   initialGaps?: boolean;
+  initialView?: PlanView;
   load: () => Promise<unknown>;
   onImport: (road: string) => void;
   onSendPrompt: (prompt: string) => void;
 }) {
   const [data, setData] = useState<CityPlans | null>(null);
   const [keyword, setKeyword] = useState("");
-  const [selection, setSelection] = useState<PlanView | null>(initialGaps ? "gaps" : null);
+  const [selection, setSelection] = useState<PlanView | null>(initialView ?? (initialGaps ? "gaps" : null));
+  const [eligibleOnly, setEligibleOnly] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -231,9 +233,11 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
     ? "expired" : "timeline";
   const gaps = view === "gaps";
   const plans = data.plans.filter((p) => view !== "timeline" || [p.name, ...p.roads, ...p.unmatched_roads, ...p.effects].some((v) => v.toLowerCase().includes(q)));
-  const roads = data.gaps.filter((g) => !gaps || g.road.toLowerCase().includes(q));
+  const matchingRoads = data.gaps.filter((g) => !gaps || g.road.toLowerCase().includes(q));
+  const eligibleRoads = matchingRoads.filter(g => g.eligible);
+  const roads = gaps && eligibleOnly ? eligibleRoads : matchingRoads;
   const expiredRows = expiredPlans.filter(p => [p.name, ...p.roads].some(v => v.toLowerCase().includes(q)));
-  const tabs: [PlanView, string, number][] = [["timeline", "方案时间轴", plans.length], ["gaps", "未覆盖空白路段", roads.length]];
+  const tabs: [PlanView, string, number][] = [["timeline", "方案时间轴", plans.length], ["gaps", "未覆盖空白路段", matchingRoads.length]];
   if (expiredPlans.length) tabs.push(["expired", "已过期可续期", expiredPlans.length]);
   const tiles = [
     ["有效方案", data.plans.length + " 套", `停用 ${data.disabled} / 过期 ${data.expired}`],
@@ -307,6 +311,13 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialGap
         </div>
       ) : gaps ? (
         <>
+          <div role="group" aria-label="空白道路可配置性筛选" className="flex flex-wrap gap-1.5">
+            {[false, true].map(only => <button key={String(only)} type="button" aria-pressed={eligibleOnly === only}
+              className={cn(pill, eligibleOnly === only ? "bg-primary text-primary-foreground dark:bg-blue-700 dark:text-white" : "bg-muted hover:bg-accent")}
+              onClick={() => setEligibleOnly(only)}>
+              {only ? `可配置（有应答单控） (${eligibleRoads.length})` : `全部空白道路 (${matchingRoads.length})`}
+            </button>)}
+          </div>
           <p className="text-muted-foreground">
             仅按近 48 小时有应答的单控灯具估算。日落全亮，22:00 调至 70%，零点调至 50%，日出关灯。按 30 晚、每度 {data.tariff} 元计算，默认标记分时电流基准。
           </p>

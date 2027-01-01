@@ -2021,7 +2021,7 @@ export interface DirectoryActions {
 function planChecks(raw: unknown) {
   const p = asRecord(raw);
   return {
-    expiring: asNum(p.expiring), renewed: asNum(p.renewed), native_expiring: asNum(p.native_expiring),
+    expiring: asNum(p.expiring), expired: asNum(p.expired), renewed: asNum(p.renewed), native_expiring: asNum(p.native_expiring),
     expired_renewable: asNum(p.expired_renewable), recent_expired: asNum(p.recent_expired), renew_target: asStr(p.renew_target),
     gaps: asNum(p.gaps), native_gaps: asNum(p.native_gaps), configured: asNum(p.configured),
     eligible: asNum(p.eligible), overrides: asNum(p.overrides),

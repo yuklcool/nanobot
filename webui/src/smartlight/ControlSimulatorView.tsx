@@ -215,7 +215,7 @@ export function ControlSimulatorView({
   }) => Promise<CanvasControlActResponse>;
   onSendPrompt: (prompt: string) => void;
 }) {
-  const showPlans = focus?.category === "plans_overview" || focus?.category === "plan_gaps";
+  const showPlans = focus?.category === "plans_overview" || focus?.category === "plan_gaps" || focus?.category === "expired_plans";
   const [view, setView] = useState(showPlans ? "plans" : focus?.category === "strategy_studio" ? "studio" : "sandbox");
   const [seed, setSeed] = useState<Seed>(focus?.road ? { roads: [focus.road] } : {});
   const [fine, setFine] = useState(false);
@@ -237,6 +237,8 @@ export function ControlSimulatorView({
   const tabsRef = useRef<HTMLDivElement>(null);
   const [targetType, setTargetType] = useState<CanvasControlTargetType>("street");
   const [targetValue, setTargetValue] = useState<string>("");
+  const [targetFilter, setTargetFilter] = useState("");
+  useEffect(() => { setTargetFilter(""); }, [targetType]);
   const [contextRoad, setContextRoad] = useState<string>("");
   const [mainChecked, setMainEnabled] = useState<boolean>(true);
   const [mainDimming, setMainDimming] = useState<number>(100);
@@ -360,6 +362,12 @@ export function ControlSimulatorView({
   }, [cabinetOptions, contextRoad, data?.selected_target, poleOptions, streetOptions, targetType, targetValue]);
 
   const effectiveTarget = targetValue || (targetType === data?.selected_target.target_type ? data.selected_target.target : "");
+  const targetQuery = targetFilter.trim().toLowerCase();
+  const matchingTargets = targetQuery ? targetOptions.filter(opt =>
+    [opt.label, opt.value, opt.road].some(value => value?.toLowerCase().includes(targetQuery))) : targetOptions;
+  const currentOption = targetOptions.find(opt => opt.value === effectiveTarget);
+  const visibleTargets = currentOption && !matchingTargets.includes(currentOption)
+    ? [currentOption, ...matchingTargets] : matchingTargets;
   const sel = data?.selected_target.target === effectiveTarget && data.selected_target.target_type === targetType
     ? data.selected_target : undefined;
 
@@ -574,7 +582,8 @@ export function ControlSimulatorView({
         void strategy({ action: "restore", plan_id: id }).then(saved).catch(() =>
           beginAttempt().show?.({ tone: "error", message: "撤销未完成，请刷新重试。" }));
       }} />}
-      <CityPlansTimelinePanel key={focusSeq} revision={plansRevision} initialGaps={focus?.category === "plan_gaps"} load={loadPlans} onSendPrompt={onSendPrompt}
+      <CityPlansTimelinePanel key={focusSeq} revision={plansRevision} load={loadPlans} onSendPrompt={onSendPrompt}
+        initialView={focus?.category === "expired_plans" ? "expired" : focus?.category === "plan_gaps" ? "gaps" : undefined}
         launch={strategy ? launch : undefined} act={async request => { const result = await actPlans?.(request); setReload(v => v+1); return result; }}
         onImport={(road) => applyPreset(100, 50, road)} />
     </div>
@@ -684,6 +693,12 @@ export function ControlSimulatorView({
               </div>
             ) : null}
 
+            <div className="flex items-center gap-2 text-xs">
+              <input type="search" data-testid="ctrl-target-filter" aria-label="快速过滤控制目标"
+                placeholder="快速过滤道路或配电箱..." value={targetFilter} onChange={e => setTargetFilter(e.target.value)}
+                className="h-8 min-w-0 flex-1 rounded-lg border bg-background px-2.5" />
+              <span className="shrink-0 tabular-nums text-muted-foreground">匹配 {matchingTargets.length} 项</span>
+            </div>
             <select
               id="smartlight-ctrl-target"
               aria-label="控制目标范围"
@@ -710,7 +725,7 @@ export function ControlSimulatorView({
               }}
               className="h-8 w-full min-w-0 max-w-full rounded-lg border border-border/80 bg-card px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              {targetOptions.map((opt) => (
+              {visibleTargets.map((opt) => (
                 <option
                   key={encodeTargetKey(opt.target_type, opt.value)}
                   value={encodeTargetKey(opt.target_type, opt.value)}

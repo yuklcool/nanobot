@@ -3238,6 +3238,88 @@ describe("SmartLight shift operations", () => {
     expect(screen.getByTestId("energy-row-ok")).toBeVisible();
   });
 
+  it("keeps invalid readings in meter issues without presenting them as measured zeroes", () => {
+    const data = normalizeAudit({ energy_anomalies: [
+      { rtu_code: "invalid", status_code: "INVALID_METER_READING", flag: "normal" },
+      { rtu_code: "zero", status_code: "ZERO_METER_READING" },
+      { rtu_code: "missing", status_code: "MISSING_METER_UPLOAD" },
+      { rtu_code: "low", flag: "drop" }, { rtu_code: "high", flag: "spike" }, { rtu_code: "ok" },
+    ] });
+    render(<ToastProvider><EnergyAuditView data={data} chartMode="energy" loading={false}
+      selectedHealthNode={null} onSelectChartMode={vi.fn()} onSelectHealthNode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    const filters = within(screen.getByTestId("energy-filter-group"));
+    fireEvent.click(filters.getByText("仅看异动与缺抄 (5)"));
+    expect(screen.getByTestId("energy-badge-invalid")).toHaveTextContent("读数待核");
+    expect(screen.getByTestId("energy-badge-invalid")).toHaveClass("bg-orange-500/20");
+    expect(screen.getByTestId("energy-row-invalid")).not.toHaveTextContent("当日 0 kWh");
+    fireEvent.click(filters.getByText("剧烈波动 ≥50% (2)"));
+    expect(screen.getAllByTestId(/^energy-row-/).map(r => r.dataset.testid)).toEqual(["energy-row-low", "energy-row-high"]);
+    fireEvent.click(filters.getByText("缺抄与读数待核 (2)"));
+    expect(screen.getAllByTestId(/^energy-row-/).map(r => r.dataset.testid)).toEqual(["energy-row-invalid", "energy-row-missing"]);
+    fireEvent.change(screen.getByTestId("audit-search-input"), { target: { value: "invalid" } });
+    expect(filters.getByText("缺抄与读数待核 (1)")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("sorts and filters road rates independently of the default unlit ranking", () => {
+    const data = normalizeAudit({ rate_ranking: [
+      { road: "甲路", unlit_count: 8, open_rate_pct: 96, online_rate_pct: 95 },
+      { road: "乙路", unlit_count: 4, open_rate_pct: 86, online_rate_pct: 97 },
+      { road: "丙路", unlit_count: 0, open_rate_pct: 100, online_rate_pct: 88.55 },
+    ] });
+    render(<ToastProvider><EnergyAuditView data={data} chartMode="rate" loading={false}
+      selectedHealthNode={null} onSelectChartMode={vi.fn()} onSelectHealthNode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    const filters = within(screen.getByRole("group", { name: "道路亮灯状态筛选" }));
+    const sort = screen.getByLabelText("道路排行排序");
+    const roads = () => screen.getAllByText(/路（0杆）/).map(r => r.textContent?.slice(0, 2));
+    expect(roads()).toEqual(["甲路", "乙路", "丙路"]);
+    fireEvent.change(sort, { target: { value: "online" } });
+    expect(roads()).toEqual(["丙路", "甲路", "乙路"]);
+    fireEvent.click(filters.getByText("上线率 < 95% (1)"));
+    expect(roads()).toEqual(["丙路"]);
+    fireEvent.change(sort, { target: { value: "open" } });
+    fireEvent.click(filters.getByText("存在未亮 (2)"));
+    expect(roads()).toEqual(["乙路", "甲路"]);
+    fireEvent.click(filters.getByText("全部 (3)"));
+    fireEvent.change(sort, { target: { value: "unlit" } });
+    expect(roads()).toEqual(["甲路", "乙路", "丙路"]);
+  });
+
+  it("keeps unavailable and focused checks visible and searches only the current health preview", () => {
+    const jump = vi.fn();
+    const audit = (node: string | null, allClear = false) => <ToastProvider><EnergyAuditView
+      data={normalizeAudit({ plan_checks: { expired: 31 }, health_cards: [
+        { node: "power", title: "偏离", count: allClear ? 0 : 1250 },
+        { node: "ok", title: "无异常", count: 0 }, { node: "unknown", title: "待核", available: allClear, count: 0 },
+      ], health_detail: node ? { node, total_count: 1250, columns: ["杆号", "道路", "箱号"],
+        rows: [{ 杆号: "A01", 道路: "甲路", 箱号: "K1" }, { 杆号: "B02", 道路: "乙路", 箱号: "K2" }] } : null })}
+      selectedHealthNode={node} chartMode="rate" loading={false} onSelectHealthNode={vi.fn()}
+      onSelectChartMode={vi.fn()} onExportXlsx={vi.fn()} onNavigateTab={jump} onSendPrompt={vi.fn()} /></ToastProvider>;
+    const view = render(audit("power"));
+    fireEvent.click(screen.getByText("已过期 31 套"));
+    expect(jump).toHaveBeenCalledWith("control", { category: "expired_plans" });
+    expect(screen.getByTestId("health-card-unknown")).toBeVisible();
+    expect(screen.queryByTestId("health-card-ok")).toBeNull();
+    fireEvent.click(screen.getByText("全部体检项 (3)"));
+    expect(screen.getByTestId("health-card-ok")).toBeVisible();
+    fireEvent.click(screen.getByText("仅看有异常项 (2)"));
+    const input = screen.getByTestId("health-detail-search");
+    for (const value of ["a01", "甲路", "k1"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(screen.getByText("匹配 1 条")).toBeVisible();
+      expect(screen.queryByText("B02")).toBeNull();
+    }
+    fireEvent.click(screen.getByText("清空"));
+    expect(screen.getByText("B02")).toBeVisible();
+    fireEvent.change(input, { target: { value: "K2" } });
+    view.rerender(audit("ok"));
+    expect(screen.getByTestId("health-detail-search")).toHaveValue("");
+    expect(screen.getByTestId("health-card-ok")).toHaveAttribute("aria-pressed", "true");
+    view.rerender(audit(null, true));
+    expect(screen.getAllByTestId(/^health-card-/)).toHaveLength(3);
+  });
+
   it("links four morning questions to the matching views and sends each once", () => {
     const send = vi.fn();
     const navigate = vi.fn();
@@ -3272,6 +3354,28 @@ describe("SmartLight shift operations", () => {
     fireEvent.click(screen.getByRole("button", { name: "让小羲生成早班交接汇报" }));
     expect(send).toHaveBeenCalledWith(expect.stringContaining("早班交接汇报"));
     view.unmount();
+  });
+
+  it("shows zero active coverage for expired plans and opens renewal from both briefing actions", () => {
+    const jump = vi.fn(), send = vi.fn();
+    const report = (active: number) => <ToastProvider><BriefingView data={normalizeBriefing({
+      scale: { active_plans: active, expired_plans: 31, expiring_plans: 0 },
+    })} loading={false} onSendPrompt={send} onNavigateTab={jump} onExportHandover={vi.fn()} /></ToastProvider>;
+    const view = render(report(0));
+    const card = screen.getByTestId("briefing-kpi-plans");
+    expect(card).toHaveTextContent("已过期 31 套，待续期");
+    expect(card).toHaveTextContent("无临期方案");
+    expect(card.querySelectorAll(".bg-destructive")).toHaveLength(3);
+    expect(card.querySelector(".h-full")).toHaveStyle({ width: "8%" });
+    const question = "列出 31 套已过期节能方案续期清单与影响道路";
+    fireEvent.click(card);
+    fireEvent.click(screen.getByText(question));
+    expect(send).toHaveBeenCalledWith(question);
+    expect(jump.mock.calls).toEqual(Array(2).fill(["control", { category: "expired_plans" }]));
+    view.rerender(report(31));
+    expect(card.querySelector(".h-full")).toHaveStyle({ width: "50%" });
+    fireEvent.click(card);
+    expect(jump).toHaveBeenLastCalledWith("control", { category: "plans_overview" });
   });
 
   it("switches to night handover and keeps expired plans visible after midnight", () => {
@@ -3331,6 +3435,44 @@ describe("SmartLight shift operations", () => {
     view.unmount();
   });
 
+  it("filters targets locally without changing selection, then focuses expired plans and eligible gaps", async () => {
+    const simulate = vi.fn();
+    const loadPlans = vi.fn().mockResolvedValue({
+      sunset: "18:00", sunrise: "06:00", plans: [{ name: "在用方案", plan_id: "current" }], expired: 1,
+      expired_plans: [{ name: "旧方案", plan_id: "old", days_expired: 5 }],
+      gaps: [{ road: "甲路", online: 1, eligible: true }, { road: "乙路", online: 0, eligible: false }],
+    });
+    const data = normalizeControlSim({ selected_target: { target_type: "street", target: "甲路" },
+      targets: ["甲路", "乙路", "丙路"].map(value => ({ target_type: "street", value })),
+      cabinets: [{ value: "B1", label: "东箱" }, { value: "B2", label: "西箱", road: "乙路" }, { value: "B3", label: "南箱" }],
+    });
+    const panel = (seq: number) => <ToastProvider><ControlSimulatorView data={data} loading={false}
+      focus={seq ? { category: "expired_plans" } : null} focusSeq={seq} loadPlans={loadPlans}
+      onSimulate={simulate} onControlAct={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    const view = render(panel(0));
+    const filter = screen.getByTestId("ctrl-target-filter");
+    const select = screen.getByLabelText("控制目标范围");
+    fireEvent.change(filter, { target: { value: "乙" } });
+    expect(select).toHaveValue("street:甲路");
+    expect(within(select).getAllByRole("option")).toHaveLength(2);
+    expect(screen.getByText("匹配 1 项")).toBeVisible();
+    expect(simulate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("ctrl-mode-cabinet"));
+    expect(filter).toHaveValue("");
+    for (const value of ["乙路", "西箱", "b2"]) {
+      fireEvent.change(filter, { target: { value } });
+      expect(within(select).getAllByRole("option").map(o => o.textContent)).toEqual(["东箱", "西箱"]);
+    }
+    view.rerender(panel(1));
+    expect(await screen.findByText("已过期可续期 (1)")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByText("未覆盖空白路段 (2)"));
+    fireEvent.click(screen.getByText("可配置（有应答单控） (1)"));
+    expect(screen.getByText("甲路")).toBeVisible();
+    expect(screen.queryByText("乙路")).toBeNull();
+    fireEvent.click(screen.getByText("全部空白道路 (2)"));
+    expect(screen.getByText("乙路")).toBeVisible();
+  });
+
   it("simulates four presets without dispatch and releases the original receipt after switching roads", async () => {
     const simulate = vi.fn();
     const actControl = vi.fn().mockResolvedValue({ stage: "reverted", message: "已解除预演" });
@@ -3375,16 +3517,25 @@ describe("SmartLight shift operations", () => {
 
   it("labels unmatched poles, opens the registered box and filters offline rows by missing code", () => {
     const data = normalizeAlarms(createFixtureRpcResponder()("smartlight.canvas.alarms", {}));
-    const jump = vi.fn(), create = vi.fn();
+    const jump = vi.fn(), create = vi.fn(), patrol = vi.fn();
     data.offline_ledger = [{ id: "a", pole: "工农南路001", cabinet: "", effect: "主道灯", road: "工农南路",
-      since: "2026-12-22 00:00:00", hours: 73, name: "不在线" }];
+      since: "2026-12-22 00:00:00", hours: 73, name: "不在线" },
+      { id: "b", pole: "", cabinet: "B2", road: "东路", effect: "", since: "", name: "不在线" }];
     const lamp = data.clusters[1]!;
     Object.assign(lamp, { has_pole: false, sample_poles: [], rtu_code: "07740009" });
     const view = render(<ToastProvider>
-      <AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()} onRepair={create}
+      <AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()} onRepair={create} onPatrol={patrol}
         onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={jump} onSendPrompt={vi.fn()} />
     </ToastProvider>);
     fireEvent.click(screen.getByText("查看长期离线台账"));
+    const ledger = within(screen.getByRole("region", { name: "长期离线台账" }));
+    fireEvent.click(ledger.getByText("核验巡测"));
+    expect(patrol).toHaveBeenCalledWith({ pole_code: "工农南路001" });
+    const links = ledger.getAllByText("定位拓扑");
+    fireEvent.click(links[0]);
+    expect(jump).toHaveBeenLastCalledWith("topology", { road: "工农南路", pole_code: "工农南路001" });
+    fireEvent.click(links[1]);
+    expect(jump).toHaveBeenLastCalledWith("topology", { road: "东路", cabinet_code: "B2", scope_mode: "cabinet" });
     expect(screen.getByText(/3天1小时/)).toBeVisible();
     const search = screen.getByLabelText("筛选离线台账");
     fireEvent.change(search, { target: { value: "0085" } });
@@ -4003,6 +4154,27 @@ describe("Lighting asset shortcuts", () => {
       socket.send = send;
       fireEvent.click(retry);
       expect(await screen.findByRole("region", { name: "全城配电箱分布" })).toBeVisible();
+    } finally { close(); }
+  });
+
+  it("jumps from audit into the renewal list even when the city has active plans", async () => {
+    const { socket, close } = workspace();
+    try {
+      const base = socket.autoRespond!;
+      socket.autoRespond = (action, payload) => {
+        const result = base(action, payload) as object;
+        if (action === "smartlight.canvas.audit") return { ...result, plan_checks: { expired: 1 } };
+        if (action === "smartlight.canvas.plans_overview") return {
+          ...result, expired: 1, expired_plans: [{ plan_id: "old", name: "待续期方案", days_expired: 4 }],
+        };
+        return result;
+      };
+      await screen.findByTestId("briefing-kpi-plans");
+      fireEvent.click(screen.getByTestId("smartlight-tab-audit"));
+      fireEvent.click(await screen.findByText("已过期 1 套"));
+      expect(await screen.findByText("已过期可续期 (1)")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("待续期方案")).toBeVisible();
+      expect(socket.sent.some(r => r.action === "smartlight.canvas.plans_act")).toBe(false);
     } finally { close(); }
   });
 

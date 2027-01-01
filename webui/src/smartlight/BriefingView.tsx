@@ -98,13 +98,20 @@ export function BriefingView({
 
   const { clock, scale, kpis, insights, health_summary: health } = data;
   const expiring = scale.expiring_plans;
+  const expired = scale.expired_plans ?? 0;
+  const active = scale.active_plans ?? 0;
+  const totalPlans = active + expired;
+  const allExpired = expired > 0 && active === 0;
+  const planColor = allExpired ? "bg-destructive" : "bg-orange-500";
+  const activePct = totalPlans > 0 ? Math.round((active / totalPlans) * 100) : 0;
   const shift = clock.is_daytime_cut ? "早班" : "值班";
   const questions: [string, SmartLightCanvasTab, SmartLightCanvasFocusTarget][] = [
     [`${kpis.report_date || "最新日报"} 哪些路考核未亮盏数最多？`, "audit", { chart_mode: "rate" }],
     [`请汇总 ${kpis.root_cause_clusters} 项配电箱待办，按箱列出核查步骤与备件`, "alarms", { category: "cabinet" }],
     ["哪些高耗能道路未匹配有效节能方案？", "control", { category: "plan_gaps" }],
-    [expiring ? `列出 ${expiring} 套临期节能方案续期清单` : "核查未来 7 天节能方案续期清单",
-      "control", { category: "plans_overview" }],
+    [expiring ? `列出 ${expiring} 套临期节能方案续期清单`
+      : expired ? `列出 ${expired} 套已过期节能方案续期清单与影响道路` : "核查未来 7 天节能方案续期清单",
+      "control", { category: !expiring && expired ? "expired_plans" : "plans_overview" }],
   ];
   const activeCabinets = scale.rtus_total - scale.rtus_disabled;
   const rtuOnlineNum = activeCabinets > 0 ? (scale.rtus_online / activeCabinets) * 100 : 0;
@@ -228,29 +235,28 @@ export function BriefingView({
         <button
           type="button"
           data-testid="briefing-kpi-plans"
-          onClick={() => onNavigateTab("control", { category: "plans_overview" })}
+          onClick={() => onNavigateTab("control", { category: allExpired ? "expired_plans" : "plans_overview" })}
           className="sl-card group relative overflow-hidden rounded-xl p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
         >
-          <span className="absolute inset-x-0 top-0 h-1 bg-orange-500" aria-hidden />
+          <span className={cn("absolute inset-x-0 top-0 h-1", planColor)} aria-hidden />
           <div className="flex items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
-            <span>节能方案 / 查看时间轴</span>
-            <span className="h-2 w-2 shrink-0 rounded-full bg-orange-500" aria-hidden />
+            <span>节能方案 / {allExpired ? "查看续期清单" : "查看时间轴"}</span>
+            <span className={cn("h-2 w-2 shrink-0 rounded-full", planColor)} aria-hidden />
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-foreground">
             {scale.active_plans == null ? "暂无数据" : scale.active_plans + " 套"}
           </div>
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-orange-500" style={{ width: expiring ? "78%" : "100%" }} />
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted"
+            role="meter" aria-label="有效方案占比" aria-valuemin={0} aria-valuemax={100} aria-valuenow={activePct}>
+            <div className={cn("h-full rounded-full", planColor)} style={{ width: (allExpired ? 8 : activePct) + "%" }} />
           </div>
           <div className="mt-1.5 text-xs text-muted-foreground">
+            {expired > 0 && <strong className="block text-destructive">已过期 {expired} 套，{allExpired ? "待续期" : "请及时续期"}</strong>}
             {expiring === undefined ? "临期情况待核实" : expiring > 0 ? (
               <strong className="text-orange-800 dark:text-orange-300">7 天内到期 {expiring} 套</strong>
-            ) : "7 天内无到期方案"}
+            ) : allExpired ? "无临期方案" : "7 天内无到期方案"}
             {(scale.expiring_today ?? 0) > 0 && (
               <span className="font-semibold text-destructive">（含今日到期 {scale.expiring_today} 套）</span>
-            )}
-            {(scale.expired_plans ?? 0) > 0 && (
-              <span className="mt-1 block font-semibold text-destructive">已过期 {scale.expired_plans} 套，请及时续期</span>
             )}
             {!!(scale.renewed || scale.configured) && <span className="block">
               原台账临期 {scale.native_expiring ?? 0} 套，工作台续期 {scale.renewed} 套、新配 {scale.configured} 条路

@@ -166,7 +166,8 @@ def _overview(data: Row, overrides: dict[str, Row], roads: dict[str, Row]) -> Ro
             p["resolution_preview"] = previews.get(p["plan_id"])
     new_count = sum(bool(p.get("local_road")) for p in plans)
     expiring = sum(bool(p.get("expiring")) for p in plans)
-    result["plan_checks"] = dict(active=len(plans), expiring=expiring, renewed=sum(bool(p.get("renewed")) for p in plans),
+    result["plan_checks"] = dict(active=len(plans), expiring=expiring, expired=expired,
+                                 renewed=sum(bool(p.get("renewed")) for p in plans),
                                  expired_renewable=len(expired_plans), recent_expired=sum(p["recent"] for p in expired_plans),
                                  renew_target=_renew_target(data["as_of"]),
                                  native_expiring=sum(bool(p.get("expiring")) for p in originals),
