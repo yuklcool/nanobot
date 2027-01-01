@@ -90,6 +90,12 @@ def test_coordinate_anchor_guards() -> None:
     def first(*anchors: dict[str, Any]) -> float | None:
         return preview([pole(5), *anchors], {})["items"][0]["suggested_lng"]
 
+    for left, right, method in [
+        (3, 7, "按同侧相邻灯杆位置估算"), (4, 6, "按同路相邻灯杆位置估算"),
+        (1, 3, "按同侧前两杆间距顺延估算"), (3, 4, "按同路前两杆间距顺延估算"),
+    ]:
+        row = preview([pole(5), pole(left, 111), pole(right, 111.001)], {})["items"][0]
+        assert row["basis"].startswith(method)
     assert first(pole(3, 111), pole(4, 111.001), pole(7, 111.004)) == 111.002
     assert first(pole(4, 111.001), pole(6, 111.003)) == 111.002
     assert first(pole(3, 111), pole(4, 111.001)) == 111.002
@@ -333,7 +339,7 @@ async def test_pole_patrol_history_alignment_and_local_archive(tmp_path: Path) -
     assert len(result["arms"][0]["points"]) == 2
     assert result["arms"][1]["points"][0]["event_kind"] == "normal"
     events = {e["event_id"]: e for e in result["alarms"]}
-    assert events["PLAN-low"]["tag"] == "调光低流" and "0.15A" in result["verdict_text"]
+    assert events["PLAN-low"]["tag"] == "调光引起低电流" and "0.15A" in result["verdict_text"]
     assert "≤ 0.17A" in events["PLAN-low"]["trigger_rule"]
     assert events["LAMP-report"]["nearest_point_ts"] == arm["cop_date"]
     assert "05:14:06" in events["LAMP-report"]["trigger_snapshot"]
@@ -422,7 +428,7 @@ async def test_patrol_merge_live_round_before_history_query(tmp_path: Path, main
     assert first["first_at"] == "2026-12-15 18:08:45" and first["pending_days"] == 16
     assert first["report_first_at"] == "2026-12-01 18:00:02" and first["report_pending_days"] == 30
     assert first["live_state"] == ("active" if main_state == 0 else "non_current")
-    assert "18:08:44" in first["trigger_snapshot"] and "PF 0.43" in first["trigger_rule"]
+    assert "18:08:44" in first["trigger_snapshot"] and "功率因数 0.43" in first["trigger_rule"]
     assert first["trigger_points"][0]["cop_date"] == "2026-12-15 18:08:44"
     assert second["event_id"] == "LAMP-r2" and second["archivable"]
     assert second["first_at"] == "2026-12-31 04:00:09" and second["pending_days"] == 0
@@ -544,9 +550,9 @@ def test_midnight_patrol_off_position_and_night_schedule_evidence() -> None:
                                stamp + timedelta(hours=9))["alarms"][0]
 
     zero = dict(active_w=0, current_a=0)
-    assert assess("灯源异常灭灯", **zero, dimming=0)["tag"] == "有电关灯位"
-    assert assess("灯源异常灭灯", **zero, switch_on=0)["tag"] == "有电关灯位"
-    assert assess("灯源异常灭灯", **zero)["tag"] == "有电无流"
+    assert assess("灯源异常灭灯", **zero, dimming=0)["tag"] == "有电但处于关灯状态"
+    assert assess("灯源异常灭灯", **zero, switch_on=0)["tag"] == "有电但处于关灯状态"
+    assert assess("灯源异常灭灯", **zero)["tag"] == "有电但无电流"
     assert assess("灯杆漏电", **zero, dimming=0)["tag"] == "安全隐患"
     name = "灯源异常亮灯"
     event = assess(name)
@@ -583,10 +589,10 @@ def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
     )
     assert data["arms"][1]["points"][0]["power_factor"] == 0.48
     leak, off = data["alarms"]
-    assert off["trigger_snapshot"] == "12-31 06:36:57 / 226.5V / 0.22A / 23.92W / PF 0.48 / 调光 50%"
-    assert "PF 0.50" in off["refresh_snapshot"]
-    assert "电压 > 80V、电流 ≥ 0.05A、PF ≥ 0.50" in off["trigger_rule"]
-    assert "PF 0.48 低于 0.50" in off["trigger_rule"] and "23.92W" in off["trigger_rule"]
+    assert off["trigger_snapshot"] == "12-31 06:36:57 / 226.5V / 0.22A / 23.92W / 功率因数 0.48 / 调光 50%"
+    assert "功率因数 0.50" in off["refresh_snapshot"]
+    assert "电压 > 80V、电流 ≥ 0.05A、功率因数 ≥ 0.50" in off["trigger_rule"]
+    assert "功率因数 0.48 低于 0.50" in off["trigger_rule"] and "23.92W" in off["trigger_rule"]
     assert off["tag"] == "功率因数偏低"
     assert leak["trigger_rule"] is None and leak["tag"] == "安全隐患" and data["verdict_tone"] == "err"
 
@@ -596,10 +602,10 @@ def test_patrol_switch_rules_compare_first_sample_on_the_correct_arm() -> None:
         assert result["alarms"][0]["tag"] != "功率因数偏低"
     on = dict(alarm, hitch_dic_id="htch006", hitch_name="灯源异常亮灯")
     large = assemble_patrol({}, [dict(arm, rated_w=150)], [on], [sample], start, end, alarm_params=params)
-    assert "电压 > 95V、电流 ≥ 0.1A、PF ≥ 0.65" in large["alarms"][0]["trigger_rule"]
+    assert "电压 > 95V、电流 ≥ 0.1A、功率因数 ≥ 0.65" in large["alarms"][0]["trigger_rule"]
     missing = assemble_patrol({}, [arm], [alarm], [dict(sample, power_factor=None)], start, end)
     assert missing["alarms"][0]["trigger_rule"] is None
-    assert "PF" not in missing["alarms"][0]["trigger_snapshot"]
+    assert "功率因数" not in missing["alarms"][0]["trigger_snapshot"]
 
 
 def test_patrol_dynamic_thresholds_and_safety_priority() -> None:
@@ -657,7 +663,7 @@ def test_patrol_lamp_family_and_missing_settings() -> None:
 
     sodium = rules("高压钠灯")
     assert "≤ 0.4A" in sodium[0] and "电流 ≤ 0.22A" in sodium[1]
-    assert "PF ≥ 0.46" in rules("白钠灯")[2]
+    assert "功率因数 ≥ 0.46" in rules("白钠灯")[2]
     assert "392W" in rules("节能灯")[3]
     assert rules("") == rules("LED灯") == [None] * 4
 
@@ -1097,7 +1103,7 @@ def test_dimming_analysis_missing_band_keeps_samples_without_inventing_settings(
     assert "调光 -1%" not in hits[0]["evidence"]
     assert all(hit["threshold_a"] is None and hit["band_key"] == "unmapped" for hit in hits)
     assert all("下限" not in hit["original_setting"] and "现行欠流阈值" not in hit["evidence"] for hit in hits)
-    assert undercurrent_rule_note(params) == "现行参数：LED 档位 1 为 0.22A。"
+    assert undercurrent_rule_note(params) == "当前欠流告警阈值：LED 档位 1 为 0.22A。"
     result = build_dimming_analysis(hits, params, 2, 3)
     assert result["unrated_active_boxes"] == 0 and result["threshold_simulation"] is None
     assert result["single_lamp_count"] == result["bands"][-1]["hit_count"] == len(rows)
@@ -3903,14 +3909,14 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     poles_node, controllers = daytime["nodes"][6:8]
     assert "正常亮灯记录 1 杆 / 异常 2 杆" in poles_node["subtitle"]
     assert "无巡测 1 杆，仅旧记录 1 杆，亮灭待核实" in poles_node["subtitle"]
-    assert "无远传/待回传 1 杆（不计入异常）" in poles_node["subtitle"]
+    assert "未装单控或暂未上报 1 杆（不计入异常）" in poles_node["subtitle"]
     mixed = svc._build_9_layer_causal_chain(
         road_name="测试路", cabinets=[cab_79_road], causal_rows=[], is_daytime_cut=True,
         poles=[dict(sample[0], sub_status="daytime_off"), sample[1],
                dict(sample[1], has_coplog=True, sub_status="daytime_unmonitored")],
     )
     assert mixed["fault_poles"] == 0 and mixed["unmonitored_poles"] == 2
-    assert "正常巡测记录 1 杆 / 异常 0 杆 / 昨夜无巡测 1 杆 / 无远传/待回传 1 杆" in mixed["nodes"][6]["subtitle"]
+    assert "正常巡测记录 1 杆 / 异常 0 杆 / 昨夜无数据 1 杆 / 未装单控或暂未上报 1 杆" in mixed["nodes"][6]["subtitle"]
     assert controllers["title"] == "台账登记单控 5 台"
     assert controllers["subtitle"] == "有巡测记录 3 台（近24小时 2 台，仅旧记录 1 台） / 无巡测记录 2 台"
     diag = await svc.diagnose_dark_area(road="宝泉巷", cabinet_code="07740079")
@@ -3928,7 +3934,7 @@ async def test_v3_cross_street_0079_dual_scope_0117_unmonitored_and_multi_cab_at
     assert (unlit_cnt, lit_alarm_cnt, unmon_cnt) == (2, 2, 8)
     assert cab_full["cabinets"][0]["downstream_faults"] == pole_fault_cnt == cab_full["causal_chain"]["fault_poles"] == 4
     # No Python `1 or 12` short-circuit bug: banner states 4 fault poles (未亮 2 杆 / 带告警亮灯 2 杆)!
-    assert "4 杆异常（未亮 2 杆 / 带告警亮灯 2 杆）" in cab_full["causal_chain"]["verdict_title"]
+    assert "4 杆异常（未亮 2 杆 / 亮灯有告警 2 杆）" in cab_full["causal_chain"]["verdict_title"]
     lit_alarm_pole = next(p for p in cab_full["poles"] if p["status"] == "lit_alarm")
     assert lit_alarm_pole["alarm_names"] == ["灯杆漏电", "单灯欠流"]
 
@@ -4955,9 +4961,9 @@ def test_night_reading_evidence_is_not_a_confirmed_outage() -> None:
         road_name="测试路", cabinets=[], causal_rows=[], is_daytime_cut=False,
         poles=[dict(status="unlit", sub_status=reason, arms=[]) for reason in ("controller_offline", "invalid_reading")],
     )
-    assert "1 杆单控离线（无有效电参）" in chain["verdict_detail"]
-    assert "1 杆巡测无效" in chain["verdict_detail"]
-    assert "单控离线 1 杆" in chain["nodes"][-2]["subtitle"]
+    assert "1 杆单灯控制器离线（无有效电压电流读数）" in chain["verdict_detail"]
+    assert "1 杆监测数据无效" in chain["verdict_detail"]
+    assert "单灯控制器离线 1 杆" in chain["nodes"][-2]["subtitle"]
     assert chain["nodes"][-2]["status"] == "warn"
 
 
@@ -5053,8 +5059,8 @@ def test_load_phases_and_same_patrol_ratings() -> None:
     assert phase_readings(two, set("ABC"))["status"] == "两相供电"
     assert phase_readings(dict(two, u_b=230), set("ABC"))["status"] == "两相负载"
     for case, expected in (
-        (dict(two, i_a=0), "A 相进线为零，出线有电流"),
-        (dict(two, i_a=0, i_c=0), "进线为零，出线有电流"),
+        (dict(two, i_a=0), "A 相进线为零，支路出线有电流"),
+        (dict(two, i_a=0, i_c=0), "进线为零，支路出线有电流"),
     ):
         result = phase_readings(case, set("ABC"))
         assert result["status"] == expected and result["imbalance_pct"] is None
@@ -5182,7 +5188,8 @@ async def test_history_preserves_gaps_zeroes_and_separate_week_baselines() -> No
     assert len(calls) == 3 and box["baseline_kwh"] == 8.33 and box["baseline_days"] == 6
     assert len(box["days"]) == 7 and box["days"][0]["kwh"] == 0 and box["days"][1]["kwh"] is None
     assert len(box["hours"]) == 48 and box["hours"][0]["a"] is None and box["hours"][-1]["b"] == 0
-    assert "漏电超限" in box["notes"][0] and "不能据此判停电" in box["notes"][1]
+    assert "漏电超限" in box["notes"][0] and "支路出线有电流" in box["notes"][1]
+    assert "不能仅凭此判断停电" in box["notes"][1]
     assert "骤降" in box["notes"][2] and "上升" in box["notes"][3]
     assert box["hours"][-1]["outgoing"] == 22 and box["hours"][-1]["feedback_mismatch"]
 
@@ -6076,13 +6083,13 @@ async def test_xinxing_beilu_055_surfaces_all_unresolved_alarms_across_search_pa
     assert [a["alarm_id"] for a in patrol_48["alarms"]] == ["8eb3f87e", "b1ad17af"]
     nc_ev = next(a for a in patrol_48["alarms"] if a["alarm_id"] == "b1ad17af")
     assert nc_ev["non_current"] is True and nc_ev["historical"] is False and nc_ev["cleared_at"] == ""
-    assert "当前转为非当前状态（尚未解除）" in nc_ev["reason"]
+    assert "当前无新上报（仍未解除）" in nc_ev["reason"]
     assert [a["alarm_id"] for a in patrol_48["past_alarms"]] == ["34dc4d12"]
     assert patrol_48["past_alarms"][0]["cleared_at"] == "2026-12-29 18:05:18"
-    assert "12-30 04:00 非当前未解除欠流报警" in patrol_48["verdict_text"]
+    assert "12-30 04:00 历史未解除欠流报警" in patrol_48["verdict_text"]
     assert "12-29 00:10 已解除历史欠流报警" in patrol_48["verdict_text"]
     rep_48 = patrol_report(patrol_48)
-    assert [r["状态"] for r in rep_48["records"]] == ["未消告警", "非当前（未解除）", "已解除历史记录"]
+    assert [r["状态"] for r in rep_48["records"]] == ["未消告警", "当前无新上报（仍未解除）", "已解除历史记录"]
 
     topo = await svc.get_canvas_topology(pole_code="新兴北路055")
     assert topo["poles"][0]["non_current_alarm_names"] == ["欠流报警"]

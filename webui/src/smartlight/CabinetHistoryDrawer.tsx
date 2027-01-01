@@ -30,7 +30,7 @@ function HourPlot({ hours, leakage, selected: index, onSelect }: {
     <div className="space-y-1">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-medium">
         {series.map(([k, label, color]) => <span key={k} className={color}>{label} {metric(hours[selected][k], unit)}</span>)}
-        <span className="ml-auto text-[11px] text-muted-foreground">量程 0 至 {metric(peak, unit)}</span>
+        <span className="ml-auto text-[11px] text-muted-foreground">纵轴范围 0 至 {metric(peak, unit)}</span>
       </div>
       <div className="relative">
         <svg className={leakage ? "h-20 w-full" : "h-32 w-full"} viewBox="0 0 700 144" preserveAspectRatio="none" aria-hidden="true">
@@ -70,47 +70,47 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   const hour = data?.hours[hourPos];
   const hasPatrol = data?.hours.some((h) => lines.some(([key]) => h[key] !== undefined));
   const inactive = data?.cabinet_state === "disabled";
-  const status = inactive ? "台账停用，历史数据不参与当前稽核。" : data?.cabinet_state === "offline" ? "终端离线，缺测不代表停电。" : "";
-  const missing = inactive ? "无记录" : "缺抄表";
+  const status = inactive ? "台账停用，历史数据不参与本次用电核查。" : data?.cabinet_state === "offline" ? "终端离线，没有数据不代表停电。" : "";
+  const missing = inactive ? "无记录" : "未抄表";
   const kwh = (v?: number) => v === undefined ? missing : metric(v, " kWh");
   function analyze() {
     if (!data) return;
-    const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数待核" : kwh(d.kwh))).join("，");
+    const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数异常待查" : kwh(d.kwh))).join("，");
     const current = hour && lines.some(([key]) => hour[key] !== undefined) ? hour.hour + " " + lines.map(([k, label]) =>
-      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、出线有流" : "") : "本时段缺测";
+      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、支路出线有电流" : "") : "本时段无数据";
     onClose();
-    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动。${status}区分缺测、回传零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最新日结日前 7 日有效均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);
+    onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动。${status}区分没有数据、上报零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最近一天之前 7 天的每日用电平均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);
   }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[620px]">
-        <SheetTitle className="pr-8 text-base">单箱历史电参洞察</SheetTitle>
+        <SheetTitle className="pr-8 text-base">配电箱历史用电与电流</SheetTitle>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <SheetDescription>{code} {data?.name} {status}</SheetDescription>
           {day && <Button size="sm" onClick={analyze}>让小羲分析该箱近期波动</Button>}
         </div>
-        {!data ? <p role="status">正在读取日结和巡测数据…</p> : !day ? <p>{data.unavailable || "暂无日结记录"}</p> : (
+        {!data ? <p role="status">正在读取每日用电和监测数据…</p> : !day ? <p>{data.unavailable || "暂无每日用电记录"}</p> : (
           <>
             <section className="space-y-2 rounded-xl border border-border/70 p-3">
               <h3 className="flex flex-wrap justify-between gap-1 font-semibold">
-                <span>近 7 日用电量</span><span>{day.day} / {day.invalid ? "读数待核" : kwh(day.kwh)}</span>
+                <span>近 7 日用电量</span><span>{day.day} / {day.invalid ? "读数异常待查" : kwh(day.kwh)}</span>
               </h3>
               <p className="text-violet-700 dark:text-violet-300">最近一天的前 7 日均值 {metric(data.baseline_kwh, " kWh")}（已抄 {data.baseline_days} 天）</p>
               <DailyChart days={data.days} selected={dayPos} onSelect={setDayIndex} baseline={data.baseline_kwh} missingLabel={missing} />
-              <p className="text-muted-foreground">虚线框表示无记录或读数待核。</p>
+              <p className="text-muted-foreground">虚线框表示无记录或读数异常待查。</p>
             </section>
             <section className="space-y-3 rounded-xl border border-border/70 p-3">
               <h3 className="flex flex-wrap justify-between gap-1 font-semibold">
-                <span>近 48 小时巡测峰值</span>
+                <span>近 48 小时监测最高值</span>
                 {hour && hasPatrol && <span>{hour.hour}（北京时间）</span>}
               </h3>
               {hour && hasPatrol ? <>
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage={false} />
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage />
-                {hour.feedback_mismatch && <p className="font-medium text-orange-700 dark:text-orange-300">此小时内曾测到进线 0 A、出线有流，请核对采样。</p>}
+                {hour.feedback_mismatch && <p className="font-medium text-orange-700 dark:text-orange-300">此小时内曾测到进线 0 A、支路出线有电流，请检查采集模块。</p>}
                 {hour.over_limit && <p className="text-destructive">此时段有支路漏电超限</p>}
                 <p className="text-muted-foreground">每条曲线取每小时最高值，曲线中断表示该时段无数据；漏电取各支路最大值。</p>
-              </> : <p className="text-muted-foreground">近 48 小时暂无有效巡测记录，无法判断供电状态</p>}
+              </> : <p className="text-muted-foreground">近 48 小时暂无有效监测记录，无法判断供电状态</p>}
             </section>
             {!!data.notes.length && <ul className="grid gap-1 rounded-lg bg-muted/50 p-3">
               {data.notes.map((note) => <li key={note}>{note}</li>)}

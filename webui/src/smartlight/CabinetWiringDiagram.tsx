@@ -46,7 +46,7 @@ function RatingPeriods({ wiring }: { wiring: CabinetWiring }) {
   return (
     <details className="rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2">
       <summary className="cursor-pointer font-medium text-primary">
-        <span>分时段额定</span>
+        <span>分时段额定电流标准</span>
         <span className="ml-2 inline-block text-foreground">
           {selected.length === 1 ? "本次巡测 " + selected[0]!.label : "巡测时段待核"}
         </span>
@@ -137,7 +137,7 @@ export function CabinetWiringDiagram({
     : [];
   const otherSummary = otherStreets.length > 0
     ? otherStreets.map((b) => `${b.road} ${b.poles} 杆`).join("、")
-    : `他路 ${otherWiredCount} 杆`;
+    : `其他路段 ${otherWiredCount} 杆`;
   const fullBoxPoles = Math.max(cabinet.total_poles ?? 0, allWiredCodes.size);
 
   const folded = new Set(relays.flatMap(r => focused && !r.alarm ? [] : r.circuits.filter(c =>
@@ -149,7 +149,7 @@ export function CabinetWiringDiagram({
   const warning = wiring.status === "偏高" || wiring.status.includes("缺相") || wiring.status.includes("待核") || wiring.status.includes("进线为零");
   const historical = cabinet.status === "offline" || cabinet.status === "disabled";
   const patrolLabel = replayLabel
-    ? "满亮复盘 " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，窗口内缺测")
+    ? "昨夜回看 " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，该时段无数据")
     : (cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 ")
       + (cabinet.cop_date || "时间未知");
   const singleRelayHorizontal = relays.length === 1;
@@ -164,7 +164,7 @@ export function CabinetWiringDiagram({
           <p className="mt-1 font-medium">{currentText(cabinet.total_current_a, wiring.outgoing_a)}</p>
         </div>
         {!historical && <span
-          title={wiring.imbalance_pct === undefined ? undefined : "各相电流与均值的最大偏差除以均值，超过 15% 提示偏高"}
+          title={wiring.imbalance_pct === undefined ? undefined : "三相电流相差超过 15% 时提示负载不均衡"}
           className={cn("rounded-md px-2 py-1 font-medium", warning ? "bg-orange-500/10 text-orange-800 dark:text-orange-200" : "bg-muted")}
         >
           {balanceText(wiring.status, wiring.imbalance_pct)}
@@ -200,7 +200,7 @@ export function CabinetWiringDiagram({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {configure && <Button size="sm" data-testid="circuit-open" onClick={configure} disabled={loading}>回路与未绑灯具一键配置</Button>}
+        {configure && <Button size="sm" data-testid="circuit-open" onClick={configure} disabled={loading}>管理回路与未绑定灯杆</Button>}
         {hasAlarms && <Button type="button" size="sm" variant="outline" data-testid="wiring-alarm-only"
           aria-pressed={alarmOnly} onClick={() => setAlarmOnly(!alarmOnly)}
           className="h-auto max-w-full whitespace-normal py-1.5 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-blue-800 dark:aria-pressed:text-blue-200">
@@ -211,7 +211,7 @@ export function CabinetWiringDiagram({
           {showAll ? "收起" : "展开其余"} {folded.size} 条 0 杆空载回路
         </Button>}
         {protectedRelayCount > 0 && <span className="ml-auto rounded-full bg-primary/10 px-2.5 py-1 font-medium text-blue-800 dark:text-blue-200">
-          含 {protectedRelayCount} 路 24h 外接电保护
+          含 {protectedRelayCount} 路 24小时常通电保护
         </span>}
       </div>
       {wiring.time_based_rating && <RatingPeriods wiring={wiring} />}
@@ -274,7 +274,7 @@ export function CabinetWiringDiagram({
                   "rounded px-1.5 py-0.5 text-[11px] font-semibold",
                   r.state === "合闸" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-card text-muted-foreground",
                 )}>
-                  {r.state === "未知" ? "状态待回传" : "反馈" + r.state}
+                  {r.state === "未知" ? "状态待回传" : "已" + r.state}
                 </span>
               </span>
               <span className="mt-1.5 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
@@ -283,13 +283,13 @@ export function CabinetWiringDiagram({
               </span>
               {relayOtherOnly && (
                 <span className="mt-1 block text-[11px] text-muted-foreground">
-                  本路 0 杆（他路 {relayWiredCodes.size} 杆）
+                  本路 0 杆（其他路段 {relayWiredCodes.size} 杆）
                 </span>
               )}
               {r.protected_24h && <span className="mt-1.5 flex items-center gap-1 font-medium text-primary">
                 <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                   <rect x="3" y="7" width="10" height="8" rx="2" /><path d="M5 7V4a3 3 0 0 1 6 0v3M8 10v2" />
-                </svg>24h 外接电保护
+                </svg>24小时常通电保护
               </span>}
               {!r.enabled && <span className="mt-1 block font-medium text-muted-foreground">已停用</span>}
               {r.alarm_labels?.map((label) => (
@@ -356,16 +356,16 @@ export function CabinetWiringDiagram({
                       </span>
                     ) : (
                       <span className="font-normal text-muted-foreground">
-                        本路 0 杆（他路 {otherPoles} 杆）
+                        本路 0 杆（其他路段 {otherPoles} 杆）
                       </span>
                     )}
                   </span>
                   {c.name && c.name !== c.circuit_no && <span className="block break-words text-muted-foreground">{c.name}</span>}
-                  {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未挂杆</span>}
+                  {!c.pole_count && (c.current_a ?? 0) > 0.35 && <span className="block text-orange-700 dark:text-orange-300">有负载，未绑定灯杆</span>}
                   {!c.pole_count && (c.current_a ?? 0) <= 0.35 && (c.peak_a ?? 0) > 0.35 &&
-                    <span className="block text-orange-700 dark:text-orange-300">未挂杆，48 小时峰值 {value(c.peak_a, "A")}</span>}
+                    <span className="block text-orange-700 dark:text-orange-300">未绑定灯杆，48 小时峰值 {value(c.peak_a, "A")}</span>}
                   {c.mode && <span className="block text-emerald-700 dark:text-emerald-400" title={c.basis}>
-                    {c.mode === "mute_empty" ? "空载已屏蔽" : "已整定"}（原额定 {value(c.original_a, "A")}）
+                    {c.mode === "mute_empty" ? "空回路已免告警" : "额定电流已校准"}（原额定 {value(c.original_a, "A")}）
                     {c.dimmed_a !== undefined && " 调光参考 " + value(c.dimmed_a, "A")}
                   </span>}
                 </div>
@@ -384,13 +384,13 @@ export function CabinetWiringDiagram({
                               : `全回路 ${c.lamp_count} 盏`
                             : roadPoles > 0
                               ? `本路 ${roadLamps ?? c.lamp_count} 盏`
-                              : `他路 ${c.lamp_count} 盏`}
+                              : `其他路段 ${c.lamp_count} 盏`}
                       </span>
                     )}
                   </span>
                   {otherOnly && onSwitchToCabinetScope && (
                     <span className="mt-1 block text-[11px] font-semibold text-primary">
-                      他路挂杆，点此切全箱查看 →
+                      灯杆在其他路段，点击查看全箱 →
                     </span>
                   )}
                   {c.alarm && (c.alarm_labels?.length ? c.alarm_labels : ["回路告警"]).map((label) => (

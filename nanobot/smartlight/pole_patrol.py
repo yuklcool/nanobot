@@ -72,10 +72,10 @@ def _snapshot(point: Row | None) -> str:
         if point.get(key) is not None:
             values.append(f"{point[key]:g}{unit}")
     if point.get("power_factor") is not None:
-        values.append(f"PF {point['power_factor']:.2f}")
+        values.append(f"功率因数 {point['power_factor']:.2f}")
     if point.get("dimming") is not None:
         values.append(f"调光 {point['dimming']:g}%")
-    return " / ".join(values) if len(values) > 1 else values[0] + " 电参缺失"
+    return " / ".join(values) if len(values) > 1 else values[0] + " 未获取到电压、电流等读数"
 
 
 _CODES = {
@@ -101,13 +101,13 @@ def _lighting_rule(
     pf = params.get(prefix + "powerFactor" + suffix)
     if v is None or a is None or pf is None:
         return None, False
-    rule = f"{label}亮灯判定要求电压 > {v:g}V、电流 ≥ {a:g}A、PF ≥ {pf:.2f}"
+    rule = f"{label}亮灯判定要求电压 > {v:g}V、电流 ≥ {a:g}A、功率因数 ≥ {pf:.2f}"
     factor = point.get("power_factor")
     power = point.get("active_w")
     current = point.get("current_a")
     if (off and factor is not None and factor < pf and power is not None and power > 0
             and (point.get("voltage_v") or 0) > v and current is not None and current >= a and current > 0):
-        comparison = f"触发附近实测 PF {factor:.2f} 低于 {pf:.2f}"
+        comparison = f"告警时附近实测功率因数 {factor:.2f} 低于 {pf:.2f}"
         if point.get("switch_on") == 0:
             return f"{rule}，{comparison}，系统判为关灯（实测仍有 {power:g}W）。", True
         return f"{rule}，{comparison}，实测仍有 {power:g}W。", point.get("switch_on") is None
@@ -134,7 +134,7 @@ def _source_fault_rule(family: str, params: dict[str, float], point: Row) -> str
             exact = params.get(prefix + "powerFactor-3")
             if exact is None:
                 continue
-            pf_text = f"PF = {exact:.2f}"
+            pf_text = f"功率因数 = {exact:.2f}"
             pf_hit = factor == exact
         else:
             low = params.get(prefix + "minPowerFactor" + suffix)
@@ -142,7 +142,7 @@ def _source_fault_rule(family: str, params: dict[str, float], point: Row) -> str
             if low is None or high is None or high <= low:
                 continue
             include_low = family == "cosmoPolis"
-            pf_text = f"{low:.2f} {'≤' if include_low else '<'} PF {'≤' if sodium else '<'} {high:.2f}"
+            pf_text = f"{low:.2f} {'≤' if include_low else '<'} 功率因数 {'≤' if sodium else '<'} {high:.2f}"
             pf_hit = (factor is not None and (factor >= low if include_low else factor > low)
                       and (factor <= high if sodium else factor < high))
         if sodium and factor is not None and not pf_hit:
@@ -168,7 +168,7 @@ def _source_fault_rule(family: str, params: dict[str, float], point: Row) -> str
             if pf_hit:
                 hits.append("功率因数符合" if suffix == "-2" else "功率因数偏低")
             if hits:
-                rule += "，触发附近" + "、".join(hits)
+                rule += "，告警时附近" + "、".join(hits)
             if not (current_hit and pf_hit and voltage_hit):
                 rule += "，未确认同时满足全部条件"
         rules.append(rule)
@@ -185,7 +185,7 @@ def _trigger_rule(
 
     def compare(rule: str, field: str, unit: str) -> str:
         value = point.get(field)
-        return rule + (f"，触发附近实测 {value:g}{unit}。" if value is not None else "，触发附近缺测。")
+        return rule + (f"，告警时附近实测 {value:g}{unit}。" if value is not None else "，告警时附近没有监测数据。")
 
     if code in {"htch041", "htch042"}:
         op, key = (">", "maxVoltage") if code == "htch041" else ("<", "minVoltage")
@@ -240,7 +240,7 @@ def _assess(
         arm_spec = f"额定 {rated_w:g}W，" if rated_w and rated_w > 0 else ""
         power_note = f"（仍有 {watts:g}W 功率）" if watts else "（仍有功率）"
         clear_note = ""
-        pending_note = "当前转为非当前状态（尚未解除），" if non_current else ""
+        pending_note = "当前无新上报（仍未解除），" if non_current else ""
         if cleared and clear and (clear.get("current_a") or 0) > threshold_a:
             clear_dim = clear.get("dimming")
             if clear_dim is not None:
@@ -255,27 +255,27 @@ def _assess(
                 )
         if amps <= threshold_a:
             if dim is not None and 0 < dim < 100:
-                return "调光低流", (
+                return "调光引起低电流", (
                     f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A，触发现行欠流阈值 {threshold_a:g}A{power_note}。"
                     f"{clear_note or (pending_note + '请核对调光档位与欠流阈值。')}"
                 )
-            return "带电低流", (
-                f"{arm_spec}巡测实测 {amps:g}A{power_note}，触发现行欠流阈值 {threshold_a:g}A。"
+            return "有电但电流偏低", (
+                f"{arm_spec}实测 {amps:g}A{power_note}，触发现行欠流阈值 {threshold_a:g}A。"
                 f"{clear_note or (pending_note + '请核对灯具额定功率与欠流阈值。')}"
             )
         if dim is not None and 0 < dim < 100:
-            return "调光低流", (
+            return "调光引起低电流", (
                 f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
                 f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
             )
-        return "带电低流", (
-            f"{arm_spec}巡测实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
+        return "有电但电流偏低", (
+            f"{arm_spec}实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
             f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
         )
     if trigger and (trigger.get("voltage_v") or 0) > 100 and trigger.get("active_w") == 0 and trigger.get("current_a") == 0:
         if trigger.get("switch_on") == 0 or trigger.get("dimming") == 0:
-            return "有电关灯位", "触发附近有电压，但单控处于关灯位或调光 0%，请先核对是否命中半夜关灯或隔杆方案，再排查驱动与光源。"
-        return "有电无流", "触发附近有电压、无电流和功率，请核对关灯指令、驱动与光源。"
+            return "有电但处于关灯状态", "告警时附近有电压，但单控显示已关灯或调光 0%，请先核对是否按计划半夜关灯或隔杆亮灯，再排查驱动与光源。"
+        return "有电但无电流", "告警时附近有电压、无电流和功率，请核对关灯指令、驱动与光源。"
     if ((code == "htch006" or "异常亮灯" in name) and first and (first.hour >= 18 or first.hour < 6)
             and trigger and _lit(trigger)):
         sample = _time(trigger.get("cop_date"))
@@ -283,7 +283,7 @@ def _assess(
             dim = trigger.get("dimming")
             dim_note = f"，调光 {dim:g}%" if dim is not None else ""
             return "夜间计划待核", (
-                f"触发时刻处于夜间亮灯时段，同臂实测开灯位正常带载（{trigger['active_w']:g}W{dim_note}），"
+                f"触发时刻处于夜间亮灯时段，该灯臂显示开灯，实测功率正常（{trigger['active_w']:g}W{dim_note}），"
                 "请重点核对原系统控灯方案是否已过期或存在半夜关灯、隔杆计划偏差。"
             )
     if "无电" in name and last and 6 <= last.hour < 8 and refresh and _lit(refresh):
@@ -291,7 +291,7 @@ def _assess(
         if sample and timedelta() <= last - sample <= timedelta(minutes=20):
             return "清晨刷新待核", "刷新前仍亮灯，可能与清晨关灯有关。缺少分闸反馈，不能认定为误报。"
     if not trigger:
-        return "待现场复核", "触发附近缺少同臂记录，不能用后续亮灯反推当时状态。"
+        return "待现场复核", "告警时附近缺少同臂记录，不能用后续亮灯反推当时状态。"
     return "待现场复核", "巡测与告警时间可能不同，请核对供电、灯具和现场记录。"
 
 
@@ -348,10 +348,10 @@ def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
         tone = "err"
         summaries.append("存在安全告警，请先现场排查。")
     for event in events:
-        if event["tag"] in {"调光低流", "清晨刷新待核"}:
-            field = "first_at" if event["tag"] == "调光低流" else "last_at"
+        if event["tag"] in {"调光引起低电流", "清晨刷新待核"}:
+            field = "first_at" if event["tag"] == "调光引起低电流" else "last_at"
             stamp_txt = event[field][5:16] if len(event[field]) >= 16 else event[field][11:16]
-            prefix = "已解除历史" if event["historical"] else ("非当前未解除" if event.get("non_current") else "")
+            prefix = "已解除历史" if event["historical"] else ("历史未解除" if event.get("non_current") else "")
             summaries.append(stamp_txt + " " + prefix + event["name"] + "，" + event["reason"])
     if not summaries:
         return "warn", "暂无分臂巡测，亮灭待核。"
@@ -542,17 +542,17 @@ def assemble_patrol(
 
 def patrol_report(data: Row) -> Row:
     return {
-        "summary": f"{data['pole_code']}近{data['hours']}小时巡测核验：{data['verdict_text']}",
+        "summary": f"{data['pole_code']}近{data['hours']}小时监测核查：{data['verdict_text']}",
         "道路": data.get("road"), "配电箱": data.get("cabinet_name"), "终端号": data.get("rtu_code"),
         "分臂巡测": [
             {"灯臂": a["effect"], "采样次数": len(a["points"]), "亮灯记录": sum(_lit(p) for p in a["points"]),
-             "末次巡测": _snapshot(a["points"][-1]) if a["points"] else "缺测，亮灭待核"}
+             "末次巡测": _snapshot(a["points"][-1]) if a["points"] else "无监测数据，亮灭待确认"}
             for a in data["arms"]
         ],
         "未消告警数": len(data["alarms"]),
         "records": [
             {
-                "状态": "已解除历史记录" if e["historical"] else ("非当前（未解除）" if e.get("non_current") else "未消告警"),
+                "状态": "已解除历史记录" if e["historical"] else ("当前无新上报（仍未解除）" if e.get("non_current") else "未消告警"),
                 "告警": e["name"], "灯臂": e["effect"],
                 "首次发生": e["first_at"], "首次附近巡测": e["trigger_snapshot"],
                 "末次刷新": e["last_at"], "刷新附近巡测": e["refresh_snapshot"],

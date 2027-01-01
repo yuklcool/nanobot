@@ -113,10 +113,10 @@ export function writeStoredCanvasOpen(open: boolean): void {
 
 const TAB_ITEMS: ReadonlyArray<{ id: SmartLightCanvasTab; label: string; shortLabel: string; Icon: IconComponent }> = [
   { id: "briefing", label: "AI 值班总览", shortLabel: "总览", Icon: OverviewIcon },
-  { id: "topology", label: "拓扑根因与空间台", shortLabel: "拓扑", Icon: Zap },
-  { id: "control", label: "智能控灯与策略沙盘", shortLabel: "控灯", Icon: Settings2 },
-  { id: "alarms", label: "告警降噪处置台", shortLabel: "告警", Icon: ShieldAlert },
-  { id: "audit", label: "能耗稽核与亚健康体检", shortLabel: "体检", Icon: Activity },
+  { id: "topology", label: "地图与故障定位", shortLabel: "地图", Icon: Zap },
+  { id: "control", label: "智能控灯与调光方案", shortLabel: "控灯", Icon: Settings2 },
+  { id: "alarms", label: "告警筛查与处置", shortLabel: "告警", Icon: ShieldAlert },
+  { id: "audit", label: "用电核查与设备巡检", shortLabel: "巡检", Icon: Activity },
 ];
 
 export function SmartLightCanvasToggleButton({
@@ -401,7 +401,7 @@ export function SmartLightCanvasPane({
         if (!mountedRef.current || reqId !== reqSeqRef.current.topology) return;
         const next = normalizeTopology(raw);
         if (replayRequested.current !== (next.window_mode === "last_night") ||
-          (replayRequested.current && !next.replay_window_label)) throw new Error("未取得对应时段巡测");
+          (replayRequested.current && !next.replay_window_label)) throw new Error("未获取到该时段的设备监测数据，请稍后重试");
         if (!params.road && !params.cabinet_code && !params.search && next?.selected.road) {
           lastTopologyQuery.current = { road: next.selected.road };
         }
@@ -530,7 +530,7 @@ export function SmartLightCanvasPane({
     setGovernanceError(false);
     try {
       const result = await client.requestMutation<GovernanceOverview>("smartlight.canvas.governance_overview", {});
-      if (!result?.domains || !result.totals) throw new Error("缺少治理汇总");
+      if (!result?.domains || !result.totals) throw new Error("未获取到待处理配置汇总");
       if (mountedRef.current && seq === governanceSeq.current) setGovernance(result);
     } catch {
       if (mountedRef.current && seq === governanceSeq.current) {
@@ -870,7 +870,7 @@ export function SmartLightCanvasPane({
   const sourceMode = briefing?.source_mode ?? capability.source_mode;
   const scaleText = briefing
     ? `${briefing.scale.roads ?? "-"}路 / ${briefing.scale.cabinets ?? "-"}箱 / ${briefing.scale.poles.toLocaleString()}杆`
-    : "连接实时照明台账...";
+    : "正在加载照明设备数据...";
   const clock = briefing?.clock;
 
   // Refresh a desk left open across sunrise, sunset or midnight using the city's calendar.
@@ -929,7 +929,7 @@ export function SmartLightCanvasPane({
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="whitespace-nowrap text-xs font-bold tracking-tight text-foreground sm:text-sm">
-              小羲·AI智慧照明工作台
+              小羲智慧照明工作台
             </span>
             <span
               data-testid="smartlight-scale-badge"
@@ -942,15 +942,15 @@ export function SmartLightCanvasPane({
 
         <div className="sl-header-actions ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-[11px]">
           <button type="button" onClick={() => setDirectory("search")} aria-keyshortcuts="Control+k Meta+k"
-            className="inline-flex h-8 min-w-[148px] max-w-[220px] flex-auto items-center gap-1.5 rounded-full border border-border bg-muted/55 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground">
+            className="inline-flex h-8 min-w-[148px] max-w-[280px] flex-auto items-center gap-1.5 rounded-full border border-border bg-muted/55 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground">
             <Search className="size-3.5 shrink-0 text-primary" aria-hidden />
-            <span className="flex-1 truncate text-left">搜路/箱/杆/告警</span>
+            <span className="flex-1 truncate text-left">搜索道路、配电箱、灯杆或告警</span>
             <kbd className="hidden shrink-0 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">Ctrl+K</kbd>
           </button>
 
           <button type="button" data-testid="governance-open" onClick={() => openGovernance()}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-primary/30 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/15">
-            一键配置治理
+            一键修正配置
             {governance && <span className="rounded-full bg-primary px-1.5 py-0.2 font-mono text-[11px] text-primary-foreground">
               {governance.totals.automatic || "已生效 " + governance.totals.applied}</span>}
           </button>
@@ -974,7 +974,7 @@ export function SmartLightCanvasPane({
               className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
               onClick={() => onChangeLayout(!fullscreen)}>
               {fullscreen ? <Columns2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
-              {fullscreen ? "切回左右分栏" : "全屏铺满"}
+              {fullscreen ? "分屏显示" : "全屏显示"}
             </button>
           )}
           <button
@@ -1075,21 +1075,21 @@ export function SmartLightCanvasPane({
               />
               <span>
                 {clock.is_daytime_cut
-                  ? `白天静默期 (${clock.sunrise}-${clock.sunset})`
-                  : `夜间巡测期 (${clock.sunset}-${clock.sunrise})`}
+                  ? `白天关灯时段 (${clock.sunrise}-${clock.sunset})`
+                  : `夜间亮灯时段 (${clock.sunset}-${clock.sunrise})`}
               </span>
             </span>
           ) : null}
 
-          <div role="group" aria-label="拓扑与配电箱巡测时段" className="inline-flex h-7 shrink-0 items-center rounded-lg border border-border bg-muted/60 p-0.5">
-            <span className="px-1.5 text-muted-foreground">拓扑</span>
+          <div role="group" aria-label="地图与配电箱监测时段" className="inline-flex h-7 shrink-0 items-center rounded-lg border border-border bg-muted/60 p-0.5">
+            <span className="px-1.5 text-muted-foreground">地图</span>
             {[false, true].map(night => (
               <button type="button" key={String(night)} data-testid={night ? "window-replay" : "window-realtime"}
-                title={night ? "查看夜间满亮窗口的拓扑和配电箱电参" : "查看实时拓扑和配电箱电参"}
+                title={night ? "查看夜间亮灯时段的设备监测数据" : "查看设备实时监测数据"}
                 aria-pressed={replay === night} onClick={() => changeWindow(night)}
                 className={cn("h-6 whitespace-nowrap rounded-md px-2 font-semibold transition-colors",
                   replay === night ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card hover:text-foreground")}>
-                {night ? "满亮复盘" : "实时运行"}
+                {night ? "昨夜回看" : "当前实时"}
               </button>
             ))}
           </div>
@@ -1104,10 +1104,10 @@ export function SmartLightCanvasPane({
             )}
           >
             {sourceMode === "demo"
-              ? "演示数据·安全预演"
+              ? "演示模式（仅模拟）"
               : liveControl
-                ? "真实数据·实控已开启"
-                : "真实数据·安全预演"}
+                ? "真实数据（可实际控灯）"
+                : "真实数据（仅模拟控灯）"}
           </span>
         </div>
       </div>
@@ -1297,10 +1297,10 @@ export function SmartLightCanvasPane({
         <SheetContent
           side="right"
           showCloseButton={false}
-          aria-label="小羲·AI智慧照明工作台"
+          aria-label="小羲智慧照明工作台"
           className="w-[min(96vw,720px)] max-w-none gap-0 p-0 sm:max-w-none"
         >
-          <SheetTitle className="sr-only">小羲·AI智慧照明工作台</SheetTitle>
+          <SheetTitle className="sr-only">小羲智慧照明工作台</SheetTitle>
           <SheetDescription className="sr-only">
             AI 智慧照明五合一动态工作台
           </SheetDescription>
@@ -1318,7 +1318,7 @@ export function SmartLightCanvasPane({
   return (
     <aside
       ref={panelRef}
-      aria-label="小羲·AI智慧照明工作台"
+      aria-label="小羲智慧照明工作台"
       data-testid="smartlight-canvas-pane"
       data-fullscreen={fullscreen}
       style={fullscreen ? undefined : { width: `${width}px` }}

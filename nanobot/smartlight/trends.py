@@ -58,7 +58,7 @@ def cabinet_history(
             notes.append(f"{label}峰值 {peak[key]:g} {'mA' if key == 'leak_ma' else 'A'}（{peak['hour'][5:]}）")
     mismatches = sum(hour["feedback_mismatch"] for hour in hours)
     if mismatches:
-        notes.insert(0, f"{mismatches} 个小时曾同时测到进线 0 A、出线有流。请核对进线采样，不能据此判停电。")
+        notes.insert(0, f"{mismatches} 个小时曾同时测到进线 0 A、支路出线有电流。请检查进线采集模块，不能仅凭此判断停电。")
     exceeded = [h for h in hours if h["over_limit"]]
     if exceeded:
         notes.insert(0, f"有 {len(exceeded)} 个时段漏电超限，最近一次 {exceeded[-1]['hour']}")

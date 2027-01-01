@@ -342,11 +342,11 @@ export function SpatialAssetDrawer({
                   { id: "normal", label: `${poleCounts.hasDaytimeOff ? "正常巡测记录" : "正常亮灯记录"} ${poleCounts.normal}` },
                   { id: "fault", label: `仅异常 ${poleCounts.fault}` },
                   { id: "offline", label: `离线 ${poleCounts.offline}` },
-                  { id: "interrupted", label: `巡测中断 ${poleCounts.interrupted}` },
-                  { id: "unmonitored", label: `${poleCounts.hasMissingNight ? "无远传/昨夜无巡测" : "无远传/待回传"} ${poleCounts.unmonitored}` },
+                  { id: "interrupted", label: `亮灯后半夜失联 ${poleCounts.interrupted}` },
+                  { id: "unmonitored", label: `${poleCounts.hasMissingNight ? "未接监测 / 昨夜无数据" : "未装单控或暂未上报"} ${poleCounts.unmonitored}` },
                   { id: "unmapped", label: `无坐标 ${poleCounts.unmapped}` },
                   { id: "unlit", label: `未亮或待核 ${poleCounts.unlit}` },
-                  { id: "lit_alarm", label: `带病亮灯 ${poleCounts.litAlarm}` },
+                  { id: "lit_alarm", label: `亮灯有告警 ${poleCounts.litAlarm}` },
                 ] as const
               ).map((chip) => {
                 const active = statusFilter === chip.id;
@@ -371,18 +371,18 @@ export function SpatialAssetDrawer({
               })}
               {coordinates && (poleCounts.unmapped > 0 || statusFilter === "unmapped") &&
                 <button type="button" className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
-                  disabled={coordinates.busy} onClick={coordinates.open}>坐标一键补齐</button>}
+                  disabled={coordinates.busy} onClick={coordinates.open}>缺失位置补填</button>}
             </div>
             {undercurrentOnlyCount > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] tabular-nums">
                 <span className="text-muted-foreground">
-                  {hideUndercurrent ? "已隐藏" : "含"}纯调光欠流 {undercurrentOnlyCount} 杆
+                  {hideUndercurrent ? "已隐藏" : "含"}调光引起的欠流告警 {undercurrentOnlyCount} 杆
                 </span>
                 <button type="button" data-testid="toggle-hide-undercurrent" aria-pressed={hideUndercurrent}
                   onClick={() => setHideUndercurrent(!hideUndercurrent)}
                   className={cn("rounded-full px-2 py-1 font-medium transition-colors",
                     hideUndercurrent ? "bg-primary text-primary-foreground" : "bg-primary/10 text-primary hover:bg-primary/20")}>
-                  {hideUndercurrent ? "恢复显示" : "隐藏纯调光欠流"}（{undercurrentOnlyCount} 杆）
+                  {hideUndercurrent ? "恢复显示" : "隐藏调光欠流"}（{undercurrentOnlyCount} 杆）
                 </button>
               </div>
             )}
@@ -424,7 +424,7 @@ export function SpatialAssetDrawer({
                       )}
                     >
                       {b.road} {b.count}
-                      {b.faults > 0 ? ` (异${b.faults})` : ""}
+                      {b.faults > 0 ? ` (异常${b.faults})` : ""}
                     </button>
                   );
                 })}
@@ -492,7 +492,7 @@ export function SpatialAssetDrawer({
                         {cab.status === "disabled" ? cabinetLabels.disabled
                           : scopeMode === "road" && hasCrossStreetMore && roadFaults !== totalFaultsCount
                           ? (cab.status === "offline" ? "离线 / " : cab.alarm_count > 0 ? "告警" + cab.alarm_count + " / " : "")
-                            + "本路异" + roadFaults + " / 全箱异" + totalFaultsCount
+                            + "本路异常" + roadFaults + " 全箱异常" + totalFaultsCount
                           : cab.status === "offline"
                           ? "离线"
                           : cab.alarm_count > 0
@@ -509,7 +509,7 @@ export function SpatialAssetDrawer({
                           : `全箱${totalPolesCount}杆`}
                       </span>
                       <span>
-                        {cab.status === "disabled" ? "停用" : cab.status === "offline" ? "无实时电参" : "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A"}
+                        {cab.status === "disabled" ? "停用" : cab.status === "offline" ? "无实时电压电流数据" : "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A"}
                       </span>
                     </div>
                     {hasCrossStreetMore ? (
@@ -531,10 +531,10 @@ export function SpatialAssetDrawer({
           )
         ) : filteredPoles.length === 0 && hideUndercurrent && undercurrentOnlyCount > 0 ? (
           <div className="space-y-2 py-6 text-center">
-            <p className="text-muted-foreground">当前匹配的灯杆均为纯调光欠流，已隐藏。</p>
+            <p className="text-muted-foreground">当前匹配的灯杆只有调光引起的欠流告警，已隐藏。</p>
             <Button type="button" size="sm" variant="outline" data-testid="drawer-restore-undercurrent-btn"
               className="h-7 px-2.5 text-xs text-blue-800 dark:text-blue-200" onClick={() => setHideUndercurrent(false)}>
-              恢复显示纯调光欠流
+              恢复显示调光欠流
             </Button>
           </div>
         ) : filteredPoles.length === 0 ? (
@@ -594,7 +594,7 @@ export function SpatialAssetDrawer({
                   <div className="ml-auto flex shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] tabular-nums">
                     {!offlinePoll && <span className="text-muted-foreground">
                       {(pole.historical_reading || interruption) && <span className="font-sans">历史 </span>}
-                      {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "电参缺失" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
+                      {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "缺少电压电流数据" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
                     </span>}
                     <span className={cn("rounded px-1.5 py-0.2 text-[10px] font-sans font-medium", poleBadgeClass(pole))}>
                       {poleStatusLabel(pole)}
@@ -607,7 +607,7 @@ export function SpatialAssetDrawer({
                   )}
                   {interruption && (
                     <span className="basis-full pl-3.5 text-[11px] tabular-nums text-sky-800 dark:text-sky-200">
-                      {patrolHHMM(interruption.last_valid_at)} 正常亮灯 → {patrolHHMM(interruption.last_missed_at) || "随后"} 轮询无应答
+                      {patrolHHMM(interruption.last_valid_at)} 正常亮灯 → {patrolHHMM(interruption.last_missed_at) || "随后"} 查询无响应
                     </span>
                   )}
                 </button>
@@ -651,12 +651,12 @@ export function SpatialAssetDrawer({
           {selectedEntity && <div className="shrink-0 space-y-1.5 border-t bg-card p-2">
             <div className="grid grid-cols-[1.35fr_1fr] gap-1.5">
               {pole && onPatrol && <Button type="button" size="sm" className="h-8 px-1 text-xs"
-                onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史巡测曲线与告警核验</Button>}
+                onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史曲线与告警记录</Button>}
               {cabinet && onHistory && <Button type="button" size="sm" className="h-8 px-1 text-xs"
                 onClick={() => onHistory(cabinet.rtu_code || cabinet.cabinet_code)}>历史电流与用电曲线</Button>}
               <Button type="button" size="sm" variant="outline" className="h-8 px-1 text-xs"
                 onClick={() => selectedEntity.kind === "pole" ? onSendPoleToControl(selectedEntity.item)
-                  : onSendCabinetToControl(selectedEntity.item)}>送入控灯沙盘</Button>
+                  : onSendCabinetToControl(selectedEntity.item)}>去控灯页面测试</Button>
             </div>
             <div className="grid grid-cols-[1fr_1.3fr_1fr] gap-1 [&>button]:h-7 [&>button]:whitespace-nowrap [&>button]:px-0.5 [&>button]:text-[11px]">
               {onRepair && <Button type="button" variant="outline" size="sm"
@@ -914,7 +914,7 @@ function PinnedCabinetInspector({
                   </div>
                   {phase.pf !== undefined ? (
                     <div className="font-mono text-[10px] text-muted-foreground">
-                      PF {phase.pf.toFixed(2)}
+                      功率因数 {phase.pf.toFixed(2)}
                     </div>
                   ) : null}
                 </div>
@@ -945,7 +945,7 @@ function PinnedCabinetInspector({
               const stateText = !relay.enabled
                 ? "停用"
                 : relay.protected_24h
-                  ? "24h常通"
+                  ? "24小时常通电保护"
                   : relay.state || "未知";
               return (
                 <div
@@ -999,7 +999,7 @@ function PinnedCabinetInspector({
           >
             <div className="flex flex-wrap items-center justify-between gap-1">
               <span className="font-semibold text-foreground">
-                全箱下辖单灯 <span className="font-mono">{totalPoles}</span> 杆
+                该箱共管灯杆 <span className="font-mono">{totalPoles}</span> 杆
               </span>
               <span
                 className={cn(
@@ -1020,13 +1020,13 @@ function PinnedCabinetInspector({
                   <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">{poleBreakdown.normal}</dd>
                 </div>
                 <div>
-                  <dt className="text-[10px] text-muted-foreground">未亮待核</dt>
+                  <dt className="text-[10px] text-muted-foreground">未亮待确认</dt>
                   <dd className={cn("font-mono font-semibold", poleBreakdown.unlit > 0 ? "text-destructive" : "text-foreground")}>
                     {poleBreakdown.unlit}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[10px] text-muted-foreground">带病亮灯</dt>
+                  <dt className="text-[10px] text-muted-foreground">亮灯有告警</dt>
                   <dd className={cn("font-mono font-semibold", poleBreakdown.litAlarm > 0 ? "text-orange-700 dark:text-orange-300" : "text-foreground")}>
                     {poleBreakdown.litAlarm}
                   </dd>
@@ -1041,7 +1041,7 @@ function PinnedCabinetInspector({
             {isCrossStreetMismatch ? (
               <div className="space-y-1.5 rounded-md border border-orange-500/35 bg-orange-500/10 p-2 text-foreground">
                 <div className="leading-4">
-                  本路({activeRoadName || "当前路"})供电 <strong>{roadPoles}</strong> 杆(异常{roadFaults}) | 全箱跨街总辖{" "}
+                  本路({activeRoadName || "当前路"})供电 <strong>{roadPoles}</strong> 杆(异常{roadFaults}) | 该箱共管灯杆{" "}
                   <strong>{totalPoles}</strong> 杆(异常{totalFaults})
                 </div>
                 {cabinet.street_breakdown && cabinet.street_breakdown.length > 0 ? (
@@ -1060,7 +1060,7 @@ function PinnedCabinetInspector({
                         <span className="shrink-0 font-mono text-muted-foreground">
                           {b.poles}杆
                           {b.fault_poles > 0 ? (
-                            <span className="ml-1 font-semibold text-destructive">异{b.fault_poles}</span>
+                            <span className="ml-1 font-semibold text-destructive">异常{b.fault_poles}</span>
                           ) : null}
                         </span>
                       </div>
@@ -1073,7 +1073,7 @@ function PinnedCabinetInspector({
                   onClick={onSwitchToCabinetScope}
                   className="inline-flex w-full items-center justify-center rounded-md border border-primary/35 bg-background px-2 py-1 text-center font-semibold text-primary hover:bg-primary/10"
                 >
-                  <span>查看全箱 {totalPoles} 杆明细与9层根因 -&gt;</span>
+                  <span>查看全箱 {totalPoles} 杆明细与逐级排查 →</span>
                 </button>
               </div>
             ) : cabinet.street_breakdown && cabinet.street_breakdown.length > 1 ? (
@@ -1088,7 +1088,7 @@ function PinnedCabinetInspector({
                     <span className="shrink-0 font-mono text-muted-foreground">
                       {b.poles}杆
                       {b.fault_poles > 0 ? (
-                        <span className="ml-1 font-semibold text-destructive">异{b.fault_poles}</span>
+                        <span className="ml-1 font-semibold text-destructive">异常{b.fault_poles}</span>
                       ) : null}
                     </span>
                   </div>
@@ -1118,10 +1118,10 @@ function poleContext(pole: CanvasPoleNode) {
   const status = poleStatusLabel(pole);
   const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names].filter(Boolean).join("，")).join("；");
   return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
-    + (pole.sub_status === "controller_offline" ? `${poleReportLabel(pole)} ${pole.last_report_at || "时间待核"}，无有效电参，亮灭未知。`
+    + (pole.sub_status === "controller_offline" ? `${poleReportLabel(pole)} ${pole.last_report_at || "时间待核"}，无有效电压电流读数，亮灭未知。`
       : pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)
     + (pole.alarm_names?.length ? "。告警：" + pole.alarm_names.join("、") : "")
-    + (pole.non_current_alarm_names?.length ? "。非当前未解除告警：" + pole.non_current_alarm_names.join("、") : "");
+    + (pole.non_current_alarm_names?.length ? "。历史未消除告警：" + pole.non_current_alarm_names.join("、") : "");
 }
 
 function armMeasurement(arm: CanvasPoleArm) {
@@ -1133,11 +1133,11 @@ function armMeasurement(arm: CanvasPoleArm) {
 
 function armState(arm: CanvasPoleArm) {
   if (arm.has_power_reading === false && arm.voltage_v === undefined && arm.current_a === undefined) {
-    return "暂无有效电参，亮灭待核实";
+    return "暂无有效电压电流读数，亮灭待核实";
   }
   const supply = arm.energized === undefined ? "供电未知" : arm.energized ? "带电" : "未带电";
   const source = arm.missed_polls !== undefined ? "末次有效巡测"
-    : arm.restored ? "当前离线，末次巡测（同秒历史）" : "末次巡测";
+    : arm.restored ? "当前已离线，以下为离线前最后记录：" : "末次巡测";
   return `${source}${supply} / ${arm.switch_on ? (arm.dimming_measured === false ? "开关位开，调光值未知" : "调光 " + arm.dimming + "%") : "开关位关"}`;
 }
 
@@ -1176,12 +1176,12 @@ function ArmHistoryFooter({
 }) {
   if (arm.last_lit_at && arm.missed_poll_at) {
     return <p className="text-sky-800 dark:text-sky-200">
-      昨晚 {patrolHHMM(arm.last_lit_at)} 正常亮灯，后半夜 {patrolHHMM(arm.missed_poll_at)} 轮询无应答
+      昨晚 {patrolHHMM(arm.last_lit_at)} 正常亮灯，后半夜 {patrolHHMM(arm.missed_poll_at)} 查询无响应
     </p>;
   }
   if (isArmCurrentlyLit(arm)) {
     const stamp = arm.last_lit_at || arm.last_energized_at;
-    return <p className="text-muted-foreground">末次有流亮灯（北京时间）{stamp || "当前亮灯中"}</p>;
+    return <p className="text-muted-foreground">最近一次亮灯时间（北京时间）{stamp || "当前亮灯中"}</p>;
   }
 
   if (history) {
@@ -1191,22 +1191,22 @@ function ArmHistoryFooter({
       if (history.last_lit_v !== null) parts.push(`${history.last_lit_v.toFixed(1)}V`);
       if (history.last_lit_a !== null) parts.push(`${history.last_lit_a.toFixed(2)}A`);
       if (history.last_lit_w !== null) parts.push(`${history.last_lit_w.toFixed(1)}W`);
-      if (history.last_lit_pf !== null) parts.push(`PF ${history.last_lit_pf.toFixed(2)}`);
+      if (history.last_lit_pf !== null) parts.push(`功率因数 ${history.last_lit_pf.toFixed(2)}`);
       return (
         <p data-testid="arm-last-lit-record" className="font-medium text-emerald-700 dark:text-emerald-300">
-          末次有流亮灯（历史巡测）{history.last_lit_at}{parts.length ? `（${parts.join(" / ")}）` : ""}
+          最近一次亮灯时间（历史巡测）{history.last_lit_at}{parts.length ? `（${parts.join(" / ")}）` : ""}
         </p>
       );
     }
 
     const summary = history.status === "energized_no_load"
-      ? `近 ${days} 天历史巡测仅通电无流（末次通电 ${history.last_energized_at}${history.max_voltage_v !== null ? `，最高 ${history.max_voltage_v.toFixed(1)}V / ${(history.max_current_a ?? 0).toFixed(2)}A` : ""}），无亮灯记录`
-      : `近 ${days} 天历史巡测无有效电参，无亮灯记录`;
+      ? `近 ${days} 天历史巡测有电但无电流（最近一次通电时间 ${history.last_energized_at}${history.max_voltage_v !== null ? `，最高 ${history.max_voltage_v.toFixed(1)}V / ${(history.max_current_a ?? 0).toFixed(2)}A` : ""}），无亮灯记录`
+      : `近 ${days} 天历史巡测无有效电压电流读数，无亮灯记录`;
 
     return (
       <div data-testid="arm-last-lit-record" className="space-y-0.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="text-orange-800 dark:text-orange-200">{summary}{partial ? "（历史分区较慢，仅核查近期）" : ""}</span>
+          <span className="text-orange-800 dark:text-orange-200">{summary}{partial ? "（历史记录较多，本次先查近期）" : ""}</span>
           {onExpand90d && (lookbackDays ?? 30) < 90 && !loading && (
             <button type="button" data-testid="arm-expand-last-lit-90d"
               onClick={onExpand90d}
@@ -1222,17 +1222,17 @@ function ArmHistoryFooter({
   }
 
   const currentHint = arm.voltage_v !== undefined && arm.voltage_v > 80
-    ? "当前有电无流（未亮灯）"
+    ? "当前有电但无电流（未亮灯）"
     : "当前无有效亮灯电参";
 
   return (
     <div className="space-y-0.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="text-muted-foreground">
-          {loading ? "正在从历史巡测核查近 30 天末次有流亮灯…"
-            : arm.last_lit_at ? `末次有流亮灯（北京时间）${arm.last_lit_at}`
+          {loading ? "正在从历史巡测核查近 30 天最近一次亮灯时间…"
+            : arm.last_lit_at ? `最近一次亮灯时间（北京时间）${arm.last_lit_at}`
               : onQuery30d ? currentHint
-                : `末次带电（北京时间）${arm.last_energized_at || "暂无记录"}`}
+                : `最近一次通电时间（北京时间）${arm.last_energized_at || "暂无记录"}`}
         </span>
         {onQuery30d && !loading && (
           <button type="button" data-testid="arm-query-last-lit-30d"
@@ -1295,7 +1295,7 @@ function ArmReadings({ arm, verify, power, pole, history, historyLoading, histor
         <p className="leading-4 text-muted-foreground">{config.basis}</p>
         <Button type="button" size="sm" variant="outline" className="h-auto w-full whitespace-normal px-1 py-1 text-xs text-primary"
           disabled={busy} onClick={() => void calibrate()}>
-          {busy ? "正在复核…" : config.applied ? "撤销校准" : "一键按稳态实测校准参考瓦数 → " + config.calibrated_w + "W"}
+          {busy ? "正在复核…" : config.applied ? "撤销校准" : "一键按正常亮灯实测功率校准 → " + config.calibrated_w + "W"}
         </Button>
         {error && <p role="alert" className="text-destructive">校准未确认，请刷新后复核最新巡测。</p>}
       </>}
@@ -1328,7 +1328,7 @@ function ArmReadings({ arm, verify, power, pole, history, historyLoading, histor
       {arm.non_current_alarms?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
         <button type="button" key={`nc-${name}`} disabled={!verify}
           className="mr-1 rounded bg-orange-500/10 px-1 font-medium text-orange-800 hover:underline dark:text-orange-300"
-          onClick={() => verify?.(name)}>非当前未解除 {name}</button>
+          onClick={() => verify?.(name)}>历史未消除告警 {name}</button>
       ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
     </div>
@@ -1423,25 +1423,25 @@ function PinnedPoleInspector({
 
       <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
         <span>{pole.road || "道路未标注"} / 配电箱 {pole.cabinet_code || "未绑定"}</span>
-        <span>{pole.sub_status === "controller_offline" ? "单控离线，亮灭待核" : pole.has_coplog === false ? "暂无巡测"
-          : pole.sub_status === "invalid_reading" ? "电参缺失" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
+        <span>{pole.sub_status === "controller_offline" ? "单灯控制器离线，亮灭待核" : pole.has_coplog === false ? "暂无巡测"
+          : pole.sub_status === "invalid_reading" ? "缺少电压电流数据" : "整杆 " + pole.power_w.toFixed(1) + " W"}</span>
         {pole.last_report_at && <span>{poleReportLabel(pole)} {pole.last_report_at}</span>}
       </div>
 
       {coordinates && (!mapped || local) && (
         <section className="space-y-1.5 rounded-lg border border-primary/30 bg-primary/5 p-2 text-xs">
           <p className="font-medium tabular-nums">{local
-            ? (pole.coord_source === "map_picked" ? "人工选点坐标 " : "推算补录坐标 ") + pole.lng + ", " + pole.lat
-            : point ? "推荐推算坐标 " + point.lng + ", " + point.lat : "需地图选点确认"}</p>
+            ? (pole.coord_source === "map_picked" ? "手动标注位置 " : "估算位置 ") + pole.lng + ", " + pole.lat
+            : point ? "推荐估算位置 " + point.lng + ", " + point.lat : "需地图选点确认"}</p>
           {(point || local) && <p className="text-muted-foreground">{pole.coord_basis}</p>}
           <div className="flex flex-wrap gap-1.5">
             {point && <Button size="sm" disabled={coordinates.busy} onClick={() => coordinates.act({
               action: "apply_suggested", scope: "pole", pole_code: pole.pole_code,
-            })}>一键采用推算坐标</Button>}
+            })}>一键采用估算位置</Button>}
             <Button size="sm" variant="outline" disabled={coordinates.busy} className="h-auto whitespace-normal py-1.5"
               onClick={() => coordinates.pick({ ...pole, basis: pole.coord_basis || "",
                 suggested_lng: point?.lng, suggested_lat: point?.lat })}>
-              {local ? "地图重新选点" : point || !pole.cabinet_lng ? "在地图上点选位置" : "飞往关联配电箱并在地图选点"}
+              {local ? "地图重新选点" : point || !pole.cabinet_lng ? "在地图上点选位置" : "定位到所属配电箱并在地图选点"}
             </Button>
             {local && <Button size="sm" variant="outline" disabled={coordinates.busy} onClick={() => coordinates.act({
               action: "restore", scope: "pole", pole_code: pole.pole_code,
@@ -1464,7 +1464,7 @@ function PinnedPoleInspector({
               key={`nc-${name}-${idx}`}
               className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-orange-800 dark:text-orange-200"
             >
-              非当前未解除：{name}
+              历史未消除告警：{name}
             </button>
           ))}
         </div>
@@ -1474,7 +1474,7 @@ function PinnedPoleInspector({
         <p data-testid="pole-interruption-banner"
           className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] leading-4 text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-100">
           昨晚 {patrolHHMM(interruption.last_valid_at)} 正常亮灯，{missedRange}
-          {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}轮询无应答（原系统不计离线，建议关注后半夜通信或箱体供电）。
+          {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}查询无响应（原系统不计离线，建议关注后半夜通信或箱体供电）。
         </p>
       )}
       {pole.arms.length > 0 ? (

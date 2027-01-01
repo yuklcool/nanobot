@@ -8,7 +8,7 @@ import { cabinetIconSvg, resolveCabinetVisualKind } from "./map-icons";
 import { cabinetGroup, cabinetLabels, cabinetReadings, hasHezhouCoord } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 
-const filters = ["显示全部", "只看箱体告警", "只看异常箱"] as const;
+const filters = ["全部配电箱", "仅箱体告警", "全部异常（含离线和灯杆异常）"] as const;
 const empty = [] as const;
 
 export function CityCabinetMap({ client, replay, revision, layer, onLayer, isActive, onMissing, onDrill }: {
@@ -22,14 +22,14 @@ export function CityCabinetMap({ client, replay, revision, layer, onLayer, isAct
   onDrill: (code: string) => void;
 }) {
   const { data: rows, failed, retry, label } = useCabinetMatrix(client, revision, replay);
-  const [filter, setFilter] = useState<typeof filters[number]>("显示全部");
+  const [filter, setFilter] = useState<typeof filters[number]>(filters[0]);
   const [selected, setSelected] = useState("");
   const [expanded, setExpanded] = useState(false);
   const mapped = useMemo(() => (rows ?? []).filter((c): c is CityPoint => c.coord_valid && hasHezhouCoord(c)), [rows]);
-  const points = useMemo(() => mapped.filter((c) => filter === "显示全部" || c.status === "alarm"
-    || (filter === "只看异常箱" && (c.status === "offline" || c.status === "downstream_warn"))), [mapped, filter]);
+  const points = useMemo(() => mapped.filter((c) => filter === filters[0] || c.status === "alarm"
+    || (filter === filters[2] && (c.status === "offline" || c.status === "downstream_warn"))), [mapped, filter]);
   const box = points.find((c) => (c.rtu_code || c.cabinet_code) === selected);
-  if (failed) return <button type="button" onClick={retry} className="p-3 text-sm text-primary">鸟瞰数据暂不可用，点击重试</button>;
+  if (failed) return <button type="button" onClick={retry} className="p-3 text-sm text-primary">全城配电箱数据暂不可用，点击重试</button>;
   if (!rows) return <p role="status" className="py-6 text-center text-sm">正在加载全城配电箱位置…</p>;
   return (
     <section aria-label="全城配电箱分布" className="space-y-2 text-xs tabular-nums">
@@ -67,10 +67,10 @@ export function CityCabinetMap({ client, replay, revision, layer, onLayer, isAct
             <p className="font-medium">{cabinetLabels[cabinetGroup(box)]}</p>
             {cabinetReadings(box).map((line) => <p key={line}>{line}</p>)}
             <p>下游 {box.downstream_poles} 杆，异常 {box.downstream_faults} 杆</p>
-            <p className="text-muted-foreground">{replay ? "满亮复盘 " + label + "，采样 " : "巡测 "}{box.cop_date || "暂无"}</p>
+            <p className="text-muted-foreground">{replay ? "昨夜回看 " + label + "，采样 " : "巡测 "}{box.cop_date || "暂无"}</p>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="rounded-md bg-primary px-2 py-1.5 text-primary-foreground"
-                onClick={() => onDrill(selected)}>查看拓扑与接线图</button>
+                onClick={() => onDrill(selected)}>查看供电范围与接线图</button>
               <CopyCoordinatesButton point={box} road={box.registered_road} name={box.name || box.cabinet_code} />
             </div>
           </aside>

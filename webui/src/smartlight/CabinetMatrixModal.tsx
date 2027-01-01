@@ -43,9 +43,9 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs tabular-nums sm:max-w-[800px] sm:p-4">
-        <SheetTitle className="pr-8 text-base">全城配电箱健康矩阵</SheetTitle>
+        <SheetTitle className="pr-8 text-base">全城配电箱运行总表</SheetTitle>
         <SheetDescription className="text-xs">{replay
-          ? label ? `满亮复盘 ${label}，电参和亮灭为历史巡测，告警和箱体通信为当前信息。` : "满亮复盘，读取历史巡测中…"
+          ? label ? `昨夜回看 ${label}，电压、电流和亮灭取自历史记录，告警和箱体通信为当前信息。` : "昨夜回看，正在读取历史监测记录…"
           : "按告警和下游异常分组，巡测时间为北京时间。"}</SheetDescription>
         {data && <div className="flex flex-wrap gap-1">
           {(["all", ...states, "missing"] as const).map((s) => (
@@ -61,11 +61,11 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
             placeholder="箱号、终端号、名称或道路" className="h-9 min-w-0 flex-1 basis-40 rounded-lg border bg-background px-2" />
           <select aria-label="配电箱排序" value={sort} onChange={(e) => setSort(e.target.value)}
             className="h-9 rounded-lg border bg-background px-2">
-            <option value="risk">异常优先</option><option value="current">进线电流降序</option><option value="code">箱号升序</option>
+            <option value="risk">异常优先</option><option value="current">按总电流从大到小</option><option value="code">按箱号从小到大</option>
           </select>
         </div>
         <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2 overflow-y-auto overscroll-contain pb-4">
-          <p role="status" className="text-muted-foreground">{failed ? <button type="button" onClick={retry}>矩阵数据暂不可用，点击重试</button> : !data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}</p>
+          <p role="status" className="text-muted-foreground">{failed ? <button type="button" onClick={retry}>配电箱数据暂不可用，点击重试</button> : !data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}</p>
           {rows.map((c) => (
             <article key={c.rtu_code} className="space-y-2 rounded-xl border border-border/70 p-3">
               <header className="flex flex-wrap items-center justify-between gap-1">
@@ -85,9 +85,9 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
                 <span className="text-muted-foreground">巡测 {c.cop_date || "暂无"}</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <button type="button" className={action} onClick={() => onNavigate("topology", { cabinet_code: c.rtu_code, scope_mode: "cabinet" })}>定位拓扑</button>
+                <button type="button" className={action} onClick={() => onNavigate("topology", { cabinet_code: c.rtu_code, scope_mode: "cabinet" })}>查看供电地图</button>
                 <button type="button" className={action} onClick={() => onHistory(c.rtu_code)}>历史曲线</button>
-                <button type="button" className={action} onClick={() => onNavigate("control", { target_type: "cabinet", target: c.rtu_code, cabinet_code: c.rtu_code })}>送入控灯</button>
+                <button type="button" className={action} onClick={() => onNavigate("control", { target_type: "cabinet", target: c.rtu_code, cabinet_code: c.rtu_code })}>去控灯</button>
               </div>
             </article>
           ))}

@@ -65,7 +65,7 @@ def _suggest(pole: Row, anchors: list[tuple[str, int, Row]]) -> tuple[float, flo
                 ratio = (n - i) / (j - i)
                 lng, lat = round(a["lng"] + ratio * dx, 6), round(a["lat"] + ratio * dy, 6)
                 if valid_point(lng, lat):
-                    method = ("同奇偶号" if step == 2 else "同路") + ("短距外推" if extrapolate else "插值")
+                    method = ("按同侧" if step == 2 else "按同路") + ("前两杆间距顺延估算" if extrapolate else "相邻灯杆位置估算")
                     return lng, lat, f"{method}，依据 {a['pole_code']}、{b['pole_code']}，相距约 {distance:.0f} 米"
     return None
 
@@ -114,7 +114,7 @@ def overlay(poles: list[Row], items: list[Row]) -> None:
     index = {r["pole_code"]: r for r in items}
     for pole in poles:
         if valid_point(pole.get("lng"), pole.get("lat")):
-            pole.update(coord_source="catalog", coord_basis="原生台账")
+            pole.update(coord_source="catalog", coord_basis="原台账")
             continue
         pole.update(lng=0, lat=0)
         item = index.get(pole["pole_code"])

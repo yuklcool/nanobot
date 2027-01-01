@@ -47,18 +47,18 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
     <Sheet open onOpenChange={open => { if (!open) close(); }}>
       <SheetContent data-testid="coord-drawer"
         className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[570px]">
-        <SheetTitle>灯杆坐标一键补齐</SheetTitle>
-        <SheetDescription className="text-xs">只补录到工作台。推算位置仅供参考，不覆盖人工选点和原生台账。</SheetDescription>
+        <SheetTitle>缺失灯杆位置补填</SheetTitle>
+        <SheetDescription className="text-xs">只补录到工作台。估算位置仅供参考，不覆盖人工选点和原台账。</SheetDescription>
         {counts && <>
           <section className="space-y-3 rounded-xl border bg-muted/40 p-3">
-            <p>全城原生台账缺失 <b>{counts.original}</b> 杆，已补录 {counts.filled} 杆</p>
+            <p>全城原台账缺失 <b>{counts.original}</b> 杆，已补录 {counts.filled} 杆</p>
             <div className="grid grid-cols-3 gap-1">
-              {([["待补录", counts.remaining], ["可推算", counts.suggested], ["需地图选点", counts.manual]] as const)
+              {([["待补录", counts.remaining], ["可估算", counts.suggested], ["需地图选点", counts.manual]] as const)
                 .map(([title, n]) => <div key={title}><span className="text-muted-foreground">{title}</span>
                   <strong className="block text-xl">{n}</strong></div>)}
             </div>
             <Button size="sm" className="h-auto w-full whitespace-normal py-2" disabled={busy || !counts.suggested}
-              onClick={() => act({ action: "apply_suggested", scope: "all" })}>一键补齐全部可推算灯杆坐标</Button>
+              onClick={() => act({ action: "apply_suggested", scope: "all" })}>一键补填所有可估算的灯杆位置</Button>
             {undo("", counts.filled)}
           </section>
           <input aria-label="搜索缺坐标灯杆" placeholder="搜索道路、杆号或箱号" value={query}
@@ -75,19 +75,19 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
                 <strong className="text-sm">{r.road || "道路待核"}</strong>
                 <span>{r.filled} / {r.original} 已补录 {open ? "▴" : "▾"}</span>
               </span>
-              <span className="mt-1 block text-muted-foreground">可推算 {r.suggested} 杆，需地图选点 {r.manual} 杆</span>
+              <span className="mt-1 block text-muted-foreground">可估算 {r.suggested} 杆，需地图选点 {r.manual} 杆</span>
             </button>
             {open && data && <div className="px-3">
               <div className="flex flex-wrap gap-2 pb-3">
                 <Button size="sm" disabled={busy || !r.suggested} onClick={() =>
-                  act({ action: "apply_suggested", scope: "road", road: r.road })}>一键补齐本路推算坐标</Button>
+                  act({ action: "apply_suggested", scope: "road", road: r.road })}>一键补填本路可估算的灯杆位置</Button>
                 {undo(r.road, r.filled)}
               </div>
               {data.items.filter(p => p.road === r.road && [p.road, p.pole_code, p.cabinet_code].some(v =>
                 v?.toLowerCase().includes(q))).map(p =>
                 <article key={p.pole_code} className="space-y-1.5 border-t py-3">
                   <p className="break-all font-medium">{p.pole_code} <span className="text-muted-foreground">{p.cabinet_code}</span></p>
-                  {p.lng && p.lat ? <p>{p.current_source === "map_picked" ? "人工选点" : "推算补录"} {p.lng}, {p.lat}</p>
+                  {p.lng && p.lat ? <p>{p.current_source === "map_picked" ? "人工选点" : "估算位置"} {p.lng}, {p.lat}</p>
                     : p.suggested_lng && <p className="font-medium text-primary">推荐 {p.suggested_lng}, {p.suggested_lat}</p>}
                   <p className="text-muted-foreground">{p.basis}</p>
                   <div className="flex flex-wrap gap-2">
@@ -96,7 +96,7 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
                     </Button>
                     {(p.current_source || p.suggested_lng) && <Button size="sm" variant="outline" disabled={busy}
                       onClick={() => act({ action: p.current_source ? "restore" : "apply_suggested", scope: "pole", pole_code: p.pole_code })}>
-                      {p.current_source ? "撤销补录" : "采用推算坐标"}
+                      {p.current_source ? "撤销补录" : "采用估算位置"}
                     </Button>}
                   </div>
                 </article>)}

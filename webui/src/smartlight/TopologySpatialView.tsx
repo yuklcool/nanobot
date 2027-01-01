@@ -709,10 +709,10 @@ export function TopologySpatialView({
 
   const replayLabel = data?.window_mode === "last_night" ? data.replay_window_label : undefined;
   const replayNotice = replayLabel && (
-    <section aria-label="满亮复盘提示" data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
-      <strong>满亮复盘 {replayLabel}</strong>
-      <span>电参、开关和亮灭来自历史巡测，不代表当前合分闸状态。箱体通信和告警仍为当前信息，控灯与配置按实时数据核对。</span>
-      <button type="button" onClick={onRealtime} className="font-semibold text-primary underline">切回实时运行</button>
+    <section aria-label="昨夜回看提示" data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
+      <strong>昨夜回看 {replayLabel}</strong>
+      <span>电压、电流、开关和亮灭取自历史记录，不代表当前状态。配电箱通信、告警、控灯与配置仍按实时数据核对。</span>
+      <button type="button" onClick={onRealtime} className="font-semibold text-primary underline">切回当前实时</button>
     </section>
   );
   const modes = client && (
@@ -722,13 +722,13 @@ export function TopologySpatialView({
           <button type="button" key={String(overview)} aria-pressed={city === overview}
             onClick={() => { setFlyTarget(null); setCity(overview); }}
             className={cn("rounded-md px-3 py-1.5 transition-colors", city === overview ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card hover:text-foreground")}>
-            {overview ? "全城鸟瞰" + (cabinetCount ? " (" + cabinetCount + "箱)" : "") : "当前道路/单箱"}
+            {overview ? "全城总览" + (cabinetCount ? " (" + cabinetCount + "箱)" : "") : "当前道路/单箱"}
           </button>
         ))}
       </div>
-      {onMatrix && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => onMatrix()}>配电箱健康矩阵</Button>}
+      {onMatrix && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => onMatrix()}>配电箱状态总表</Button>}
       {coordActions && <Button size="sm" variant="outline" className="h-8 border-primary/30 bg-primary/5 text-xs font-semibold text-primary hover:bg-primary/10" data-testid="coord-open"
-        disabled={coordActions.busy} onClick={coordActions.open}>坐标一键补齐</Button>}
+        disabled={coordActions.busy} onClick={coordActions.open}>缺失位置补填</Button>}
       {coordActions && coordOpen && <CoordGovernanceDrawer data={positions} actions={coordActions}
         message={coordMessage} close={() => { setCoordOpen(false); setCoordMessage(""); }} />}
       {!coordOpen && !picking && coordMessage && <span role="status" className="text-xs text-primary">{coordMessage}</span>}
@@ -737,8 +737,8 @@ export function TopologySpatialView({
 
   const alarmReturn = alarmSource && (
     <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs">
-      <span className="break-all">来自告警台定位：<strong>{alarmSource}</strong></span>
-      <Button size="sm" className="h-7 text-xs" onClick={() => onNavigateTab("alarms")}>← 返回告警台继续分析</Button>
+      <span className="break-all">从告警列表跳转：<strong>{alarmSource}</strong></span>
+      <Button size="sm" className="h-7 text-xs" onClick={() => onNavigateTab("alarms")}>← 返回告警列表</Button>
     </div>
   );
 
@@ -763,9 +763,9 @@ export function TopologySpatialView({
       <div className="sl-card space-y-2.5 rounded-xl p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <h2 className="text-sm font-bold text-foreground">供电拓扑因果图谱与空间点位联动台</h2>
+            <h2 className="text-sm font-bold text-foreground">配电箱与灯杆地图排查</h2>
             <p className="text-xs text-muted-foreground">
-              日报考核按盏统计。末次巡测未亮或待核、带告警亮灯按杆统计，离线时仅显示历史读数。
+              日报按灯具数量统计。地图按灯杆数量统计最近一次监测中未亮、亮灭待确认或亮灯有告警的灯杆。设备离线时只显示历史读数。
             </p>
           </div>
           {modes}
@@ -810,7 +810,7 @@ export function TopologySpatialView({
               data-testid="topology-scope-switcher"
               className="flex flex-wrap items-center gap-1.5 text-xs"
             >
-              <span className="font-semibold text-muted-foreground">空间视野范围:</span>
+              <span className="font-semibold text-muted-foreground">当前查看范围：</span>
               {scopeBannerMeta.roadName ? (
                 <button
                   type="button"
@@ -824,7 +824,7 @@ export function TopologySpatialView({
                       : "border border-border bg-muted/50 text-foreground hover:bg-accent",
                   )}
                 >
-                  按道路查看: {scopeBannerMeta.roadName} ({scopeBannerMeta.roadPoles}杆 | 异常{scopeBannerMeta.roadFaults})
+                  按道路查看： {scopeBannerMeta.roadName} ({scopeBannerMeta.roadPoles}杆 | 异常{scopeBannerMeta.roadFaults})
                 </button>
               ) : null}
 
@@ -840,14 +840,14 @@ export function TopologySpatialView({
                     : "border border-border bg-muted/50 text-foreground hover:bg-accent",
                 )}
               >
-                按配电箱全辖查看: {scopeBannerMeta.shortCode} {scopeBannerMeta.cabinet.name} ({scopeBannerMeta.totalPoles}杆
+                看该箱全部供电范围： {scopeBannerMeta.shortCode} {scopeBannerMeta.cabinet.name} ({scopeBannerMeta.totalPoles}杆
                 {scopeBannerMeta.streetCount > 1 ? ` | 跨${scopeBannerMeta.streetCount}条路` : ""} | 异常
                 {scopeBannerMeta.totalFaults}杆)
               </button>
 
               {scopeBannerMeta.breakdown.length > 1 ? (
                 <span className="text-[11px] text-muted-foreground">
-                  跨街明细:{" "}
+                  涉及路段：{" "}
                   {scopeBannerMeta.breakdown
                     .map((b) => `${b.road} ${b.poles}杆${b.fault_poles > 0 ? `(异常${b.fault_poles})` : ""}`)
                     .join(" / ")}
@@ -872,7 +872,7 @@ export function TopologySpatialView({
       {filtered && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
           <span role="status">
-            当前按 {activeCabinet?.cabinet_code} 支路 {relay?.relay_no}{circuit ? " / 回路 " + circuit.circuit_no : ""} 筛选（{visiblePoles.length} 杆），下方 9 层仍为{diagnosticScope}诊断
+            当前按 {activeCabinet?.cabinet_code} 支路 {relay?.relay_no}{circuit ? " / 回路 " + circuit.circuit_no : ""} 筛选（{visiblePoles.length} 杆），下方逐级排查仍按{diagnosticScope}显示
           </span>
           <Button size="sm" variant="outline" onClick={() => selectWiring(null)}>显示全部灯杆</Button>
         </div>
@@ -972,7 +972,7 @@ export function TopologySpatialView({
             onPatrol={onPatrol}
             onLoadLastLit={client ? loadPoleLastLit : undefined}
             power={power}
-            onAskAi={prompt => onSendPrompt(replayLabel ? `正在复盘 ${replayLabel} 的历史电参与亮灭，请与当前告警、实时运行分开判断。\n${prompt}` : prompt)}
+            onAskAi={prompt => onSendPrompt(replayLabel ? `正在回看 ${replayLabel} 的历史读数和亮灭情况，请与当前告警、实时运行分开判断。\n${prompt}` : prompt)}
           />
         </div>
       </div>
@@ -1010,7 +1010,7 @@ export function TopologySpatialView({
           <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
             <h3 className="min-w-0 basis-full whitespace-normal break-words leading-5">
               <Zap className="mr-1 inline-block h-3.5 w-3.5 text-primary" aria-hidden />
-              {"AI 9层供电拓扑根因推理链（道路 -> 配电箱 -> 终端 -> 支路 -> 出线开关 -> 回路 -> 灯杆 -> 控制器 -> 灯头）"}
+              {"供电逐级故障排查（道路 → 配电箱 → 终端 → 支路 → 出线开关 → 回路 → 灯杆 → 单灯控制器 → 灯头）"}
             </h3>
             {allCabinets.length >= 2 && activeCabinet && !singlePole && (
               <>
@@ -1035,7 +1035,7 @@ export function TopologySpatialView({
               >
                 {singlePole ? "当前诊断范围：单杆 " + allPoles[0]?.pole_code
                   : scopeMode === "cabinet" && activeCabinet
-                  ? `当前诊断范围：${activeCabinet.cabinet_code || activeCabinet.rtu_code} ${activeCabinet.name}（配电箱全辖 ${allPoles.length}杆）`
+                  ? `当前诊断范围：${activeCabinet.cabinet_code || activeCabinet.rtu_code} ${activeCabinet.name}（该箱共管灯杆 ${allPoles.length}杆）`
                   : scopedCabinet
                     ? `当前诊断范围：${
                         scopedCabinet.name.startsWith(scopedCabinet.cabinet_code || scopedCabinet.rtu_code)
@@ -1063,7 +1063,7 @@ export function TopologySpatialView({
               className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground"
             >
               <RefreshCw className="h-3 w-3 animate-spin" aria-hidden />
-              <span>正在同步9层拓扑诊断...</span>
+              <span>正在更新逐级排查结论...</span>
             </span>
           ) : data?.causal_chain.verdict_title ? (
             <span className={cn("rounded px-2 py-0.5 text-xs font-semibold", verdictBadgeClass(data.causal_chain.verdict_level))}>
@@ -1088,7 +1088,7 @@ export function TopologySpatialView({
         )}
 
         <Button size="sm" variant="outline" aria-expanded={chainOpen} onClick={() => setChainOpen(!chainOpen)}>
-          {chainOpen ? "收起" : "展开"} 9 层拓扑明细
+          {chainOpen ? "收起" : "展开"} 逐级排查明细
         </Button>
         {chainOpen && <div className="sl-causal-grid text-xs">
           {(data?.causal_chain.nodes ?? []).map((node, index) => {
@@ -1129,7 +1129,7 @@ export function TopologySpatialView({
                 </div>
                 {index === 5 && client && <Button size="sm" variant="outline"
                   className="mt-2 h-auto w-full whitespace-normal px-1 py-1.5 text-xs"
-                  onClick={() => setCircuitBox(activeCabinet?.rtu_code ?? "")}>回路与未绑灯具一键配置</Button>}
+                  onClick={() => setCircuitBox(activeCabinet?.rtu_code ?? "")}>管理回路与未绑定灯杆</Button>}
               </div>
             );
           })}

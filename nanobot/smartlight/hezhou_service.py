@@ -622,7 +622,7 @@ def _format_fault_breakdown(unlit_cnt: int, lit_alarm_cnt: int, *, needs_check: 
         label = "未亮或待核" if needs_check else "未亮"
         parts.append(f"{label} {unlit_cnt} 杆")
     if lit_alarm_cnt > 0:
-        parts.append(f"带告警亮灯 {lit_alarm_cnt} 杆")
+        parts.append(f"亮灯有告警 {lit_alarm_cnt} 杆")
     return " / ".join(parts) if parts else "0 杆异常"
 
 
@@ -3302,7 +3302,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             missing = sum(not p["has_coplog"] for p in causal_poles)
             causal_chain.update(
                 verdict_level="unknown",
-                verdict_title=f"满亮复盘共 {len(causal_poles)} 杆，实测亮灯 {lit} 杆，缺测 {missing} 杆",
+                verdict_title=f"昨夜回看共 {len(causal_poles)} 杆，实测亮灯 {lit} 杆，无数据 {missing} 杆",
             )
         return {
             "window_mode": window_mode,
@@ -3608,10 +3608,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         elif unmonitored_poles and unmonitored_poles < total_poles:
             verdict_level = "daytime_cut" if is_daytime_cut else "healthy"
             verdict_title = f"{road_name or '当前路段'}{normal_label} {lit_poles} 杆，{unmonitored_poles} 杆待回传"
-            verdict_detail = "待回传灯杆亮灭待核实，不计入异常。"
+            verdict_detail = "未上报的灯杆亮灭待确认，不计入异常。"
         elif is_daytime_cut and not unmonitored_poles:
             verdict_level = "daytime_cut"
-            verdict_title = f"白天静默期，{road_name or '当前路段'} {lit_poles}/{total_poles} 杆有{normal_label}"
+            verdict_title = f"白天关灯时段，{road_name or '当前路段'} {lit_poles}/{total_poles} 杆有{normal_label}"
             verdict_detail = "末次巡测不代表当前供电。"
         elif total_poles > 0 and unmonitored_poles == total_poles:
             verdict_level = "healthy"
@@ -3647,9 +3647,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             verdict_detail += "箱体电流采样为 0A 但下游多数灯杆实测亮灯，请优先核对互感器采样与支路开关反馈。"
 
         if replay:
-            verdict_detail = "各箱采用窗口内带载峰值巡测，各灯臂取窗口内末次巡测。当前告警仅供对照。"
+            verdict_detail = "配电箱显示该时段负载最高时的读数，灯臂显示该时段最后一次监测读数。当前告警仅供对照。"
         if offline_ctrl or invalid or conflict:
-            reasons = ((offline_ctrl, "单控离线（无有效电参）"), (invalid, "巡测无效"), (conflict, "关灯位有功率"))
+            reasons = ((offline_ctrl, "单灯控制器离线（无有效电压电流读数）"), (invalid, "监测数据无效"), (conflict, "显示关灯但仍有功率"))
             issues = [f"{n} 杆{label}" for n, label in reasons if n]
             verdict_detail += "其中 " + "、".join(issues) + "，暂不能确认亮灭。"
         if interrupted:
@@ -3693,9 +3693,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             layer7_sub += f"（其中无巡测 {no_report} 杆，仅旧记录 {stale} 杆，亮灭待核实）"
         if unmonitored_poles:
             if missing_night:
-                layer7_sub += f" / 昨夜无巡测 {missing_night} 杆"
+                layer7_sub += f" / 昨夜无数据 {missing_night} 杆"
             if unmonitored_poles > missing_night:
-                layer7_sub += f" / 无远传/待回传 {unmonitored_poles - missing_night} 杆"
+                layer7_sub += f" / 未装单控或暂未上报 {unmonitored_poles - missing_night} 杆"
             layer7_sub += "（不计入异常）"
 
         # One controller may drive several arms. Count registered devices, never poles or lamp rows.
@@ -3713,15 +3713,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             layer8_sub = f"有巡测记录 {sum(bool(p.get('has_coplog')) for p in poles)} 杆"
 
         if replay:
-            layer7_sub = f"窗口内亮灯 {lit_poles + lit_alarm_only} 杆 / 未亮或待核 {unlit_only} 杆 / 缺测 {unmonitored_poles} 杆"
-            layer8_sub = f"窗口内有巡测记录 {sum(_to_int(p.get('reporting_controllers')) for p in poles)} 台"
+            layer7_sub = f"回看时段亮灯 {lit_poles + lit_alarm_only} 杆 / 未亮或待核 {unlit_only} 杆 / 无数据 {unmonitored_poles} 杆"
+            layer8_sub = f"回看时段有监测记录 {sum(_to_int(p.get('reporting_controllers')) for p in poles)} 台"
         if offline_ctrl:
-            layer8_sub += f" / 单控离线 {offline_ctrl} 杆（无有效电参）"
+            layer8_sub += f" / 单灯控制器离线 {offline_ctrl} 杆（无有效电压电流读数）"
 
         layer1_title = (
-            f"{cab_short}（跨 {len(cast(list[Any], primary_cab.get('street_breakdown') or []))} 条路全辖）"
+            f"{cab_short}（供电涉及 {len(cast(list[Any], primary_cab.get('street_breakdown') or []))} 条路）"
             if (scope_mode == "cabinet" and len(cast(list[Any], primary_cab.get("street_breakdown") or [])) > 1)
-            else (road_name or str(primary_cab.get("road") or "贺州选定路段"))
+            else (road_name or str(primary_cab.get("road") or "选定路段"))
         )
 
         if selected_pole:

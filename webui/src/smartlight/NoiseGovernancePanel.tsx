@@ -76,7 +76,7 @@ function beforeText(data: CanvasAlarmsResponse, key: NoiseGroupKey) {
   if (key !== "dimming") return copy[key].before;
   const note = data.plan_rules?.find(r => r.rule_key === "under05")?.threshold_note;
   const { unrated_boxes: boxes, unrated_disabled: disabled } = data.funnel;
-  return (note?.replace(/^现行参数：/, "") || "单灯欠流档位待核实。")
+  return (note?.replace(/^当前欠流告警阈值：/, "") || "单灯欠流档位待核实。")
     + (boxes == null ? "配电箱分时基准数量待核实。" :
       `${boxes} 座配电箱未配分时电流基准${disabled == null ? "" : "（含停用 " + disabled + " 座）"}。`);
 }

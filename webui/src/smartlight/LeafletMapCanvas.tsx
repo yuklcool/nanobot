@@ -50,8 +50,8 @@ const cabinetLegend: [CabinetVisualKind, string][] = [
   ["offline", "箱体通信离线"], ["disabled", "停用"],
 ];
 const poleLegend: [PoleVisualKind, string][] = [
-  ["lit", "正常亮灯"], ["lit_alarm", "带告警亮灯"], ["unlit", "未亮或待核"], ["controller_offline", "单控离线"],
-  ["night_interrupted", "亮后巡测中断"], ["daytime_off", "白天静默 / 带电上报"], ["unmonitored", "无远传 / 昨夜无巡测"],
+  ["lit", "正常亮灯"], ["lit_alarm", "亮灯有告警"], ["unlit", "未亮或待核"], ["controller_offline", "单灯控制器离线"],
+  ["night_interrupted", "亮灯后半夜失联"], ["daytime_off", "白天正常关灯 / 白天通电"], ["unmonitored", "未接监测 / 昨夜无数据"],
 ];
 const MAX_NEAR_ICONS = 160;
 
@@ -137,7 +137,7 @@ export interface MapFlyTarget {
 const BASEMAP_OPTIONS: ReadonlyArray<{ id: GisBasemapLayer; label: string }> = [
   { id: "street", label: "街道图" },
   { id: "satellite", label: "卫星图" },
-  { id: "patrol", label: "暗夜巡检" },
+  { id: "patrol", label: "深色底图" },
 ];
 
 function escapeHtml(text: string): string {
@@ -159,20 +159,20 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
           .map(
             (a) => a.has_power_reading === false
               ? `<div style="opacity:0.88">${escapeHtml(a.effect)}: 暂无功率记录</div>`
-              : `<div style="opacity:0.88">${escapeHtml(a.effect)}: ${a.active_w.toFixed(1)}W / 额${a.rated_w}W (${a.switch_on ? `${a.dimming}%` : "关"})</div>`,
+              : `<div style="opacity:0.88">${escapeHtml(a.effect)}: ${a.active_w.toFixed(1)}W / 额定${a.rated_w}W (${a.switch_on ? `${a.dimming}%` : "关"})</div>`,
           )
           .join("")
       : "";
   return [
     `<div style="font-weight:700">${escapeHtml(pole.pole_code)} <span style="opacity:0.8">[${escapeHtml(statusText)}]</span></div>`,
     `<div style="font-family:monospace;opacity:0.9">${escapeHtml(pole.road || "未标路段")} | 箱${escapeHtml((pole.cabinet_code || "未绑").slice(-4))}</div>`,
-    offlinePoll ? "<div>单控离线（巡测无有效电参）</div>"
+    offlinePoll ? "<div>单灯控制器离线（暂无有效电压电流读数）</div>"
       : pole.has_coplog === false ? "<div>暂无巡测，亮灭待核实</div>"
-      : pole.sub_status === "invalid_reading" ? "<div>暂无有效电参</div>"
+      : pole.sub_status === "invalid_reading" ? "<div>暂无有效电压电流读数</div>"
       : `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,
     pole.last_report_at
       ? `<div>${poleReportLabel(pole)} ${escapeHtml(pole.last_report_at)}</div>` : "",
-    interruption ? `<div>昨晚 ${patrolHHMM(interruption.last_valid_at)} 正常亮灯，${patrolHHMM(interruption.last_missed_at) || "随后"} 轮询无应答</div>` : "",
+    interruption ? `<div>昨晚 ${patrolHHMM(interruption.last_valid_at)} 正常亮灯，${patrolHHMM(interruption.last_missed_at) || "随后"} 查询无响应</div>` : "",
     armsHtml,
   ].join("");
 }
@@ -183,11 +183,11 @@ function buildCabinetTooltipHtml(cab: CanvasCabinetNode): string {
   const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
   const breakdownLine =
     cab.street_breakdown && cab.street_breakdown.length > 1
-      ? `<div style="opacity:0.9">跨街供电: ${cab.street_breakdown
-          .map((b) => `${escapeHtml(b.road)}${b.poles}杆${b.fault_poles > 0 ? `(异${b.fault_poles})` : ""}`)
+      ? `<div style="opacity:0.9">涉及路段： ${cab.street_breakdown
+          .map((b) => `${escapeHtml(b.road)}${b.poles}杆${b.fault_poles > 0 ? `(异常${b.fault_poles})` : ""}`)
           .join(" / ")}</div>`
       : totalPoles !== undefined
-        ? `<div style="opacity:0.9">下辖单灯杆: 共${totalPoles}杆 (异常${totalFaults}杆)</div>`
+        ? `<div style="opacity:0.9">该箱共管灯杆：${totalPoles}杆 (异常${totalFaults}杆)</div>`
         : "";
   return [
     `<div style="font-weight:700">⚡ ${escapeHtml(cab.cabinet_code || cab.rtu_code)} ${escapeHtml(cab.name)}</div>`,
@@ -1077,10 +1077,10 @@ export function LeafletMapCanvas({
       const totalFaults = cab.total_fault_poles ?? cab.downstream_faults ?? 0;
       const roadFaults = roadScope && cab.is_cross_street ? cab.road_fault_poles : undefined;
       const state = kind === "disabled" ? "停用" : kind === "offline" ? "离线"
-        : cab.alarm_count > 0 ? `警${cab.alarm_count}` : "";
+        : cab.alarm_count > 0 ? `告警${cab.alarm_count}` : "";
       const suffix = roadFaults !== undefined && roadFaults !== totalFaults
-        ? [state, `本路异${roadFaults} / 全箱异${totalFaults}`].filter(Boolean).join(" | ")
-        : state || (totalFaults > 0 ? `异${totalFaults}` : "");
+        ? [state, `本路异常${roadFaults} 全箱异常${totalFaults}`].filter(Boolean).join(" | ")
+        : state || (totalFaults > 0 ? `异常${totalFaults}` : "");
       const testCode = cab.rtu_code || cab.cabinet_code;
       const badge = suffix ? `<span class="sl-cab-badge"><span class="sr-only"> | </span>${escapeHtml(suffix)}</span>` : "";
       const html = `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}"
@@ -1174,7 +1174,7 @@ export function LeafletMapCanvas({
     </section> : <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-card p-1">
         <TriangleAlert className="ml-1 h-3.5 w-3.5 text-destructive" aria-hidden />
-        <span>异常巡航</span>
+        <span>异常逐个定位</span>
         <button type="button" disabled={!patrol.length} onClick={() => patrolStep(-1)}
           className="rounded bg-muted px-2 py-1.5 hover:bg-accent disabled:opacity-50">上一个</button>
         <span aria-live="polite" data-testid="patrol-position">{current + 1}/{patrol.length}</span>
@@ -1232,7 +1232,7 @@ export function LeafletMapCanvas({
       >
         <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-900/95 px-2.5 py-1 text-[11px] font-medium text-slate-100 shadow-sm">
           <span>
-            {cityPoints ? "已落图 " + cityPoints.length + " 箱" : mappedCabinets.length + " 箱 / " + mappedPoles.length + " 杆"}
+            {cityPoints ? "地图已显示 " + cityPoints.length + " 箱" : mappedCabinets.length + " 箱 / " + mappedPoles.length + " 杆"}
           </span>
           {mappedFaultPoles.length + missingFaults > 0 ? (
             <span className="rounded bg-red-500/25 px-1.5 py-0.2 font-mono font-semibold text-red-200">
@@ -1317,7 +1317,7 @@ export function LeafletMapCanvas({
           type="button"
           data-testid="map-cables-toggle"
           aria-pressed={showCables}
-          title={showCables ? "按相邻灯杆推算的关联示意，非实际电缆路径。点击仅看点位" : "当前仅看点位，点击显示供电关联示意"}
+          title={showCables ? "连线按相邻灯杆位置估算，不代表实际电缆路径。点击隐藏连线" : "点击显示配电箱与灯杆的连线"}
           onClick={onToggleCables}
           className={cn(
             "inline-flex h-6 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -1326,7 +1326,7 @@ export function LeafletMapCanvas({
               : "border-slate-700/60 bg-slate-900/95 text-slate-300 hover:text-white",
           )}
         >
-          <span>{showCables ? "关联示意" : "仅看点位"}</span>
+          <span>{showCables ? "隐藏连线" : "显示连线"}</span>
         </button>}
 
         <button
@@ -1463,7 +1463,7 @@ export function LeafletMapCanvas({
       {!picking && !cityPoints?.length && mappedCabinets.length === 0 && mappedPoles.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 z-[1050] flex items-center justify-center p-4 text-center">
           <span className="rounded-lg bg-slate-900/95 px-3 py-1.5 text-xs text-slate-200">
-            {loading ? "正在加载空间拓扑点位..." : "当前筛选范围内暂无已录入坐标的空间点位（可在右侧列表查看无坐标台账）"}
+            {loading ? "正在加载地图设备位置..." : "当前范围内没有可显示位置的设备，请在右侧列表查看未标注位置的设备。"}
           </span>
         </div>
       ) : null}

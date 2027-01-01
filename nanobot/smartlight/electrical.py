@@ -123,10 +123,10 @@ def phase_readings(cab: dict[str, Any], used_phases: set[str]) -> dict[str, Any]
     # branch totals for missing or contradictory incoming phase samples.
     elif outputs - inputs or (not inputs and (outgoing or 0) > 0) or (sum(currents) <= 0.5 < (outgoing or 0)):
         if not inputs:
-            status = "进线为零，出线有电流"
+            status = "进线为零，支路出线有电流"
         elif outputs - inputs:
             affected = "/".join(sorted(outputs - inputs))
-            status = f"{affected} 相进线为零，出线有电流"
+            status = f"{affected} 相进线为零，支路出线有电流"
         else:
             status = "进出电流待核"
     elif used_phases - powered:
@@ -435,7 +435,7 @@ def undercurrent_rule_note(params: dict[str, float] | None = None) -> str:
         if label.startswith("LED >") and notes and notes[-1].startswith("LED ≤"):
             label = label.removeprefix("LED ")
         notes.append(f"{label} 为 {band['threshold_a']:g}A")
-    return "现行参数：" + "、".join(notes) + "。" if notes else ""
+    return "当前欠流告警阈值：" + "、".join(notes) + "。" if notes else ""
 
 
 def parse_elecparam_point(raw: Any, stamp: datetime | None) -> dict[str, Any] | None:

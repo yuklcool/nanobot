@@ -24,7 +24,7 @@ export function useCabinetMatrix(client: NanobotClient, revision = 0, replay = f
     }).catch(() => {
       if (!current) return;
       setFailed(true);
-      begin().show?.({ tone: "error", message: "无法加载配电箱健康矩阵，请稍后重试" });
+      begin().show?.({ tone: "error", message: "无法加载配电箱状态总表，请稍后重试" });
     });
     return () => { current = false; };
   }, [client, begin, revision, replay, attempt]);

@@ -1370,7 +1370,7 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
     poles,
     causal_chain: {
       verdict_level: asStr(chain.verdict_level, "healthy"),
-      verdict_title: asStr(chain.verdict_title, "供电拓扑链路研判就绪"),
+      verdict_title: asStr(chain.verdict_title, "供电逐级排查已完成"),
       verdict_detail: asStr(chain.verdict_detail),
       ...(crossStreetNote ? { cross_street_note: crossStreetNote } : {}),
       ...(chain.scope === "cabinet" || chain.scope === "road" ? { scope: chain.scope } : {}),
@@ -1923,7 +1923,7 @@ export function normalizeExportXlsx(raw: unknown): CanvasExportXlsxResponse {
 }
 
 export const healthLabels = {
-  alarm: "箱体告警", offline: "离线", downstream_warn: "箱无告警·下游异常", healthy: "箱与下游无告警", disabled: "停用",
+  alarm: "箱体告警", offline: "离线", downstream_warn: "箱体正常，灯杆有异常", healthy: "箱与下游无告警", disabled: "停用",
 } as const;
 export type CabinetStatus = keyof typeof healthLabels;
 // A box without registered poles has no downstream health to report.
@@ -1968,12 +1968,12 @@ export function currentText(incoming?: number, outgoing?: number) {
 
 export function balanceText(status: string, pct?: number) {
   if (pct !== undefined) return "三相电流不平衡度 " + pct.toFixed(1) + "% / " + status;
-  return status === "非实时" ? "历史读数" : status || "电参待回传";
+  return status === "非实时" ? "历史读数" : status || "电压电流待上报";
 }
 
 export function cabinetReadings(c: CabinetHealth) {
   const historical = c.status === "offline" || c.status === "disabled";
-  if (c.status === "disabled") return ["台账停用，暂无实时电参"];
+  if (c.status === "disabled") return ["台账停用，暂无实时电压电流数据"];
   const volts = [c.u_a, c.u_b, c.u_c].map((v) => v?.toFixed(1) ?? "暂无");
   return [
     (historical ? "历史 " : "") + currentText(c.total_current_a, c.outgoing_a),

@@ -55,20 +55,20 @@ function hits(raw: unknown): Hit[] {
       return {
         group: "灯杆", title: p.pole_code, poleCode: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
         badge: Object.hasOwn(poleTone, kind) ? {
-          label: label === "正常点亮" ? "正常亮灯" : label.replace("无远传/待回传", "无远传 / 待回传"),
+          label,
           tone: poleTone[kind],
         } : { label: "未知", tone: poleTone.unmonitored },
         detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code,
-          p.coord_source === "interpolated" ? "推算补录坐标" : p.coord_source === "map_picked" ? "人工选点坐标"
-            : !p.coord_source && "无坐标", p.alarms, p.non_current_alarms && "非当前未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
+          p.coord_source === "interpolated" ? "估算位置" : p.coord_source === "map_picked" ? "手动标注位置"
+            : !p.coord_source && "无坐标", p.alarms, p.non_current_alarms && "历史未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
       };
     }),
     ...data.alarms.map((a) => {
       const isPlan = a.kind === "plan_false";
       const isRec = !isPlan && (a.kind === "recovered" || a.recovered);
-      const group = isPlan ? "未解除告警（配置与阈值类）" : isRec ? "未解除告警（非当前）" : "待办告警";
+      const group = isPlan ? "疑似误报（未解除）" : isRec ? "历史未解除告警" : "待办告警";
       const category = isPlan ? "plan_false" : isRec ? "recovered" : undefined;
-      const stateLabel = isPlan ? (a.periodic ? "非当前未解除" : "当前未解除") : isRec ? "非当前未解除" : "";
+      const stateLabel = isPlan ? (a.periodic ? "历史未解除" : "当前未解除") : isRec ? "历史未解除" : "";
       return {
         group, title: a.title.replace(/\s*·\s*/g, " / "),
         focus: { event_id: a.event_id, alarm_type: a.title, ...(category ? { category } : {}) },
@@ -125,7 +125,7 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="flex max-h-[min(80dvh,680px)] w-full max-w-2xl flex-col gap-2 overflow-hidden bg-card p-4"
         onOpenAutoFocus={(e) => { e.preventDefault(); field.current?.focus(); }}>
-        <DialogTitle className="pr-8 text-base">全域搜索</DialogTitle>
+        <DialogTitle className="pr-8 text-base">全局搜索</DialogTitle>
         <DialogDescription className="text-xs">方向键选择结果，回车定位。</DialogDescription>
         <div className="relative shrink-0">
           <input type="search" ref={field} value={input} maxLength={80} aria-label="搜索道路、配电箱、灯杆或告警"
@@ -179,10 +179,10 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
                 {item.code && <div className="flex gap-1 py-1">
                   <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onHistory(item.code!)}>历史曲线</button>
                   <button className="rounded-md border bg-card px-2 py-1.5" type="button"
-                    onClick={() => onNavigate("control", { target_type: "cabinet", target: item.code, cabinet_code: item.code })}>控灯沙盘</button>
+                    onClick={() => onNavigate("control", { target_type: "cabinet", target: item.code, cabinet_code: item.code })}>模拟控灯</button>
                 </div>}
                 {item.poleCode && onPatrol && <div className="flex gap-1 py-1">
-                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onPatrol(item.poleCode!)}>巡测核验</button>
+                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => onPatrol(item.poleCode!)}>监测核查</button>
                 </div>}
               </div>
             </div>

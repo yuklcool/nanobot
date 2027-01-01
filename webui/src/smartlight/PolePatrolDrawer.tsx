@@ -104,7 +104,7 @@ function Trace({ points, index, rated, events, select }: {
 }
 
 const isNonCurrent = (a: Alarm) => a.non_current || a.live_state === "non_current";
-const lowTags = ["调光低流", "带电低流", "功率因数偏低"];
+const lowTags = ["调光引起低电流", "有电但电流偏低", "功率因数偏低"];
 const isLit = (p: PatrolPoint) => p.switch_on && (p.voltage_v ?? 0) > 100 && (p.active_w ?? 0) > 0;
 
 function headline(data: PatrolData) {
@@ -121,7 +121,7 @@ function headline(data: PatrolData) {
   if (!data.arms.length || data.arms.every(a => !a.points.length)) return "暂无巡测记录，亮灭待核";
   if (data.arms.some(a => !a.points.length)) return "部分灯臂缺少巡测，亮灭待核";
   if (data.arms.some(a => !a.points.some(isLit))) return "部分灯臂未见亮灯记录，请核验供电和灯具";
-  if (data.verdict_tone === "err") return "巡测曾出现异常，请复核分臂电参";
+  if (data.verdict_tone === "err") return "巡测曾出现异常，请核对各灯臂的电压、电流和功率";
   return data.arms.every(a => a.points.every(isLit))
     ? "巡测亮灯正常，当前无未消告警" : "各臂均有亮灯记录，当前无未消告警";
 }
@@ -137,7 +137,7 @@ type TimelineEntry = {
 
 function snapshotReading(snapshot: string | undefined, pf: boolean) {
   const parts = snapshot?.split(" / ") ?? [];
-  const factor = pf && parts.find(part => part.startsWith("PF "));
+  const factor = pf && parts.find(part => part.startsWith("功率因数 "));
   return factor || parts.filter(part => /[AW%]$/.test(part)).map(part => part.replace("调光 ", "")).join(" / ");
 }
 
@@ -165,7 +165,7 @@ function patrolTimeline(arm: Arm | undefined, alarms: Alarm[]) {
     const safety = a.tag === "安全隐患";
     const warning = isNonCurrent(a) || lowTags.includes(a.tag);
     const historical = a.historical || !!a.cleared_at;
-    const status = historical ? "历史已解除" : safety ? "安全隐患" : isNonCurrent(a) ? "非当前"
+    const status = historical ? "历史已解除" : safety ? "安全隐患" : isNonCurrent(a) ? "当前无新上报"
       : warning ? "疑似" + a.tag : "未消";
     const tone = historical ? "history" : safety || !warning ? "danger" : "warning";
     const pf = a.tag === "功率因数偏低";
@@ -226,7 +226,7 @@ function ArmTimeline({ id, timeline, onEvent }: {
                 <span className="font-mono text-muted-foreground">{entry.reading}</span>
                 {entry.alarm?.report_first_at && entry.at === entry.alarm.first_at && (
                   <span className="rounded bg-muted px-1 text-[11px] text-muted-foreground">
-                    挂账始于 {entry.alarm.report_first_at.slice(5, 10)}
+                    最早记录于 {entry.alarm.report_first_at.slice(5, 10)}
                   </span>
                 )}
                 {entry.status && <span className={cn("rounded px-1 font-medium sm:ml-auto sm:text-[11px]",
@@ -270,10 +270,10 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
       <div className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-2",
         data.verdict_tone === "err" ? "border-destructive/40 bg-destructive/5"
           : data.verdict_tone === "warn" ? "border-orange-500/40 bg-orange-500/5" : "border-emerald-500/40 bg-emerald-500/5")}>
-        <h3 className="font-semibold">AI 同轴核验结论</h3>
+        <h3 className="font-semibold">AI 综合核查结论</h3>
         <span className="order-last w-full font-medium sm:order-none sm:w-auto">{headline(data)}</span>
         <span className="ml-auto flex flex-wrap gap-1 text-[11px] font-medium">
-          <span className="rounded bg-background/80 px-1.5">未消 {data.alarms.length}{nonCurrent > 0 && "（含非当前 " + nonCurrent + "）"}</span>
+          <span className="rounded bg-background/80 px-1.5">未解除 {data.alarms.length}{nonCurrent > 0 && "（其中无新上报 " + nonCurrent + "）"}</span>
           {data.past_alarms.length > 0 && <span className="rounded bg-emerald-500/10 px-1.5 text-emerald-800 dark:text-emerald-300">
             已解除 {data.past_alarms.length}
           </span>}
@@ -380,9 +380,9 @@ function Verification({ data, target, archive, busy, repair }: {
   function card(a: Alarm) {
     const selected = alarm === a;
     // The first sentence repeats the current rule. Keep the follow-up advice or clearance evidence.
-    const reason = a.trigger_rule && (a.tag === "调光低流" || a.tag === "带电低流")
+    const reason = a.trigger_rule && (a.tag === "调光引起低电流" || a.tag === "有电但电流偏低")
       ? a.reason.replace(/^[^。]*现行欠流阈值[^。]*。(?=.)/, first =>
-        first.includes("已高于") ? "触发附近电流已高于现行阈值。" : "") : a.reason;
+        first.includes("已高于") ? "告警时附近电流已高于现行阈值。" : "") : a.reason;
     return (
       <article key={a.alarm_id} className={cn("rounded-lg border",
         selected ? "border-primary bg-primary/5" : a.historical ? "border-border/50" : "border-border")}>
@@ -393,11 +393,11 @@ function Verification({ data, target, archive, busy, repair }: {
             <strong className={a.historical ? "" : isNonCurrent(a) ? "text-orange-700 dark:text-orange-300" : "text-destructive"}>{a.name}</strong>{a.effect}
             {isNonCurrent(a) && (
               <span className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[11px] font-medium text-orange-800 dark:text-orange-200">
-                {a.source_mode === "both" ? "实时非当前" : "非当前（未解除）"}
+                当前无新上报（仍未解除）
               </span>
             )}
             {a.source_mode === "report_only" && (
-              <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">仅报表未核销</span>
+              <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">仅报表中未解除</span>
             )}
             {a.historical && (
               <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
@@ -411,17 +411,17 @@ function Verification({ data, target, archive, busy, repair }: {
             {a.report_first_at ? <>
               <span className="block font-medium">本轮首次 {a.first_at} / 刷新 {a.last_at || "未知"}</span>
               <span className="block text-muted-foreground">
-                最早挂账 {a.report_first_at}（报表未核销{a.report_pending_days != null && "，累计 " + a.report_pending_days + " 天"}）
+                最早告警时间 {a.report_first_at}（报表一直未解除{a.report_pending_days != null && "，累计 " + a.report_pending_days + " 天"}）
               </span>
             </> : (
               <span className="block text-muted-foreground">
                 首次 {a.first_at || "未知"} / 刷新 {a.last_at || "未知"}{a.cleared_at ? " / 解除 " + a.cleared_at : ""}
               </span>
             )}
-            <span className="block">触发附近 {a.trigger_snapshot}</span>
-            {a.last_at && a.last_at !== a.first_at && <span className="block">刷新附近 {a.refresh_snapshot}</span>}
+            <span className="block">告警时附近 {a.trigger_snapshot}</span>
+            {a.last_at && a.last_at !== a.first_at && <span className="block">刷新时附近 {a.refresh_snapshot}</span>}
             {a.cleared_at && a.clear_snapshot && (
-              <span className="block text-emerald-700 dark:text-emerald-300">解除附近 {a.clear_snapshot}</span>
+              <span className="block text-emerald-700 dark:text-emerald-300">解除时附近 {a.clear_snapshot}</span>
             )}
           </span>
           {a.trigger_rule && <span className="block leading-relaxed">
@@ -442,14 +442,14 @@ function Verification({ data, target, archive, busy, repair }: {
         else if (entry.armId) { selectArm(entry.armId, entry.at); showChart(); }
       }} />
     <section className="space-y-2">
-      <h3 className="font-semibold">① 未消告警触发时刻对照（{data.alarms.length} 条）</h3>
+      <h3 className="font-semibold">① 未解除告警时间对照（{data.alarms.length} 条）</h3>
       {target.event && !requested && <p>指定告警已不在本次记录中，请核对时间范围或归档状态。</p>}
       {data.alarms.map(card)}
       {!data.alarms.length && <p className="text-muted-foreground">该杆暂无未消告警</p>}
       {data.past_alarms.length > 0 && <><p className="text-muted-foreground">本时段已解除历史记录</p>{data.past_alarms.map(card)}</>}
     </section>
     <section ref={chart} className="scroll-mt-3 space-y-2">
-      <h3 className="font-semibold">② {old ? "首次触发附近" : "近 " + data.hours + " 小时"}分臂巡测曲线</h3>
+      <h3 className="font-semibold">② {old ? "首次告警时附近" : "近 " + data.hours + " 小时"}分臂巡测曲线</h3>
       <div className="flex flex-wrap gap-1">
         {data.arms.map((a, i) => <button type="button" key={a.alone_lamp_id || i} className={pill}
           aria-pressed={!old && arm === a} onClick={() => selectArm(a.alone_lamp_id)}>
@@ -470,7 +470,7 @@ function Verification({ data, target, archive, busy, repair }: {
       <div className="max-h-64 overflow-y-auto rounded-lg border border-border">
         <table className="w-full table-fixed text-center text-[11px]">
           <thead className="sticky top-0 bg-muted">
-            <tr>{["时间", "开关/调光", "电压/电流", "功率 / PF", "事件标记"].map(h => <th className="py-2" key={h}>{h}</th>)}</tr>
+            <tr>{["时间", "开关/调光", "电压/电流", "功率 / 功率因数", "事件标记"].map(h => <th className="py-2" key={h}>{h}</th>)}</tr>
           </thead>
           <tbody>{visible.map(p => <tr key={p.cop_date} className={cn("border-t border-border", p.cop_date === stamp && "bg-primary/10")}>
             <td><button type="button" className="py-1.5 hover:underline" onClick={() => setStamp(p.cop_date)}>
@@ -481,7 +481,7 @@ function Verification({ data, target, archive, busy, repair }: {
             <td className="tabular-nums">{value(p.active_w, "W")}<br />
               <span className={(p.active_w ?? 0) >= 5 && p.power_factor != null && p.power_factor < 0.5
                 ? "font-semibold text-orange-700 dark:text-orange-300" : "text-muted-foreground"}>
-                PF {factor(p)}
+                功率因数 {factor(p)}
               </span>
             </td>
             <td className={p.event_kind === "alarm" ? "text-destructive" : "text-muted-foreground"}>{p.event_tag || "常规"}</td>
@@ -491,11 +491,11 @@ function Verification({ data, target, archive, busy, repair }: {
       </div>
     </section>
     <footer className="sticky bottom-0 z-10 space-y-2 border-t border-border bg-card py-3">
-      {confirm && <p>仅在本地归档该杆 {archiveIds.length} 条独立告警，现场记录不变。已核实均为误报？</p>}
-      {archiveIds.length < data.alarms.length && <p>合并处置或只读告警请到告警台复核。</p>}
+      {confirm && <p>已核实该杆的 {archiveIds.length} 条独立告警均为误报？将在本页归档隐藏，不影响原平台。</p>}
+      {archiveIds.length < data.alarms.length && <p>关联配电箱或不可直接消警的告警，请到“告警筛查与处置”核查。</p>}
       <div className="flex flex-wrap gap-2">
-        {!!archiveIds.length && <Button size="sm" type="button" variant="outline" disabled={busy}
-          onClick={() => confirm ? archive(archiveIds) : setConfirm(true)}>{confirm ? "确认本地归档" : "确认误报并本地归档"}</Button>}
+        {!!archiveIds.length && <Button size="sm" type="button" variant="outline" className="h-auto whitespace-normal" disabled={busy}
+          onClick={() => confirm ? archive(archiveIds) : setConfirm(true)}>{confirm ? "确认归档隐藏" : "确认误报并在本页归档隐藏（不影响原平台）"}</Button>}
         {confirm ? <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>取消</Button>
           : <Button size="sm" type="button" disabled={busy} onClick={repair}>建抢修单</Button>}
       </div>
@@ -526,7 +526,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
     }).catch(() => {
       if (current) {
         setFailed(true);
-        load.show?.({ tone: "error", message: "未取得该杆巡测，请重试。" });
+        load.show?.({ tone: "error", message: "未获取到该杆的监测记录，请重试。" });
       }
     });
     return () => { current = false; };
@@ -538,7 +538,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
     try {
       await onArchive({ event_ids, local_pole: code });
       if (!task.current()) return;
-      task.show?.({ tone: "success", message: "该杆告警已在本地归档" });
+      task.show?.({ tone: "success", message: "该杆告警已在本页归档隐藏（不影响原平台）" });
       setData(null);
       setRevision(r => r + 1);
     } catch {
@@ -548,15 +548,15 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
     }
   }
 
-  const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (isNonCurrent(a) ? "（实时非当前，未解除）" : "") + " " + a.effect + "，触发附近 " + a.trigger_snapshot)].join(" ");
+  const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (isNonCurrent(a) ? "（当前无新上报，仍未解除）" : "") + " " + a.effect + "，告警时附近 " + a.trigger_snapshot)].join(" ");
   return (
     <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card px-3 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[660px] sm:px-5"
         data-testid="pole-patrol-drawer">
-        <SheetTitle className="break-all pr-8 text-base">{code} / 单灯巡测与告警核验</SheetTitle>
+        <SheetTitle className="break-all pr-8 text-base">{code} / 单灯监测与告警核查</SheetTitle>
         <SheetDescription className="text-xs">
           {data ? [data.road, data.cabinet_code ? "配电箱 " + data.cabinet_code : "未绑定配电箱", data.cabinet_name, "北京时间"].filter(Boolean).join(" / ")
-            : failed ? "单灯巡测与告警" : "正在读取巡测与告警…"}
+            : failed ? "单灯监测与告警" : "正在读取监测记录与告警…"}
         </SheetDescription>
         <div className="flex flex-wrap items-center gap-1.5">
           {failed && <Button size="sm" onClick={() => { setFailed(false); setRevision(r => r + 1); }}>重新加载</Button>}
@@ -572,7 +572,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
           <Verification data={data} target={revision ? { pole_code: code } : target} archive={archive} busy={busy}
             repair={() => {
               onClose();
-              onRepair({ source_kind: "pole", source_ref: code, title: code + " 巡测核验", pole_code: code,
+              onRepair({ source_kind: "pole", source_ref: code, title: code + " 监测核查", pole_code: code,
                 road: data.road, cabinet_code: data.rtu_code || data.cabinet_code,
                 ...(data.lng && data.lat && hasValidCoord(data.lng, data.lat) ? { lng: data.lng, lat: data.lat } : {}),
                 diagnosis: (summary ?? data.verdict_text).slice(0, 2000) });

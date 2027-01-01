@@ -65,10 +65,10 @@ export function DailyChart({ days, selected, onSelect, city = false, baseline, m
         <div className="absolute inset-0 flex">
           {days.map((d, i) => (
             <button key={d.day} type="button" aria-pressed={selected === i}
-              aria-label={d.day + " " + (d.kwh === undefined ? (d.invalid ? "读数待核" : missingLabel) : metric(d.kwh, " kWh"))}
+              aria-label={d.day + " " + (d.kwh === undefined ? (d.invalid ? "读数异常待查" : missingLabel) : metric(d.kwh, " kWh"))}
               onMouseEnter={() => onSelect(i)} onFocus={() => onSelect(i)} onClick={() => onSelect(i)}
               className="flex min-w-0 flex-1 items-center justify-center rounded focus-visible:outline-primary">
-              {d.kwh === undefined && <span className="bg-card text-muted-foreground [writing-mode:vertical-rl]">{d.invalid ? "读数待核" : missingLabel}</span>}
+              {d.kwh === undefined && <span className="bg-card text-muted-foreground [writing-mode:vertical-rl]">{d.invalid ? "读数异常待查" : missingLabel}</span>}
               {d.kwh === 0 && <span className="self-end pb-2">0</span>}
             </button>
           ))}
