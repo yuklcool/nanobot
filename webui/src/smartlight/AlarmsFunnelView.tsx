@@ -20,7 +20,7 @@ import type {
   SmartLightCanvasTab,
 } from "./types";
 import { AlarmEvidence, NoiseGovernancePanel } from "./NoiseGovernancePanel";
-import { triggerBase64XlsxDownload } from "./xlsx-download";
+import { triggerBase64XlsxDownload, triggerCsvDownload } from "./xlsx-download";
 
 const PAGE_SIZE = 30;
 const ruleTitles = {
@@ -552,8 +552,22 @@ export function AlarmsFunnelView({
   const pending = funnel?.actionable_events ?? pillCounts.all_active;
   const resolved = funnel?.plan_calibrated ?? 0;
   const planPending = (funnel?.plan_total ?? 0) - resolved;
-  const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter((r) =>
-    (!movedOnly || r.moved) && [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since].some((field) => field.toLowerCase().includes(ledgerQuery.trim().toLowerCase()))) : [];
+  const ledgerTerm = ledgerQuery.trim().toLowerCase();
+  const ledgerRows = ledgerOpen ? (data?.offline_ledger ?? []).filter(r =>
+    (!funnel?.maintenance_enabled || !movedOnly || r.moved) &&
+    [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since]
+      .some(field => field.toLowerCase().includes(ledgerTerm))) : [];
+
+  function exportLedger() {
+    triggerCsvDownload("长期离线灯杆清单.csv", [
+      ["灯杆编号", "所属道路", "配电箱", "灯臂", "告警类型", "离线起始时间", "持续小时", "归类状态"],
+      ...ledgerRows.map(r => [
+        r.pole, r.road, r.cabinet, r.effect, r.name, r.since, r.hours,
+        r.moved ? "已转维保" : r.movable ? "可转维保" : "未转维保",
+      ]),
+    ]);
+  }
+
   const exclusions = funnel && <p className="text-[11px] leading-4 text-muted-foreground">
     已退出实时 {funnel.self_recovered} / 停用 {funnel.disabled_excluded ?? 0} / 已归档 {funnel.archived_active ?? 0}
     <br />离线不足 72 小时 {funnel.recent_offline ?? 0} / {funnel.maintenance_count === undefined
@@ -688,8 +702,15 @@ export function AlarmsFunnelView({
       {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">长期离线台账（{ledgerRows.length} 条）</h3>
-          <input aria-label="筛选离线台账" placeholder="搜索道路、箱号或杆号" value={ledgerQuery}
-            onChange={(ev) => setLedgerQuery(ev.target.value)} className="h-8 w-48 max-w-full rounded-lg border bg-background px-2" />
+          <div className="flex min-w-0 flex-1 basis-72 flex-wrap items-center justify-end gap-2">
+            <input type="search" data-testid="offline-ledger-search" aria-label="筛选离线台账"
+              placeholder="搜道路、杆号或箱号..." value={ledgerQuery} onChange={ev => setLedgerQuery(ev.target.value)}
+              className="h-8 min-w-0 flex-1 basis-40 rounded-lg border bg-background px-2 sm:max-w-56" />
+            <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+              data-testid="offline-ledger-export-csv" disabled={!ledgerRows.length} onClick={exportLedger}>
+              <Download className="size-3.5" aria-hidden />导出 CSV
+            </Button>
+          </div>
         </div>
         {funnel?.maintenance_enabled && <label className="flex items-center gap-2">
           <input type="checkbox" checked={movedOnly} onChange={e => setMovedOnly(e.target.checked)} />仅看已转维保

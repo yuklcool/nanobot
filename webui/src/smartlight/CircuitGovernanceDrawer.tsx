@@ -24,6 +24,7 @@ type Apply = (label: string, request: Request) => void;
 const field = "w-full min-w-0 rounded-lg border bg-background px-2 py-2 text-sm";
 const amps = (a: number | null) => a == null ? "暂无数据" : a.toFixed(2) + "A";
 const actions = { mute_empty: "屏蔽空载", tune_rating: "调整额定电流" };
+const needsAction = (c: Line) => !!c.mode && !c.saved;
 
 function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   const [target, setTarget] = useState("");
@@ -117,6 +118,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
   const [code, setCode] = useState(initialBox);
   const [boxQuery, setBoxQuery] = useState("");
   const [binding, setBinding] = useState(!!initialBinding);
+  const [filter, setFilter] = useState<"all" | "pending" | "loaded">("all");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [revision, setRevision] = useState(0);
@@ -138,9 +140,18 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
   const scope = code ? { scope: "cabinet" as const, rtu_code: code } : { scope: "all" as const };
   const region = code ? "本箱" : "全城";
   const term = boxQuery.trim().toLowerCase();
-  const matches = code ? [] : data?.boxes.filter(b =>
+  const matches = code ? [] : boxes.filter(b =>
     (binding ? b.lamps.length : b.circuits.length) && (!term || (b.rtu_code + b.name).toLowerCase().includes(term)
-      || b.lamps.some(h => (h.road + h.pole_code).toLowerCase().includes(term)))) ?? [];
+      || b.lamps.some(h => (h.road + h.pole_code).toLowerCase().includes(term))));
+  const listed = !code && term ? matches.flatMap(b => b.circuits) : lines;
+  const groups = {
+    all: listed,
+    pending: listed.filter(needsAction),
+    loaded: listed.filter(c => c.loaded_missing),
+  };
+  const visibleLines = groups[filter];
+  const visibleBoxes = binding || filter === "all" ? matches
+    : matches.filter(b => b.circuits.some(filter === "pending" ? needsAction : c => c.loaded_missing));
 
   function apply(label: string, request: Request) {
     if (busy || !window.confirm((box?.name || region) + "，确认" + label + "？仅更新工作台。")) return;
@@ -196,7 +207,15 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
             <Button size="sm" variant="outline" disabled={!lines.some(c => c.saved)} onClick={() =>
               apply("撤销全部空载屏蔽与额定电流调整", { ...scope, action: "restore_config" })}>撤销{region}额定电流调整与空载屏蔽</Button>
           </div>
-          {box?.circuits.map(c => {
+          <div role="group" aria-label="回路筛选" data-testid="circuit-gov-filter" className="flex flex-wrap gap-1.5">
+            {([["all", "全部回路"], ["pending", "仅看待处理"], ["loaded", "有电流未挂杆"]] as const).map(([key, label]) =>
+              <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}
+                className="rounded-full border px-2.5 py-1.5 hover:bg-accent aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary">
+                {label} ({groups[key].length})
+              </button>)}
+          </div>
+          {box && !visibleLines.length && <p className="text-muted-foreground">本箱没有符合条件的回路</p>}
+          {box && visibleLines.map(c => {
             const args = { scope: "circuit" as const, rtu_code: code, rturoad_id: c.rturoad_id };
             const mode = c.mode;
             return <article key={c.rturoad_id} className="space-y-1 rounded-lg border p-3 leading-5">
@@ -219,11 +238,11 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
           <span>查找配电箱（仅筛选下方列表，全城操作范围不变）</span>
           <input className={field} type="search" placeholder="箱号、箱名或未绑灯杆的道路、杆号"
             value={boxQuery} onChange={e => setBoxQuery(e.target.value)} />
-          {!matches.length && <span className="block">没有符合条件的配电箱</span>}
+          {!visibleBoxes.length && <span className="block">没有符合条件的配电箱</span>}
         </label>}
-        {matches.map(b => {
+        {visibleBoxes.map(b => {
           const todo = b.lamps.filter(h => !h.rturoad_id);
-          const candidates = b.circuits.filter(c => c.mode && !c.saved);
+          const candidates = b.circuits.filter(needsAction);
           return <button key={b.rtu_code} type="button" onClick={e => {
             e.currentTarget.closest("fieldset")?.querySelector("select")?.focus();
             setCode(b.rtu_code);
@@ -231,6 +250,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
             className="flex w-full flex-wrap justify-between gap-2 rounded-lg border p-3 text-left hover:bg-muted">
             <strong>{b.rtu_code} {b.name}</strong>
             {binding ? "未绑 " + todo.length + " 盏，可推算 " + todo.filter(h => h.suggested_id).length + " 盏"
+              : filter === "loaded" ? "有电流未挂杆 " + b.circuits.filter(c => c.loaded_missing).length + " 条"
               : "可屏蔽 " + candidates.filter(c => c.mode === "mute_empty").length + " 条，可调整额定电流 " +
                 candidates.filter(c => c.mode === "tune_rating").length + " 条"}
           </button>;

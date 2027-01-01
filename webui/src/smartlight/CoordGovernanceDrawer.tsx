@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { Download } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { triggerCsvDownload } from "./xlsx-download";
 import type { CoordAction, CoordItem, CoordPreview } from "./types";
 
 export interface CoordinateActions {
@@ -41,8 +43,26 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
     </Button>;
   }
 
-  const roads = data?.roads.filter(r => !q || data.items.some(i =>
-    i.road === r.road && [i.road, i.pole_code, i.cabinet_code].some(v => v?.toLowerCase().includes(q))));
+  const byRoad = new Map<string, CoordItem[]>();
+  for (const pole of data?.items ?? []) {
+    if (q && ![pole.road, pole.pole_code, pole.cabinet_code].some(v => v?.toLowerCase().includes(q))) continue;
+    const items = byRoad.get(pole.road) ?? [];
+    items.push(pole);
+    byRoad.set(pole.road, items);
+  }
+  const roads = (data?.roads ?? []).filter(r => byRoad.has(r.road));
+
+  function exportPositions() {
+    triggerCsvDownload("缺位置灯杆清单.csv", [
+      ["所属道路", "灯杆编号", "配电箱", "补填状态", "当前经度", "当前纬度", "建议经度", "建议纬度", "位置依据"],
+      ...roads.flatMap(r => byRoad.get(r.road) ?? []).map(p => [
+        p.road, p.pole_code, p.cabinet_code,
+        p.current_source === "map_picked" ? "已人工选点" : p.current_source === "interpolated" ? "已采用估算位置"
+          : p.suggested_lng != null && p.suggested_lat != null ? "可估算" : "需地图选点",
+        p.lng, p.lat, p.suggested_lng, p.suggested_lat, p.basis,
+      ]),
+    ]);
+  }
   return (
     <Sheet open onOpenChange={open => { if (!open) close(); }}>
       <SheetContent data-testid="coord-drawer"
@@ -61,12 +81,18 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
               onClick={() => act({ action: "apply_suggested", scope: "all" })}>一键补填所有可估算的灯杆位置</Button>
             {undo("", counts.filled)}
           </section>
-          <input aria-label="搜索缺坐标灯杆" placeholder="搜索道路、杆号或箱号" value={query}
-            onChange={e => { setQuery(e.target.value); setConfirm(""); setExpanded(null); }}
-            className="w-full rounded-lg border bg-background px-3 py-2 text-sm" />
+          <div className="flex flex-wrap items-center gap-2">
+            <input type="search" data-testid="coord-search" aria-label="搜索缺坐标灯杆" placeholder="搜道路或杆号..." value={query}
+              onChange={e => { setQuery(e.target.value); setConfirm(""); setExpanded(null); }}
+              className="h-8 min-w-0 flex-1 basis-36 rounded-lg border bg-background px-2 text-sm" />
+            <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+              data-testid="coord-export-csv" disabled={busy || !roads.length} onClick={exportPositions}>
+              <Download className="size-3.5" aria-hidden />导出缺位置 CSV
+            </Button>
+          </div>
         </>}
-        <div role="status">{message || (busy ? "正在读取坐标…" : !roads?.length && "没有匹配的灯杆")}</div>
-        {roads?.map(r => {
+        <div role="status">{message || (busy ? "正在读取坐标…" : !roads.length && "没有匹配的灯杆")}</div>
+        {roads.map(r => {
           const open = expanded === r.road || (expanded === null && !!q && roads.length === 1);
           return <section key={r.road} className="rounded-xl border">
             <button type="button" aria-expanded={open} className="w-full rounded-xl p-3 text-left hover:bg-muted"
@@ -77,14 +103,13 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
               </span>
               <span className="mt-1 block text-muted-foreground">可估算 {r.suggested} 杆，需地图选点 {r.manual} 杆</span>
             </button>
-            {open && data && <div className="px-3">
+            {open && <div className="px-3">
               <div className="flex flex-wrap gap-2 pb-3">
                 <Button size="sm" disabled={busy || !r.suggested} onClick={() =>
                   act({ action: "apply_suggested", scope: "road", road: r.road })}>一键补填本路可估算的灯杆位置</Button>
                 {undo(r.road, r.filled)}
               </div>
-              {data.items.filter(p => p.road === r.road && [p.road, p.pole_code, p.cabinet_code].some(v =>
-                v?.toLowerCase().includes(q))).map(p =>
+              {byRoad.get(r.road)?.map(p =>
                 <article key={p.pole_code} className="space-y-1.5 border-t py-3">
                   <p className="break-all font-medium">{p.pole_code} <span className="text-muted-foreground">{p.cabinet_code}</span></p>
                   {p.lng && p.lat ? <p>{p.current_source === "map_picked" ? "人工选点" : "估算位置"} {p.lng}, {p.lat}</p>

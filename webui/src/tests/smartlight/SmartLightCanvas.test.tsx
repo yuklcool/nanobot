@@ -23,6 +23,8 @@ import { PolePatrolDrawer } from "../../smartlight/PolePatrolDrawer";
 import { BriefingView } from "../../smartlight/BriefingView";
 import { CabinetHistoryDrawer } from "../../smartlight/CabinetHistoryDrawer";
 import { CabinetWiringDiagram } from "../../smartlight/CabinetWiringDiagram";
+import { CircuitGovernanceDrawer } from "../../smartlight/CircuitGovernanceDrawer";
+import { CoordGovernanceDrawer } from "../../smartlight/CoordGovernanceDrawer";
 import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
@@ -1531,6 +1533,41 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     } finally { view.unmount(); }
   });
 
+  it("exports matching missing positions across collapsed roads with current and suggested coordinates separate", async () => {
+    const counts = { original: 2, filled: 1, remaining: 1, manual: 1, suggested: 0 };
+    const data = {
+      summary: { original: 4, filled: 2, remaining: 2, manual: 1, suggested: 1 },
+      roads: [{ ...counts, road: "东路" }, { ...counts, road: "西路", manual: 0, suggested: 1 }],
+      items: [
+        { road: "东路", pole_code: "A01", cabinet_code: "X1", basis: "现场,复核",
+          current_source: "map_picked" as const, lng: 112.12, lat: 24.23, suggested_lng: 112.11, suggested_lat: 24.22 },
+        { road: "东路", pole_code: "A02", cabinet_code: "X1", basis: "参照不足" },
+        { road: "西路", pole_code: "A03", cabinet_code: "X2", basis: "同侧相邻灯杆", suggested_lng: 112.14, suggested_lat: 24.25 },
+        { road: "西路", pole_code: "B01", cabinet_code: "X2", basis: "已复核",
+          current_source: "interpolated" as const, lng: 112.16, lat: 24.26 },
+      ],
+    };
+    render(<CoordGovernanceDrawer data={data} close={vi.fn()} message=""
+      actions={{ open: vi.fn(), act: vi.fn(), pick: vi.fn(), busy: false }} />);
+    const input = screen.getByTestId("coord-search");
+    const button = screen.getByTestId("coord-export-csv");
+    expect(input).toHaveAttribute("placeholder", "搜道路或杆号...");
+    fireEvent.change(input, { target: { value: "东路" } });
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    fireEvent.change(input, { target: { value: "b01" } });
+    expect(screen.getByRole("article")).toHaveTextContent("B01");
+    fireEvent.change(input, { target: { value: " a0 " } });
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(await downloadCsv(button, "缺位置灯杆清单.csv")).toEqual([
+      "所属道路,灯杆编号,配电箱,补填状态,当前经度,当前纬度,建议经度,建议纬度,位置依据",
+      '东路,A01,X1,已人工选点,112.12,24.23,112.11,24.22,"现场,复核"',
+      "东路,A02,X1,需地图选点,,,,,参照不足",
+      "西路,A03,X2,可估算,,,112.14,24.25,同侧相邻灯杆",
+    ]);
+    fireEvent.change(input, { target: { value: "北路" } });
+    expect(button).toBeDisabled();
+  });
+
   it("reviews, adopts, adjusts and restores missing positions without replacing existing pole pins", async () => {
     const fixture = makeCorridorTopology();
     const first = fixture.poles[0]!;
@@ -1774,6 +1811,39 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       setView.mockRestore();
       view.unmount();
     }
+  });
+
+  it("filters circuit recommendations and loaded unregistered lines across the city and within a cabinet", async () => {
+    const line = (addr: string) => ({ addr, rturoad_id: addr, current_a: 0, peak_a: 0, pole_count: 0, lamp_count: 0 });
+    const requestMutation = vi.fn().mockResolvedValue({
+      summary: { unbound: 0, automatic: 0, manual: 0 },
+      boxes: [
+        { rtu_code: "X1", name: "东箱", lamps: [], circuits: [
+          { ...line("1-A-1"), mode: "mute_empty", recommended_a: 0 },
+          { ...line("1-A-2"), mode: "tune_rating", recommended_a: 6, pole_count: 5, lamp_count: 5 },
+          { ...line("1-A-3"), peak_a: 7, loaded_missing: true },
+          { ...line("1-A-4"), mode: "mute_empty", saved: "mute_empty", applied: true },
+        ] },
+        { rtu_code: "X2", name: "西箱", lamps: [], circuits: [line("2-B-1")] },
+      ],
+    });
+    render(<CircuitGovernanceDrawer client={{ requestMutation } as unknown as NanobotClient}
+      initialBox="" road="" close={vi.fn()} />);
+    const filters = within(await screen.findByTestId("circuit-gov-filter"));
+    expect(filters.getByText("全部回路 (5)")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(filters.getByText("有电流未挂杆 (1)"));
+    expect(screen.queryByRole("button", { name: /西箱/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /东箱/ }));
+    expect(screen.getByRole("article")).toHaveTextContent("1-A-3");
+    expect(screen.queryByRole("button", { name: "屏蔽空载" })).toBeNull();
+    fireEvent.click(filters.getByText("仅看待处理 (2)"));
+    expect(screen.getAllByRole("article").map(card => card.querySelector("strong")?.textContent?.split(" ")[0]))
+      .toEqual(["1-A-1", "1-A-2"]);
+    fireEvent.click(filters.getByText("全部回路 (4)"));
+    expect(screen.getAllByRole("article")).toHaveLength(4);
+    fireEvent.click(screen.getByText("未绑回路灯具补绑"));
+    expect(screen.queryByTestId("circuit-gov-filter")).toBeNull();
+    expect(requestMutation).toHaveBeenCalledTimes(1);
   });
 
   it("folds only idle empty circuits and lets operators tune or bind within the selected cabinet", async () => {
@@ -3894,6 +3964,38 @@ describe("SmartLight shift operations", () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ diagnosis: data.clusters[0].evidence }));
     fireEvent.click(screen.getByRole("button", { name: "让小羲生成抢修方案" }));
     expect(send).toHaveBeenCalledWith(expect.stringContaining(data.clusters[0].evidence));
+  });
+
+  it("searches the offline ledger and exports only matching maintenance rows", async () => {
+    const data = normalizeAlarms(createFixtureRpcResponder()("smartlight.canvas.alarms", {}));
+    data.funnel.maintenance_enabled = true;
+    const row = { road: "东路", cabinet: "BX1", effect: "主道灯", name: "不在线", since: "2027-01-01 03:00:00" };
+    data.offline_ledger = [
+      { ...row, id: "1", pole: "A01", hours: 180, moved: true, movable: true },
+      { ...row, id: "2", pole: "A02", hours: 110 },
+      { ...row, id: "3", pole: "A03", road: "南路", cabinet: "BX2", effect: "辅道灯", moved: true },
+    ];
+    render(<ToastProvider><AlarmsFunnelView data={data} loading={false} filter="all" onFilterChange={vi.fn()}
+      onDispose={vi.fn()} onExportRepairXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    fireEvent.click(screen.getByText("查看长期离线台账"));
+    const ledger = within(screen.getByRole("region", { name: "长期离线台账" }));
+    const input = ledger.getByTestId("offline-ledger-search");
+    const button = ledger.getByTestId("offline-ledger-export-csv");
+    expect(input).toHaveAttribute("placeholder", "搜道路、杆号或箱号...");
+    for (const keyword of ["南路", " a03 ", "bx2", "辅道灯"]) {
+      fireEvent.change(input, { target: { value: keyword } });
+      expect(ledger.getByRole("listitem")).toHaveTextContent("A03");
+    }
+    fireEvent.change(input, { target: { value: "主道灯" } });
+    expect(ledger.getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(ledger.getByLabelText("仅看已转维保"));
+    expect(ledger.getByRole("listitem")).toHaveTextContent("A01");
+    expect(await downloadCsv(button, "长期离线灯杆清单.csv")).toEqual([
+      "灯杆编号,所属道路,配电箱,灯臂,告警类型,离线起始时间,持续小时,归类状态",
+      "A01,东路,BX1,主道灯,不在线,2027-01-01 03:00:00,180,已转维保",
+    ]);
+    fireEvent.change(input, { target: { value: "A02" } });
+    expect(button).toBeDisabled();
   });
 
   it("labels unmatched poles, opens the registered box and filters offline rows by missing code", () => {
