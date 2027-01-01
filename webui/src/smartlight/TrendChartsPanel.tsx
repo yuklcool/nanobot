@@ -74,10 +74,16 @@ export function DailyChart({ days, selected, onSelect, city = false, baseline, m
           ))}
         </div>
       </div>
-      <div className="flex text-center text-muted-foreground">
-        {days.map((d, i) => <span key={d.day} className={cn("flex-1", selected === i && "font-semibold text-foreground")}>
-          {d.day.slice(-2)}
-        </span>)}
+      <div className="flex items-start text-muted-foreground [container-type:inline-size]">
+        {days.map((d, i) => {
+          const showMonth = d.day.length >= 10 && (i === 0 || d.day.slice(0, 7) !== days[i - 1].day.slice(0, 7));
+          return <div key={d.day} className={cn("flex min-w-0 flex-1 justify-center",
+            days.length > 7 && "[@container(max-width:490px)]:even:mt-4 [@container(max-width:490px)]:first:justify-start [@container(max-width:490px)]:last:justify-end")}>
+            <span title={d.day} className={cn("whitespace-nowrap", selected === i && "font-semibold text-foreground")}>
+              {showMonth ? d.day.slice(5, 10) : d.day.slice(-2)}
+            </span>
+          </div>;
+        })}
       </div>
     </div>
   );

@@ -15,6 +15,9 @@ import { ThreadShell } from "../../components/thread/ThreadShell";
 import { NanobotClient } from "../../lib/nanobot-client";
 import { ClientProvider } from "../../providers/ClientProvider";
 import { NoiseGovernancePanel } from "../../smartlight/NoiseGovernancePanel";
+import { NoiseCardDetails } from "../../smartlight/NoiseCardDetails";
+import { TrendChartsPanel } from "../../smartlight/TrendChartsPanel";
+import { WorkOrderDrawer } from "../../smartlight/WorkOrderDrawer";
 import { AlarmsFunnelView } from "../../smartlight/AlarmsFunnelView";
 import { PolePatrolDrawer } from "../../smartlight/PolePatrolDrawer";
 import { BriefingView } from "../../smartlight/BriefingView";
@@ -24,7 +27,7 @@ import { ControlSimulatorView } from "../../smartlight/ControlSimulatorView";
 import { CityPlansTimelinePanel } from "../../smartlight/CityPlansTimelinePanel";
 import { EnergyAuditView } from "../../smartlight/EnergyAuditView";
 import { GovernanceCenterDrawer } from "../../smartlight/GovernanceCenterDrawer";
-import type { CanvasAlarmFilter, GovernanceOverview } from "../../smartlight/types";
+import { normalizeWorkBoard, type CanvasAlarmFilter, type GovernanceOverview } from "../../smartlight/types";
 import {
   TILE_SIZE,
   buildSequentialCableRoutes,
@@ -4474,6 +4477,73 @@ describe("Lighting asset shortcuts", () => {
     }
   });
 
+  it("shows the month at the start of the trend and across New Year", () => {
+    const dates = ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"];
+    render(<TrendChartsPanel data={normalizeTrends({ days: dates.map(day => ({ day, kwh: 1 })) })} />);
+    for (const label of ["12-30", "31", "01-01", "02"]) expect(screen.getByText(label)).toBeVisible();
+    expect(screen.getByText("01-01")).toHaveAttribute("title", dates[2]);
+  });
+
+  it("clears both work order filters only when there are orders to restore", () => {
+    const orders = [
+      { order_id: "R1", title: "核查线路", status: "pending", crew: "待指派" },
+      { order_id: "R2", title: "灯具复亮", status: "closed", crew: "甲班" },
+    ];
+    const drawer = (list: typeof orders) => <WorkOrderDrawer board={normalizeWorkBoard({ orders: list, notes: [] })}
+      busy={false} query="甲班" status="pending" onClose={vi.fn()} onLocate={vi.fn()} changeOrder={vi.fn()} />;
+    const view = render(drawer([]));
+    expect(screen.queryByText("清空筛选")).toBeNull();
+    view.rerender(drawer(orders));
+    expect(screen.getByText("没有匹配工单")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
+    expect(screen.getByLabelText("筛选抢修工单")).toHaveValue("");
+    expect(screen.getByText("全部 (2)")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.queryByText("清空筛选")).toBeNull();
+  });
+
+  it("pages ledger groups independently while applying the full group and resets on card changes", () => {
+    const change = vi.fn().mockResolvedValue(true);
+    const { clusters } = normalizeAlarms({ clusters: Array.from({ length: 72 }, (_, i) => ({
+      event_id: "PLAN-" + i, kind: "plan_false", ledger_sub: i < 51 ? "2A" : "2B", orphan_sub: "7A",
+    })) });
+    const props = { rows: clusters, disabled: false, change, locate: vi.fn() };
+    const totals = { total_count: clusters.length, done_count: 0 };
+    const view = render(<NoiseCardDetails {...props} data={{ ...totals, kind: "ledger", sub_2a_count: 51,
+      sub_2b_count: 21, sub_2c_count: 0, wiring_count: 0, done_2a: 0, done_2b: 0, done_2c: 0 }} />);
+    const first = within(screen.getByTestId("noise-sub-2A"));
+    const second = within(screen.getByTestId("noise-sub-2B"));
+    expect(first.getAllByRole("article")).toHaveLength(20);
+    fireEvent.click(first.getByText("本组一键写入剩余（51 条）"));
+    expect(change).toHaveBeenCalledWith(false, { event_ids: clusters.slice(0, 51).map(r => r.event_id) });
+    fireEvent.click(first.getByText("展开本组更多（剩余 31 条）"));
+    expect(first.getAllByRole("article")).toHaveLength(50);
+    expect(second.getAllByRole("article")).toHaveLength(20);
+    fireEvent.click(first.getByText("展开本组更多（剩余 1 条）"));
+    expect(first.getAllByRole("article")).toHaveLength(51);
+    expect(first.queryByText(/展开本组更多/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("只看待处理"));
+    view.rerender(<NoiseCardDetails {...props} data={{ ...totals, kind: "orphan_ledger",
+      sub_7a_count: 72, sub_7b_count: 0, done_7a: 0, done_7b: 0 }} />);
+    expect(screen.getByLabelText("只看待处理")).not.toBeChecked();
+    expect(screen.getAllByRole("article")).toHaveLength(20);
+    fireEvent.click(screen.getByText("本组一键标记（72 条）"));
+    expect(change).toHaveBeenLastCalledWith(false, { event_ids: clusters.map(r => r.event_id) });
+  });
+
+  it("synchronizes the selected buffer on refresh without discarding an unchanged trial", () => {
+    const rows = normalizeAlarms({ clusters: [{ kind: "plan_false", diff_min: 12 }] }).clusters;
+    const panel = (selected: 15 | 25) => <NoiseCardDetails disabled={false} change={vi.fn()} locate={vi.fn()}
+      rows={rows} data={{ kind: "switch_window", total_count: 1, done_count: 0, selected_buffer_min: selected,
+        boxes: [], presets: [10, 15, 25] }} />;
+    const view = render(panel(25));
+    fireEvent.click(screen.getByText("±10 分钟"));
+    view.rerender(panel(25));
+    expect(screen.getByText("±10 分钟")).toHaveAttribute("aria-pressed", "true");
+    view.rerender(panel(15));
+    expect(screen.getByText("±15 分钟")).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("renders noise cards 2 to 7 and sends scoped operations with precise status", async () => {
     const calibrate = vi.fn().mockResolvedValue(undefined);
     const base = { rtu_code: "81", road: "南路", title: "南路灯具", kind: "plan_false", has_pole: true,
@@ -4554,7 +4624,10 @@ describe("Lighting asset shortcuts", () => {
       expect(screen.getByText(/关灯后.*超窗留核查/)).toBeVisible();
       await click(/按延时 10 分钟应用/, "sunrise_daylit", { delay_min: 10 });
       view.rerender(sun(15));
+      expect(screen.getByText("15 分钟")).toHaveAttribute("aria-pressed", "true");
       await click(/撤销延时设置/, "sunrise_daylit", undefined, "restore");
+      view.rerender(sun());
+      expect(screen.getByText("20 分钟（推荐）")).toHaveAttribute("aria-pressed", "true");
       view.rerender(panel("orphan_ledger", { sub_7b_count: 1 },
         [{ orphan_sub: "7B", controller_code: "L050", orphan_action_label: "标为待补绑" }]));
       open("orphan_ledger");

@@ -98,9 +98,13 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
           value={keyword} onChange={(ev) => setKeyword(ev.target.value)} />
         <ToastProvider scopeKey="repair-orders">
           <LocalToastViewport surface="preview" />
-          <div className="min-h-0 space-y-2 overflow-y-auto">
+          <div className="min-h-0 space-y-2 overflow-y-auto pb-4">
             {rows.map((order) => <OrderCard key={order.order_id + ":" + order.revision} order={order} {...actions} />)}
-            {!rows.length && <p className="p-3 text-muted-foreground">{board ? "没有匹配工单" : "正在读取工单..."}</p>}
+            {!rows.length && <div className="flex flex-wrap items-center gap-2 p-3">
+              <p className="text-muted-foreground">{board ? "没有匹配工单" : "正在读取工单..."}</p>
+              {board && board.orders.length > 0 && <button type="button" className={cn(action, "font-medium text-blue-800 dark:text-blue-200")}
+                onClick={() => { setFilter("all"); setKeyword(""); }}>清空筛选</button>}
+            </div>}
           </div>
         </ToastProvider>
       </SheetContent>

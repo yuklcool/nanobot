@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PatrolTarget } from "./PolePatrolDrawer";
@@ -83,9 +83,20 @@ function Progress({ done, total }: { done: number; total: number }) {
 
 export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, locate, onPatrol }: Props) {
   const [pending, setPending] = useState(false);
-  const [buffer, setBuffer] = useState(data.kind === "switch_window" ? data.selected_buffer_min : 25);
-  const [delay, setDelay] = useState(data.kind === "sunrise_daylit" ? data.applied_delay_min ?? data.default_delay_min : 15);
+  const selectedBuffer = data.kind === "switch_window" ? data.selected_buffer_min : undefined;
+  const appliedDelay = data.kind === "sunrise_daylit" ? data.applied_delay_min : undefined;
+  const defaultDelay = data.kind === "sunrise_daylit" ? data.default_delay_min : undefined;
+  const [buffer, setBuffer] = useState(selectedBuffer);
+  const [trialDelay, setDelay] = useState(appliedDelay ?? defaultDelay);
   const [limit, setLimit] = useState(30);
+  const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
+  useEffect(() => { setBuffer(selectedBuffer); }, [selectedBuffer]);
+  useEffect(() => { setDelay(appliedDelay ?? defaultDelay); }, [appliedDelay, defaultDelay]);
+  useEffect(() => {
+    setLimit(30);
+    setPending(false);
+    setGroupLimits({});
+  }, [data.kind]);
   const matches = (r: Row) => !matchingIds || matchingIds.has(r.event_id);
   const visible = rows.filter(matches);
   const byId = new Map(rows.map(r => [r.event_id, r]));
@@ -131,6 +142,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
         const all = rows.filter(r => (ledger ? r.ledger_sub : r.orphan_sub) === code);
         if (!all.length) return null;
         const list = all.filter(r => matches(r) && (!pending || !r.resolved));
+        const shown = groupLimits[code] ?? 20;
         const left = all.filter(r => !r.resolved);
         const undo = !left.length;
         const selected = undo ? all.filter(r => !r.circuit_resolved) : left;
@@ -148,7 +160,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
           </header>
           <p className={code === "7B" ? cn(warning, "font-semibold") : "text-muted-foreground"}>{hint}</p>
           {!list.length && <p>本组没有符合筛选条件的设备。</p>}
-          {list.map(r => <article key={r.event_id} data-testid={"alarm-cluster-" + r.event_id} className="space-y-2 border-t pt-3">
+          {list.slice(0, shown).map(r => <article key={r.event_id} data-testid={"alarm-cluster-" + r.event_id} className="space-y-2 border-t pt-3">
             {title(r)}
             {!ledger && <p>{r.road} {r.rtu_code && "箱号 " + r.rtu_code}</p>}
             <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
@@ -162,6 +174,10 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
               {eventAction(r, (ledger ? r.action_label : r.orphan_action_label) || "确认", ledger ? "撤销此台" : "撤销标记")}
             </div>
           </article>)}
+          {list.length > shown && <Button type="button" variant="outline" size="sm"
+            onClick={() => setGroupLimits(prev => ({ ...prev, [code]: shown + 30 }))}>
+            展开本组更多（剩余 {list.length - shown} 条）
+          </Button>}
         </section>;
       })}
     </>;
@@ -184,6 +200,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
     {more}
   </>;
   if (data.kind === "sunrise_daylit") {
+    const delay = trialDelay ?? data.applied_delay_min ?? data.default_delay_min;
     const estimate = data.preset_counts.find(p => p.delay_min === delay);
     return <>
       <div className={block}>
@@ -218,7 +235,8 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
     </>;
   }
   const seen = new Set(visible.map(r => r.event_id));
-  const inside = rows.filter(r => r.diff_min != null && r.diff_min <= buffer);
+  const inWindow = (r: Row) => buffer != null && r.diff_min != null && r.diff_min <= buffer;
+  const inside = rows.filter(inWindow);
   return <>
     {data.kind === "switch_window" && <div className={block}>
       <div className={wrap}><b>开关灯缓冲</b>{data.presets.map(m => <button type="button" key={m}
@@ -228,7 +246,7 @@ export function NoiseCardDetails({ data, rows, matchingIds, disabled, change, lo
     </div>}
     {data.boxes.filter(box => box.event_ids.some(id => seen.has(id))).map(box => {
       const events = box.event_ids.flatMap(id => byId.get(id) ?? []);
-      const count = events.filter(r => r.diff_min != null && r.diff_min <= buffer).length;
+      const count = events.filter(inWindow).length;
       const timed = "window_label" in box;
       const over = timed ? box.alarm_count - count : 0;
       return <article className={cn(block, over > 0 && "border-orange-500/40")} key={box.rtu_code}
