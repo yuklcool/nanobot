@@ -175,9 +175,9 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
             return (f"{symptom}，疑似杆底进线断电、保险熔断或上游支路失电。",
                     "先核查配电箱出线回路与杆底进线电源。")
         if v is not None and 0 < v < 85:
-            power_note = f"（残余功率 {w:g}W）" if w and w > 0 else ""
+            detail = f"仅 {v:g}V，残余功率 {w:g}W" if w and w > 0 else f"仅 {v:g}V"
             return (
-                f"末次电压严重偏低（仅 {v:g}V）{power_note}，低于灯具驱动启动门槛，高度疑似缺相、零线漂移或进线严重虚接导致灭灯。",
+                f"末次电压严重偏低（{detail}），低于灯具驱动启动门槛，高度疑似缺相、零线漂移或进线严重虚接导致灭灯。",
                 "优先排查配电箱三相零线、出线回路压降及杆底进线端子。",
             )
         if w is not None and w >= 5:

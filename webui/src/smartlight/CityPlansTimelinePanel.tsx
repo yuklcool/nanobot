@@ -555,7 +555,9 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialVie
                   <strong className="block text-sm font-bold text-foreground">未来 7 天无到期方案</strong>
                 )}
                 <p className="text-muted-foreground">
-                  原台账即将到期 {data.checks.native_expiring} 套，工作台已续期 {data.checks.renewed} 套、新配 {data.checks.configured} 条路。
+                  {data.checks.native_expiring === 0 && (data.expired > 0 || data.checks.renewed > 0)
+                    ? `原台账已到期 ${data.expired + data.checks.renewed} 套，工作台已续期 ${data.checks.renewed} 套、新配 ${data.checks.configured} 条路。`
+                    : `原台账即将到期 ${data.checks.native_expiring} 套，工作台已续期 ${data.checks.renewed} 套、新配 ${data.checks.configured} 条路。`}
                   <span className="ml-1.5">仅保存在工作台，不下发现场。现场系统仍需单独续期。</span>
                 </p>
               </div>

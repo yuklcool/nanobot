@@ -36,6 +36,11 @@ def test_noon_clock_parsing_and_energy():
     assert draft.nodes[1].units == [
         Unit(side="东侧", effect="主道灯", pct=70), Unit(side="西侧", effect="景观灯-1", mode="third", pct=60),
     ]
+    no_comma = parse_intent("日落提前10分钟全亮，22:00主道灯70%辅道灯关灯，日出关灯", ["主道灯", "辅道灯"])
+    assert no_comma[1].units == [
+        Unit(effect="主道灯", pct=70),
+        Unit(effect="辅道灯", mode="off", pct=100),
+    ]
     assert draft.nodes[0].offset == -10 and draft.nodes[-1].offset == 5
     v = evaluate(spec(), [arm()], SUN)
     assert not v["errors"] and v["energy"] == .9 and v["saving"] == .3

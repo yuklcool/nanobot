@@ -4179,6 +4179,11 @@ describe("Lighting asset shortcuts", () => {
     expect(sheet.getByText("当前无差异记录")).toBeVisible();
     fireEvent.click(filter.getByText("全部 (4)"));
     expect(sheet.getByText("相符")).toBeVisible();
+    expect(sheet.getByText("相符")).toHaveClass("bg-emerald-500/10");
+    expect(sheet.getByText("丙杆")).toBeVisible();
+    fireEvent.change(sheet.getByLabelText("筛选核验记录"), { target: { value: "" } });
+    expect(sheet.getByText("待核实")).toHaveClass("bg-muted", "text-muted-foreground");
+    expect(sheet.getByText("待核实")).not.toHaveClass("bg-emerald-500/10");
     expect(actions.map(r => r.action)).not.toContain("save");
     expect(control).not.toHaveBeenCalled();
   });
@@ -6114,5 +6119,36 @@ describe("Lighting asset shortcuts", () => {
     expect(within(patrolView.baseElement).getByText("375.7V / 100% / 88.36W")).toBeVisible();
     expect(within(patrolView.baseElement).getByText("窗口首条亮灯")).toBeVisible();
     expect(within(patrolView.baseElement).getByTestId("patrol-arm-timeline-arm-gap")).toHaveTextContent("巡测无响应");
+  });
+
+  it("distinguishes insufficient meter history, low baseline, disabled meters and expired plan baselines in EnergyAuditView", () => {
+    render(
+      <ToastProvider>
+        <EnergyAuditView
+          data={normalizeAudit({
+            plan_checks: { expiring: 0, expired: 31, renewed: 0, native_expiring: 0, gaps: 96, native_gaps: 96, configured: 0 },
+            energy_anomalies: [
+              { rtu_code: "M1", name: "甲箱", road: "甲路", status_code: "INSUFFICIENT_HISTORY", comparable: false, has_target_reading: true, prior_days: 3, nonzero_prior_days: 3, prev_avg_kwh: 96, latest_kwh: 138 },
+              { rtu_code: "M2", name: "乙箱", road: "乙路", status_code: "LOW_BASELINE", comparable: false, has_target_reading: true, prior_days: 7, nonzero_prior_days: 7, prev_avg_kwh: 4.6, latest_kwh: 5.2 },
+              { rtu_code: "M3", name: "丙箱", road: "丙路", status_code: "DISABLED", comparable: false, has_target_reading: false, prior_days: 0, nonzero_prior_days: 0, prev_avg_kwh: 0, latest_kwh: 0 },
+            ],
+          })}
+          chartMode="energy"
+          loading={false}
+          selectedHealthNode={null}
+          onSelectChartMode={vi.fn()}
+          onSelectHealthNode={vi.fn()}
+          onExportXlsx={vi.fn()}
+          onNavigateTab={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("energy-row-M1")).toHaveClass("border-l-sky-500");
+    expect(screen.getByTestId("energy-row-M1")).toHaveTextContent("前 7 天有 3 天用电大于零");
+    expect(screen.getByTestId("energy-row-M2")).toHaveClass("border-l-sky-500");
+    expect(screen.getByTestId("energy-row-M2")).toHaveTextContent("日均低于 5 kWh，不计波动率");
+    expect(screen.getByTestId("energy-row-M3")).toHaveClass("border-l-border");
+    expect(screen.getByText("原台账已到期 31 套，工作台已续期 0 套")).toBeVisible();
   });
 });

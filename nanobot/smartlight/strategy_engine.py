@@ -85,6 +85,18 @@ def parse_units(text: str, effects: list[str]) -> list[Unit]:
     units: list[Unit] = []
     side = ""
     text = re.sub(r"([东西南北中])路侧", r"\1侧", text)
+    effect_roots = [
+        *(re.escape(e.rstrip("灯")) + "灯?" for e in sorted(effects, key=len, reverse=True) if e.rstrip("灯")),
+        r"主道灯?",
+        r"辅道灯?",
+        r"人行道?灯?",
+        r"景观灯?(?:-\d+)?",
+    ]
+    text = re.sub(
+        rf"([%％]|全亮|开灯|关灯|全灭|合闸|分闸|奇灭|偶灭|奇亮|偶亮|亮一)\s*(?=(?:{'|'.join(effect_roots)}))",
+        r"\1，",
+        text,
+    )
     for part in re.split(r"[,，、和及；;]|(?=[东西南北中]侧)", text):
         if match := re.search("[东西南北中]侧", part):
             side = match[0]

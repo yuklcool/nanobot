@@ -605,13 +605,15 @@ export function EnergyAuditView({
                 invalid ? "电表读数异常，需现场核实" : comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
               ].filter(Boolean).join("，");
 
-              const leftAccent = invalid || isSpike
-                ? "border-l-orange-500"
-                : isDrop
-                  ? "border-l-destructive"
-                  : isMissingUpload
-                    ? "border-l-sky-500"
-                    : "border-l-emerald-500";
+              const leftAccent = disabled
+                ? "border-l-border"
+                : invalid || isSpike
+                  ? "border-l-orange-500"
+                  : isDrop
+                    ? "border-l-destructive"
+                    : isMissingUpload || !comparable
+                      ? "border-l-sky-500"
+                      : "border-l-emerald-500";
 
               return (
                 <div
@@ -663,8 +665,16 @@ export function EnergyAuditView({
                             : `${item.delta_pct.toFixed(1)}%`}
                       </span>
 
-                      {item.status_code === "LOW_BASELINE" && item.nonzero_prior_days !== undefined &&
-                        <span>前 7 天有 {item.nonzero_prior_days} 天用电大于零</span>}
+                      {(item.status_code === "INSUFFICIENT_HISTORY"
+                        || (item.status_code === "LOW_BASELINE" && item.nonzero_prior_days !== undefined && item.nonzero_prior_days < 4))
+                        && item.nonzero_prior_days !== undefined && (
+                          <span className="font-sans text-[11px] text-muted-foreground">
+                            前 7 天有 {item.nonzero_prior_days} 天用电大于零
+                          </span>
+                        )}
+                      {item.status_code === "LOW_BASELINE" && (item.nonzero_prior_days === undefined || item.nonzero_prior_days >= 4) && (
+                        <span className="font-sans text-[11px] text-muted-foreground">日均低于 5 kWh，不计波动率</span>
+                      )}
                       {!disabled && repairButton({
                         source_kind: "subhealth",
                         source_ref: (isMissingUpload ? "missing_upload/" : item.flag === "normal" ? "meter_check/" : "rtu_energy/") + item.rtu_code,
@@ -701,7 +711,7 @@ export function EnergyAuditView({
                           <div
                             className={cn(
                               "h-full rounded-full",
-                              isDrop ? "bg-destructive" : isSpike ? "bg-orange-500" : "bg-emerald-500",
+                              isDrop ? "bg-destructive" : isSpike ? "bg-orange-500" : !comparable ? "bg-sky-500" : "bg-emerald-500",
                             )}
                             style={{ width: `${currWidth}%` }}
                           />
@@ -762,12 +772,17 @@ export function EnergyAuditView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>即将到期方案 <strong className="font-mono text-sm text-foreground">{data.plan_checks.expiring} 套</strong></span>
               {data.plan_checks.expired > 0 && <button type="button"
-                className="inline-flex items-center gap-1 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-1 font-semibold text-destructive transition-colors hover:bg-destructive/15"
+                className="inline-flex items-center gap-1.5 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-1 font-semibold text-destructive transition-colors hover:bg-destructive/15"
                 onClick={() => onNavigateTab("control", { category: "expired_plans" })}>
-                <span>已过期 {data.plan_checks.expired} 套</span>查看续期
+                <span>已过期 {data.plan_checks.expired} 套</span>
+                <span className="opacity-85">/ 查看续期</span>
               </button>}
             </div>
-            <span className="text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span>
+            <span className="text-muted-foreground">
+              {data.plan_checks.native_expiring === 0 && (data.plan_checks.expired > 0 || data.plan_checks.renewed > 0)
+                ? `原台账已到期 ${data.plan_checks.expired + data.plan_checks.renewed} 套，工作台已续期 ${data.plan_checks.renewed} 套`
+                : `原台账 ${data.plan_checks.native_expiring} 套，工作台已续期 ${data.plan_checks.renewed} 套`}
+            </span>
           </div>
           <div className="sl-card flex flex-col justify-between gap-1.5 rounded-xl border-l-4 border-l-primary p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

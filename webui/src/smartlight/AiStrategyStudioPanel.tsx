@@ -1096,13 +1096,15 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
               {visibleChecks.map((c, i) => (
                 <article key={i} className="space-y-1.5 rounded-xl border border-border/70 bg-muted/15 p-3 [overflow-wrap:anywhere]">
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <b className="text-foreground">{c.pole} / {c.side} / {c.effect}</b>
+                    <b className="text-foreground">{[c.pole, c.side, c.effect].filter(Boolean).join(" / ")}</b>
                     <strong
                       className={cn(
                         "whitespace-nowrap rounded-full px-2 py-0.5 text-[11px]",
                         c.state === "有差异"
                           ? "bg-orange-500/15 text-orange-800 dark:text-orange-300"
-                          : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                          : c.state === "相符"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : "border border-border/70 bg-muted text-muted-foreground",
                       )}
                     >
                       {c.state}

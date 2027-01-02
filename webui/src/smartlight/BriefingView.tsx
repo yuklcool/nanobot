@@ -340,7 +340,9 @@ export function BriefingView({
               <span className="font-semibold text-destructive">（含今日到期 {scale.expiring_today} 套）</span>
             )}
             {!!(scale.renewed || scale.configured) && <span className="block">
-              原台账即将到期 {scale.native_expiring ?? 0} 套，工作台续期 {scale.renewed} 套、新配 {scale.configured} 条路
+              {(scale.native_expiring ?? 0) === 0 && (expired > 0 || (scale.renewed ?? 0) > 0)
+                ? `原台账已到期 ${expired + (scale.renewed ?? 0)} 套，工作台续期 ${scale.renewed} 套、新配 ${scale.configured} 条路`
+                : `原台账即将到期 ${scale.native_expiring ?? 0} 套，工作台续期 ${scale.renewed} 套、新配 ${scale.configured} 条路`}
             </span>}
           </div>
         </button>

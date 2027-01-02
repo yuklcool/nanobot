@@ -5993,7 +5993,8 @@ def test_severe_undervoltage_dark_and_overcurrent_evidence_and_patrol() -> None:
         now,
         recovered=False,
     )
-    assert "末次电压严重偏低（仅 19.9V）" in ev_dark_19v["evidence"]
+    assert "末次电压严重偏低（仅 19.9V，残余功率 7.18W）" in ev_dark_19v["evidence"]
+    assert "（仅 19.9V）（" not in ev_dark_19v["evidence"]
     assert "与灭灯告警不一致" not in ev_dark_19v["evidence"]
 
     # 2) 25.7V / 1.01A / 25.7W on 过流报警 identifies voltage-collapse overcurrent
