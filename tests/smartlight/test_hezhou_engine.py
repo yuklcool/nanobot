@@ -6154,6 +6154,80 @@ def test_wave34_clock_distance_rounds_multi_hour_offsets_to_whole_minutes() -> N
     assert label_sub_hour == "告警于 06:57，早于计划关灯 07:10 约 12.5 分钟"
 
 
+@pytest.mark.asyncio
+async def test_wave35_query_poles_recovers_night_interrupted_poles_matching_topology(tmp_path: Path) -> None:
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path)
+    svc._clock = lambda: datetime(2027, 1, 3, 3, 15, tzinfo=timezone(timedelta(hours=8)))
+
+    async def fake_query_one(_sql: str, **_kw):
+        return {"is_daytime_cut": False, "sunrise_time": "07:18", "sunset_time": "17:59"}
+
+    async def fake_poles_q22(**_kw):
+        return [
+            {
+                "lamp_post_id": "lp-jg122",
+                "lamp_post_code": "景观大道122",
+                "street_name": "景观大道",
+                "control_cabinet_code": "0002",
+                "rtu_code": "88010002",
+                "lng": 111.51,
+                "lat": 24.38,
+                "pole_status": "unlit",
+                "sub_status": "controller_offline",
+                "has_coplog": True,
+                "fresh_tonight": True,
+                "recent_controllers": 0,
+                "last_report_at": "2027-01-02 22:00:03",
+                "active_alarms": 0,
+                "arms": [
+                    {
+                        "alone_lamp_id": "al-jg122-1",
+                        "lamp_effect_name": "主道灯",
+                        "rated_w": 150,
+                        "is_online": 0,
+                        "is_switch_on": 0,
+                        "active_power_w": 0,
+                        "has_power": False,
+                        "cop_date": "2027-01-02 22:00:03",
+                    }
+                ],
+            }
+        ]
+
+    async def fake_query(sql: str, **kw):
+        if kw.get("request_id") == "topology-night-interrupted" and "al-jg122-1" in sql:
+            return [
+                {
+                    "alone_lamp_id": "al-jg122-1",
+                    "valid_at": "2027-01-02 21:20:10",
+                    "first_missed_at": "2027-01-02 22:00:03",
+                    "last_missed_at": "2027-01-02 22:00:03",
+                    "missed_polls": 1,
+                    "voltage_v": 224.9,
+                    "current_a": 0.32,
+                    "active_w": 72.0,
+                    "power_factor": 1.0,
+                    "dimming": None,
+                }
+            ]
+        return []
+
+    svc._sql.query_one = fake_query_one  # type: ignore[method-assign]
+    svc._query_all_poles_q2_2 = fake_poles_q22  # type: ignore[method-assign]
+    svc._sql.query = fake_query  # type: ignore[method-assign]
+
+    res = await svc.query_poles(pole_code="景观大道122")
+    assert "其中异常0杆（另有1杆亮灯后半夜失联，不计入异常杆）" in res.summary
+    assert len(res.records) == 1
+    rec = res.records[0]
+    assert rec["在线状态"] == "亮灯后半夜失联"
+    assert rec["开关状态"] == "开（21:20正常亮灯，22:00无响应）"
+    assert rec["功率(W)"] == 72.0
+    assert rec["调光值(%)"] is None
+    assert rec["末次上报时间"] == "2027-01-02 21:20:10"
+
+
+
 
 
 

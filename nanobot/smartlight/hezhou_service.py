@@ -1276,21 +1276,68 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         if pole_code or cabinet_code or road:
             await self._backfill_dimming(pole_rows)
-        for pole in pole_rows:
-            converted = _convert_pole_row(
+        now_dt = self._now()
+        sunrise = _fmt_hhmm(sun_row.get("sunrise_time"), "07:15")
+        converted_poles = [
+            _convert_pole_row(
                 pole,
                 fallback_road=road or "",
                 is_daytime=is_daytime,
-                now_dt=self._now(),
+                now_dt=now_dt,
                 sunset_hhmm=sunset,
-                sunrise_hhmm=_fmt_hhmm(sun_row.get("sunrise_time"), "07:15"),
+                sunrise_hhmm=sunrise,
             )
+            for pole in pole_rows
+        ]
+        candidates = [
+            p for p, raw in zip(converted_poles, pole_rows, strict=True)
+            if p["sub_status"] == "controller_offline" and raw.get("fresh_tonight")
+        ]
+        if candidates:
+            await self._recover_interrupted(candidates, sun_row, now_dt)
+
+        interrupted_poles = 0
+        for pole, converted in zip(pole_rows, converted_poles, strict=True):
             pcode = converted["pole_code"]
             sname = converted["road"]
             pole_is_fault = bool(converted["is_fault"])
             fault_poles += int(pole_is_fault)
             if converted.get("sub_status") == "patrol_pending":
                 patrol_pending_poles += 1
+            is_interrupted = converted.get("sub_status") == "night_interrupted"
+            if is_interrupted:
+                interrupted_poles += 1
+                for c_arm in converted.get("arms", []):
+                    eff_name = str(c_arm.get("effect") or "未分类")
+                    if eff_filter and eff_filter not in eff_name:
+                        continue
+                    if only_abnormal and not pole_is_fault:
+                        continue
+                    valid_hm = str(c_arm.get("last_lit_at") or "")[11:16]
+                    miss_hm = str(c_arm.get("missed_poll_at") or "")[11:16]
+                    sw_note = (
+                        f"开（{valid_hm}正常亮灯，{miss_hm}无响应）"
+                        if valid_hm and miss_hm
+                        else "开（末次有效巡测）"
+                    )
+                    total_matching += 1
+                    if len(records) < cap:
+                        records.append(
+                            make_record(
+                                "smartlight_query_poles",
+                                {
+                                    "灯杆编号": pcode,
+                                    "道路": sname,
+                                    "灯具": eff_name,
+                                    "在线状态": "亮灯后半夜失联",
+                                    "开关状态": sw_note,
+                                    "调光值(%)": c_arm["dimming"] if c_arm.get("dimming_measured") is not False else None,
+                                    "功率(W)": round(_to_float(c_arm.get("active_w")), 1) if c_arm.get("has_power_reading", True) else None,
+                                    "末次上报时间": str(c_arm.get("last_lit_at") or converted["last_report_at"]).split(".")[0][:19],
+                                },
+                            )
+                        )
+                continue
             has_coplog = bool(converted["has_coplog"])
             arms = _parse_arms(pole.get("arms"))
             for arm in arms:
@@ -1364,8 +1411,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 else ""
             )
         )
+        interrupted_hint = f"（另有{interrupted_poles}杆亮灯后半夜失联，不计入异常杆）" if interrupted_poles > 0 else ""
         summary = (
-            f"巡测范围共{len(pole_rows)}杆，其中异常{fault_poles}杆。"
+            f"巡测范围共{len(pole_rows)}杆，其中异常{fault_poles}杆{interrupted_hint}。"
             f"匹配{total_matching}条单灯记录，展示前{len(records)}条{day_hint}。"
         )
         return SmartLightReadResult(
