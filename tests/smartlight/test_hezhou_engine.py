@@ -5440,3 +5440,48 @@ async def test_coordinate_rows_cache_reuses_catalog_and_clears_on_refresh(tmp_pa
     assert calls == 2
 
 
+def test_causal_chain_distinguishes_sunset_patrol_pending_from_missing_telemetry(tmp_path: Path) -> None:
+    svc = HezhouSmartLightService(
+        _hezhou_config(),
+        data_dir=tmp_path,
+        sql_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True, "rows": []})),
+        diagnosis_transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    cabs = [
+        {"rtu_code": "07740050", "cabinet_code": "0050", "name": "一号箱", "status": "online", "total_current_a": 0.0, "wiring": {"relays": []}},
+        {"rtu_code": "07740051", "cabinet_code": "0051", "name": "二号箱", "status": "online", "total_current_a": 0.0, "wiring": {"relays": []}},
+    ]
+    poles_healthy = [
+        {"pole_code": "新惠街001", "cabinet_code": "07740050", "status": "unmonitored", "sub_status": "patrol_pending", "has_coplog": True, "arms": [{}], "alarm_count": 0},
+        {"pole_code": "新惠街002", "cabinet_code": "07740051", "status": "unmonitored", "sub_status": "no_controller", "has_coplog": False, "arms": [], "alarm_count": 0},
+    ]
+    diag = svc._build_9_layer_causal_chain(
+        road_name="新惠街",
+        cabinets=cabs,
+        poles=poles_healthy,
+        causal_rows=[],
+        is_daytime_cut=False,
+    )
+    assert diag["verdict_level"] == "healthy"
+    assert "日落开灯首轮回传中" in diag["verdict_title"]
+    assert "1 杆等待首轮上报" in diag["verdict_title"]
+    assert "另 1 杆未接监测" in diag["verdict_title"]
+    chain_sub = " | ".join(str(layer.get("subtitle") or "") for layer in diag["nodes"])
+    assert "首轮回传中 1 杆" in chain_sub
+    assert "未装单控或暂未上报 1 杆" in chain_sub
+
+    poles_mixed = poles_healthy + [
+        {"pole_code": "新惠街003", "cabinet_code": "07740050", "status": "unlit", "sub_status": "coplog_off", "has_coplog": True, "arms": [{}], "alarm_count": 1},
+    ]
+    diag_mixed = svc._build_9_layer_causal_chain(
+        road_name="新惠街",
+        cabinets=cabs,
+        poles=poles_mixed,
+        causal_rows=[],
+        is_daytime_cut=False,
+    )
+    assert diag_mixed["verdict_level"] == "isolated_lamp"
+    assert "另有 1 杆处于开灯首轮数据回传窗口" in diag_mixed["verdict_detail"]
+
+
+

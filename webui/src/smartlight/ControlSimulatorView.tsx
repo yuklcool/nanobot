@@ -645,7 +645,8 @@ export function ControlSimulatorView({
   const costSaved = sim?.monthly_saved_cny;
   const hasSavings = nightly != null && monthly != null && costSaved != null;
   const summary = validWindow && !loading && affectedLamps && sel && hasSavings
-    ? `【照明节电测算】目标：${sel.label || sel.target}（${sel.poles} 杆）`
+    ? `【照明节电测算】目标：${sel.label || sel.target}（${sel.poles} 杆 / 涉及 ${affectedLamps} 盏）`
+      + ` / 时段：${dimStart} 至 ${dimEnd || `日出(${sunrise})`}`
       + ` / 调光设置：主道 ${mainEnabled ? mainDimming + "%" : "保持不变"}、辅道 ${auxEnabled ? auxDimming + "%" : "保持不变"}`
       + ` / 预计每晚省电 ${nightly} 度，每月省电 ${monthly} 度（约省电费 ${costSaved} 元）`
     : "";
@@ -690,10 +691,11 @@ export function ControlSimulatorView({
     setReload(v => v + 1);
     onStrategyChange?.();
   }
+  const dimClause = [mainEnabled && `主道灯${mainDimming}%`, auxEnabled && `辅道灯${auxDimming}%`].filter(Boolean).join("、");
   const targetSeed: Seed = {
     ...(targetType === "street" ? { roads: [effectiveTarget] }
       : targetType === "pole" ? { pole: effectiveTarget } : { cabinet: effectiveTarget }),
-    intent: `日落全亮，${dimStart} ${mainEnabled ? "主道灯"+mainDimming+"%" : ""}，${auxEnabled ? "辅道灯"+auxDimming+"%" : ""}，${dimEnd ? dimEnd + "全亮，日出" : "日出"}关灯`,
+    intent: `日落全亮，${dimClause ? `${dimStart} ${dimClause}，` : ""}${dimEnd ? dimEnd + "全亮，日出" : "日出"}关灯`,
   };
 
   const viewTabs = [

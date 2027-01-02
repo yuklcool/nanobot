@@ -3511,6 +3511,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if p["status"] == "unmonitored"
             or (p["status"] == "daytime_off" and p.get("last_night_status") == "unmonitored")
         )
+        patrol_pending_poles = sum(
+            1 for p in poles if p["status"] == "unmonitored" and p.get("sub_status") == "patrol_pending"
+        )
         missing_night = sum(
             1 for p in poles if p.get("has_coplog") and p.get("sub_status") == "daytime_unmonitored"
         )
@@ -3724,7 +3727,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             scope = cab_scope_title if single_cab_mode else (road_name or "当前路段")
             verdict_title = f"{scope} 检出 {fault_poles} 杆异常（{fault_breakdown_txt}）"
             verdict_detail = "未发现对应的上游告警，请核对单灯巡测和现场供电。"
-        elif total_poles and unmonitored_poles == total_poles and not any(
+        elif total_poles and unmonitored_poles == total_poles and patrol_pending_poles == 0 and not any(
             max(_to_float(c.get("total_current_a")), _to_float(c.get("outgoing_a"))) > 0.5
             for c in cabinets
         ):
@@ -3736,6 +3739,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if total_poles == 0:
                 verdict_title = f"{cab_short} 在线，无箱体告警"
                 verdict_detail = "未挂载单灯杆，无法统计下游亮灭。"
+            elif patrol_pending_poles:
+                other_unmonitored = max(0, unmonitored_poles - patrol_pending_poles)
+                extra_txt = f"（另 {other_unmonitored} 杆未接监测）" if other_unmonitored else ""
+                verdict_title = f"{cab_scope_title}，日落开灯首轮回传中（{patrol_pending_poles} 杆等待上报）{extra_txt}"
+                verdict_detail = f"已回传亮灯 {lit_poles} 杆，开灯后约 15~45 分钟陆续回传首轮电参，期间不计异常。"
             elif unmonitored_poles:
                 verdict_title = f"{cab_scope_title}，{unmonitored_poles} 杆待回传"
                 tot_i = _to_float(primary_cab.get("total_current_a"))
@@ -3745,6 +3753,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             else:
                 verdict_title = f"{cab_scope_title}，下游 {total_poles} 杆有{normal_label}"
                 verdict_detail = "白天显示末次巡测记录。" if is_daytime_cut else "未发现箱体和下游灯杆告警。"
+        elif patrol_pending_poles:
+            other_unmonitored = max(0, unmonitored_poles - patrol_pending_poles)
+            extra_txt = f"（另 {other_unmonitored} 杆未接监测）" if other_unmonitored else ""
+            verdict_level = "healthy"
+            verdict_title = f"{road_name or '当前路段'} 日落开灯首轮回传中：已亮灯 {lit_poles} 杆，{patrol_pending_poles} 杆等待首轮上报{extra_txt}"
+            verdict_detail = "开灯后约 15~45 分钟内单灯控制器陆续回传首轮电参，等待上报期间不计入异常。"
         elif unmonitored_poles and unmonitored_poles < total_poles:
             verdict_level = "daytime_cut" if is_daytime_cut else "healthy"
             verdict_title = f"{road_name or '当前路段'}{normal_label} {lit_poles} 杆，{unmonitored_poles} 杆待回传"
@@ -3761,6 +3775,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             verdict_level = "healthy"
             verdict_title = f"{road_name or '当前路段'}，正常亮灯记录 {lit_poles}/{total_poles} 杆"
             verdict_detail = "未发现本路灯杆告警。"
+
+        if patrol_pending_poles and fault_poles > 0 and not replay and "首轮" not in verdict_detail:
+            verdict_detail += f"另有 {patrol_pending_poles} 杆处于开灯首轮数据回传窗口（已回传亮灯 {lit_poles} 杆，不计异常）。"
 
         if undercurrent_only_poles and undercurrent_only_poles * 2 >= fault_poles:
             remaining = "需另行核实" if stale or offline_ctrl or invalid or conflict else "为灭灯或硬件/安全异常"
@@ -3832,10 +3849,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if no_report or stale:
             layer7_sub += f"（其中无巡测 {no_report} 杆，仅旧记录 {stale} 杆，亮灭待核实）"
         if unmonitored_poles:
+            rem_unmonitored = unmonitored_poles
             if missing_night:
                 layer7_sub += f" / 昨夜无数据 {missing_night} 杆"
-            if unmonitored_poles > missing_night:
-                layer7_sub += f" / 未装单控或暂未上报 {unmonitored_poles - missing_night} 杆"
+                rem_unmonitored -= missing_night
+            if patrol_pending_poles:
+                layer7_sub += f" / 首轮回传中 {patrol_pending_poles} 杆"
+                rem_unmonitored -= patrol_pending_poles
+            if rem_unmonitored > 0:
+                layer7_sub += f" / 未装单控或暂未上报 {rem_unmonitored} 杆"
             layer7_sub += "（不计入异常）"
 
         # One controller may drive several arms. Count registered devices, never poles or lamp rows.

@@ -4229,7 +4229,7 @@ describe("Lighting asset shortcuts", () => {
     expect(copy).toHaveTextContent("复制测算摘要");
     fireEvent.click(copy);
     await waitFor(() => expect(copy).toHaveTextContent("已复制"));
-    expect(write).toHaveBeenCalledWith("【照明节电测算】目标：东路（262 杆） / 调光设置：主道 100%、辅道 50% / 预计每晚省电 142.5 度，每月省电 4275 度（约省电费 3334.5 元）");
+    expect(write).toHaveBeenCalledWith("【照明节电测算】目标：东路（262 杆 / 涉及 524 盏） / 时段：22:30 至 日出(07:15) / 调光设置：主道 100%、辅道 50% / 预计每晚省电 142.5 度，每月省电 4275 度（约省电费 3334.5 元）");
     fireEvent.click(screen.getByLabelText("勾选控制主道灯"));
     expect(copy).toHaveTextContent("复制测算摘要");
     fireEvent.click(copy);
@@ -5576,5 +5576,66 @@ describe("Lighting asset shortcuts", () => {
     expect(screen.getByTestId("pole-patrol-pending-banner")).toBeVisible();
     expect(inspector).toHaveTextContent("历史功率 150.2W");
     expect(inspector).not.toHaveTextContent("实测 150.2W");
+  });
+
+  it("transfers single-arm sandbox settings into AI strategy studio without double commas", async () => {
+    const strategy = vi.fn().mockImplementation(async (req: Record<string, unknown>) => {
+      if (req.action === "catalog") {
+        return {
+          today: "2027-01-02",
+          solar: {
+            today: { sunset: "17:58", sunrise: "07:18" },
+            winter: { sunset: "17:51", sunrise: "07:13" },
+            summer: { sunset: "19:25", sunrise: "05:46" },
+          },
+          roads: [{ road: "新惠街", poles: 8, count: 8, online: 8, plans: [], effects: ["主道灯"], unmatched: false }],
+          saved: [],
+        };
+      }
+      return {
+        spec: {
+          roads: ["新惠街"], name: "新惠街方案", start: "2027-01-02", end: "2027-12-31",
+          channel: "lamp", holiday: false, protect: true, stagger: false, cycle: 3,
+          sync_relay: false, sync_rating: true, nodes: [],
+        },
+        notes: [],
+      };
+    });
+    const simData = normalizeControlSim({
+      live_control: false,
+      targets: [{ target_type: "street", value: "新惠街", label: "新惠街 (8杆 / 8灯)", poles: 8, lamps: 8 }],
+      cabinets: [],
+      selected_target: {
+        target_type: "street", target: "新惠街", label: "新惠街",
+        poles: 8, main_lamps: 8, main_kw: 0.96, aux_lamps: 0, aux_kw: 0, other_lamps: 0, other_kw: 0, online_lamps: 8,
+      },
+      simulation: {
+        sunrise: "07:18", sunset: "17:58", is_daytime_cut: true,
+        nightly_saved_kwh: 2.5, monthly_saved_kwh: 75, monthly_saved_cny: 58.5,
+      },
+      existing_plans: [],
+      relays: [],
+      recent_operations: [],
+    });
+    render(
+      <ToastProvider>
+        <ControlSimulatorView
+          data={simData}
+          loading={false}
+          focus={null}
+          focusSeq={0}
+          strategy={strategy}
+          onSimulate={vi.fn()}
+          onControlAct={vi.fn()}
+          loadPlans={vi.fn().mockResolvedValue({ plans: [], gaps: [], expired_plans: [], checks: {} })}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    const transferBtn = await screen.findByRole("button", { name: /转为长期自动方案/ });
+    fireEvent.click(transferBtn);
+    const promptBox = await screen.findByLabelText("控灯需求描述");
+    expect((promptBox as HTMLTextAreaElement).value).toBe("日落全亮，22:30 主道灯100%，日出关灯");
+    expect((promptBox as HTMLTextAreaElement).value).not.toContain("，，");
   });
 });

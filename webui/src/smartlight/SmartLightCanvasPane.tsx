@@ -767,7 +767,8 @@ export function SmartLightCanvasPane({
       forcePlans.current = true;
       setPlansRevision((v) => v + 1);
       void fetchControlSim(lastControlQuery.current);
-
+    } else if (activeTab === "alarms" && !loadedTabsRef.current.has("alarms")) {
+      void fetchAlarms(undefined, true);
     } else if (activeTab === "audit") {
       void fetchCity();
       void fetchAudit(auditChartMode, auditHealthNode, true);
@@ -777,6 +778,7 @@ export function SmartLightCanvasPane({
     activeTab,
     auditChartMode,
     auditHealthNode,
+    fetchAlarms,
     fetchAudit,
     fetchBriefing,
     fetchControlSim,
@@ -893,8 +895,11 @@ export function SmartLightCanvasPane({
       .find((boundary) => boundary > now);
     if (!next) return;
     const timer = window.setTimeout(() => {
+      setMatrixRevision((v) => v + 1);
+      setPlansRevision((v) => v + 1);
       if (activeTab !== "topology") loadedTabsRef.current.delete("topology");
       if (activeTab !== "control") loadedTabsRef.current.delete("control");
+      if (activeTab !== "audit") loadedTabsRef.current.delete("audit");
       handleRefresh();
     }, next - now + 1000);
     return () => window.clearTimeout(timer);
