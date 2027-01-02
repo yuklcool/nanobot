@@ -2435,13 +2435,23 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
     async def _prewarm_power_candidates(self) -> None:
         try:
-            await self._power_candidates()
+            await asyncio.sleep(0.6)
+            tasks = []
+            if self._power_cache is None or time.monotonic() - self._power_cache[0] >= self._POWER_CACHE_SECONDS:
+                tasks.append(self._power_candidates())
+            if self._line_cache is None or time.monotonic() - self._line_cache[0] >= self._LINE_CACHE_SECONDS:
+                tasks.append(self._circuit_rows())
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
         except Exception:
             return
 
     async def get_canvas_briefing(self) -> dict[str, Any]:
         if self._is_live_http and (
-            self._power_cache is None or time.monotonic() - self._power_cache[0] >= self._POWER_CACHE_SECONDS
+            self._power_cache is None
+            or time.monotonic() - self._power_cache[0] >= self._POWER_CACHE_SECONDS
+            or self._line_cache is None
+            or time.monotonic() - self._line_cache[0] >= self._LINE_CACHE_SECONDS
         ):
             asyncio.create_task(self._prewarm_power_candidates())
         briefing, alarms, _ = await self._briefing_snapshot()
