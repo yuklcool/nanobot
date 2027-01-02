@@ -1,4 +1,5 @@
 import base64
+import html
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,10 @@ async def test_expired_plans_reactivate_with_steps_and_restore(tmp_path: Path) -
     domain = next(d for d in (await svc.get_canvas_governance_overview())["domains"] if d["domain"] == "plans")
     assert domain["note"].endswith("；另有已过期可续期 2 套")
     assert domain["original"] == len(initial["gaps"])
+    gov_xlsx = await _dispatch_validated(svc, "smartlight.canvas.export_xlsx", {"kind": "config_governance"})
+    with ZipFile(BytesIO(base64.b64decode(gov_xlsx["base64"]))) as wb:
+        sheet6 = html.unescape(wb.read("xl/worksheets/sheet6.xml").decode("utf-8"))
+        assert "主道节能" in sheet6 and "已过期，建议续期" in sheet6 and "已过期，待核实续期" in sheet6
     single = await svc.act(action="renew", plan_id="a")
     assert single["expired"] == 1 and [p["plan_id"] for p in single["expired_plans"]] == ["b"]
     plan, = single["plans"]

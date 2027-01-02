@@ -1051,8 +1051,8 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     fireEvent.change(search, { target: { value: "01234567" } });
     const cabinetCsv = screen.getByTestId("spatial-cabinets-export-csv");
     expect(await downloadCsv(cabinetCsv, "当前视野配电箱清单.csv")).toEqual([
-      "箱号,终端号,配电箱名称,所属道路,运行状态,进线电流(A),异常杆数,总杆数",
-      '0084,01234567,"东,箱",东街,箱体告警 2 条,0,6,42',
+      "箱号,终端号,配电箱名称,所属道路,运行状态,进线电流(A),出线电流(A),异常杆数,总杆数",
+      '0084,01234567,"东,箱",东街,箱体告警 2 条,0,,6,42',
     ]);
     fireEvent.change(search, { target: { value: "无匹配" } });
     expect(cabinetCsv).toBeDisabled();
@@ -1629,6 +1629,38 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(screen.getAllByTestId(/^drawer-pole-row-/)).toHaveLength(3);
     expect(screen.getByTestId("map-pole-" + second.pole_code)).toBeInTheDocument();
     expect(onQuery).not.toHaveBeenCalled();
+  });
+
+  it("renders outgoing-only CT cabinet currents and warns on multi-kW lamp telemetry anomalies", () => {
+    const raw = makeCorridorTopology(2);
+    Object.assign(raw.cabinets[0]!, {
+      total_current_a: 0,
+      outgoing_a: 40.01,
+      i_a: 0,
+      i_b: 0,
+      i_c: 0,
+      wiring: undefined,
+    });
+    Object.assign(raw.poles[0]!.arms[0]!, {
+      rated_w: 50,
+      active_w: 2683.6,
+      power_deviation_pct: 5267.1,
+      energized: true,
+      switch_on: true,
+      dimming: 100,
+    });
+    const data = normalizeTopology(raw);
+    expect(data.cabinets[0]!.outgoing_a).toBe(40.01);
+    render(<ToastProvider><TopologySpatialView {...topologyDefaults} data={data} /></ToastProvider>);
+    fireEvent.click(screen.getByTestId("drawer-tab-cabinets"));
+    expect(screen.getByTestId(`drawer-cabinet-row-${data.cabinets[0]!.rtu_code}`)).toHaveTextContent(
+      "进线 0 A / 出线 40.01 A",
+    );
+    fireEvent.click(screen.getByTestId("drawer-tab-detail"));
+    expect(screen.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("进线 0 A / 出线 40.01 A");
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    fireEvent.click(screen.getByTestId(`drawer-pole-row-${data.poles[0]!.pole_code}`));
+    expect(screen.getByText(/实测功率超常规单灯上限/)).toBeVisible();
   });
 
   it("distinguishes old, pending, offline and measured pole readings in the nine-layer view", () => {

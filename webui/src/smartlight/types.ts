@@ -155,6 +155,7 @@ export interface CabinetWiring {
 export interface CanvasCabinetNode {
   wiring?: CabinetWiring;
   total_current_a?: number;
+  outgoing_a?: number;
   cabinet_id: string;
   cabinet_code: string;
   rtu_id: string;
@@ -1189,10 +1190,13 @@ export function normalizeTopology(raw: unknown): CanvasTopologyResponse {
           ? "downstream_warn"
           : "online";
 
+    const outgoingA = asOptNum(rec.outgoing_a);
+
     return {
       cabinet_id: asStr(rec.cabinet_id, `cab-${idx}`),
       wiring: normalizeWiring(rec.wiring),
       total_current_a: asOptNum(rec.total_current_a),
+      ...(outgoingA !== undefined ? { outgoing_a: outgoingA } : {}),
       cabinet_code: asStr(rec.cabinet_code, asStr(rec.rtu_code)),
       rtu_id: asStr(rec.rtu_id),
       rtu_code: asStr(rec.rtu_code, asStr(rec.cabinet_code)),

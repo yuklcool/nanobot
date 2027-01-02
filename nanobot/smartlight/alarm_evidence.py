@@ -256,11 +256,14 @@ def _circuit(row: Row) -> str:
     return f"第{row['branch']}支路{row['phase']}相第{row['circuit']}回路"
 
 
-def _location(address: str) -> str:
+def circuit_location(address: str) -> str:
     parts = address.split("-")
     if len(parts) == 3:
         return f"第{parts[0]}支路{parts[1]}相第{parts[2]}回路"
     return f"{address}相" if address in ("A", "B", "C") else f"第{address}支路"
+
+
+_location = circuit_location
 
 
 def cabinet_description(cab: Row) -> tuple[str, str]:

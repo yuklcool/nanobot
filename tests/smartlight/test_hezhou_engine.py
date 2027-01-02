@@ -1576,12 +1576,18 @@ async def test_circuit_governance_rejects_outage_leakage_bad_phase_and_partial_m
 
     svc = HezhouSmartLightService(_hezhou_config(), sql_transport=httpx.MockTransport(sql))
 
-    async def plans() -> dict[str, str]:
-        return {c["event_id"]: c["evidence"] for c in (await svc.get_canvas_alarms(filter="plan_false"))["clusters"]}
+    async def plans() -> dict[str, dict[str, str]]:
+        return {c["event_id"]: c for c in (await svc.get_canvas_alarms(filter="plan_false"))["clusters"]}
 
     matches = await plans()
     assert set(matches) == {"PLAN-over", "PLAN-empty", "PLAN-lit"}
-    assert "近 48 小时监测记录调整额定电流" in matches["PLAN-over"] and "8/10" in matches["PLAN-lit"]
+    assert "第1支路B相第2回路近 3 次稳定" in matches["PLAN-over"]["evidence"]
+    assert "近 48 小时监测记录调整额定电流" in matches["PLAN-over"]["evidence"]
+    assert "第1支路B相第2回路 参考" in matches["PLAN-over"]["recommendation"]
+    assert "第1支路C相第3回路（空载电流报警开启）" in matches["PLAN-empty"]["original_setting"]
+    assert "第1支路C相第3回路未接灯" in matches["PLAN-empty"]["evidence"]
+    assert "第1支路C相第3回路告警后 8/10 盏亮灯" in matches["PLAN-lit"]["evidence"]
+    assert all("1-B-2" not in c["evidence"] and "1-C-3" not in c["evidence"] for c in matches.values())
     samples[-1]["u_b"] = 28
     assert "PLAN-over" not in await plans()
     samples[-1]["u_b"] = 220

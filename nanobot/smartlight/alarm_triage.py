@@ -12,6 +12,7 @@ from typing import Any
 from nanobot.smartlight.alarm_evidence import alarm_stamp as _stamp
 from nanobot.smartlight.alarm_evidence import (
     cabinet_description,
+    circuit_location,
     clock_distance,
     duration,
     lamp_extras,
@@ -599,6 +600,8 @@ def _fix(row: Row, key: str, threshold: float | None, daylit_note: str) -> tuple
     if key == "empty_circuit":
         if row.get("ledger_kind") == "wiring":
             return before, "核查互感器采样与回路接线，不关闭电流保护"
+        if before and "告警时" not in before and "空载" not in before:
+            before = f"{before.rstrip('。')}（空载电流报警开启）。"
         return before, "核对回路接线和挂灯归属，仅对连续两夜确认空载的备用回路将额定电流归零并关闭电流报警"
     return before, row.get("tune_note") or "按近 48 小时稳定带载电流复核额定值，核对线路容量后再调整"
 
@@ -1005,6 +1008,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
         if not match:
             return None
         address = match[1]
+        loc = circuit_location(address)
         targets = [r for r in loads if r["address"] == address]
         if len(targets) != 1 or targets[0].get("lost"):
             return None
@@ -1014,7 +1018,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             if lit * 5 < 4 * heads or load.get("dark"):
                 return None
             wiring = True
-            notes.append(f"{address} 告警后 {lit}/{heads} 盏亮灯，请复核采样和回路对应关系")
+            notes.append(f"{loc}告警后 {lit}/{heads} 盏亮灯，请复核采样和回路对应关系")
             continue
         measurements = [_circuit_sample(s, address) for s in recent]
         if row.get("relay_patrol_fresh"):
@@ -1029,8 +1033,8 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             if (min(amps) < rated * 1.3 or max(amps) > min(amps) * 1.15
                     or any(x and abs(x[1] - rated) > 0.01 for x in measurements)):
                 return None
-            adjustments.append(f"{address} 参考 {median(amps[:3]) * 1.12:.2f}A")
-            notes.append(f"{address} 近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，请按近 48 小时监测记录调整额定电流")
+            adjustments.append(f"{loc} 参考 {median(amps[:3]) * 1.12:.2f}A")
+            notes.append(f"{loc}近 3 次稳定，末次 {amps[-1]:g}A，额定 {rated:g}A，请按近 48 小时监测记录调整额定电流")
         else:
             if load.get("declared_heads") or load.get("declared_poles") or any(amps):
                 return None
@@ -1038,7 +1042,7 @@ def _circuit_rule(row: Row, first: datetime, loads: list[Row]) -> tuple[str, str
             previous = [_circuit_sample(p, address) for p in prior]
             if len(previous) < 2 or any(not p or p[0] != 0 for p in previous):
                 return None
-            notes.append(f"{address} 未接灯，近 3 次及前夜同期均为 0A")
+            notes.append(f"{loc}未接灯，近 3 次及前夜同期均为 0A")
     if adjustments:
         row["tune_note"] = "，".join(adjustments) + "（取近 3 次电流读数的中间值，再增加 12%），请先核实线路容量和调光时段"
     if wiring:
@@ -1121,12 +1125,13 @@ def _box(row: Row, start: datetime, loads: list[Row]) -> tuple[str, str] | None:
     _, detail = cabinet_description(row)
     if transition:
         window = "日落开灯过渡欠流" if evening else "清晨关灯过渡欠流"
+        period = "日落开灯过渡时段" if evening else "清晨关灯过渡时段"
         ref = sunset if evening else sunrise
         row["window_label"] = window
         if ref:
             row["diff_min"] = round(abs((start - datetime.combine(start.date(), ref)).total_seconds()) / 60, 1)
-            window += f"（参考 {ref:%H:%M}）"
-        return "timing", f"{detail}发生在{window}，请核对单灯与箱体开关时序。"
+            period += f"（参考 {ref:%H:%M}）"
+        return "timing", f"{detail}发生在{period}，请核对单灯与箱体开关时序。"
     if row.get("timed_rating") is False or lit_majority:
         reason = "该箱未配分时段额定电流" if row.get("timed_rating") is False else "各告警回路均有过半灯具在告警后带电亮灯"
         return "rating", f"{detail}{reason}，请核对调光档位与告警基准。"
@@ -1226,7 +1231,8 @@ def separate_plan_alarms(
             if row.get("configured_rule") and not row.get("unsafe_box") and not any(
                 line.get("lost") or line.get("dark") for line in loads.get(aid, [])
             ):
-                hit = row["configured_rule"], f"{row['hitch_intro']}，已按本地回路配置复核。"
+                cname, cdetail = cabinet_description(row)
+                hit = row["configured_rule"], f"{(cdetail or cname).rstrip('。')}，已按本地回路配置复核。"
                 row["circuit_resolved"] = True
         elif active_lamps and kind == "htch074":
             hit = _supply_hit(row, start, now) if not others else None

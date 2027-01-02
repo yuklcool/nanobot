@@ -27,6 +27,10 @@ const field = "h-8 w-full min-w-0 rounded-lg border border-border/80 bg-backgrou
 const amps = (a: number | null) => a == null ? "暂无数据" : a.toFixed(2) + "A";
 const actions = { mute_empty: "屏蔽空载", tune_rating: "调整额定电流" };
 const needsAction = (c: Line) => !!c.mode && !c.saved;
+function circuitLabel(addr: string) {
+  const m = /^(\d+)-([ABC])-(\d+)$/.exec(addr);
+  return m ? `第${m[1]}支路${m[2]}相第${m[3]}回路` : "";
+}
 
 function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   const [target, setTarget] = useState("");
@@ -59,7 +63,7 @@ function Bindings({ box, apply }: { box: Box; apply: Apply }) {
       <select className={field} value={target} aria-label="目标回路" onChange={e => setTarget(e.target.value)}>
         <option value="">{targets.length ? "请选择有负载的回路" : "暂无可安全指定的回路"}</option>
         {targets.map(c => <option key={c.rturoad_id} value={c.rturoad_id}>
-          {c.addr} 实测 {amps(c.current_a)} 峰值 {amps(c.peak_a)} 已绑 {c.pole_count} 杆
+          {c.addr}{circuitLabel(c.addr) ? `（${circuitLabel(c.addr)}）` : ""} 实测 {amps(c.current_a)} 峰值 {amps(c.peak_a)} 已绑 {c.pole_count} 杆
         </option>)}
       </select>
       {pending.length > 1 && <div className="grid grid-cols-2 gap-2">
@@ -244,7 +248,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
               c.loaded_missing ? "border-l-orange-500" : c.saved ? "border-l-emerald-500" : mode ? "border-l-primary" : "border-l-border",
             )}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <strong className="text-foreground">{c.addr} / {c.pole_count} 杆 {c.lamp_count} 盏</strong>
+                <strong className="text-foreground">{c.addr}{circuitLabel(c.addr) ? " " + circuitLabel(c.addr) : ""} / {c.pole_count} 杆 {c.lamp_count} 盏</strong>
                 {c.loaded_missing && <span className="rounded bg-orange-500/15 px-1.5 py-0.5 font-medium text-orange-800 dark:text-orange-300">实测有负载，台账未绑灯杆</span>}
                 {c.saved ? <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() =>
                   apply("撤销 " + c.addr + " 的本地设置", { ...args, action: "restore_config" })}>撤销设置</Button>

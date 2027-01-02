@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from nanobot.smartlight.alarm_evidence import circuit_location
 from nanobot.smartlight.alarm_triage import OFFLINE_RULE, RULES
 from nanobot.smartlight.circuit_governance import CircuitGovernance
 from nanobot.smartlight.coord_governance import CoordinateGovernance
@@ -58,7 +59,9 @@ def _recent(saved: ConfigRows) -> list[Row]:
                     elif key == "plans":
                         label = row["plan_name"]
                     else:
-                        label = f"{row.get('pole_code', row['rtu_code'])} {row['circuit_addr']}"
+                        addr = str(row["circuit_addr"])
+                        loc = circuit_location(addr) if "-" in addr else addr
+                        label = f"{row.get('pole_code', row['rtu_code'])} {loc}"
                 changes.append(dict(title=NAMES[key], label=label, time=stamp.astimezone(BJ).strftime("%Y-%m-%d %H:%M:%S")))
     return sorted(changes, key=lambda r: r["time"], reverse=True)[:12]
 
@@ -265,13 +268,17 @@ def _workbook(data: Row) -> Row:
     circuits: list[list[Any]] = []
     bindings: list[list[Any]] = []
     for box in data["circuits"]["boxes"]:
-        addresses = {c["rturoad_id"]: c["addr"] for c in box["circuits"]}
+        addresses = {
+            c["rturoad_id"]: f"{c['addr']}（{circuit_location(c['addr'])}）" if "-" in str(c["addr"]) else c["addr"]
+            for c in box["circuits"]
+        }
         for c in box["circuits"]:
             if not _review_line(c):
                 continue
             status = ("已生效" if c["applied"] else "已暂停" if c["saved"] else "推荐" if _auto(c) else "需核实")
             mode = {"mute_empty": "清零并关闭电流告警", "tune_rating": "调整额定电流"}.get(c["mode"], "现场复核")
-            circuits.append([box["rtu_code"], box["name"], c["addr"], status, mode, c["pole_count"], c["lamp_count"],
+            addr_label = addresses.get(c["rturoad_id"], c["addr"])
+            circuits.append([box["rtu_code"], box["name"], addr_label, status, mode, c["pole_count"], c["lamp_count"],
                              c["peak_a"], c["warn_enabled"], c["rated_a"], c["recommended_a"], c["dimmed_a"], c["basis"]])
         for h in box["lamps"]:
             target = h["rturoad_id"] or h.get("suggested_id")
@@ -299,6 +306,14 @@ def _workbook(data: Row) -> Row:
         plans.append([p["name"], "、".join(p["roads"]), "、".join(actions) or "在用",
                       None if p.get("local_road") else p.get("original_end", p["end_date"]), END if p in renew else p["end_date"],
                       detail, p.get("resolution") or p.get("resolution_preview"), p.get("sync_dimming_rating")])
+    renew_target = city.get("plan_checks", {}).get("renew_target") or END
+    for ep in city.get("expired_plans") or ():
+        days = ep.get("days_expired")
+        note = f"原系统已于 {ep['end_date']} 到期（已过期 {days} 天）" if days is not None else f"原系统已于 {ep['end_date']} 到期"
+        plans.append([
+            ep["name"], "、".join(ep.get("roads") or ()), "已过期，建议续期" if ep.get("recent") else "已过期，待核实续期",
+            ep.get("end_date") or "", renew_target, "续期后恢复原方案各时段与动作", note, True,
+        ])
     for g in city["gaps"]:
         eligible = g in gaps
         plans.append(["待新配", g["road"], "建议配置" if eligible else "需核实", "", END if eligible else "",

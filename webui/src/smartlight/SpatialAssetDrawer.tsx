@@ -256,10 +256,11 @@ export function SpatialAssetDrawer({
 
   function exportCabinets() {
     triggerCsvDownload("当前视野配电箱清单.csv", [
-      ["箱号", "终端号", "配电箱名称", "所属道路", "运行状态", "进线电流(A)", "异常杆数", "总杆数"],
+      ["箱号", "终端号", "配电箱名称", "所属道路", "运行状态", "进线电流(A)", "出线电流(A)", "异常杆数", "总杆数"],
       ...cabinetRows.map(({ cab, totalPolesCount, totalFaultsCount }) => [
         cab.cabinet_code, cab.rtu_code, cab.name, cab.registered_road || cab.road,
-        cabinetBadge(cab, totalPolesCount, totalFaultsCount).text, cab.total_current_a, totalFaultsCount, totalPolesCount,
+        cabinetBadge(cab, totalPolesCount, totalFaultsCount).text, cab.total_current_a,
+        cab.outgoing_a ?? cab.wiring?.outgoing_a, totalFaultsCount, totalPolesCount,
       ]),
     ]);
   }
@@ -579,7 +580,11 @@ export function SpatialAssetDrawer({
                           : `全箱${totalPolesCount}杆`}
                       </span>
                       <span>
-                        {cab.status === "disabled" ? "停用" : cab.status === "offline" ? "无实时电压电流数据" : "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A"}
+                        {cab.status === "disabled" ? "停用"
+                          : cab.status === "offline" ? "无实时电压电流数据"
+                          : (cab.total_current_a ?? 0) === 0 && (cab.outgoing_a ?? cab.wiring?.outgoing_a ?? 0) > 0
+                            ? currentText(cab.total_current_a, cab.outgoing_a ?? cab.wiring?.outgoing_a)
+                            : "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A"}
                       </span>
                     </div>
                     {hasCrossStreetMore ? (
@@ -1005,7 +1010,7 @@ function PinnedCabinetInspector({
             <div className="flex flex-wrap items-center justify-between gap-1 rounded-md bg-muted/55 px-2 py-1.5">
               <span className="text-muted-foreground">进出线电流</span>
               <span className="font-mono font-semibold text-foreground">
-                {currentText(cabinet.total_current_a, cabinet.wiring?.outgoing_a)}
+                {currentText(cabinet.total_current_a, cabinet.outgoing_a ?? cabinet.wiring?.outgoing_a)}
               </span>
             </div>
 
@@ -1224,7 +1229,7 @@ function cabinetContext(cab: CanvasCabinetNode) {
   const count = cab.total_poles ?? cab.downstream_poles;
   const downstream = count === 0 ? "未挂载单灯杆" : `全箱 ${count ?? "未知"} 杆，异常 ${cab.total_fault_poles ?? cab.downstream_faults ?? "待核"} 杆`;
   const balance = cab.wiring?.status && cab.wiring.status !== "非实时" ? "，" + balanceText(cab.wiring.status, cab.wiring.imbalance_pct) : "";
-  return `${title}箱体告警 ${cab.alarm_count} 条，${downstream}。${time}（${cab.cop_date || "时间未知"}），三相 ${volts} V，${currentText(cab.total_current_a, cab.wiring?.outgoing_a)}${balance}。`;
+  return `${title}箱体告警 ${cab.alarm_count} 条，${downstream}。${time}（${cab.cop_date || "时间未知"}），三相 ${volts} V，${currentText(cab.total_current_a, cab.outgoing_a ?? cab.wiring?.outgoing_a)}${balance}。`;
 }
 
 function poleContext(pole: CanvasPoleNode) {
@@ -1398,6 +1403,7 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
   const rated = arm.reference_w ?? arm.rated_w;
   const reference = dimmed && rated > 0 ? rated * arm.dimming / 100 : null;
   const low = !historical && arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
+  const high = !historical && arm.energized && arm.switch_on && arm.dimming_measured !== false && delta !== undefined && delta > 100 && !config?.applied;
   return (
     <div className="min-w-0 space-y-1 rounded-lg border border-border/70 bg-background p-2 text-[11px] leading-4 tabular-nums">
       <div className="flex flex-wrap justify-between gap-x-1 font-medium">
@@ -1426,10 +1432,10 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
       ) : arm.dimming_measured !== false && arm.switch_on && (
       <div className="flex items-center gap-2">
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-          {delta !== undefined && <div className={cn("h-full rounded-full", low ? "bg-destructive" : "bg-primary")}
+          {delta !== undefined && <div className={cn("h-full rounded-full", low ? "bg-destructive" : high ? "bg-orange-500" : "bg-primary")}
             style={{ width: Math.max(0, Math.min(100, 100 + delta)) + "%" }} />}
         </div>
-        <span className={low ? "text-destructive" : "text-muted-foreground"}>
+        <span className={low ? "text-destructive" : high ? "font-medium text-orange-700 dark:text-orange-300" : "text-muted-foreground"}>
           偏差 {delta === undefined ? "暂无" : (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"}
         </span>
       </div>))}
@@ -1447,6 +1453,11 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
           onClick={() => verify?.(name)}>历史未消除告警 {name}</button>
       ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
+      {high && (arm.active_w > 700 ? (
+        <p className="text-orange-700 dark:text-orange-300">实测功率超常规单灯上限，疑似一控多杆并接、外接负载或电流采样倍率异常，请现场复核。</p>
+      ) : !(config && power) ? (
+        <p className="text-orange-700 dark:text-orange-300">实测功率显著高于台账额定值，疑似一控多灯或台账瓦数偏小，请核对灯具台账。</p>
+      ) : null)}
     </div>
   );
 }
