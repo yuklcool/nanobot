@@ -664,6 +664,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     source_mode: SourceMode = "live"
     _POWER_CACHE_SECONDS = 180
     _LINE_CACHE_SECONDS = 120
+    _COORD_CACHE_SECONDS = 120
 
     def __init__(
         self,
@@ -695,8 +696,11 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         self._alarm_read_cache: tuple[float, set[str], dict[str, Any]] | None = None
         self._alarm_inflight: tuple[asyncio.AbstractEventLoop, int, asyncio.Task[dict[str, Any]]] | None = None
         self._dispatch_sheets: dict[str, tuple[float, set[str], dict[str, Any]]] = {}
+        self._is_live_http = sql_transport is None
         self._line_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._line_read_lock = asyncio.Lock()
+        self._coord_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._coord_lock = asyncio.Lock()
         self._power_lock = asyncio.Lock()
         self._power_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._pole_last_lit_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
@@ -713,6 +717,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             self._diag.invalidate_cache()
         if action in {"governance_overview", "topology", "briefing", "audit", "alarms"}:
             self._line_cache = None
+            self._coord_cache = None
         if action in {"topology", "briefing"}:
             self._pole_last_lit_cache.clear()
             self._interrupted_samples.invalidate("night")
@@ -2428,7 +2433,17 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "underlying_by_event": underlying_by_event,
         }
 
+    async def _prewarm_power_candidates(self) -> None:
+        try:
+            await self._power_candidates()
+        except Exception:
+            return
+
     async def get_canvas_briefing(self) -> dict[str, Any]:
+        if self._is_live_http and (
+            self._power_cache is None or time.monotonic() - self._power_cache[0] >= self._POWER_CACHE_SECONDS
+        ):
+            asyncio.create_task(self._prewarm_power_candidates())
         briefing, alarms, _ = await self._briefing_snapshot()
         # The center opened after refresh must reuse this briefing's exact fault and health probes.
         self.snapshots.invalidate("governance_overview")
@@ -4759,8 +4774,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         return [r for r in rows if r.pop("line_key", None) not in tuned], original
 
     async def _coordinate_rows(self) -> list[dict[str, Any]]:
-        groups = await self._sql.query(COORDINATE_ROADS, request_id="coordinate-roads")
-        return [p for group in groups for p in _parse_json_list(group.get("entries"))]
+        async with self._coord_lock:
+            if self._coord_cache is not None and time.monotonic() - self._coord_cache[0] < self._COORD_CACHE_SECONDS:
+                return self._coord_cache[1]
+            groups = await self._sql.query(COORDINATE_ROADS, request_id="coordinate-roads")
+            rows = [p for group in groups for p in _parse_json_list(group.get("entries"))]
+            self._coord_cache = (time.monotonic(), rows)
+            return rows
 
     def _coordinates_changed(self) -> None:
         self._alarm_read_cache = None

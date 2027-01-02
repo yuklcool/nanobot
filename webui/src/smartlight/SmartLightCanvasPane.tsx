@@ -1220,7 +1220,6 @@ export function SmartLightCanvasPane({
               loadedTabsRef.current.delete("alarms");
               loadedTabsRef.current.delete("audit");
               void fetchBriefing();
-              void fetchGovernance();
             }}
             actPlans={async request => {
               const result = await client.requestMutation("smartlight.canvas.plans_act", request);

@@ -168,10 +168,18 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
         </div>
         <ToastProvider scopeKey="repair-orders">
           <LocalToastViewport surface="preview" />
-          <div className="min-h-0 space-y-2.5 overflow-y-auto pb-4">
+          <div className="space-y-2.5 pb-4">
             {rows.map((order) => <OrderCard key={order.order_id + ":" + order.revision} order={order} {...actions} />)}
-            {!rows.length && <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed border-border/80 bg-muted/20 p-5 text-center">
-              <p className="text-muted-foreground">{board ? "没有匹配工单" : "正在读取工单..."}</p>
+            {!rows.length && <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/80 bg-muted/20 px-5 py-7 text-center">
+              <div className="flex size-9 items-center justify-center rounded-full border border-primary/20 bg-primary/10 text-primary">
+                <Wrench className="size-4" aria-hidden />
+              </div>
+              <p className="font-semibold text-foreground">{board ? "没有匹配工单" : "正在读取工单..."}</p>
+              {board && board.orders.length === 0 && (
+                <p className="max-w-md text-[11px] leading-relaxed text-muted-foreground">
+                  可在「告警筛查与处置」、「地图与故障定位」详情或「设备隐患巡检」明细中点击「一键转抢修工单 / 建抢修单」，工单将汇总至此处并随值班交接单导出。
+                </p>
+              )}
               {board && board.orders.length > 0 && <button type="button" className={cn(action, "font-medium text-blue-800 dark:text-blue-200")}
                 onClick={() => { setFilter("all"); setKeyword(""); }}>清空筛选</button>}
             </div>}

@@ -5408,3 +5408,35 @@ def test_detail_columns_places_road_second_and_pole_last_lit_detail_uses_id_in()
     assert "h.alone_lamp_id IN ('al1', 'al2')" in detail_sql
     assert "INTERVAL '1 hour'" in build_trend_days_sql("07740065")
 
+
+@pytest.mark.asyncio
+async def test_coordinate_rows_cache_reuses_catalog_and_clears_on_refresh(tmp_path: Path) -> None:
+    calls = 0
+
+    def sql(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        rid = json.loads(req.content)["request_id"]
+        if rid == "coordinate-roads":
+            calls += 1
+            return httpx.Response(200, json={"ok": True, "rows": [{"entries": [
+                {"pole_code": "江北路001", "road": "江北路", "cabinet_code": "0085", "lng": 111.5, "lat": 24.4},
+                {"pole_code": "江北路003", "road": "江北路", "cabinet_code": "0085", "lng": None, "lat": None},
+                {"pole_code": "江北路005", "road": "江北路", "cabinet_code": "0085", "lng": 111.502, "lat": 24.4},
+            ]}]})
+        return httpx.Response(200, json={"ok": True, "rows": []})
+
+    svc = HezhouSmartLightService(
+        _hezhou_config(),
+        data_dir=tmp_path,
+        sql_transport=httpx.MockTransport(sql),
+        diagnosis_transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    await svc.get_canvas_coords_preview()
+    await svc.get_canvas_coords_preview(road="江北路")
+    await svc.act_canvas_coords(action="apply_suggested", scope="all")
+    assert calls == 1
+    svc.refresh_sources("topology")
+    await svc.get_canvas_coords_preview()
+    assert calls == 2
+
+
