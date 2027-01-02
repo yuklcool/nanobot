@@ -4250,6 +4250,36 @@ describe("Cabinet trend analysis", () => {
     } finally { view.unmount(); }
   });
 
+  it("copies cabinet history for the selected day and hour, distinguishing zero from missing leakage", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const data = normalizeTrends({
+      name: "东路箱", baseline_kwh: 32.15, cabinet_state: "offline", notes: ["请复核采集时间。"],
+      days: [{ day: "2027-01-01", kwh: 0 }, { day: "2027-01-02", invalid: 1 }],
+      hours: [
+        { hour: "2027-01-02 18:00", a: 0, b: 8, c: 4.5, total: 11, outgoing: 10, leak_ma: 0 },
+        { hour: "2027-01-02 19:00", total: 2 },
+      ],
+    });
+    render(<CabinetHistoryDrawer data={data} code="0012" onClose={vi.fn()} onSendPrompt={vi.fn()} />);
+    const copy = screen.getByTestId("cabinet-history-copy-summary");
+    expect(copy).toHaveTextContent("复制用电摘要");
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write.mock.calls[0][0]).toContain("2027-01-02 日用电：读数异常待查");
+    expect(write.mock.calls[0][0]).not.toContain("漏电");
+    fireEvent.click(screen.getByLabelText("2027-01-01 0 kWh"));
+    fireEvent.change(screen.getByLabelText("选择电流时段"), { target: { value: "0" } });
+    expect(copy).toHaveTextContent("复制用电摘要");
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write).toHaveBeenLastCalledWith([
+      "【配电箱用电核查】东路箱（0012）",
+      "近 7 日日均基准：32.15 kWh；2027-01-01 日用电：0 kWh",
+      "2027-01-02 18:00：A相 0A / B相 8A / C相 4.5A / 进线合计 11A / 出线合计 10A / 漏电 0mA",
+      "提示：终端离线，没有数据不代表停电。请复核采集时间。",
+    ].join("\n"));
+  });
+
   it("exports cabinet history with zeroes, missing readings and independent hourly peaks", async () => {
     const days = [{ day: "2027-01-01", kwh: 0 }, { day: "2027-01-02" }, { day: "2027-01-03", invalid: 1 }];
     const hours = [{ hour: "2027-01-03 18:00", a: 0, b: 8, c: 4.5, total: 11, outgoing: 10, leak_ma: 21 }];
@@ -6687,6 +6717,37 @@ describe("Lighting asset shortcuts", () => {
       fireEvent.click(screen.getByText("让小羲深度诊断此杆巡测"));
       expect(send).toHaveBeenCalledWith(expect.stringContaining(verdict));
     } finally { view.unmount(); }
+  });
+
+  it("copies patrol readings for the selected arm and sample with only unresolved alarms", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const point = { cop_date: "2027-01-01 21:10:03", switch_on: true, voltage_v: 232.1, current_a: 0.19,
+      active_w: 42.13, power_factor: 0.96, dimming: 70, event_kind: "normal" };
+    const alarm = { alarm_id: "one", name: "灯杆漏电", tag: "安全隐患", effect: "主道灯", alone_lamp_id: "main",
+      first_at: point.cop_date, last_at: point.cop_date, trigger_points: [], nearest_point_ts: point.cop_date };
+    render(<ToastProvider><PolePatrolDrawer target={{ pole_code: "东路01" }} onLoad={vi.fn().mockResolvedValue({
+      pole_code: "东路01", road: "东路", cabinet_code: "0012", hours: 24, verdict_tone: "err", verdict_text: "请检查线路。",
+      alarms: [alarm], past_alarms: [{ ...alarm, alarm_id: "past", historical: true, name: "欠流报警" }],
+      arms: [{ alone_lamp_id: "main", effect: "主道灯", rated_w: 120, points: [point] },
+        { alone_lamp_id: "side", effect: "辅道灯", rated_w: 60, points: [point,
+          { ...point, cop_date: "2027-01-01 21:20:03", switch_on: false, current_a: 0, active_w: 0, dimming: 0 }] }],
+    })} onArchive={vi.fn()} onRepair={vi.fn()} onClose={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    const copy = await screen.findByTestId("patrol-copy-summary");
+    expect(copy).toHaveTextContent("复制核查摘要");
+    fireEvent.click(screen.getByRole("button", { name: "辅道灯" }));
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write.mock.calls[0][0]).toContain("21:20:03 状态关，232.1V / 0A / 0W");
+    fireEvent.change(screen.getByLabelText("逐点查看巡测"), { target: { value: "0" } });
+    expect(copy).toHaveTextContent("复制核查摘要");
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write).toHaveBeenLastCalledWith([
+      "【单灯巡测核查】东路01（东路 / 配电箱 0012）",
+      "结论：请检查线路。",
+      "辅道灯（额定 60W）：2027-01-01 21:10:03 状态开，232.1V / 0.19A / 42.13W / PF 0.96 / 调光 70%",
+      "当前告警：灯杆漏电",
+    ].join("\n"));
   });
 
   it("downloads the selected arm's complete monitoring period as UTF-8 CSV with safe names and missing values", async () => {

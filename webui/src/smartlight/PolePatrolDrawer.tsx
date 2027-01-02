@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { hasValidCoord } from "./map-geometry";
@@ -353,6 +354,15 @@ function Verification({ data, target, archive, busy, repair }: {
   const arm = data.arms.find(a => a.alone_lamp_id === armId);
   const points = old && alarm ? alarm.trigger_points : arm?.points ?? [];
   const cursor = points.findIndex(p => p.cop_date === stamp);
+  const pointIndex = cursor < 0 && !alarm ? points.length - 1 : cursor;
+  const point = points[pointIndex];
+  const { copied, copy } = useCopyFeedback([
+    `【单灯巡测核查】${data.pole_code}（${data.road || "道路待核"} / ${data.cabinet_code ? "配电箱 " + data.cabinet_code : "未绑定配电箱"}）`,
+    `结论：${data.verdict_text || headline(data)}`,
+    arm && point ? `${arm.effect}（额定 ${value(arm.rated_w, "W")}）：${point.cop_date} 状态${switchText(point)}，`
+      + `${value(point.voltage_v, "V")} / ${value(point.current_a, "A")} / ${value(point.active_w, "W")} / PF ${factor(point)} / 调光 ${value(point.dimming, "%")}` : "",
+    `当前告警：${data.alarms.map(a => a.name).join("、") || "无"}`,
+  ].filter(Boolean).join("\n"));
   const related = events.filter(a => alarmArm(data.arms, a) === arm);
   const archiveIds = data.alarms.flatMap(a => a.archivable && a.event_id ? [a.event_id] : []);
   const visible = onlyEvents ? points.filter(p => p.event_kind !== "normal") : points;
@@ -468,17 +478,22 @@ function Verification({ data, target, archive, busy, repair }: {
         </button>)}
       </div>
       {alarm && cursor < 0 && <p className="text-muted-foreground">未匹配到对应采样，不能据此判断告警时的亮灭。请选择灯臂查看全部巡测。</p>}
-      {arm && points.length > 0 && !(alarm && cursor < 0) ? <Trace points={points} index={cursor < 0 ? points.length - 1 : cursor} rated={arm.rated_w}
+      {arm && point ? <Trace points={points} index={pointIndex} rated={arm.rated_w}
         events={related} select={i => setStamp(points[i].cop_date)} /> : !alarm && <p>暂无对应巡测记录</p>}
     </section>
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-1">
         <h3 className="font-semibold">③ 监测记录明细表</h3>
-        {points.length > 0 && <button type="button" data-testid="patrol-export-csv" className={pill}
-          title="导出当前灯臂在所选时段的全部采样"
-          onClick={() => exportPatrolCsv(data.pole_code, arm?.effect || alarm?.effect || "待核实", points)}>
-          导出监测 CSV
-        </button>}
+        <div className="flex flex-wrap gap-1">
+          <button type="button" data-testid="patrol-copy-summary" className={pill} onClick={copy}>
+            {copied ? "已复制" : "复制核查摘要"}
+          </button>
+          {points.length > 0 && <button type="button" data-testid="patrol-export-csv" className={pill}
+            title="导出当前灯臂在所选时段的全部采样"
+            onClick={() => exportPatrolCsv(data.pole_code, arm?.effect || alarm?.effect || "待核实", points)}>
+            导出监测 CSV
+          </button>}
+        </div>
       </div>
       <div className="flex flex-wrap gap-1">
         <button type="button" className={pill} aria-pressed={!onlyEvents} onClick={() => setOnlyEvents(false)}>全部采样 ({points.length})</button>
