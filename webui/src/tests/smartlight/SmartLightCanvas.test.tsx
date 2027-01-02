@@ -6212,4 +6212,21 @@ describe("Lighting asset shortcuts", () => {
     expect(tl).toHaveTextContent("72W");
     expect(tl).toHaveTextContent("巡测无响应");
   });
+
+  it("labels unsettled latest daily report rates as 待出报 in TrendChartsPanel", () => {
+    render(
+      <TrendChartsPanel
+        data={normalizeTrends({
+          days: [
+            { day: "2027-01-01", open_pct: 91.08, online_pct: 92.28, kwh: 5513.2, missing: 7, invalid: 1 },
+            { day: "2027-01-02", open_pct: null, online_pct: null, kwh: 6992.04, missing: 9, invalid: 4 },
+          ],
+          week_change: { open_pct: -1.3, online_pct: 3.64, kwh: -198.17, missing: 3.14, invalid: 1.29 },
+        })}
+      />,
+    );
+    expect(screen.getByText("亮灯率 待出报")).toBeVisible();
+    expect(screen.getByText("在线率 待出报")).toBeVisible();
+    expect(screen.getByText(/较前一日，亮灯率 待出报，在线率 待出报/)).toBeVisible();
+  });
 });

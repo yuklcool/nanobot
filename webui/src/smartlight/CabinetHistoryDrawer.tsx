@@ -123,7 +123,7 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
     if (!data) return;
     const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数异常待查" : kwh(d.kwh))).join("，");
     const current = hasReading ? hour.hour + " " + lines.map(([k, label]) =>
-      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，")
+      label + " " + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，")
       + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、支路出线有电流" : skewedCt ? "，本小时支路出线电流远大于进线总电流（疑似进线互感器未接全）" : "") : "本时段无数据";
     onClose();
     onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动。${status}区分没有数据、上报零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最近一天之前 7 天的每日用电平均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);

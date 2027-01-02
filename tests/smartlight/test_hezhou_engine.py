@@ -6282,6 +6282,50 @@ def test_wave36_unmonitored_zero_load_cabinet_causal_verdict_night_and_daytime()
     assert day_chain["verdict_title"] == "白天关灯时段，0117 公园2#配电箱 支路已空载（下游 4 杆无单灯巡测）"
 
 
+def test_wave38_shift_handover_reconciles_noise_plan_total_and_maintenance(tmp_path: Path) -> None:
+    from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+    from nanobot.smartlight.shift_handover import export_shift_handover
+
+    ledger = SmartLightOpsLedger(tmp_path / "ops.db")
+    briefing = {
+        "live_control": False,
+        "clock": {"sunrise": "07:18", "sunset": "17:59"},
+        "scale": {"roads": 96, "cabinets": 131, "rtus_total": 131, "rtus_online": 127, "rtus_offline": 2, "rtus_disabled": 2, "poles": 6276, "lamps": 11454},
+        "kpis": {
+            "report_date": "2027-01-01",
+            "open_rate_pct": 91.08,
+            "online_report_date": "2027-01-01",
+            "online_rate_pct": 92.28,
+            "alarm_funnel": {
+                "raw_total": 1491,
+                "self_recovered": 318,
+                "disabled_excluded": 23,
+                "recent_offline": 3,
+                "chronic_comm_offline": 152,
+                "archived_active": 0,
+                "clustered_lamp_alarms": 0,
+                "plan_total": 173,
+                "maintenance_count": 12,
+                "active_clusters": 33,
+                "isolated_faults": 930,
+            },
+        },
+        "insights": [],
+    }
+    exported = export_shift_handover(
+        day="2027-01-03",
+        briefing=briefing,
+        repair_columns=["待办序号"],
+        repairs=[[1]],
+        readings=[],
+        ledger=ledger,
+    )
+    wb = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
+    overview = dict(wb["值班总览与研判"].values)
+    assert overview["配置与阈值降噪（条）"] == 173
+    assert overview["已转通信维保专账（条）"] == 12
+
+
 
 
 

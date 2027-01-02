@@ -70,6 +70,16 @@ def export_shift_handover(
             ["离线满72小时（条，按首次告警时间）", funnel["chronic_comm_offline"]],
             ["当前已归档（条）", funnel["archived_active"]],
             ["并入箱体待办的单灯告警（条）", funnel["clustered_lamp_alarms"]],
+            *(
+                [["配置与阈值降噪（条）", funnel["plan_total"]]]
+                if funnel.get("plan_total") is not None
+                else []
+            ),
+            *(
+                [["已转通信维保专账（条）", funnel["maintenance_count"]]]
+                if funnel.get("maintenance_count")
+                else []
+            ),
             ["配电箱待办 / 独立单灯待办（项）", f"{funnel['active_clusters']} / {funnel['isolated_faults']}"],
         ])
     for insight in briefing["insights"]:

@@ -100,9 +100,13 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
   const index = selected < 0 ? days.length - 1 : selected;
   const point = days[index];
   if (!point) return <p className="text-xs text-muted-foreground">{data.unavailable || "暂无全城趋势记录"}</p>;
+  const isLatestDay = point === data.days.at(-1);
   const prev = data.days[data.days.indexOf(point) - 1];
   const delta = (k: keyof Omit<TrendDay, "day">, unit: string) => {
     const a = point[k], b = prev?.[k];
+    if (a === undefined && b !== undefined && isLatestDay && (k === "open_pct" || k === "online_pct")) {
+      return "待出报";
+    }
     return a === undefined || b === undefined ? "暂无对比" : change(Number((a - b).toFixed(2)), unit);
   };
   const week = data.week_change;
@@ -136,11 +140,11 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
         <strong className="rounded-md bg-card px-2 py-0.5 font-mono text-foreground shadow-sm">{point.day}</strong>
         <span className={cn("inline-flex items-center gap-1.5 font-semibold", colors[0])}>
           <span className="size-2 rounded-full bg-teal-600 dark:bg-teal-400" aria-hidden />
-          亮灯率 {metric(point.open_pct, "%")}
+          亮灯率 {point.open_pct === undefined && isLatestDay ? "待出报" : metric(point.open_pct, "%")}
         </span>
         <span className={cn("inline-flex items-center gap-1.5 font-semibold", colors[1])}>
           <span className="size-2 rounded-full bg-violet-600 dark:bg-violet-400" aria-hidden />
-          在线率 {metric(point.online_pct, "%")}
+          在线率 {point.online_pct === undefined && isLatestDay ? "待出报" : metric(point.online_pct, "%")}
         </span>
         <span className="inline-flex items-center gap-1.5 font-semibold text-sky-700 dark:text-sky-300">
           <span className="size-2 rounded-sm bg-sky-500" aria-hidden />
