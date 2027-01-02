@@ -408,6 +408,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
   const selected = catalog.roads.filter(r => spec?.roads.includes(r.road));
   const effects = unique(selected.flatMap(r => r.effects));
   const arms = preview?.arms ?? [];
+  const sides = unique(arms.map(a => a.side));
   const differences = checks?.filter(c => c.state === "有差异") ?? [];
   const sameCount = checks?.filter(c => c.state === "相符").length ?? 0;
   const resendCount = differences.filter(c => c.controller).length;
@@ -451,7 +452,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
           aria-label="控灯需求描述"
           value={intent}
           onChange={e => setIntent(e.target.value)}
-          placeholder={`例如：${fallback?.road ?? "所选道路"}日落提前10分钟全亮，22:00东侧主道灯70%，00:00双侧梅花隔一亮一50%，日出关灯`}
+          placeholder={`例如：${fallback?.road ?? "所选道路"}日落提前10分钟全亮，22:00${fallback?.effects?.[0] ?? "主道灯"}70%，00:00双侧梅花隔一亮一50%，日出关灯`}
         />
         <Button
           disabled={!intent.trim() || busy}
@@ -602,6 +603,9 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
                   <p>
                     路口及保护灯 {arms.filter(a => a.special === "保护").length} 盏 / 故障或指定关灯 {arms.filter(a => a.special && a.special !== "保护").length} 盏
                   </p>
+                  {sides.length > 0 && (
+                    <p className={muted}>路侧分布：{sides.map(s => s + " " + arms.filter(a => a.side === s).length + " 盏").join(" / ")}</p>
+                  )}
                   {effects.length > 0 && (
                     <p className={muted}>{effects.map(e => e + " " + arms.filter(a => a.effect === e).length).join(" / ")}</p>
                   )}

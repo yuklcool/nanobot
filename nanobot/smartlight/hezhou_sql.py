@@ -2156,7 +2156,7 @@ LEFT JOIN sl.r_coplog_phase p ON p.rtu_id=r.rtu_id ORDER BY r.rtu_code
 
 def build_plans_overview_sql(watts: str = "a.lamp_power") -> str:
     return f"""
-WITH {_PLAN_CTES}, local_time AS (
+WITH {_PLAN_CTES}, {_lamp_readings()}, local_time AS (
     SELECT NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp
 ), poles AS (
     SELECT lp.lamp_post_id, lp.street_id, lp.street_side_id, s.street_name AS road, ROW_NUMBER() OVER () AS pole,
@@ -2180,7 +2180,7 @@ WITH {_PLAN_CTES}, local_time AS (
                AND lc.cop_date BETWEEN stamp - INTERVAL '1 hour' AND stamp) AS samples
     FROM poles p JOIN sl.l_alonelamp a USING (lamp_post_id)
     LEFT JOIN sl.b_alonelamp_effect e USING (lamp_effect_id)
-    LEFT JOIN sl.l_coplog lc USING (alone_lamp_id)
+    LEFT JOIN lamp_readings lc USING (alone_lamp_id)
     CROSS JOIN local_time
     GROUP BY 1,2,3,4,5,6,9
 )

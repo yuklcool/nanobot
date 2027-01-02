@@ -12,13 +12,30 @@ def assets_sql(now: datetime, watts: str) -> str:
 WITH specials AS (
  SELECT lamp_post_id,lamp_effect_id,bool_or(is_breakdown=1) broken,bool_or(on_off_model=3) off_only
  FROM sl.l_alone_lamp_special GROUP BY 1,2
+), cands AS MATERIALIZED (
+ SELECT ARRAY_AGG(a.alone_lamp_id) AS ids
+ FROM sl.l_alonelamp a
+ JOIN sl.l_alonelamp_control ct ON ct.alone_lamp_control_id=a.alone_lamp_control_id
+ LEFT JOIN sl.l_coplog lc USING(alone_lamp_id)
+ WHERE NOT (lc.cop_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{now}'
+            AND (lc.is_online=1 OR lc.voltage>0 OR lc.active_power>0))
+), his_48h AS MATERIALIZED (
+ SELECT DISTINCT h.alone_lamp_id
+ FROM cands c, sl.l_his_coplog h
+ WHERE c.ids IS NOT NULL
+   AND h.cop_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{now}'
+   AND h.alone_lamp_id = ANY(c.ids)
+   AND (h.voltage > 0 OR h.active_power > 0)
 ), assets AS (
  SELECT a.alone_lamp_id AS id, lp.lamp_post_code pole,lp.lamp_post_number::text AS number,
  s.street_name road,ss.street_side_name side,e.lamp_effect_name effect,
  COALESCE({watts},0)::float8 watts,lp.transformer_id cabinet,a.rtu_road_id line,
  COALESCE(NULLIF(ct.address_code,''),ct.product_number) controller,
- (ct.alone_lamp_control_id IS NOT NULL AND lc.cop_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{now}'
- AND (lc.is_online=1 OR lc.voltage>0 OR lc.active_power>0)) IS TRUE AS online,
+ (ct.alone_lamp_control_id IS NOT NULL AND (
+  (lc.cop_date BETWEEN TIMESTAMP '{start}' AND TIMESTAMP '{now}'
+   AND (lc.is_online=1 OR lc.voltage>0 OR lc.active_power>0))
+  OR h48.alone_lamp_id IS NOT NULL
+ )) IS TRUE AS online,
  (lc.is_online=1 AND lc.cop_date BETWEEN TIMESTAMP '{now-timedelta(hours=1)}' AND TIMESTAMP '{now}') IS TRUE AS live,
  CASE WHEN sp.broken THEN '故障' WHEN sp.off_only THEN '指定关灯'
  WHEN sp.lamp_post_id IS NOT NULL OR lp.is_at_crossing=1 THEN '保护' ELSE '' END special
@@ -29,6 +46,7 @@ WITH specials AS (
  LEFT JOIN specials sp USING(lamp_post_id,lamp_effect_id)
  LEFT JOIN sl.l_coplog lc USING(alone_lamp_id)
  LEFT JOIN sl.l_alonelamp_control ct ON ct.alone_lamp_control_id=a.alone_lamp_control_id
+ LEFT JOIN his_48h h48 USING(alone_lamp_id)
  ORDER BY road,side,lp.lamp_post_number,pole,effect
 ), lines AS (
  SELECT rd.rturoad_id AS id, r.rtu_code rtu,b.control_cabinet_code AS box_code,sw.control_cabinet_id cabinet, b.control_cabinet_name box,

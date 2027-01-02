@@ -124,7 +124,8 @@ def _draft(req: StrategyRequest, data: Row, today: str, saved: dict[str, Row]) -
     selected = [a for a in arms if a["road"] in roads]
     if not selected:
         raise SmartLightError("请选择台账中的道路或输入完整道路名。")
-    effects = {a["effect"] for a in selected}
+    effects = {a["effect"] for a in selected if a.get("effect")}
+    sides = {a["side"] for a in selected if a.get("side")}
     flags = next((x for x in data["flags"] if x["id"] == req.plan_id), Row())
     nodes: list[Node] = []
     if steps:
@@ -154,12 +155,26 @@ def _draft(req: StrategyRequest, data: Row, today: str, saved: dict[str, Row]) -
             nodes = parse_intent("日落合闸 00:00分闸", [])
     for node in nodes:
         for unit in node.units:
-            if unit.effect and unit.effect not in effects and len(effects) == 1:
-                if any(other.effect in effects or not other.effect for other in node.units):
-                    notes.append(f"{unit.effect}未匹配，保留已有动作，请删除多余规则")
+            if unit.side and sides and unit.side not in sides:
+                if len(sides) == 1:
+                    if any(other.side in sides or not other.side for other in node.units):
+                        notes.append(f"{unit.side}未匹配，保留已有动作，请删除多余规则")
+                    else:
+                        only_side = next(iter(sides))
+                        notes.append(f"{unit.side}未匹配，已改为{only_side}，请复核")
+                        unit.side = only_side
                 else:
-                    notes.append(f"{unit.effect}未匹配，已改为{next(iter(effects))}，请复核")
-                    unit.effect = next(iter(effects))
+                    notes.append(f"所选道路仅有{'、'.join(sorted(sides))}灯具，未找到{unit.side}，请核对路侧")
+            if unit.effect and effects and unit.effect not in effects:
+                if len(effects) == 1:
+                    if any(other.effect in effects or not other.effect for other in node.units):
+                        notes.append(f"{unit.effect}未匹配，保留已有动作，请删除多余规则")
+                    else:
+                        only_eff = next(iter(effects))
+                        notes.append(f"{unit.effect}未匹配，已改为{only_eff}，请复核")
+                        unit.effect = only_eff
+                else:
+                    notes.append(f"所选道路仅有{'、'.join(sorted(effects))}，未找到{unit.effect}，请核对灯具用途")
         node.units = [u for i, u in enumerate(node.units) if u not in node.units[:i]]
     holiday = bool(re.search("临时|迎检|节假|假期", text))
     dates = re.findall(r"\d{4}-\d{2}-\d{2}", text)

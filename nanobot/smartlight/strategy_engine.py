@@ -226,10 +226,18 @@ def evaluate(spec: Draft, arms: list[Row], sun: Row) -> Row:
         outputs.append(out)
         if arm["line"]:
             circuits[arm["line"]].append(out)
+    avail_sides = sorted({a["side"] for a in selected if a.get("side")})
+    avail_effects = sorted({a["effect"] for a in selected if a.get("effect")})
     for i, node in enumerate(spec.nodes):
         for j, u in enumerate(node.units):
             if (i, j) not in matched:
-                errors.append(f"第 {i+1} 段的第 {j+1} 条规则未匹配到灯具")
+                if u.side and u.side not in avail_sides:
+                    detail = f"（该范围无{u.side}，仅有{'、'.join(avail_sides) or '无路侧标记'}）"
+                elif u.effect and u.effect not in avail_effects:
+                    detail = f"（该范围无{u.effect}，仅有{'、'.join(avail_effects) or '无用途标记'}）"
+                else:
+                    detail = ""
+                errors.append(f"第 {i+1} 段的第 {j+1} 条规则未匹配到灯具{detail}")
             if relay and (u.side or u.effect or u.numbers or u.pct != 100 or u.mode not in ("all", "off")):
                 errors.append("接触器只能整路合闸或分闸")
     if not relay and (not rated or any(a["watts"] <= 0 and a["values"][0] is not None for a in outputs)):

@@ -178,3 +178,44 @@ async def test_verify_strips_fractional_seconds_and_detects_on_off_mismatch_with
     assert rows[1]["stamp"] == "2027-01-03 00:20:07"
     assert rows[1]["state"] == "有差异"
     assert rows[2]["state"] == "待核实" and rows[2]["skipped"] is True
+
+
+def test_wave37_assets_sql_recovers_48h_his_coplog_and_draft_reports_mismatched_sides():
+    from nanobot.smartlight.hezhou_sql import build_plans_overview_sql
+    from nanobot.smartlight.strategy_engine import StrategyRequest
+    from nanobot.smartlight.strategy_service import _draft
+    from nanobot.smartlight.strategy_sql import assets_sql
+
+    sql = assets_sql(datetime(2027, 1, 3, 3, 35), "a.lamp_power")
+    assert "his_48h AS MATERIALIZED" in sql
+    assert "h48.alone_lamp_id IS NOT NULL" in sql
+    assert "h.alone_lamp_id = ANY(c.ids)" in sql
+
+    plans_sql = build_plans_overview_sql()
+    assert "LEFT JOIN lamp_readings lc USING (alone_lamp_id)" in plans_sql
+
+    ns_arms = [
+        arm(1, "北侧", road="康寿路", effect="主道灯"),
+        arm(1, "南侧", road="康寿路", effect="辅道灯"),
+    ]
+    data = {
+        "arms": ns_arms,
+        "streets": {"s1": "康寿路"},
+        "names": {},
+        "steps": [],
+        "effects": {"e1": "主道灯", "e2": "辅道灯"},
+        "sides": {"d1": "北侧", "d2": "南侧"},
+        "flags": [],
+    }
+    res = _draft(
+        StrategyRequest(
+            action="draft",
+            intent="康寿路日落全亮，22:00东侧主道灯70%，日出关灯",
+        ),
+        data,
+        "2027-01-03",
+        {},
+    )
+    assert any("所选道路仅有北侧、南侧灯具，未找到东侧" in n for n in res["notes"])
+    ev = evaluate(Draft.model_validate(res["spec"]), ns_arms, SUN)
+    assert any("该范围无东侧，仅有北侧、南侧" in e for e in ev["errors"])
