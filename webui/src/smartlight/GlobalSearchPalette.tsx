@@ -31,6 +31,7 @@ const poleTone: Record<PoleVisualKind, string> = {
   unlit: "bg-destructive/10 text-destructive",
   controller_offline: "bg-slate-700 text-white",
   night_interrupted: "bg-sky-500/15 text-sky-800 dark:text-sky-200",
+  patrol_pending: "bg-cyan-500/15 text-cyan-800 dark:text-cyan-200",
   daytime_off: "bg-blue-500/10 text-blue-800 dark:text-blue-300",
   unmonitored: "bg-muted text-muted-foreground",
 };

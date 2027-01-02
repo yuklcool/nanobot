@@ -183,6 +183,7 @@ export function SpatialAssetDrawer({
     let offline = 0;
     let interrupted = 0;
     let unmonitored = 0;
+    let patrolPending = 0;
     let hasMissingNight = false;
     let hasDaytimeOff = false;
     let unmapped = 0;
@@ -198,7 +199,8 @@ export function SpatialAssetDrawer({
       }
       if (isUnmonitoredPole(p)) {
         unmonitored += 1;
-        if (p.has_coplog && p.sub_status !== "patrol_pending") hasMissingNight = true;
+        if (p.sub_status === "patrol_pending") patrolPending += 1;
+        else if (p.has_coplog) hasMissingNight = true;
       }
       if (p.sub_status === "daytime_off") hasDaytimeOff = true;
       if (isOfflinePole(p)) offline += 1;
@@ -213,6 +215,7 @@ export function SpatialAssetDrawer({
       offline,
       interrupted,
       unmonitored,
+      patrolPending,
       hasMissingNight,
       hasDaytimeOff,
       unmapped,
@@ -393,7 +396,14 @@ export function SpatialAssetDrawer({
                   { id: "fault", label: `仅异常 ${poleCounts.fault}` },
                   { id: "offline", label: `离线 ${poleCounts.offline}` },
                   { id: "interrupted", label: `亮灯后半夜失联 ${poleCounts.interrupted}` },
-                  { id: "unmonitored", label: `${poleCounts.hasMissingNight ? "未接监测 / 昨夜无数据" : "未装单控或暂未上报"} ${poleCounts.unmonitored}` },
+                  {
+                    id: "unmonitored",
+                    label: poleCounts.patrolPending > 0
+                      ? poleCounts.patrolPending === poleCounts.unmonitored
+                        ? `监测上报中 ${poleCounts.unmonitored}`
+                        : `上报中 ${poleCounts.patrolPending} / 未接或无数据 ${poleCounts.unmonitored - poleCounts.patrolPending}`
+                      : `${poleCounts.hasMissingNight ? "未接监测 / 昨夜无数据" : "未装单控或暂未上报"} ${poleCounts.unmonitored}`,
+                  },
                   { id: "unmapped", label: `无坐标 ${poleCounts.unmapped}` },
                   { id: "unlit", label: `未亮或待核 ${poleCounts.unlit}` },
                   { id: "lit_alarm", label: `亮灯有告警 ${poleCounts.litAlarm}` },
@@ -423,6 +433,15 @@ export function SpatialAssetDrawer({
                 <button type="button" className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
                   disabled={coordinates.busy} onClick={coordinates.open}>缺失位置补填</button>}
             </div>
+            {poleCounts.patrolPending > 0 && (
+              <p
+                data-testid="sunset-patrol-window-banner"
+                className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-cyan-900 dark:text-cyan-100"
+              >
+                日落开灯首轮数据回传中：当前视野已回传亮灯 <strong className="font-mono">{poleCounts.normal}</strong> 杆，另有{" "}
+                <strong className="font-mono">{poleCounts.patrolPending}</strong> 杆等待首轮上报（开灯后约 15~45 分钟陆续回传）。
+              </p>
+            )}
             {undercurrentOnlyCount > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] tabular-nums">
                 <span className="text-muted-foreground">
@@ -1504,7 +1523,7 @@ function PinnedPoleInspector({
     return map;
   }, [lastLit]);
 
-  const historical = pole.historical_reading === true && pole.status === "unlit";
+  const historical = pole.historical_reading === true && (pole.status === "unlit" || pole.sub_status === "patrol_pending");
   const interruption = pole.patrol_interruption;
   const first = patrolHHMM(interruption?.first_missed_at);
   const last = patrolHHMM(interruption?.last_missed_at);
@@ -1576,6 +1595,12 @@ function PinnedPoleInspector({
           className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] leading-4 text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-100">
           昨晚 {patrolHHMM(interruption.last_valid_at)} 正常亮灯，{missedRange}
           {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}查询无响应（原系统不计离线，建议关注后半夜通信或箱体供电）。
+        </p>
+      )}
+      {pole.sub_status === "patrol_pending" && (
+        <p data-testid="pole-patrol-pending-banner"
+          className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1.5 text-[11px] leading-4 text-cyan-900 dark:text-cyan-100">
+          日落开灯首轮数据回传中，以下为上一轮亮灯记录，待本轮上报后自动更新当前实测电参。
         </p>
       )}
       {hasOfflineHistory(pole) && (

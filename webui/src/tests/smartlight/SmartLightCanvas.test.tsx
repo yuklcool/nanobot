@@ -1293,12 +1293,13 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       resolvePoleVisualKind({ status: "lit" }), resolvePoleVisualKind({ status: "alarm", is_lit: true }),
       resolvePoleVisualKind({ status: "unlit" }), resolvePoleVisualKind({ status: "unlit", sub_status: "controller_offline" }),
       resolvePoleVisualKind({ status: "lit_alarm", sub_status: "night_interrupted" }),
+      resolvePoleVisualKind({ status: "unmonitored", sub_status: "patrol_pending" }),
       resolvePoleVisualKind({ status: "daytime_off" }),
       resolvePoleVisualKind({ status: "daytime_off", last_night_status: "unmonitored" }),
     ];
-    expect(poles).toEqual(["lit", "lit_alarm", "unlit", "controller_offline", "night_interrupted", "daytime_off", "unmonitored"]);
+    expect(poles).toEqual(["lit", "lit_alarm", "unlit", "controller_offline", "night_interrupted", "patrol_pending", "daytime_off", "unmonitored"]);
     for (const svg of [poleNearIconSvg, poleFarIconSvg]) {
-      expect(new Set(poles.map(k => svg(k, 28))).size).toBe(7);
+      expect(new Set(poles.map(k => svg(k, 28))).size).toBe(8);
       expect(poles.map(k => svg(k, 28)).join("")).not.toContain("id=");
     }
   });
@@ -1320,14 +1321,14 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(icon.querySelector("svg")).toHaveAttribute("width", "34");
     fireEvent.click(screen.getByTestId("map-legend-toggle"));
     const legend = screen.getByTestId("map-legend-popover");
-    expectText(legend, "单灯控制器离线", "亮灯后半夜失联");
-    expect(legend.querySelectorAll("svg")).toHaveLength(12);
-    expect(legend.querySelectorAll('svg[width="22"] rect')).toHaveLength(7);
+    expectText(legend, "单灯控制器离线", "亮灯后半夜失联", "监测数据上报中（开灯首轮）");
+    expect(legend.querySelectorAll("svg")).toHaveLength(13);
+    expect(legend.querySelectorAll('svg[width="22"] rect')).toHaveLength(8);
     for (let step = 0; step < 12 && zoom() >= 16; step++) fireEvent.click(screen.getByTestId("map-zoom-out"));
     expect(zoom()).toBeLessThan(16);
     expect(screen.queryAllByTestId(/^map-pole-icon-/)).toHaveLength(0);
     expect(screen.getByTestId("map-pole-爱莲西路001")).toBe(pin);
-    expect(legend.querySelectorAll('svg[width="22"]')).toHaveLength(7);
+    expect(legend.querySelectorAll('svg[width="22"]')).toHaveLength(8);
     expect(legend.querySelectorAll('svg[width="22"] rect')).toHaveLength(0);
   });
 
@@ -5531,5 +5532,49 @@ describe("Lighting asset shortcuts", () => {
     expect(protoFocus).toHaveBeenCalledWith({ preventScroll: true });
     fireEvent.click(cabBtn);
     expect(onSelectCabinet).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders dedicated sunset patrol_pending banners, filter labels, and historical wattage honesty", () => {
+    const data = normalizeTopology({
+      scope_mode: "road",
+      selected: { road: "示范路", cabinet_code: "0070", search: "", scope_mode: "road" },
+      streets: [{ street_id: "s1", street_name: "示范路", pole_count: 3, lamp_count: 5, open_rate_pct: 99 }],
+      cabinets: [{
+        cabinet_id: "CAB-70", rtu_id: "RTU-70", rtu_code: "900070", cabinet_code: "0070", name: "一号箱",
+        road: "示范路", lng: 111.533, lat: 24.414, status: "online", alarm_count: 0,
+        downstream_poles: 3, downstream_faults: 0, cop_date: "2027-01-02 18:01:00",
+      }],
+      poles: [
+        {
+          pole_id: "P-1", pole_code: "示范路001", road: "示范路", cabinet_code: "0070",
+          lng: 111.532, lat: 24.415, status: "unmonitored", sub_status: "patrol_pending",
+          is_lit: false, has_coplog: true, historical_reading: true,
+          alarm_count: 0, alarm_names: [], voltage: 231.2, current_a: 0.65, power_w: 150.2,
+          last_report_at: "2027-01-02 07:05:12",
+          arms: [{ effect: "主道灯", rated_w: 150, active_w: 150.2, dimming: 100, switch_on: true, energized: true, voltage_v: 231.2, current_a: 0.65 }],
+        },
+        {
+          pole_id: "P-2", pole_code: "示范路002", road: "示范路", cabinet_code: "0070",
+          lng: 111.5325, lat: 24.4152, status: "unmonitored", sub_status: "no_controller",
+          is_lit: false, has_coplog: false, alarm_count: 0, alarm_names: [],
+          voltage: 0, current_a: 0, power_w: 0, arms: [],
+        },
+        {
+          pole_id: "P-3", pole_code: "示范路003", road: "示范路", cabinet_code: "0070",
+          lng: 111.533, lat: 24.4154, status: "lit", sub_status: "normal",
+          is_lit: true, has_coplog: true, alarm_count: 0, alarm_names: [],
+          voltage: 230, current_a: 0.64, power_w: 147, arms: [],
+        },
+      ],
+    });
+    render(<TopologySpatialView {...topologyDefaults} data={data} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    expect(screen.getByTestId("pole-filter-unmonitored")).toHaveTextContent("上报中 1 / 未接或无数据 1");
+    expect(screen.getByTestId("sunset-patrol-window-banner")).toHaveTextContent("日落开灯首轮数据回传中");
+    fireEvent.click(screen.getByTestId("drawer-pole-row-" + data.poles[0]!.pole_code));
+    const inspector = screen.getByTestId("drawer-pinned-inspector");
+    expect(screen.getByTestId("pole-patrol-pending-banner")).toBeVisible();
+    expect(inspector).toHaveTextContent("历史功率 150.2W");
+    expect(inspector).not.toHaveTextContent("实测 150.2W");
   });
 });

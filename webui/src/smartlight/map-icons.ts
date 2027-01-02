@@ -2,14 +2,14 @@ import { isUnmonitoredPole } from "./map-geometry";
 import type { CanvasPoleNode } from "./types";
 
 export type CabinetVisualKind = "healthy" | "downstream_warn" | "alarm" | "offline" | "disabled";
-export type PoleVisualKind = "lit" | "lit_alarm" | "unlit" | "controller_offline" | "night_interrupted" | "daytime_off" | "unmonitored";
+export type PoleVisualKind = "lit" | "lit_alarm" | "unlit" | "controller_offline" | "night_interrupted" | "patrol_pending" | "daytime_off" | "unmonitored";
 
 export function resolveCabinetVisualKind(status: CabinetVisualKind | "online" | "unmounted"): CabinetVisualKind {
   return status === "online" || status === "unmounted" ? "healthy" : status;
 }
 
 export function resolvePoleVisualKind(pole: Pick<CanvasPoleNode, "status" | "sub_status" | "last_night_status" | "is_lit">): PoleVisualKind {
-  if (pole.sub_status === "night_interrupted" || pole.sub_status === "controller_offline") return pole.sub_status;
+  if (pole.sub_status === "night_interrupted" || pole.sub_status === "controller_offline" || pole.sub_status === "patrol_pending") return pole.sub_status;
   if (pole.sub_status === "old_record" || isUnmonitoredPole(pole)) return "unmonitored";
   if (pole.status === "alarm") return pole.is_lit ? "lit_alarm" : "unlit";
   return pole.status;
@@ -64,6 +64,9 @@ export function poleNearIconSvg(kind: PoleVisualKind, size = 32): string {
       return lampHead("#38bdf8", "#bae6fd",
         `<path d="M18.2 11L15.8 19H21V11Z" fill="#38bdf8" opacity=".45"/>`,
         `<circle cx="23.2" cy="20.5" r="5.2" fill="#0284c7" stroke="#fff" stroke-width="1.2"/><path d="M21.7 18.4V22.6M24.7 18.4V22.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>`);
+    case "patrol_pending":
+      return lampHead("#22d3ee", "#a5f3fc", "",
+        `<circle cx="23.2" cy="20.5" r="5.1" fill="#0891b2" stroke="#fff" stroke-width="1.2"/><path d="M23.2 17.9V20.6L25 21.8" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`);
     case "daytime_off":
       return lampHead("#60a5fa", "#93c5fd", "",
         `<circle cx="23.2" cy="20.5" r="5" fill="#1e3a8a" stroke="#93c5fd" stroke-width="1.1"/><circle cx="23.2" cy="20.5" r="2" fill="#fde047"/>`);
@@ -85,6 +88,8 @@ export function poleFarIconSvg(kind: PoleVisualKind, size = 20): string {
       return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.4" fill="#475569" stroke="#fff" stroke-width="1.6"/><line x1="6.4" y1="13.6" x2="13.6" y2="6.4" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round"/></svg>`;
     case "night_interrupted":
       return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.2" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="9 3"/><path d="M10 3.8A6.2 6.2 0 0 0 10 16.2Z" fill="#0284c7"/></svg>`;
+    case "patrol_pending":
+      return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.8" fill="#06b6d4" opacity=".22"/><circle cx="10" cy="10" r="5.4" fill="#cffafe" stroke="#0891b2" stroke-width="1.8"/><circle cx="10" cy="10" r="2.1" fill="#0891b2"/></svg>`;
     case "daytime_off":
       return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="5.5" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/><circle cx="10" cy="10" r="2.1" fill="#0284c7"/></svg>`;
     case "unmonitored":
@@ -145,6 +150,13 @@ export function drawPoleFarSymbol(
       ctx.beginPath();
       ctx.arc(0, 0, 6.2, Math.PI / 2, 1.5 * Math.PI);
       ctx.fill();
+      break;
+    case "patrol_pending":
+      disc(7.8, "rgba(6,182,212,.22)", false);
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = "#0891b2";
+      disc(5.4, "#cffafe");
+      disc(2.1, "#0891b2", false);
       break;
     case "daytime_off":
       ctx.lineWidth = 1.8;

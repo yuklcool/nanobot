@@ -51,7 +51,8 @@ const cabinetLegend: [CabinetVisualKind, string][] = [
 ];
 const poleLegend: [PoleVisualKind, string][] = [
   ["lit", "正常亮灯"], ["lit_alarm", "亮灯有告警"], ["unlit", "未亮或待核"], ["controller_offline", "单灯控制器离线"],
-  ["night_interrupted", "亮灯后半夜失联"], ["daytime_off", "白天正常关灯 / 白天通电"], ["unmonitored", "未接监测 / 昨夜无数据 / 仅旧记录"],
+  ["night_interrupted", "亮灯后半夜失联"], ["patrol_pending", "监测数据上报中（开灯首轮）"],
+  ["daytime_off", "白天正常关灯 / 白天通电"], ["unmonitored", "未接监测 / 昨夜无数据 / 仅旧记录"],
 ];
 const MAX_NEAR_ICONS = 160;
 
