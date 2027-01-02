@@ -5709,4 +5709,78 @@ describe("Lighting asset shortcuts", () => {
     expect(replayTitle("2027-01-02 17:58~19:52", "2027-01-02")).toBe("今晚回看");
     expect(replayTitle("2027-01-01 20:00~22:30", "2027-01-02")).toBe("昨夜回看");
   });
+
+  it("shows voltage reading directly on PolePatrolDrawer timeline rows for overvoltage/undervoltage and >=300V hazards", async () => {
+    const { PolePatrolDrawer } = await import("@/smartlight/PolePatrolDrawer");
+    const patrolData = {
+      pole_code: "八达路163",
+      road: "八达路",
+      cabinet_code: "0053",
+      cabinet_name: "八达路4#新拱村",
+      rtu_code: "88010053",
+      hours: 24,
+      verdict_tone: "err" as const,
+      verdict_text: "存在安全告警，请先现场排查。",
+      arms: [
+        {
+          alone_lamp_id: "arm-main",
+          effect: "主道灯",
+          rated_w: 90,
+          points: [
+            {
+              cop_date: "2027-01-02 18:49:35",
+              voltage_v: 398.1,
+              current_a: 0.34,
+              active_w: 59.56,
+              power_factor: 0.44,
+              dimming: 100,
+              switch_on: 0,
+              event_kind: "alarm" as const,
+              event_tag: "单灯过压触发",
+            },
+          ],
+        },
+      ],
+      alarms: [
+        {
+          alarm_id: "ov-1",
+          event_id: "LAMP-ov-1",
+          archivable: true,
+          alone_lamp_id: "arm-main",
+          name: "单灯过压",
+          historical: false,
+          non_current: false,
+          effect: "主道灯",
+          first_at: "2027-01-02 18:49:35",
+          last_at: "2027-01-02 18:49:35",
+          cleared_at: "",
+          pending_days: 0,
+          trigger_snapshot: "01-02 18:49:35 / 398.1V / 0.34A / 59.56W / 功率因数 0.44 / 调光 100%",
+          refresh_snapshot: "01-02 18:49:35 / 398.1V / 0.34A / 59.56W / 功率因数 0.44 / 调光 100%",
+          clear_snapshot: "",
+          trigger_rule: "电压 > 265V，告警时附近实测 398.1V。",
+          threshold_a: null,
+          nearest_point_ts: "2027-01-02 18:49:35",
+          tag: "安全隐患",
+          reason: "实测电压高达 398.1V（接近 380V 线电压），请立即现场复核供电安全。",
+          trigger_points: [],
+        },
+      ],
+      past_alarms: [],
+    };
+    render(
+      <ToastProvider>
+        <PolePatrolDrawer
+          target={{ pole_code: "八达路163", hours: 24 }}
+          onLoad={vi.fn().mockResolvedValue(patrolData)}
+          onRepair={vi.fn()}
+          onArchive={vi.fn()}
+          onClose={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    const timeline = await screen.findByTestId("patrol-arm-timeline-arm-main");
+    expect(within(timeline).getByText("398.1V / 0.34A / 59.56W / 100%")).toBeVisible();
+  });
 });

@@ -2230,9 +2230,14 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     match["circuit_resolved"] = True
                     match["evidence"] += " 已与工作台分时电流基准核对相符。"
         matches.sort(key=lambda item: item["periodic"])
+        def _is_lamp_safety_item(item: dict[str, Any]) -> bool:
+            h = str(item.get("hitch_name") or "")
+            return any(k in h for k in ("漏电", "过流", "接地")) or (
+                "过压" in h and _to_float(item.get("voltage"), 0.0) >= 300.0
+            )
+
         # Independent electrical safety alerts precede ordinary faults, even in a large city list.
-        independent.sort(key=lambda item: (item.get("bucket") == "chronic",
-                                            not any(k in item["hitch_name"] for k in ("漏电", "过流", "接地不良"))))
+        independent.sort(key=lambda item: (item.get("bucket") == "chronic", not _is_lamp_safety_item(item)))
         item_rows = independent + recovered
         all_clusters: list[dict[str, Any]] = []
         underlying_by_event: dict[str, dict[str, list[str]]] = {}
@@ -2341,8 +2346,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 device = " ".join(filter(None, [pcode or "杆号待核", eff]))
             proof = ({"evidence": it["evidence"], "evidence_detail": it["evidence_detail"]}
                      if origin_tbl == "rtu" else lamp_evidence(it, now, recovered=is_rec))
-            high_overvoltage = "过压" in hname and _to_float(it.get("voltage"), 0.0) >= 300.0
-            sev_item = "recovered" if is_rec else ("high" if ("漏电" in hname or "过流" in hname or high_overvoltage) else "medium")
+            sev_item = "recovered" if is_rec else ("high" if _is_lamp_safety_item(it) else "medium")
 
             all_clusters.append(
                 {

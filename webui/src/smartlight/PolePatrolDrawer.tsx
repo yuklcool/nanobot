@@ -153,10 +153,14 @@ type TimelineEntry = {
   tone: keyof typeof dots; priority: number; status?: string; alarm?: Alarm;
 };
 
-function snapshotReading(snapshot: string | undefined, pf: boolean) {
+function snapshotReading(snapshot: string | undefined, pf: boolean, showVoltage = false) {
   const parts = snapshot?.split(" / ") ?? [];
+  const voltPart = parts.find(part => /V$/.test(part));
+  const extremeVolt = voltPart !== undefined && Number.parseFloat(voltPart) >= 300;
   const factor = pf && parts.find(part => part.startsWith("功率因数 "));
-  return factor || parts.filter(part => /[AW%]$/.test(part)).map(part => part.replace("调光 ", "")).join(" / ");
+  if (factor) return extremeVolt ? `${voltPart} / ${factor}` : factor;
+  const pattern = showVoltage || extremeVolt ? /[VAW%]$/ : /[AW%]$/;
+  return parts.filter(part => pattern.test(part)).map(part => part.replace("调光 ", "")).join(" / ");
 }
 
 function alarmArm(arms: Arm[], alarm: Alarm) {
@@ -187,14 +191,15 @@ function patrolTimeline(arm: Arm | undefined, alarms: Alarm[]) {
       : warning ? "疑似" + a.tag : "未消";
     const tone = historical ? "history" : safety || !warning ? "danger" : "warning";
     const pf = a.tag === "功率因数偏低";
+    const showVoltage = a.name.includes("压") || a.name.includes("无电");
     add({ ...base, at: a.first_at, title: a.name + "触发", status, tone,
-      reading: snapshotReading(a.trigger_snapshot, pf), priority: safety && !historical ? 0 : 1 });
+      reading: snapshotReading(a.trigger_snapshot, pf, showVoltage), priority: safety && !historical ? 0 : 1 });
     if (a.cleared_at) {
       add({ ...base, at: a.cleared_at, title: a.name + " 自动消警", tone: "clear",
-        reading: snapshotReading(a.clear_snapshot, false), priority: 1 });
+        reading: snapshotReading(a.clear_snapshot, false, showVoltage), priority: 1 });
     } else if (!historical && !isNonCurrent(a) && (safety || !warning) && time(a.last_at) - time(a.first_at) >= 60000) {
       add({ ...base, at: a.last_at, title: a.name + "刷新", status, tone,
-        reading: snapshotReading(a.refresh_snapshot, pf), priority: 3 });
+        reading: snapshotReading(a.refresh_snapshot, pf, showVoltage), priority: 3 });
     }
   }
   if (arm) {
