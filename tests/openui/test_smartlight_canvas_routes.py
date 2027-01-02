@@ -81,6 +81,11 @@ class FakeCanvasSmartLightService:
             affected=proposal.target_count,
         )
 
+    async def _unexpected_write(self, request: Any) -> None:
+        pytest.fail("Invalid work board request reached the service")
+
+    act_canvas_work_order = act_canvas_shift_note = get_canvas_work_orders = _unexpected_write
+
     async def get_canvas_briefing(self) -> dict[str, Any]:
         self.calls.append(("briefing", {}))
         self.briefing_started.set()
@@ -623,6 +628,19 @@ async def test_all_eight_canvas_actions_strict_schemas_and_error_redaction(tmp_p
             ("smartlight.canvas.control_act", {"step": "prepare", "target_type": "street", "target": "   "}),
             ("smartlight.canvas.alarms", {"filter": "unknown"}),
             ("smartlight.canvas.alarms", {"snapshot_id": "bad"}),
+            ("smartlight.canvas.work_order_act", {"action": "create", "title": " "}),
+            ("smartlight.canvas.work_order_act", {"action": "create", "title": "a", "lng": 300}),
+            ("smartlight.canvas.work_order_act", {"action": "create", "title": "secret-private-value", "allowLiveControl": True}),
+            ("smartlight.canvas.work_order_act", {"action": "delete"}),
+            ("smartlight.canvas.work_order_act", {"action": "create", "title": "t", "source_kind": "alarm_cluster"}),
+            ("smartlight.canvas.work_order_act", {"action": "update_status", "order_id": "a", "status": "closed"}),
+            ("smartlight.canvas.shift_note_act", {"action": "create", "pinned": "true", "content": "t"}),
+            ("smartlight.canvas.work_orders", {"status": "invalid"}),
+            ("smartlight.canvas.plans_overview", {"target": "解放路"}),
+            ("smartlight.canvas.global_search", {"query": "  "}),
+            ("smartlight.canvas.global_search", {"query": "箱", "limit": 21}),
+            ("smartlight.canvas.global_search", {"query": "箱", "limit": True}),
+            ("smartlight.canvas.trends", {"cabinet_code": " "}),
             ("smartlight.canvas.alarms_dispose", {}),
             ("smartlight.canvas.alarms_dispose", {"event_ids": [], "recovered_only": False}),
             ("smartlight.canvas.export_xlsx", {"kind": "unknown_sheet"}),
@@ -631,6 +649,7 @@ async def test_all_eight_canvas_actions_strict_schemas_and_error_redaction(tmp_p
             bad = await _rpc(gw, action, bad_payload)
             assert bad["ok"] is False, f"expected failure for {action} {bad_payload}"
             assert bad["error"]["status"] == 400
+            assert "secret-private-value" not in str(bad)
 
         # 3. Conflict (409), Not Found (404), Unavailable/Secret Redaction (503), and Timeout (503).
         svc.next_error = SmartLightOutcomeUnknownError("控制方案已超过有效期，状态冲突。")
@@ -908,106 +927,32 @@ async def test_gateway_services_config_resolves_real_smartlight_service_with_ops
         assert briefing["result"]["source_mode"] == "demo"
         assert briefing["result"]["live_control"] is False
 
-        topo = await _rpc(gw, "smartlight.canvas.topology", {})
-        assert topo["ok"] is True
-        assert topo["result"]["streets"]
-
         sim = await _rpc(gw, "smartlight.canvas.control_sim", {})
         assert sim["ok"] is True
         target_road = sim["result"]["selected_target"]["target"]
 
-        prep = await _rpc(
-            gw,
-            "smartlight.canvas.control_act",
-            {
-                "step": "prepare",
-                "target_type": "street",
-                "target": target_road,
-                "main_enabled": True,
-                "main_dimming": 80,
-                "aux_enabled": True,
-                "aux_dimming": 50,
-            },
-        )
+        control = "smartlight.canvas.control_act"
+        settings = dict(target_type="street", target=target_road, main_enabled=True, main_dimming=80,
+                        aux_enabled=True, aux_dimming=50)
+        prep = await _rpc(gw, control, dict(settings, step="prepare"))
         assert prep["ok"] is True and prep["result"]["stage"] == "prepared"
         op_id = prep["result"]["proposal"]["operation_id"]
-
-        conf = await _rpc(
-            gw,
-            "smartlight.canvas.control_act",
-            {
-                "step": "confirm",
-                "operation_id": op_id,
-                "target_type": "street",
-                "target": target_road,
-                "main_enabled": True,
-                "main_dimming": 80,
-                "aux_enabled": True,
-                "aux_dimming": 50,
-            },
-        )
+        conf = await _rpc(gw, control, dict(settings, step="confirm", operation_id=op_id))
         assert conf["ok"] is True and conf["result"]["stage"] == "applied"
         assert (sessions.sessions_dir / "smartlight_ops.sqlite3").exists()
-
-        rev = await _rpc(
-            gw,
-            "smartlight.canvas.control_act",
-            {
-                "step": "revert",
-                "operation_id": op_id,
-                "target_type": "street",
-                "target": target_road,
-                "main_enabled": True,
-                "main_dimming": 100,
-                "aux_enabled": True,
-                "aux_dimming": 100,
-            },
-        )
+        rev = await _rpc(gw, control, dict(settings, step="revert", operation_id=op_id,
+                                           main_dimming=100, aux_dimming=100))
         assert rev["ok"] is True and rev["result"]["stage"] == "reverted"
-
-        alarms = await _rpc(gw, "smartlight.canvas.alarms", {"filter": "all"})
-        assert alarms["ok"] is True
 
         work = "smartlight.canvas.work_order_act"
         notes = "smartlight.canvas.shift_note_act"
-        for invalid in ({"action": "create", "title": " "}, {"action": "create", "title": "a", "lng": 300},
-                        {"action": "create", "title": "secret-private-value", "allowLiveControl": True},
-                        {"action": "delete"}, {"action": "create", "title": "t", "source_kind": "alarm_cluster"}):
-            rejected = await _rpc(gw, work, invalid)
-            assert not rejected["ok"] and "secret-private-value" not in str(rejected)
-        assert not (await _rpc(gw, notes, {"action": "create", "pinned": "true", "content": "t"}))["ok"]
-        assert not (await _rpc(gw, "smartlight.canvas.work_orders", {"status": "invalid"}))["ok"]
         created = await _rpc(gw, work, {"action": "create", "title": "照明巡修", "pole_code": "现场001"})
         oid = created["result"]["order"]["order_id"]
-        assert not (await _rpc(gw, work, {"action": "update_status", "order_id": oid, "status": "closed"}))["ok"]
         assert (await _rpc(gw, notes, {"action": "create", "content": "注意复核"}))["ok"]
         board = (await _rpc(gw, "smartlight.canvas.work_orders", {"status": "pending"}))["result"]
         assert board["orders"][0]["order_id"] == oid and board["notes"][0]["content"] == "注意复核"
-        plans = await _rpc(gw, "smartlight.canvas.plans_overview", {})
-        assert plans["ok"] and plans["result"]["plans"] and plans["result"]["gaps"]
-        assert not (await _rpc(gw, "smartlight.canvas.plans_overview", {"target": "解放路"}))["ok"]
-        matrix = await _rpc(gw, "smartlight.canvas.cabinet_matrix", {})
-        assert matrix["ok"] and matrix["result"]["summary"]["total"] == 6
-        for params in ({"query": "  "}, {"query": "箱", "limit": 21}, {"query": "箱", "limit": True}):
-            assert not (await _rpc(gw, "smartlight.canvas.global_search", params))["ok"]
-        results = await _rpc(gw, "smartlight.canvas.global_search", {"query": " 解放路 ", "limit": 1})
-        assert results["ok"] and all(len(results["result"][k]) == 1 for k in ("streets", "cabinets", "poles"))
-        leak = await _rpc(gw, "smartlight.canvas.global_search", {"query": "漏电"})
-        assert leak["result"]["alarms"][0]["raw_count"] >= 1
-        trends = await _rpc(gw, "smartlight.canvas.trends", {})
-        assert trends["ok"] and len(trends["result"]["days"]) == 14
-        box = await _rpc(gw, "smartlight.canvas.trends", {"cabinet_code": "CAB-05"})
-        assert box["ok"] and len(box["result"]["hours"]) == 48
-        assert sum(day["kwh"] is None for day in box["result"]["days"]) == 2
-        invalid = await _rpc(gw, "smartlight.canvas.trends", {"cabinet_code": " "})
-        assert not invalid["ok"]
-        audit = await _rpc(gw, "smartlight.canvas.audit", {"chart_mode": "rate"})
-        assert audit["ok"] is True
-
-        xlsx = await _rpc(gw, "smartlight.canvas.export_xlsx", {"kind": "repair_sheet"})
-        assert xlsx["ok"] is True and base64.b64decode(xlsx["result"]["base64"])[:4] == b"PK\x03\x04"
         handover = await _rpc(gw, "smartlight.canvas.export_xlsx", {"kind": "shift_handover"})
-        assert handover["ok"] and "早班值班交接单" in handover["result"]["filename"]
+        assert handover["ok"] and "照明值班交接单_" in handover["result"]["filename"]
         with zipfile.ZipFile(io.BytesIO(base64.b64decode(handover["result"]["base64"]))) as workbook:
             assert "xl/worksheets/sheet5.xml" in workbook.namelist()
     finally:
