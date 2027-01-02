@@ -908,34 +908,53 @@ function PinnedCabinetInspector({
   }, [cabinet.i_a, cabinet.i_b, cabinet.i_c, cabinet.u_a, cabinet.u_b, cabinet.u_c, cabinet.wiring?.phases]);
 
   const historical = cabinet.status === "offline" || cabinet.status === "disabled";
-  const { copied, copy } = useCopyFeedback([
-    `【配电箱 ${cabinet.cabinet_code || "待核实"}】${cabinet.name}`,
-    `终端号：${cabinet.rtu_code || "待核实"}，所属道路：${cabinet.registered_road || cabinet.road || "待核实"}`,
-    `运行状态：${statusBadge.text}，${historical ? "历史巡测" : "巡测"}时间：${cabinet.cop_date || "暂无"}`,
-    phaseRows.map(p => [p.label, p.voltage == null ? "暂无" : p.voltage.toFixed(1) + " V", "/",
-      p.current == null ? "暂无" : p.current.toFixed(2) + " A"].join(" ")).join("，"),
-    `下游共 ${totalPoles ?? localCabPoles.length} 杆，异常 ${totalFaults} 杆`,
-  ].join("\n"));
-
   const relaySummary = useMemo(() => {
     const relays = cabinet.wiring?.relays ?? [];
     if (relays.length === 0) return null;
     let totalCircuits = 0;
     let alarmItems = 0;
+    let feedbackMismatches = 0;
     const rows = relays.map((relay) => {
       const circuitCount = relay.circuits.length;
       const circuitAlarms = relay.circuits.filter((c) => c.alarm).length;
+      const feedbackMismatch =
+        !historical
+        && relay.enabled
+        && !relay.protected_24h
+        && relay.state === "分闸"
+        && (relay.current_a ?? 0) > 0;
       totalCircuits += circuitCount;
       if (relay.alarm) alarmItems += 1;
       alarmItems += circuitAlarms;
+      if (feedbackMismatch) feedbackMismatches += 1;
       return {
         relay,
         circuitCount,
         circuitAlarms,
+        feedbackMismatch,
       };
     });
-    return { relays: rows, totalCircuits, alarmItems };
-  }, [cabinet.wiring?.relays]);
+    return { relays: rows, totalCircuits, alarmItems, feedbackMismatches };
+  }, [cabinet.wiring?.relays, historical]);
+
+  const outgoingCurrent = cabinet.outgoing_a ?? cabinet.wiring?.outgoing_a;
+  const needsOutgoingLine =
+    cabinet.status !== "disabled"
+    && (outgoingCurrent ?? 0) > 0
+    && ((cabinet.total_current_a ?? 0) <= 0 || ((outgoingCurrent ?? 0) > 1 && (cabinet.total_current_a ?? 0) < (outgoingCurrent ?? 0) * 0.25));
+
+  const { copied, copy } = useCopyFeedback([
+    `【配电箱 ${cabinet.cabinet_code || "待核实"}】${cabinet.name}`,
+    `终端号：${cabinet.rtu_code || "待核实"}，所属道路：${cabinet.registered_road || cabinet.road || "待核实"}`,
+    `运行状态：${statusBadge.text}，${historical ? "历史巡测" : "巡测"}时间：${cabinet.cop_date || "暂无"}`,
+    ...(needsOutgoingLine ? [`进出线电流：${currentText(cabinet.total_current_a, outgoingCurrent)}`] : []),
+    phaseRows.map(p => [p.label, p.voltage == null ? "暂无" : p.voltage.toFixed(1) + " V", "/",
+      p.current == null ? "暂无" : p.current.toFixed(2) + " A"].join(" ")).join("，"),
+    ...(relaySummary && relaySummary.feedbackMismatches > 0
+      ? [`支路反馈：${relaySummary.feedbackMismatches} 路支路显示分闸但有电流，请核对开关反馈`]
+      : []),
+    `下游共 ${totalPoles ?? localCabPoles.length} 杆，异常 ${totalFaults} 杆`,
+  ].join("\n"));
 
   const poleBreakdown = useMemo(() => {
     if (typeof totalPoles !== "number" || totalPoles <= 0) return null;
@@ -1065,23 +1084,33 @@ function PinnedCabinetInspector({
             <span className="font-semibold text-foreground">支路与回路运行</span>
             <span className="font-mono text-[10.5px] text-muted-foreground">
               {relaySummary.relays.length} 支路 / {relaySummary.totalCircuits} 回路
+              {relaySummary.feedbackMismatches > 0 ? (
+                <span className="ml-1 font-semibold text-orange-800 dark:text-orange-200">
+                  反馈待核 {relaySummary.feedbackMismatches}
+                </span>
+              ) : null}
               {relaySummary.alarmItems > 0 ? (
                 <span className="ml-1 font-semibold text-destructive">异常 {relaySummary.alarmItems}</span>
               ) : null}
             </span>
           </div>
           <div className="space-y-1">
-            {relaySummary.relays.map(({ relay, circuitCount, circuitAlarms }) => {
+            {relaySummary.relays.map(({ relay, circuitCount, circuitAlarms, feedbackMismatch }) => {
               const closed = relay.enabled && (relay.protected_24h || relay.state.includes("合"));
               const stateText = !relay.enabled
                 ? "停用"
                 : relay.protected_24h
                   ? "24小时常通电保护"
-                  : relay.state || "未知";
+                  : feedbackMismatch
+                    ? "分闸反馈待核"
+                    : relay.state || "未知";
               return (
                 <div
                   key={relay.relay_no}
-                  className="flex flex-wrap items-center justify-between gap-1 rounded-md border border-border/50 bg-card px-2 py-1"
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-1 rounded-md border bg-card px-2 py-1",
+                    feedbackMismatch ? "border-orange-500/40 bg-orange-500/[0.04]" : "border-border/50",
+                  )}
                 >
                   <div className="flex items-center gap-1.5">
                     <span className="font-medium text-foreground">支路 {relay.relay_no}</span>
@@ -1090,9 +1119,11 @@ function PinnedCabinetInspector({
                         "rounded px-1 py-0.2 text-[10px] font-medium",
                         relay.alarm
                           ? "bg-destructive/15 text-destructive"
-                          : closed
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            : "bg-muted text-muted-foreground",
+                          : feedbackMismatch
+                            ? "bg-orange-500/15 text-orange-800 dark:text-orange-200"
+                            : closed
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-muted text-muted-foreground",
                       )}
                     >
                       {stateText}
@@ -1242,12 +1273,16 @@ function cabinetContext(cab: CanvasCabinetNode) {
   const count = cab.total_poles ?? cab.downstream_poles;
   const downstream = count === 0 ? "未挂载单灯杆" : `全箱 ${count ?? "未知"} 杆，异常 ${cab.total_fault_poles ?? cab.downstream_faults ?? "待核"} 杆`;
   const balance = cab.wiring?.status && cab.wiring.status !== "非实时" ? "，" + balanceText(cab.wiring.status, cab.wiring.imbalance_pct) : "";
-  return `${title}箱体告警 ${cab.alarm_count} 条，${downstream}。${time}（${cab.cop_date || "时间未知"}），三相 ${volts} V，${currentText(cab.total_current_a, cab.outgoing_a ?? cab.wiring?.outgoing_a)}${balance}。`;
+  const mismatchRelays = cab.status !== "offline"
+    ? (cab.wiring?.relays ?? []).filter((r) => r.enabled && !r.protected_24h && r.state === "分闸" && (r.current_a ?? 0) > 0).length
+    : 0;
+  const feedbackNote = mismatchRelays > 0 ? `，另有 ${mismatchRelays} 路支路显示分闸但有电流（需核对接触器开关反馈）` : "";
+  return `${title}箱体告警 ${cab.alarm_count} 条，${downstream}。${time}（${cab.cop_date || "时间未知"}），三相 ${volts} V，${currentText(cab.total_current_a, cab.outgoing_a ?? cab.wiring?.outgoing_a)}${balance}${feedbackNote}。`;
 }
 
 function poleContext(pole: CanvasPoleNode) {
   const status = poleStatusLabel(pole);
-  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm, pole.historical_reading), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names].filter(Boolean).join("，")).join("；");
+  const readings = pole.arms.map((arm) => [arm.effect, armMeasurement(arm, pole.historical_reading), armState(arm), ...armValues(arm).map(pair => pair.join(" ")), arm.alarm_names ? "告警：" + arm.alarm_names : ""].filter(Boolean).join("，")).join("；");
   return `灯杆 ${pole.pole_code}（${pole.road || "道路待核"}，配电箱 ${pole.cabinet_code || "待核"}），${status}。`
     + (pole.sub_status === "controller_offline" && !hasOfflineHistory(pole) ? `${poleReportLabel(pole)} ${pole.last_report_at || "时间待核"}，无有效电压电流读数，亮灭未知。`
       : pole.has_coplog === false ? "暂无巡测，亮灭未知。" : `${pole.historical_reading ? "历史" : "末次"}巡测 ${pole.last_report_at || "时间待核"}。${readings}`)

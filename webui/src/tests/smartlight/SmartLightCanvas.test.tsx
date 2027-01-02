@@ -5958,5 +5958,82 @@ describe("Lighting asset shortcuts", () => {
     };
     expect(buildSequentialCableRoutes([cabSouth], [poleNorth]).distantCabinets).toHaveLength(1);
     expect(buildSequentialCableRoutes([cabSouth], [poleNorth], [poleNorth, poleSouth]).distantCabinets).toHaveLength(0);
+
+    // Wave 25: PinnedCabinetInspector highlights open-contactor-with-current relays ("分闸反馈待核") and copies outgoing current
+    const writeClip = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const mismatchData = normalizeTopology({
+      window_mode: "realtime",
+      scope_mode: "cabinet",
+      selected_road: "平安路",
+      roads: [{ road: "平安路", poles: 1, live_fault_poles: 0 }],
+      cabinets: [
+        {
+          cabinet_id: "c-86",
+          cabinet_code: "0086",
+          rtu_id: "r-86",
+          rtu_code: "88010086",
+          name: "帝景湾箱",
+          road: "平安路",
+          registered_road: "平安路",
+          status: "healthy",
+          alarm_count: 0,
+          cop_date: "2027-01-03 00:15:01",
+          total_current_a: 0,
+          outgoing_a: 53.18,
+          u_a: 230.2,
+          u_b: 229.8,
+          u_c: 230.5,
+          i_a: 0,
+          i_b: 0,
+          i_c: 0,
+          total_poles: 1,
+          total_fault_poles: 0,
+          wiring: {
+            status: "进线为零，出线有电流",
+            outgoing_a: 53.18,
+            phases: [],
+            relays: [
+              {
+                relay_no: "1",
+                name: "支路1",
+                state: "分闸",
+                enabled: true,
+                protected_24h: false,
+                alarm: false,
+                current_a: 34.37,
+                circuits: [{ circuit_no: "1", phase: "A", alarm: false, pole_count: 1, lamp_count: 2, pole_codes: ["平安路001"] }],
+              },
+            ],
+          },
+        },
+      ],
+      poles: [
+        {
+          pole_id: "p-pa1",
+          pole_code: "平安路001",
+          road: "平安路",
+          cabinet_code: "0086",
+          status: "lit",
+          is_lit: true,
+          is_fault: false,
+          alarm_count: 0,
+          voltage: 230,
+          current_a: 0.65,
+          power_w: 148,
+          arms: [],
+        },
+      ],
+      causal_chain: { status: "ok", headline: "正常", layers: [] },
+    });
+    const topoView = render(<ToastProvider><TopologySpatialView {...topologyDefaults} data={mismatchData} /></ToastProvider>);
+    fireEvent.click(within(topoView.container).getByTestId("drawer-tab-detail"));
+    const relayCard = within(topoView.container).getByTestId("cabinet-inspector-relays");
+    expect(relayCard).toHaveTextContent("反馈待核 1");
+    expect(relayCard).toHaveTextContent("分闸反馈待核");
+    const copyCabBtn = within(topoView.container).getByTestId("spatial-cabinet-copy-summary");
+    fireEvent.click(copyCabBtn);
+    await waitFor(() => expect(copyCabBtn).toHaveTextContent("已复制"));
+    expect(writeClip).toHaveBeenLastCalledWith(expect.stringContaining("进出线电流：进线 0 A / 出线 53.18 A"));
+    expect(writeClip).toHaveBeenLastCalledWith(expect.stringContaining("1 路支路显示分闸但有电流"));
   });
 });

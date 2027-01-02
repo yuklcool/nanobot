@@ -113,7 +113,10 @@ function Trace({ points, index, rated, events, select }: {
         </div>
         <div className="mt-1.5 grid grid-cols-2 gap-y-1 font-mono sm:grid-cols-3">
           <span>功率 {value(point.active_w, "W")}</span><span>调光 {value(point.dimming, "%")}</span>
-          <span>电压 {value(point.voltage_v, "V")}</span><span>电流 {value(point.current_a, "A")}</span>
+          <span className={cn((point.voltage_v ?? 0) >= 300 && "font-semibold text-destructive")}>
+            电压 {value(point.voltage_v, "V")}
+          </span>
+          <span>电流 {value(point.current_a, "A")}</span>
           <span>功率因数 {factor(point)}</span><span>开关 {switchText(point)}</span>
         </div>
       </div>
@@ -128,6 +131,8 @@ const isLit = (p: PatrolPoint) => p.switch_on && (p.voltage_v ?? 0) > 100 && (p.
 function headline(data: PatrolData) {
   const safety = [...new Set(data.alarms.filter(a => a.tag === "安全隐患").map(a => a.name))];
   if (safety.length) return "存在安全告警（" + safety[0] + (safety.length > 1 ? "等" : "") + "），请优先现场排查";
+  const maxVolt = Math.max(0, ...data.arms.flatMap(a => a.points.map(p => p.voltage_v ?? 0)));
+  if (maxVolt >= 300) return `实测最高电压达 ${maxVolt}V（接近 380V 线电压），请立即现场排查供电安全`;
   if (data.alarms.length) {
     if (data.alarms.every(a => lowTags.includes(a.tag))) {
       return data.arms.some(a => a.points.some(isLit))

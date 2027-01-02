@@ -32,7 +32,8 @@ def _time(value: Any) -> datetime | None:
         stamp = datetime.fromisoformat(str(value))
     except ValueError:
         return None
-    return stamp.astimezone(_BEIJING).replace(tzinfo=None) if stamp.tzinfo else stamp
+    local = stamp.astimezone(_BEIJING).replace(tzinfo=None) if stamp.tzinfo else stamp
+    return local.replace(microsecond=0)
 
 
 def patrol_windows(start: datetime, end: datetime, alarms: list[Row]) -> list[tuple[datetime, datetime]]:
@@ -384,15 +385,33 @@ def _verdict(arms: list[Row], events: list[Row]) -> tuple[str, str]:
                         steps.append(dim)
         if lit != len(points) and tone == "ok":
             tone = "warn"
+        if lit < len(points):
+            off_powered = [
+                p for p in points
+                if not _lit(p) and (p.get("voltage_v") or 0) > 100 and (p.get("active_w") or 0) >= 5 and (p.get("current_a") or 0) > 0
+            ]
+            if off_powered:
+                peak_w = max(float(p["active_w"]) for p in off_powered)
+                summary += f"（另有 {len(off_powered)} 次开关位为关但实测带载最高 {peak_w:g}W）"
         if any(p["switch_on"] and p["active_w"] == 0 and (p["voltage_v"] or 0) > 100 for p in points):
             tone = "err"
             summary += "，曾开灯有电压但功率为零"
         if steps:
             summary += "，调光 " + (" → ".join(steps) if len(steps) <= 6 else f"末档 {steps[-1]}")
         summaries.append(summary + "。")
-    if any(a["tag"] == "安全隐患" for a in events):
+    peak_pole_v = max(
+        (float(p["voltage_v"]) for arm in arms for p in arm["points"] if p.get("voltage_v") is not None),
+        default=0.0,
+    )
+    has_safety_event = any(a["tag"] == "安全隐患" for a in events)
+    if has_safety_event:
         tone = "err"
         summaries.append("存在安全告警，请先现场排查。")
+    elif peak_pole_v >= 300:
+        tone = "err"
+        summaries.append(
+            f"实测最高电压达 {peak_pole_v:g}V（接近 380V 线电压），高度疑似零线断线或错接双火线，请立即现场排查供电安全。"
+        )
     for event in events:
         if event["tag"] in {"调光引起低电流", "清晨刷新待核"}:
             field = "first_at" if event["tag"] == "调光引起低电流" else "last_at"
@@ -489,22 +508,37 @@ def assemble_patrol(
         points: dict[datetime, Row] = {}
         series[key] = points
         previous: Row | None = None
+        previous_no_telemetry = False
+        last_valid_switch: Any = None
         for sample in samples:
             stamp = _time(sample.get("cop_date"))
             if not stamp or sample.get("alone_lamp_id") != key:
                 continue
-            point: Row = {k: reading(sample.get(k)) for k in ("voltage_v", "current_a", "active_w", "power_factor", "dimming")}
-            if point["power_factor"] == -1:
-                point["power_factor"] = None
-            point.update(cop_date=str(stamp), switch_on=sample.get("switch_on"), event_kind="normal", event_tag="")
+            point: Row = {
+                k: (None if (v := reading(sample.get(k))) is not None and v < 0 else v)
+                for k in ("voltage_v", "current_a", "active_w", "power_factor", "dimming")
+            }
+            no_telemetry = all(point[k] is None for k in ("voltage_v", "current_a", "active_w", "power_factor", "dimming"))
+            raw_switch = None if no_telemetry else sample.get("switch_on")
+            point.update(cop_date=str(stamp), switch_on=raw_switch, event_kind="normal", event_tag="")
             if previous and start <= stamp <= end:
-                if point["switch_on"] is not None and previous["switch_on"] is not None and point["switch_on"] != previous["switch_on"]:
+                if no_telemetry and not previous_no_telemetry:
+                    point.update(event_kind="switch", event_tag="巡测无响应")
+                elif not no_telemetry and previous_no_telemetry:
+                    if raw_switch is not None and last_valid_switch is not None and raw_switch != last_valid_switch:
+                        point.update(event_kind="switch", event_tag="开关切换")
+                    else:
+                        point.update(event_kind="switch", event_tag="恢复回传")
+                elif point["switch_on"] is not None and previous["switch_on"] is not None and point["switch_on"] != previous["switch_on"]:
                     point.update(event_kind="switch", event_tag="开关切换")
                 elif point["dimming"] is not None and previous["dimming"] is not None and point["dimming"] != previous["dimming"]:
                     point.update(event_kind="switch", event_tag=f"调光至 {point['dimming']:g}%")
             points[stamp] = point
             if start <= stamp <= end:
                 previous = point
+                previous_no_telemetry = no_telemetry
+                if not no_telemetry and raw_switch is not None:
+                    last_valid_switch = raw_switch
         arms.append({
             "alone_lamp_id": key,
             "effect": effect,

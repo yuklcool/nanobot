@@ -5854,6 +5854,41 @@ def test_wave23_shift_handover_includes_invalid_meter_readings_and_tonight_inter
     assert "今晚前段正常亮灯、随后巡测无响应" in cc_tonight["verdict_detail"]
 
 
+def test_wave25_patrol_microseconds_missed_poll_tags_and_unreported_380v_verdict() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    start = datetime(2027, 1, 2, 20, 0)
+    end = datetime(2027, 1, 3, 1, 0)
+    arm = dict(alone_lamp_id="m1", lamp_type_name="LED灯", lamp_effect_name="主道灯", rated_w=150)
+
+    # 1) Fractional microseconds stripped + missed poll (-1 readings) does not become false switch_on=False / 开关切换
+    samples_interrupted = [
+        dict(arm, cop_date="2027-01-02 21:20:03.512000", voltage_v=230.2, current_a=0.63, active_w=143.5, power_factor=0.99, switch_on=True),
+        dict(arm, cop_date="2027-01-02 22:00:03.539000", voltage_v=-1, current_a=-1, active_w=-1, power_factor=-1, dimming=-1, switch_on=False),
+        dict(arm, cop_date="2027-01-03 00:02:12.108000", voltage_v=229.4, current_a=0.49, active_w=111.28, power_factor=0.99, switch_on=True),
+    ]
+    res_int = assemble_patrol({"pole_code": "景观路122"}, [arm], [], samples_interrupted, start, end)
+    pts = res_int["arms"][0]["points"]
+    assert [p["cop_date"] for p in pts] == [
+        "2027-01-02 21:20:03",
+        "2027-01-02 22:00:03",
+        "2027-01-03 00:02:12",
+    ]
+    assert pts[1]["switch_on"] is None
+    assert pts[1]["event_tag"] == "巡测无响应"
+    assert pts[2]["event_tag"] == "恢复回传"
+
+    # 2) Unreported >=300V line-voltage pole with low-PF switch_on=False escalates verdict_tone="err"
+    samples_375 = [
+        dict(arm, cop_date="2027-01-02 18:08:15", voltage_v=375.7, current_a=0.49, active_w=88.36, power_factor=0.48, dimming=100, switch_on=False),
+    ]
+    res_375 = assemble_patrol({"pole_code": "建设路009"}, [arm], [], samples_375, start - timedelta(hours=3), end)
+    assert res_375["verdict_tone"] == "err"
+    assert "380V 线电压" in res_375["verdict_text"]
+    assert "开关位为关但实测带载最高 88.36W" in res_375["verdict_text"]
+
+
+
 
 
 
