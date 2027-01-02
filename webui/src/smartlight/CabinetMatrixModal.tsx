@@ -45,11 +45,13 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
   const [sort, setSort] = useState("risk");
   const rows = useMemo(() => {
     const q = keyword.trim().toLowerCase();
+    const loadAmps = (c: typeof data extends (infer T)[] | null ? T : never) =>
+      Math.max(c.total_current_a ?? -1, c.outgoing_a ?? -1);
     return (data ?? []).filter((c) => (filter === "all" || (filter === "missing" ? !c.coord_valid : cabinetGroup(c) === filter))
       && (!q || [c.cabinet_code, c.rtu_code, c.name, c.registered_road, ...c.roads].some((v) => v.toLowerCase().includes(q))))
       .sort((a, b) => {
         const order = a.cabinet_code.localeCompare(b.cabinet_code, "zh-CN", { numeric: true });
-        if (sort === "current") return (b.total_current_a ?? -1) - (a.total_current_a ?? -1) || order;
+        if (sort === "current") return loadAmps(b) - loadAmps(a) || order;
         if (sort === "code") return order;
         return states.indexOf(a.status) - states.indexOf(b.status)
           || b.alarm_count - a.alarm_count || b.downstream_faults - a.downstream_faults || order;
@@ -58,10 +60,10 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
 
   function exportRows() {
     triggerCsvDownload("全城配电箱运行总表.csv", [
-      ["箱号", "终端编号", "名称", "所属路段", "状态", "总电流(A)", "下挂灯杆", "异常灯杆", "最新采集时间"],
+      ["箱号", "终端编号", "名称", "所属路段", "状态", "总电流(A)", "出线电流(A)", "下挂灯杆", "异常灯杆", "最新采集时间"],
       ...rows.map(c => [
         c.cabinet_code, c.rtu_code, c.name, [...new Set([c.registered_road, ...c.roads].filter(Boolean))].join("、"),
-        filterLabels[cabinetGroup(c)], c.total_current_a, c.downstream_poles, c.downstream_faults, c.cop_date,
+        filterLabels[cabinetGroup(c)], c.total_current_a, c.outgoing_a, c.downstream_poles, c.downstream_faults, c.cop_date,
       ]),
     ]);
   }

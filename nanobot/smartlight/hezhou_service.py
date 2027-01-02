@@ -1416,6 +1416,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         "支路状态": relay_desc,
                         "A相电压(V)": reading(r.get("u_a")) if state == "online" else None,
                         "总电流(A)": reading(r.get("total_current_a")) if state == "online" else None,
+                        "出线电流(A)": reading(r.get("outgoing_a")) if state == "online" else None,
                         "当前报警": alarm_names if alarm_names else "无",
                         "末次上报时间": str(r.get("last_patrol_time") or "")[:19],
                     },
@@ -3758,9 +3759,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             elif unmonitored_poles:
                 verdict_title = f"{cab_scope_title}，{unmonitored_poles} 杆待回传"
                 tot_i = _to_float(primary_cab.get("total_current_a"))
+                out_i = _to_float(primary_cab.get("outgoing_a"))
                 verdict_detail = f"{normal_label} {lit_poles} 杆。"
                 if tot_i > 0.5:
                     verdict_detail += f"进线 {tot_i:.1f}A，不能仅凭电流确认亮灯。"
+                elif out_i > 0.5:
+                    verdict_detail += f"出线 {out_i:.1f}A，不能仅凭电流确认亮灯。"
             else:
                 verdict_title = f"{cab_scope_title}，下游 {total_poles} 杆有{normal_label}"
                 verdict_detail = "白天显示末次巡测记录。" if is_daytime_cut else "未发现箱体和下游灯杆告警。"
@@ -3797,22 +3801,48 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
 
         # Compare like scopes: a single road or search hit may show only part of a cabinet's load.
         zero_current_boxes: list[str] = []
+        incoming_zero_boxes: list[str] = []
+        pending_current_boxes: list[str] = []
         for cab in cabinets:
             if (cab["status"] in {"offline", "disabled"} or not cab.get("cop_date")
                     or reading(cab.get("total_current_a")) != 0):
                 continue
             code = str(cab.get("rtu_code") or cab.get("cabinet_code") or "")
+            short_code = str(cab.get("cabinet_code") or code)
             streets: list[dict[str, Any]] = cab.get("street_breakdown") or []
             total = _to_int(cab.get("total_poles"))
-            lit_count = lit_by_cab.get(code, 0)
+            lit_count = lit_by_cab.get(code, 0) or lit_by_cab.get(short_code, 0)
             if streets and not is_daytime_cut:
                 lit_count = sum(_to_int(s.get("lit")) + _to_int(s.get("lit_alarm")) for s in streets)
             if total > 0 and lit_count * 2 > total:
-                zero_current_boxes.append(str(cab.get("cabinet_code") or code))
+                out_a = reading(cab.get("outgoing_a")) or (reading((cab.get("wiring") or {}).get("outgoing_a"))) or 0.0
+                cab_ts = str(cab.get("cop_date") or "")[:19]
+                lit_poles_for_cab = [
+                    str(p.get("last_report_at") or "")[:19]
+                    for p in poles
+                    if p.get("status") in {"lit", "lit_alarm"}
+                    and not p.get("historical_reading")
+                    and str(p.get("cabinet_code") or "") in {code, short_code}
+                    and p.get("last_report_at")
+                ]
+                if out_a > 0.5:
+                    incoming_zero_boxes.append(short_code)
+                elif not is_daytime_cut and cab_ts and lit_poles_for_cab and all(ts > cab_ts for ts in lit_poles_for_cab):
+                    pending_current_boxes.append(short_code)
+                else:
+                    zero_current_boxes.append(short_code)
         if zero_current_boxes:
             if len(cabinets) > 1:
                 verdict_detail += "、".join(zero_current_boxes) + " 号箱："
             verdict_detail += "箱体电流采样为 0A 但下游多数灯杆实测亮灯，请优先核对互感器采样与支路开关反馈。"
+        if incoming_zero_boxes:
+            if len(cabinets) > 1:
+                verdict_detail += "、".join(incoming_zero_boxes) + " 号箱："
+            verdict_detail += "箱体总进线采样为 0A（支路出线已有电流且下游多数灯杆实测亮灯，请核对总进线互感器采样）。"
+        if pending_current_boxes:
+            if len(cabinets) > 1:
+                verdict_detail += "、".join(pending_current_boxes) + " 号箱："
+            verdict_detail += "箱体末次抄表早于本轮开灯回传（暂显合闸前 0A），待下一轮箱体电流刷新。"
 
         if replay:
             verdict_detail = "配电箱显示该时段负载最高时的读数，灯臂显示该时段最后一次监测读数。当前告警仅供对照。"

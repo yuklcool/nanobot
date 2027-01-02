@@ -5500,5 +5500,59 @@ def test_schedule_expiring_focuses_expired_plans_tab_when_only_expired_rows_exis
     assert focus_mixed == ("control", {"category": "plans_overview", "summary": "含即将到期"})
 
 
+def test_causal_chain_distinguishes_pre_closure_0a_and_incoming_only_0a(tmp_path: Path) -> None:
+    svc = HezhouSmartLightService(
+        _hezhou_config(),
+        data_dir=tmp_path,
+        sql_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True, "rows": []})),
+        diagnosis_transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    poles = [
+        {"pole_code": f"测试路00{i}", "cabinet_code": "0050", "status": "lit", "sub_status": "normal",
+         "historical_reading": False, "last_report_at": "2027-01-02 18:08:15", "arms": [{}], "alarm_count": 0}
+        for i in range(1, 5)
+    ]
+    # 1) Pre-closure RTU snapshot (18:00:01) older than downstream lit poles (18:08:15)
+    pre_closure_cab = {
+        "rtu_code": "07740050", "cabinet_code": "0050", "name": "一号箱", "status": "online",
+        "cop_date": "2027-01-02 18:00:01", "total_current_a": 0.0, "outgoing_a": 0.0, "total_poles": 4,
+        "wiring": {"relays": []},
+    }
+    res_pending = svc._build_9_layer_causal_chain(
+        road_name="测试路", cabinets=[pre_closure_cab], poles=poles, causal_rows=[], is_daytime_cut=False,
+    )
+    assert "箱体末次抄表早于本轮开灯回传（暂显合闸前 0A）" in res_pending["verdict_detail"]
+    assert "箱体电流采样为 0A 但下游多数灯杆实测亮灯" not in res_pending["verdict_detail"]
+
+    # 2) Outgoing branch CTs report 78.9A while main incoming CT is 0A
+    incoming_zero_cab = {
+        **pre_closure_cab, "cop_date": "2027-01-02 18:15:01", "outgoing_a": 78.9,
+    }
+    res_inc = svc._build_9_layer_causal_chain(
+        road_name="测试路", cabinets=[incoming_zero_cab], poles=poles, causal_rows=[], is_daytime_cut=False,
+    )
+    assert "箱体总进线采样为 0A（支路出线已有电流" in res_inc["verdict_detail"]
+
+    # 3) Single-cabinet scope with unmonitored poles and outgoing-only current reports outgoing load
+    unmon_poles = [
+        {"pole_code": "测试路001", "cabinet_code": "0050", "status": "lit", "sub_status": "normal",
+         "historical_reading": False, "last_report_at": "2027-01-02 18:20:00", "arms": [{}], "alarm_count": 0},
+        {"pole_code": "测试路002", "cabinet_code": "0050", "status": "unmonitored", "sub_status": "no_controller",
+         "historical_reading": False, "last_report_at": "", "arms": [{}], "alarm_count": 0},
+    ]
+    res_unmon = svc._build_9_layer_causal_chain(
+        road_name="测试路",
+        cabinets=[{**incoming_zero_cab, "total_poles": 2}],
+        poles=unmon_poles,
+        causal_rows=[],
+        is_daytime_cut=False,
+        scope_mode="cabinet",
+        scoped_to_cabinet=True,
+    )
+    assert "出线 78.9A，不能仅凭电流确认亮灯" in res_unmon["verdict_detail"]
+
+
+
+
 
 

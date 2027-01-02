@@ -4414,6 +4414,7 @@ describe("Lighting asset shortcuts", () => {
     });
     fireEvent.change(modal.getByLabelText("配电箱排序"), { target: { value: "current" } });
     expect(modal.getAllByRole("article")[0]).toHaveTextContent("0031");
+    expect(modal.getAllByRole("article")[1]).toHaveTextContent("0084");
     const filters = within(await modal.findByTestId("matrix-health-filters"));
     fireEvent.click(filters.getByRole("button", { name: "通信离线 (3)" }));
     expect(modal.getAllByRole("article")).toHaveLength(3);
@@ -4422,9 +4423,9 @@ describe("Lighting asset shortcuts", () => {
     expect(modal.getAllByRole("article")).toHaveLength(2);
     const button = modal.getByTestId("matrix-export-csv");
     expect(await downloadCsv(button, "全城配电箱运行总表.csv")).toEqual([
-      "箱号,终端编号,名称,所属路段,状态,总电流(A),下挂灯杆,异常灯杆,最新采集时间",
-      'D1,S1,"箱,1",南路,通信离线,1,8,1,2027-01-03 10:00',
-      'D0,S0,"箱,0",南路,通信离线,0,8,1,2027-01-03 10:00',
+      "箱号,终端编号,名称,所属路段,状态,总电流(A),出线电流(A),下挂灯杆,异常灯杆,最新采集时间",
+      'D1,S1,"箱,1",南路,通信离线,1,,8,1,2027-01-03 10:00',
+      'D0,S0,"箱,0",南路,通信离线,0,,8,1,2027-01-03 10:00',
     ]);
     fireEvent.change(modal.getByLabelText("筛选配电箱"), { target: { value: "西路" } });
     expect(button).toBeDisabled();
