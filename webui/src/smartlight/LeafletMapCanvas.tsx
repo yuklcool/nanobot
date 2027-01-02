@@ -1070,27 +1070,14 @@ export function LeafletMapCanvas({
         mapRef.current?.panTo([c.lat, c.lng], { animate: hasCanvas2DRef.current, duration: 0.25 });
       }, size, cityPriority[c.status] * 10000);
     }
-    // Stagger closely spaced corridor cabinet pills vertically so neighbor labels never occlude each other.
-    const staggerByKey = new Map<string, "up" | "down">();
-    if (mappedCabinets.length > 1) {
-      const ordered = [...mappedCabinets].sort((a, b) => a.lng - b.lng || a.lat - b.lat);
-      for (let idx = 0; idx < ordered.length; idx++) {
-        const cur = ordered[idx]!;
-        const prev = idx > 0 ? ordered[idx - 1] : undefined;
-        const next = idx + 1 < ordered.length ? ordered[idx + 1] : undefined;
-        const closePrev = Boolean(prev && Math.abs(cur.lng - prev.lng) < 0.0055 && Math.abs(cur.lat - prev.lat) < 0.0024);
-        const closeNext = Boolean(next && Math.abs(cur.lng - next.lng) < 0.0055 && Math.abs(cur.lat - next.lat) < 0.0024);
-        if (closePrev || closeNext) {
-          const prevDir = prev ? staggerByKey.get(prev.cabinet_id || prev.rtu_code) : undefined;
-          staggerByKey.set(cur.cabinet_id || cur.rtu_code, prevDir === "up" ? "down" : "up");
-        }
-      }
+    function estimatePillWidth(text: string): number {
+      let width = 44;
+      for (const ch of text) width += ch.charCodeAt(0) > 255 ? 11.5 : 6.8;
+      return Math.ceil(width);
     }
 
-    for (const cab of mappedCabinets) {
+    const cabRenderList = mappedCabinets.map((cab) => {
       const key = cab.cabinet_id || cab.rtu_code;
-      const stagger = staggerByKey.get(key);
-      const staggerAttr = stagger ? ` data-stagger="${stagger}"` : "";
       const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
       const fill = cabinetFillColor(cab.status);
       const kind = resolveCabinetVisualKind(cab.status);
@@ -1101,6 +1088,59 @@ export function LeafletMapCanvas({
       const suffix = roadFaults !== undefined && roadFaults !== totalFaults
         ? [state, `本路异常${roadFaults} 全箱异常${totalFaults}`].filter(Boolean).join(" | ")
         : state || (totalFaults > 0 ? `异常${totalFaults}` : "");
+      const pt = L.CRS.EPSG3857.latLngToPoint(L.latLng(cab.lat, cab.lng), zoom);
+      const width = estimatePillWidth(shortCode + (suffix ? " " + suffix : ""));
+      return { cab, key, shortCode, fill, kind, suffix, wx: pt.x, wy: pt.y, width };
+    });
+
+    // Greedy 4-lane screen-space bounding-box placement so closely spaced corridor cabinet pills never occlude.
+    const staggerByKey = new Map<string, "up" | "down" | "up2">();
+    if (cabRenderList.length > 1) {
+      const lanes: ReadonlyArray<readonly [undefined | "up" | "down" | "up2", number]> = [
+        [undefined, 0],
+        ["up", -30],
+        ["down", 30],
+        ["up2", -60],
+      ];
+      const placed: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+      const ordered = [...cabRenderList].sort((a, b) => a.wx - b.wx || a.wy - b.wy);
+      for (const item of ordered) {
+        const halfW = item.width / 2 + 5;
+        const halfH = 14;
+        let bestTag: undefined | "up" | "down" | "up2" = undefined;
+        let bestDy = 0;
+        let bestOverlap = Number.POSITIVE_INFINITY;
+        for (const [tag, dy] of lanes) {
+          const x0 = item.wx - halfW;
+          const x1 = item.wx + halfW;
+          const y0 = item.wy + dy - halfH;
+          const y1 = item.wy + dy + halfH;
+          let overlap = 0;
+          for (const box of placed) {
+            const ox = Math.max(0, Math.min(x1, box.x1) - Math.max(x0, box.x0));
+            const oy = Math.max(0, Math.min(y1, box.y1) - Math.max(y0, box.y0));
+            overlap += ox * oy;
+          }
+          if (overlap < bestOverlap) {
+            bestOverlap = overlap;
+            bestTag = tag;
+            bestDy = dy;
+            if (overlap === 0) break;
+          }
+        }
+        placed.push({
+          x0: item.wx - halfW,
+          x1: item.wx + halfW,
+          y0: item.wy + bestDy - halfH,
+          y1: item.wy + bestDy + halfH,
+        });
+        if (bestTag) staggerByKey.set(item.key, bestTag);
+      }
+    }
+
+    for (const { cab, key, shortCode, fill, kind, suffix } of cabRenderList) {
+      const stagger = staggerByKey.get(key);
+      const staggerAttr = stagger ? ` data-stagger="${stagger}"` : "";
       const testCode = cab.rtu_code || cab.cabinet_code;
       const badge = suffix ? `<span class="sl-cab-badge"><span class="sr-only"> | </span>${escapeHtml(suffix)}</span>` : "";
       const html = `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}"${staggerAttr}
@@ -1114,7 +1154,7 @@ export function LeafletMapCanvas({
       groups.cabinetGroup.removeLayer(groups.cabinetPins.get(key)!.marker);
       groups.cabinetPins.delete(key);
     }
-  }, [cityPoints, mappedCabinets, roadScope]);
+  }, [cityPoints, mappedCabinets, roadScope, zoom]);
 
   const lastCabinet = useRef("");
   const selectedBoxKey = selectedKind === "cabinet" ? selectedId : "";
@@ -1125,7 +1165,7 @@ export function LeafletMapCanvas({
     const next = pins?.get(selectedBoxKey);
     if (next) setCabinetSelected(next, true);
     lastCabinet.current = selectedBoxKey;
-  }, [cityPoints, mappedCabinets, roadScope, selectedBoxKey]);
+  }, [cityPoints, mappedCabinets, roadScope, selectedBoxKey, zoom]);
 
   const handleZoomDelta = (delta: number) => {
     const map = mapRef.current;

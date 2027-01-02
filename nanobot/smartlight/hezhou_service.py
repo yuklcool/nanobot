@@ -1417,6 +1417,13 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             state_cn = {"online": "在线", "offline": "离线，暂无实时电参", "disabled": "停用"}.get(state, state)
             ext_note = f"(含{ext_cnt}路常电)" if ext_cnt > 0 else ""
             relay_desc = f"启用{rel_en}/{rel_total}路{ext_note}" if rel_total > 0 else "未配置支路"
+            in_amps = reading(r.get("total_current_a")) if state == "online" else None
+            out_amps = reading(r.get("outgoing_a")) if state == "online" else None
+            amps_cell: float | str | None = (
+                f"进线0 / 出线{out_amps}"
+                if in_amps == 0 and out_amps is not None and out_amps > 0
+                else in_amps
+            )
             matched.append(
                 make_record(
                     "smartlight_rtu_status",
@@ -1426,8 +1433,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         "在线状态": state_cn,
                         "支路状态": relay_desc,
                         "A相电压(V)": reading(r.get("u_a")) if state == "online" else None,
-                        "总电流(A)": reading(r.get("total_current_a")) if state == "online" else None,
-                        "出线电流(A)": reading(r.get("outgoing_a")) if state == "online" else None,
+                        "总电流(A)": amps_cell,
                         "当前报警": alarm_names if alarm_names else "无",
                         "末次上报时间": str(r.get("last_patrol_time") or "")[:19],
                     },

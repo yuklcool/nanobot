@@ -526,11 +526,15 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 }
 
 .smartlight-cabinet-pill[data-stagger="up"] {
-  transform: translate(-50%, -115%);
+  transform: translate(-50%, calc(-50% - 30px));
 }
 
 .smartlight-cabinet-pill[data-stagger="down"] {
-  transform: translate(-50%, 15%);
+  transform: translate(-50%, calc(-50% + 30px));
+}
+
+.smartlight-cabinet-pill[data-stagger="up2"] {
+  transform: translate(-50%, calc(-50% - 60px));
 }
 
 :is(.smartlight-cabinet-pill, .sl-city-cabinet):is(:hover, :focus-visible, [data-selected="true"]) {
@@ -539,11 +543,15 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 }
 
 .smartlight-cabinet-pill[data-stagger="up"]:is(:hover, :focus-visible, [data-selected="true"]) {
-  transform: translate(-50%, -115%) scale(1.08);
+  transform: translate(-50%, calc(-50% - 30px)) scale(1.08);
 }
 
 .smartlight-cabinet-pill[data-stagger="down"]:is(:hover, :focus-visible, [data-selected="true"]) {
-  transform: translate(-50%, 15%) scale(1.08);
+  transform: translate(-50%, calc(-50% + 30px)) scale(1.08);
+}
+
+.smartlight-cabinet-pill[data-stagger="up2"]:is(:hover, :focus-visible, [data-selected="true"]) {
+  transform: translate(-50%, calc(-50% - 60px)) scale(1.08);
 }
 
 .smartlight-leaflet-shell:not([data-basemap="street"])

@@ -782,7 +782,7 @@ export function TopologySpatialView({
               aria-label="选择道路"
               value={roadInput}
               onChange={(ev) => handleRoadChange(ev.target.value)}
-              className="h-8 max-w-[320px] rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="h-8 max-w-full rounded-lg border border-border/80 bg-background pl-2.5 pr-7 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:max-w-[376px]"
             >
               <option value="">重点路段总览</option>
               {(data?.streets ?? []).map((st) => (
