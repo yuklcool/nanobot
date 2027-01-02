@@ -5989,7 +5989,7 @@ describe("Lighting asset shortcuts", () => {
           total_poles: 1,
           total_fault_poles: 0,
           wiring: {
-            status: "进线为零，出线有电流",
+            status: "C 相电压为零，电流待核",
             outgoing_a: 53.18,
             phases: [],
             relays: [
@@ -6030,6 +6030,8 @@ describe("Lighting asset shortcuts", () => {
     const relayCard = within(topoView.container).getByTestId("cabinet-inspector-relays");
     expect(relayCard).toHaveTextContent("反馈待核 1");
     expect(relayCard).toHaveTextContent("分闸反馈待核");
+    const telemetryCard = within(topoView.container).getByTestId("cabinet-inspector-telemetry");
+    expect(within(telemetryCard).getByText("C 相电压为零，电流待核")).toHaveClass("bg-orange-500/15");
     const copyCabBtn = within(topoView.container).getByTestId("spatial-cabinet-copy-summary");
     fireEvent.click(copyCabBtn);
     await waitFor(() => expect(copyCabBtn).toHaveTextContent("已复制"));

@@ -181,7 +181,7 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
 
               {d.domain === "power" && <details open={focus === "power"} className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-2.5">
                 <summary data-testid="governance-details-power" className="cursor-pointer font-semibold text-primary hover:underline">查看灯臂与监测记录</summary>
-                <div className="relative pt-1">
+                <div className="relative mt-1">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
                   <input className="h-8 w-full rounded-lg border border-border/80 bg-background pl-8 pr-2.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" value={query}
                     aria-label="筛选校准灯臂" placeholder="搜索杆号或灯臂" onChange={e => { setQuery(e.target.value); setLimit(20); }} />

@@ -31,6 +31,11 @@ function circuitLabel(addr: string) {
   const m = /^(\d+)-([ABC])-(\d+)$/.exec(addr);
   return m ? `第${m[1]}支路${m[2]}相第${m[3]}回路` : "";
 }
+function formatCircuit(addr: string | undefined) {
+  if (!addr) return "";
+  const label = circuitLabel(addr);
+  return label ? `${addr}（${label}）` : addr;
+}
 
 function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   const [target, setTarget] = useState("");
@@ -49,7 +54,7 @@ function Bindings({ box, apply }: { box: Box; apply: Apply }) {
   const codes = [...poles.keys()].sort((a, b) => a.localeCompare(b, "zh", { numeric: true }));
   const pending = codes.filter(code => poles.get(code)?.some(h => !h.rturoad_id));
   const targets = box.circuits.filter(c => c.target);
-  const address = (key: string) => box.circuits.find(c => c.rturoad_id === key)?.addr;
+  const address = (key: string) => formatCircuit(box.circuits.find(c => c.rturoad_id === key)?.addr);
   const rtu_code = box.rtu_code;
   if (!box.lamps.length) return <p className="rounded-lg border border-border/60 bg-muted/20 p-3 text-muted-foreground">该箱灯具均已在原系统台账绑定。</p>;
   return <>
@@ -251,9 +256,9 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
                 <strong className="text-foreground">{c.addr}{circuitLabel(c.addr) ? " " + circuitLabel(c.addr) : ""} / {c.pole_count} 杆 {c.lamp_count} 盏</strong>
                 {c.loaded_missing && <span className="rounded bg-orange-500/15 px-1.5 py-0.5 font-medium text-orange-800 dark:text-orange-300">实测有负载，台账未绑灯杆</span>}
                 {c.saved ? <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() =>
-                  apply("撤销 " + c.addr + " 的本地设置", { ...args, action: "restore_config" })}>撤销设置</Button>
+                  apply("撤销 " + formatCircuit(c.addr) + " 的本地设置", { ...args, action: "restore_config" })}>撤销设置</Button>
                   : mode && <Button size="sm" className="h-7 text-xs" onClick={() =>
-                    apply(actions[mode] + " " + c.addr, { ...args, action: mode })}>{actions[mode]}</Button>}
+                    apply(actions[mode] + " " + formatCircuit(c.addr), { ...args, action: mode })}>{actions[mode]}</Button>}
               </div>
               <p className="font-mono text-[11px]">实测 {amps(c.current_a)} / 48 小时峰值 {amps(c.peak_a)} / 原额定电流 {amps(c.rated_a)} / 原告警{c.warn_enabled ? "开启" : "关闭"}</p>
               {mode && (!c.saved || c.applied) && <strong className="block text-primary">{c.applied ? "已应用" : "建议"} {amps(c.recommended_a)}

@@ -986,8 +986,10 @@ function PinnedCabinetInspector({
       : "";
   const balanceAlert = Boolean(
     cabinet.wiring && (
-      cabinet.wiring.status.includes("不平衡")
+      cabinet.wiring.status === "偏高"
+      || cabinet.wiring.status.includes("不平衡")
       || cabinet.wiring.status.includes("缺相")
+      || cabinet.wiring.status.includes("待核")
       || cabinet.wiring.status.includes("进线为零")
     ),
   );
