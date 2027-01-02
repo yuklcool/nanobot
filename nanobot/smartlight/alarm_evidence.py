@@ -241,6 +241,8 @@ def lamp_evidence(row: Row, now: datetime | None, *, recovered: bool) -> Row:
             telemetry += f"，按 220V 估算额定电流 {rated / 220:.2f}A"
     telemetry += f" / 配电箱 {row.get('rtu_code') or '待核实'}"
     verdict, advice = _lamp_verdict(row, v, w, rated, stale, recovered)
+    if v is not None and v >= 300 and "380V" not in verdict:
+        verdict += f"注意：同臂末次实测电压高达 {v:g}V（接近 380V 线电压），需优先排查零线断线或双火线错接。"
     if row.get("arm_dark") and (recovered or row.get("hitch_name") not in {"灯源异常灭灯", "灯源故障"}):
         verdict += "本臂带电但零功率。"
     elif row.get("dark_arm") and not row.get("arm_dark") and w is not None and w > 0:

@@ -777,7 +777,7 @@ export function TopologySpatialView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-          <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-1.5">
+          <form onSubmit={handleSearchSubmit} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             <select
               aria-label="选择道路"
               value={roadInput}
@@ -790,7 +790,7 @@ export function TopologySpatialView({
                   : "重点路段总览"
               }
               onChange={(ev) => handleRoadChange(ev.target.value)}
-              className="h-8 max-w-full rounded-lg border border-border/80 bg-background pl-2.5 pr-7 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:max-w-[440px]"
+              className="h-8 w-full min-w-0 max-w-full truncate rounded-lg border border-border/80 bg-background pl-2.5 pr-7 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-auto sm:max-w-[440px]"
             >
               <option value="">重点路段总览</option>
               {(data?.streets ?? []).map((st) => (

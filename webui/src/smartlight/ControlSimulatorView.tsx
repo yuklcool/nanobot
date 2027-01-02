@@ -971,7 +971,7 @@ export function ControlSimulatorView({
                 />
               </div>
               <span className="inline-flex h-8 shrink-0 items-center rounded-lg border border-border/60 bg-background px-2.5 text-[11px] tabular-nums text-muted-foreground">
-                匹配 {matchingTargets.length} 项
+                {!data && loading ? "加载中…" : `匹配 ${matchingTargets.length} 项`}
               </span>
             </div>
 
@@ -1001,6 +1001,7 @@ export function ControlSimulatorView({
               }}
               className="h-9 w-full min-w-0 max-w-full rounded-lg border border-border/80 bg-card px-2.5 text-xs font-medium text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
+              {!data && loading && <option value="">正在读取控灯范围…</option>}
               {visibleTargets.map((opt) => (
                 <option
                   key={encodeTargetKey(opt.target_type, opt.value)}
@@ -1141,7 +1142,7 @@ export function ControlSimulatorView({
                 >
                   {mainEnabled
                     ? `${mainDimming}%（${mainDimming === 0 ? "关闭" : mainDimming === 100 ? "全亮" : "调光"}）`
-                    : sel?.main_lamps ? "保持原状" : "无主道灯"}
+                    : !sel && loading ? "读取中…" : sel?.main_lamps ? "保持原状" : "无主道灯"}
                 </span>
               </div>
 
@@ -1247,7 +1248,7 @@ export function ControlSimulatorView({
                 >
                   {auxEnabled
                     ? `${auxDimming}%（${auxDimming === 0 ? "关闭" : auxDimming === 100 ? "全亮" : "降亮节能"}）`
-                    : sel?.aux_lamps ? "保持原状" : "无辅道灯"}
+                    : !sel && loading ? "读取中…" : sel?.aux_lamps ? "保持原状" : "无辅道灯"}
                 </span>
               </div>
 

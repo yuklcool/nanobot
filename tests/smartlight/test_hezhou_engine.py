@@ -5630,6 +5630,24 @@ def test_alarm_evidence_overvoltage_398v_leakage_ma_unit_and_multi_circuit_summa
     assert "接近 380V 线电压" in ev_398["evidence_detail"]["verdict"]
     assert "零线断线" in ev_398["evidence_detail"]["advice"]
 
+    # Companion non-voltage alarm on a >=300V pole also warns about 380V line-voltage hazard
+    ev_companion = lamp_evidence(
+        {
+            "hitch_name": "灯源异常灭灯",
+            "lamp_post_code": "八达路163",
+            "rtu_code": "07740053",
+            "occur_time": "2027-01-02 18:49:35",
+            "sample_at": "2027-01-02 18:49:35",
+            "voltage": 398.1,
+            "lamp_isp": 0.34,
+            "active_power": 59.56,
+            "rated_w": 90,
+        },
+        now,
+        recovered=False,
+    )
+    assert "接近 380V 线电压" in ev_companion["evidence_detail"]["verdict"]
+
     # 2) Branch leakage alarm includes mA units
     leak_name, leak_detail = cabinet_description({"hitch_intro": "支路漏电报警(1|1.74/0.5,2|1.40/0.5)"})
     assert leak_name == "支路漏电报警"
