@@ -188,7 +188,21 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
         else:
             cause = "末次读数不足以排除瞬时过流，需核对告警时负载。"
         return cause, "优先排查短路或过载风险并核对灯具额定瓦数。"
-    if name in {"超欠压故障", "单灯欠压"}:
+    if name in {"超欠压故障", "单灯欠压", "单灯过压"} or "过压" in name:
+        if v is not None and v >= 300:
+            return (
+                f"末次电压 {v:g}V（相对 220V 偏高 {v - 220:+g}V，接近 380V 线电压），高度疑似零线断线或错接双火线。",
+                "立即排查零线断线、中性点漂移或相线错接，防止烧毁单灯电源。",
+            )
+        if "过压" in name or (v is not None and v >= 245):
+            if v is None:
+                return "缺少有效电压读数，无法复核过压幅度。", "现场测量灯杆进线电压并核对接线。"
+            if v >= 245:
+                return f"末次电压 {v:g}V，相对 220V 偏高 {v - 220:+g}V。", "核查配电箱出线端三相电压平衡及变压器分接头档位。"
+            return (
+                f"末次电压 {v:g}V（相对 220V 偏差 {v - 220:+g}V），当前读数已回落常规区间，疑似短时过压波动。",
+                "点击「查看监测记录」复核过压触发时刻及零线接触状况。",
+            )
         deviation = f"末次电压 {v:g}V，相对 220V 偏差 {v - 220:+g}V" if v is not None else "缺少有效电压"
         return deviation + "。", "排查线路压降、零线接触不良或供电电压异常。"
     if name == "灯源异常亮灯":
@@ -260,7 +274,7 @@ def cabinet_description(cab: Row) -> tuple[str, str]:
             return raw, ""
         label = _location(match[1])
         if match[2]:
-            unit = "A" if "电流" in name else ""
+            unit = "A" if "电流" in name else ("mA" if "漏电" in name else "")
             label += f" 告警时{match[2]}{unit}，基准{match[3]}{unit}"
         items.append(label)
     return name.strip(), "；".join(dict.fromkeys(items)) + "。"
@@ -394,7 +408,16 @@ def correlate(
         name, detail = cabinet_description(cab)
         notes: list[str] = []
         if detail:
-            notes.extend(part + "。" for part in detail.rstrip("。").split("；") if part not in lines)
+            extra_parts = [part for part in detail.rstrip("。").split("；") if part and part not in lines]
+            with_vals = [part for part in extra_parts if "告警时" in part]
+            bare_locs = [part for part in extra_parts if "告警时" not in part]
+            notes.extend(part + "。" for part in with_vals)
+            if len(bare_locs) > 3:
+                notes.append(f"涉及{'、'.join(bare_locs[:3])}等 {len(bare_locs)} 条回路。")
+            elif len(bare_locs) > 1:
+                notes.append(f"涉及{'、'.join(bare_locs)}。")
+            elif len(bare_locs) == 1:
+                notes.append(f"{bare_locs[0]}。")
         inactive = recovered or cab.get("conduct_statue") == 1
         if not inactive:
             notes.append(patrols[aid][1])

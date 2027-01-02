@@ -5605,6 +5605,63 @@ def test_beijing_default_clock_partial_arm_dark_title_and_layer7_zero_suppressio
     assert "其中仅旧记录 1 杆，亮灭待核实" in chain["nodes"][6]["subtitle"]
 
 
+def test_alarm_evidence_overvoltage_398v_leakage_ma_unit_and_multi_circuit_summary() -> None:
+    from nanobot.smartlight.alarm_evidence import cabinet_description, correlate, lamp_evidence
+
+    now = datetime(2027, 1, 2, 19, 20, 0)
+    # 1) 398.1V single-lamp overvoltage diagnoses neutral break / 380V line voltage risk
+    ev_398 = lamp_evidence(
+        {
+            "hitch_name": "单灯过压",
+            "lamp_post_code": "八达路163",
+            "rtu_code": "07740053",
+            "occur_time": "2027-01-02 18:49:35",
+            "sample_at": "2027-01-02 18:49:35",
+            "voltage": 398.1,
+            "lamp_isp": 0.34,
+            "active_power": 59.56,
+            "power_factor": 0.44,
+            "rated_w": 90,
+        },
+        now,
+        recovered=False,
+    )
+    assert "398.1V" in ev_398["evidence_detail"]["verdict"]
+    assert "接近 380V 线电压" in ev_398["evidence_detail"]["verdict"]
+    assert "零线断线" in ev_398["evidence_detail"]["advice"]
+
+    # 2) Branch leakage alarm includes mA units
+    leak_name, leak_detail = cabinet_description({"hitch_intro": "支路漏电报警(1|1.74/0.5,2|1.40/0.5)"})
+    assert leak_name == "支路漏电报警"
+    assert "告警时1.74mA，基准0.5mA" in leak_detail
+
+    # 3) Multi-circuit status alarm groups >3 bare circuit addresses cleanly instead of 11 period-separated fragments
+    cabs, _ = correlate(
+        [
+            {
+                "alarm_id": "cab-86",
+                "rtu_id": "rtu-86",
+                "rtu_code": "07740086",
+                "hitch_name": "异常亮灯",
+                "hitch_intro": "异常亮灯(1-A-1,1-B-2,1-C-3,2-A-4,2-B-5,2-C-6)",
+                "occur_date": "2027-01-02 18:00:01",
+                "last_date": "2027-01-02 18:00:01",
+                "patrol_at": "2027-01-02 19:15:01",
+                "relay_patrol_fresh": True,
+                "incoming_a": 57.53,
+                "outgoing_a": 57.14,
+            }
+        ],
+        [],
+        [],
+        set(),
+        now=now,
+        recovered=True,
+    )
+    assert "涉及第1支路A相第1回路、第1支路B相第2回路、第1支路C相第3回路等 6 条回路。" in cabs[0]["evidence_detail"]["verdict"]
+
+
+
 
 
 
