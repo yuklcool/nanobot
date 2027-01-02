@@ -5354,3 +5354,44 @@ async def test_xinxing_beilu_055_surfaces_all_unresolved_alarms_across_search_pa
     topo = await svc.get_canvas_topology(pole_code="新兴北路055")
     assert topo["poles"][0]["non_current_alarm_names"] == ["欠流报警"]
     assert topo["poles"][0]["arms"][0]["non_current_alarms"] == "欠流报警"
+
+
+@pytest.mark.asyncio
+async def test_diagnosis_client_short_ttl_cache_and_defensive_copy() -> None:
+    from nanobot.smartlight.diagnosis_client import HezhouDiagnosisClient
+
+    calls: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append((req.url.path, req.url.params.get("pageSize", "")))
+        return httpx.Response(
+            200,
+            json={"pageNum": 1, "total": 1, "data": [{"灯杆编号": "光明大道001", "额定功率(W)": 150, "实测功率(W)": 20}]},
+        )
+
+    diag = HezhouDiagnosisClient(
+        base_url="http://10.10.50.138:5100",
+        transport=httpx.MockTransport(handler),
+        cache_ttl_seconds=30.0,
+    )
+    first = await diag.get_live_node_pages(audit=True)
+    initial_calls = len(calls)
+    assert initial_calls == 24
+    # Mutating returned dict/list in-place must never corrupt cached base pages
+    first["power_deviation"][0][0]["所属道路"] = "光明大道"  # type: ignore[index]
+    first["rating_isp"] = ([], 0)
+
+    second = await diag.get_live_node_pages(audit=True)
+    assert len(calls) == initial_calls
+    assert "所属道路" not in second["power_deviation"][0][0]  # type: ignore[index]
+    assert second["rating_isp"] != ([], 0)
+
+    # Selecting one non-meter node fetches ONLY that 1 node at pageSize=50
+    focused = await diag.get_live_node_pages(audit=True, selected="power_deviation")
+    assert len(calls) == initial_calls + 1
+    assert calls[-1] == ("/api/v0/light/power/deviation", "50")
+    assert focused["power_deviation"] is not None
+
+    diag.invalidate_cache()
+    await diag.get_live_node_pages(audit=True)
+    assert len(calls) == initial_calls + 1 + 24

@@ -14,6 +14,7 @@ Rules enforced per ``hezhou_verified_queries.md`` §5:
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
@@ -137,6 +138,15 @@ def health_summary(cards: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _copy_pages(
+    pages: dict[str, tuple[list[dict[str, Any]], int] | None],
+) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
+    return {
+        key: ([dict(row) for row in val[0]], val[1]) if val is not None else None
+        for key, val in pages.items()
+    }
+
+
 class HezhouDiagnosisClient:
     """Bounded async HTTP client for ``http://10.10.50.138:5100/api/v0/light/*``."""
 
@@ -146,11 +156,39 @@ class HezhouDiagnosisClient:
         base_url: str,
         timeout_seconds: float = 6.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        cache_ttl_seconds: float | None = None,
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         # Bound `:5100` fast-endpoint timeout so slow analytics never block live SQL views.
         self._timeout = min(max(1.0, timeout_seconds), 8.0)
         self._transport = transport
+        self._cache_ttl = (45.0 if transport is None else 0.0) if cache_ttl_seconds is None else max(0.0, cache_ttl_seconds)
+        self._audit_cache: tuple[float, dict[str, tuple[list[dict[str, Any]], int] | None]] | None = None
+        self._audit_inflight: tuple[
+            asyncio.AbstractEventLoop,
+            asyncio.Task[dict[str, tuple[list[dict[str, Any]], int] | None]],
+        ] | None = None
+        self._client_loop: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+    def invalidate_cache(self) -> None:
+        self._audit_cache = None
+
+    def _shared_client(self) -> httpx.AsyncClient | None:
+        if self._transport is not None or not self._base_url:
+            return None
+        loop = asyncio.get_running_loop()
+        if self._client_loop is not None:
+            prev_loop, prev_client = self._client_loop
+            if prev_loop is loop and not prev_client.is_closed:
+                return prev_client
+        client = httpx.AsyncClient(
+            base_url=self._base_url,
+            timeout=httpx.Timeout(self._timeout),
+            trust_env=False,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=12),
+        )
+        self._client_loop = (loop, client)
+        return client
 
     @property
     def enabled(self) -> bool:
@@ -241,6 +279,9 @@ class HezhouDiagnosisClient:
         """Fetch a paged `:5100` diagnosis endpoint using camelCase ``pageNum`` & ``pageSize``."""
         if not self._base_url or "abnormal-device" in path:
             return None
+        shared = self._shared_client()
+        if shared is not None:
+            return await self._fetch_page_with_client(shared, path, page_num=page_num, page_size=page_size)
         async with httpx.AsyncClient(
             base_url=self._base_url,
             timeout=httpx.Timeout(self._timeout),
@@ -254,20 +295,12 @@ class HezhouDiagnosisClient:
                 page_size=page_size,
             )
 
-    async def get_live_node_pages(
-        self, *, audit: bool = False, selected: str | None = None,
+    async def _fetch_all_specs(
+        self, specs: list[DiagnosisNodeSpec], selected: str | None,
     ) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
-        """Use the selected page for both count and preview. Bound total wait for slow probes."""
-        specs = [s for s in FAST_DIAGNOSIS_NODES if s.path and (audit or s.node in {
-            "power_deviation", "dimming_zero", "lamppost_coplog", "electric_mutation", "coords_quality",
-        })]
-        if not self._base_url:
-            return {spec.node: None for spec in specs}
-        async with httpx.AsyncClient(
-            base_url=self._base_url, timeout=httpx.Timeout(self._timeout), trust_env=False, transport=self._transport,
-        ) as client:
-            gate = asyncio.Semaphore(6)
+        gate = asyncio.Semaphore(12)
 
+        async def run_with_client(client: httpx.AsyncClient) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
             async def fetch(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
                 async with gate:
                     size = 50 if selected == spec.node else 3 if spec.node == "power_deviation" else 1
@@ -283,7 +316,59 @@ class HezhouDiagnosisClient:
                     return None
 
             results = await asyncio.gather(*(bounded(s) for s in specs))
-        return {spec.node: res for spec, res in zip(specs, results, strict=True)}
+            return {spec.node: res for spec, res in zip(specs, results, strict=True)}
+
+        shared = self._shared_client()
+        if shared is not None:
+            return await run_with_client(shared)
+        async with httpx.AsyncClient(
+            base_url=self._base_url, timeout=httpx.Timeout(self._timeout), trust_env=False, transport=self._transport,
+        ) as client:
+            return await run_with_client(client)
+
+    async def get_live_node_pages(
+        self, *, audit: bool = False, selected: str | None = None,
+    ) -> dict[str, tuple[list[dict[str, Any]], int] | None]:
+        """Use the selected page for both count and preview. Bound total wait for slow probes."""
+        specs = [s for s in FAST_DIAGNOSIS_NODES if s.path and (audit or s.node in {
+            "power_deviation", "dimming_zero", "lamppost_coplog", "electric_mutation", "coords_quality",
+        })]
+        if not self._base_url:
+            return {spec.node: None for spec in specs}
+
+        if audit and self._cache_ttl > 0:
+            cached = self._audit_cache
+            if cached is not None and time.monotonic() - cached[0] < self._cache_ttl:
+                copied = _copy_pages(cached[1])
+                if selected is not None and selected not in METER_CHECKS:
+                    sel_spec = DIAGNOSIS_NODE_BY_KEY.get(selected)
+                    if sel_spec is not None and sel_spec.path:
+                        try:
+                            copied[selected] = await asyncio.wait_for(
+                                self.get_paged(sel_spec.path, page_num=1, page_size=50),
+                                timeout=min(self._timeout, 4.5),
+                            )
+                        except asyncio.TimeoutError:
+                            copied[selected] = None
+                return copied
+
+            if selected is None:
+                loop = asyncio.get_running_loop()
+                if self._audit_inflight is not None and self._audit_inflight[0] is loop and not self._audit_inflight[1].done():
+                    base = await self._audit_inflight[1]
+                    return _copy_pages(base)
+                task = loop.create_task(self._fetch_all_specs(specs, None))
+                self._audit_inflight = (loop, task)
+                try:
+                    base = await task
+                finally:
+                    if self._audit_inflight is not None and self._audit_inflight[1] is task:
+                        self._audit_inflight = None
+                if any(v is not None for v in base.values()):
+                    self._audit_cache = (time.monotonic(), _copy_pages(base))
+                return _copy_pages(base)
+
+        return await self._fetch_all_specs(specs, selected)
 
     async def get_all_paged(
         self,

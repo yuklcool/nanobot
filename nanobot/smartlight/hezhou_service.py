@@ -693,6 +693,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             transport=diagnosis_transport,
         )
         self._alarm_read_cache: tuple[float, set[str], dict[str, Any]] | None = None
+        self._alarm_inflight: tuple[asyncio.AbstractEventLoop, int, asyncio.Task[dict[str, Any]]] | None = None
         self._dispatch_sheets: dict[str, tuple[float, set[str], dict[str, Any]]] = {}
         self._line_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._line_read_lock = asyncio.Lock()
@@ -709,6 +710,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if action in {"briefing", "alarms", "audit", "governance_overview"}:
             self._alarm_read_cache = None
             self._brief_health = None
+            self._diag.invalidate_cache()
         if action in {"governance_overview", "topology", "briefing", "audit", "alarms"}:
             self._line_cache = None
         if action in {"topology", "briefing"}:
@@ -978,6 +980,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             request_id="tool-alarm-summary",
         )
         grouped: dict[str, list[int]] = {}
+        disabled_undisp = 0
         if rows and "total_count" in rows[0]:
             for r in rows:
                 atype = str(r.get("alarm_type") or "未分类报警")
@@ -986,6 +989,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 if only_undisposed and und <= 0:
                     continue
                 grouped[atype] = [und if only_undisposed else tot, und]
+                disabled_undisp += _to_int(r.get("disabled_undisposed_count"))
         else:
             for r in rows:
                 aid = str(r.get("alarm_id") or "")
@@ -1005,7 +1009,12 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         ]
         total_cnt = sum(v[0] for v in grouped.values())
         undisp_cnt = sum(v[1] for v in grouped.values())
-        summary = f"全城共统计{len(grouped)}类报警，合计{total_cnt}条，其中未处置{undisp_cnt}条。"
+        disabled_note = (
+            f"（在用设备{max(0, undisp_cnt - disabled_undisp)}条，另含停用配电箱{disabled_undisp}条）"
+            if disabled_undisp > 0
+            else ""
+        )
+        summary = f"全城共统计{len(grouped)}类报警，合计{total_cnt}条，其中未处置{undisp_cnt}条{disabled_note}。"
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1450,9 +1459,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         return SmartLightReadResult(records=records, summary=summary, source_mode=self.source_mode, truncated=False)
 
     async def schedule(self, *, road: str | None = None) -> SmartLightReadResult:
+        overrides, local_roads = self._ledger.plan_records()
+        today = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
+        renewed_ids = [k for k, v in overrides.items() if (v.get("renewed_end_date") or "") >= today]
         sun_row, plan_rows, cab_rows = await asyncio.gather(
             self._sql.query_one(SUN_CLOCK_SQL, request_id="tool-sched-sun"),
-            self._sql.query(build_q3_3_street_plans_sql(street_name=road), max_rows=200, request_id="tool-sched-plans"),
+            self._sql.query(
+                include_renewed(build_q3_3_street_plans_sql(street_name=road), renewed_ids, "p."),
+                max_rows=200, request_id="tool-sched-plans",
+            ),
             self._sql.query(Q2_1_ALL_CABINETS, max_rows=150, request_id="tool-sched-cabs"),
         )
         sunrise = _fmt_hhmm(sun_row.get("sunrise_time"), "待核")
@@ -1469,6 +1484,31 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             steps = by_plan.setdefault(pname, [])
             if step_desc not in steps:
                 steps.append(step_desc)
+
+        if local_roads and sunrise != "待核" and sunset != "待核":
+            for rname, rec in local_roads.items():
+                if rec.get("end_date", "") < today:
+                    continue
+                if road and road.strip() and road.strip() not in rname:
+                    continue
+                pname = str(rec.get("plan_name") or f"{rname}工作台方案")
+                for st in road_steps(rec, sunset, sunrise):
+                    step_desc = f"{st['clock']} {st.get('target_effects') or '照明灯具'}{st.get('action_label') or ''}".strip()
+                    steps = by_plan.setdefault(pname, [])
+                    if step_desc not in steps:
+                        steps.append(step_desc)
+
+        expired_cnt = 0
+        if not by_plan and self._sql._transport is None:
+            try:
+                exp_row = await self._sql.query_one(
+                    "SELECT COUNT(*)::int AS cnt FROM sl.l_onoff_plan "
+                    "WHERE is_enable = 1 AND end_date < (NOW() AT TIME ZONE 'Asia/Shanghai')::date",
+                    request_id="tool-sched-expired",
+                )
+                expired_cnt = _to_int(exp_row.get("cnt"))
+            except SmartLightError:
+                expired_cnt = 0
 
         raw_records: list[dict[str, Any]] = []
         for pname, steps in by_plan.items():
@@ -1508,14 +1548,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     "对象": road or "全城常规回路",
                     "今日开灯": "待核",
                     "今日关灯": "待核",
-                    "控制方式": "未匹配调光方案",
-                    "状态": "待核",
+                    "控制方式": f"原系统{expired_cnt}套方案已到期，当前无在运行调光方案" if expired_cnt > 0 else "未匹配调光方案",
+                    "状态": "已到期，待续期" if expired_cnt > 0 else "待核",
                 }
             )
 
         records = [make_record("smartlight_schedule", r) for r in raw_records[:MAX_RECORDS]]
+        exp_note = f"（原系统{expired_cnt}套启用方案已到期，当前无在运行调光方案）" if not by_plan and expired_cnt > 0 else ""
         summary = (f"今日当地日落{sunset}、日出{sunrise}，仅作参考。"
-                   f"匹配{len(by_plan)}个方案名称、{len(ext_cabs)}座含外接电保护的箱。计划时刻不代表实测开关时间。")
+                   f"匹配{len(by_plan)}个方案名称{exp_note}、{len(ext_cabs)}座含外接电保护的箱。计划时刻不代表实测开关时间。")
         return SmartLightReadResult(
             records=records,
             summary=summary,
@@ -1992,6 +2033,29 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         unsafe_box=item.get("rtu_code") in unsafe)
 
     async def _load_full_alarms_snapshot(self, request_id: str = "canvas-alarms") -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        rev = self._ledger.revision()
+        if (
+            request_id == "canvas-alarms"
+            and self._alarm_inflight is not None
+            and self._alarm_inflight[0] is loop
+            and self._alarm_inflight[1] == rev
+            and not self._alarm_inflight[2].done()
+        ):
+            return await self._alarm_inflight[2]
+
+        if request_id == "canvas-alarms":
+            task = loop.create_task(self._compute_full_alarms_snapshot(request_id))
+            self._alarm_inflight = (loop, rev, task)
+            try:
+                return await task
+            finally:
+                if self._alarm_inflight is not None and self._alarm_inflight[2] is task:
+                    self._alarm_inflight = None
+
+        return await self._compute_full_alarms_snapshot(request_id)
+
+    async def _compute_full_alarms_snapshot(self, request_id: str = "canvas-alarms") -> dict[str, Any]:
         read_revision = self._ledger.revision()
         configs, bindings = self._ledger.circuit_records()
         boxes = await self._circuit_state() if configs or bindings else []
@@ -5100,7 +5164,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                     raise SmartLightConflictError("告警清单已过期或处置状态已变，请刷新后再导出。")
                 snapshot = pinned[2]
             else:
-                snapshot = handover[1] if handover else await self._load_full_alarms_snapshot()
+                snapshot = handover[1] if handover else (self._recent_alarm_snapshot() or await self._load_full_alarms_snapshot())
             if kind == "noise_fix_sheet":
                 configs = self._ledger.alarm_calibration_configs()
                 return encode_xlsx_export_payload(

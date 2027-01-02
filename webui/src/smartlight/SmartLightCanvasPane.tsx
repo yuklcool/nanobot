@@ -953,10 +953,10 @@ export function SmartLightCanvasPane({
 
         <div className="sl-header-actions ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-[11px]">
           <button type="button" onClick={() => setDirectory("search")} aria-keyshortcuts="Control+k Meta+k"
-            className="inline-flex h-8 min-w-[148px] max-w-[280px] flex-auto items-center gap-1.5 rounded-full border border-border bg-muted/55 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground">
+            className="sl-search-trigger inline-flex h-8 min-w-[110px] max-w-[260px] flex-auto items-center gap-1.5 rounded-full border border-border bg-muted/55 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:bg-card hover:text-foreground">
             <Search className="size-3.5 shrink-0 text-primary" aria-hidden />
             <span className="flex-1 truncate text-left">搜索道路、配电箱、灯杆或告警</span>
-            <kbd className="hidden shrink-0 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">Ctrl+K</kbd>
+            <kbd className="sl-search-kbd hidden shrink-0 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">Ctrl+K</kbd>
           </button>
 
           <button type="button" data-testid="governance-open" onClick={() => openGovernance()}
@@ -1097,7 +1097,7 @@ export function SmartLightCanvasPane({
           ) : null}
 
           <div role="group" aria-label="地图与配电箱监测时段" className="inline-flex h-7 shrink-0 items-center rounded-lg border border-border bg-muted/60 p-0.5">
-            <span className="px-1.5 text-muted-foreground">地图</span>
+            <span className="sl-window-prefix px-1.5 text-muted-foreground">地图</span>
             {[false, true].map(night => (
               <button type="button" key={String(night)} data-testid={night ? "window-replay" : "window-realtime"}
                 title={night ? "查看夜间亮灯时段的设备监测数据" : "查看设备实时监测数据"}
@@ -1342,7 +1342,7 @@ export function SmartLightCanvasPane({
       style={fullscreen ? undefined : { width: `${width}px` }}
       className={cn("flex min-h-0 shrink-0 flex-col", fullscreen
         ? "sl-fullscreen fixed inset-0 z-30 h-dvh w-screen bg-background"
-        : "relative pt-[var(--sidebar-top-inset,0.5rem)] pr-2 pb-2")}
+        : "relative h-full pt-[var(--sidebar-top-inset,0.5rem)] pr-2 pb-2")}
     >
       {!fullscreen && <button
         type="button"

@@ -166,16 +166,41 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 }
 
 @container lighting (max-width: 1120px) {
+  .sl-header [data-testid="smartlight-scale-badge"],
   .sl-navigation .sl-tab-label,
-  .sl-navigation [data-testid="smartlight-ai-synced-pill"] {
+  .sl-navigation [data-testid="smartlight-ai-synced-pill"],
+  .sl-navigation [data-testid="smartlight-mode-badge"],
+  .sl-navigation .sl-window-prefix {
     display: none;
   }
   .sl-navigation .sl-tab-short {
     display: inline;
   }
+  .sl-header .sl-search-trigger {
+    min-width: 108px;
+    max-width: 210px;
+  }
 }
 
-@container lighting (max-width: 780px) {
+@container lighting (max-width: 900px) {
+  .sl-header,
+  .sl-navigation {
+    flex-wrap: nowrap;
+  }
+  .sl-header .sl-search-kbd {
+    display: none;
+  }
+  .sl-header .sl-search-trigger {
+    min-width: 96px;
+    max-width: 168px;
+  }
+}
+
+@container lighting (max-width: 630px) {
+  .sl-header,
+  .sl-navigation {
+    flex-wrap: wrap;
+  }
   .sl-navigation [role="tablist"] {
     width: 100%;
     gap: 0.25rem;
@@ -216,7 +241,7 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
   gap: 0.625rem;
 }
 
-@container canvas (min-width: 700px) {
+@container canvas (min-width: 860px) {
   .sl-kpi-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -415,7 +440,7 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
 
 /* Apply dark / patrol tile filter at the pane level so fractional zoom never creates subpixel tile seams */
 .dark .smartlight-leaflet-shell[data-basemap="street"] .leaflet-tile-pane {
-  filter: brightness(0.88) contrast(1.06);
+  filter: invert(0.9) hue-rotate(185deg) saturate(0.72) brightness(0.88) contrast(1.1);
 }
 
 .smartlight-leaflet-shell[data-basemap="patrol"] .leaflet-tile-pane {
@@ -487,9 +512,25 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
   font-size: 10px;
 }
 
+.smartlight-cabinet-pill[data-stagger="up"] {
+  transform: translate(-50%, -115%);
+}
+
+.smartlight-cabinet-pill[data-stagger="down"] {
+  transform: translate(-50%, 15%);
+}
+
 :is(.smartlight-cabinet-pill, .sl-city-cabinet):is(:hover, :focus-visible, [data-selected="true"]) {
   box-shadow: 0 0 0 2px white, 0 0 0 4px #2563eb, 0 4px 12px rgb(15 23 42 / 48%);
   transform: translate(-50%, -50%) scale(1.08);
+}
+
+.smartlight-cabinet-pill[data-stagger="up"]:is(:hover, :focus-visible, [data-selected="true"]) {
+  transform: translate(-50%, -115%) scale(1.08);
+}
+
+.smartlight-cabinet-pill[data-stagger="down"]:is(:hover, :focus-visible, [data-selected="true"]) {
+  transform: translate(-50%, 15%) scale(1.08);
 }
 
 .smartlight-leaflet-shell:not([data-basemap="street"])

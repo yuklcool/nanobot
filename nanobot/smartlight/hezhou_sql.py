@@ -136,6 +136,24 @@ class HezhouSqlClient:
         self._slots = asyncio.Semaphore(5)
         # Reuse the verified trust store instead of loading CA certificates for each keystroke.
         self._tls = httpx.create_ssl_context(trust_env=False) if transport is None else True
+        self._client_loop: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+    def _shared_client(self) -> httpx.AsyncClient | None:
+        if self._transport is not None:
+            return None
+        loop = asyncio.get_running_loop()
+        if self._client_loop is not None:
+            prev_loop, prev_client = self._client_loop
+            if prev_loop is loop and not prev_client.is_closed:
+                return prev_client
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(self._timeout),
+            trust_env=False,
+            verify=self._tls,
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=6),
+        )
+        self._client_loop = (loop, client)
+        return client
 
     def _headers(self, content_length: int) -> dict[str, str]:
         headers: dict[str, str] = {
@@ -165,17 +183,26 @@ class HezhouSqlClient:
         body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         try:
-            async with self._slots, httpx.AsyncClient(
-                timeout=httpx.Timeout(self._timeout),
-                trust_env=False,
-                transport=self._transport,
-                verify=self._tls,
-            ) as client:
-                response = await client.post(
-                    self._query_url,
-                    content=body_bytes,
-                    headers=self._headers(len(body_bytes)),
-                )
+            shared = self._shared_client()
+            if shared is not None:
+                async with self._slots:
+                    response = await shared.post(
+                        self._query_url,
+                        content=body_bytes,
+                        headers=self._headers(len(body_bytes)),
+                    )
+            else:
+                async with self._slots, httpx.AsyncClient(
+                    timeout=httpx.Timeout(self._timeout),
+                    trust_env=False,
+                    transport=self._transport,
+                    verify=self._tls,
+                ) as client:
+                    response = await client.post(
+                        self._query_url,
+                        content=body_bytes,
+                        headers=self._headers(len(body_bytes)),
+                    )
         except httpx.TimeoutException as exc:
             raise SmartLightUnavailableError("照明实时数据查询超时，请稍后重试。") from exc
         except httpx.HTTPError as exc:
@@ -3049,6 +3076,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(ra.occur_date, ra.last_date)::text AS occur_time,
                    CASE WHEN ra.conduct_statue = 1 THEN 1 ELSE 0 END AS db_disposed_or_recovered,
                    CASE WHEN ra.conduct_statue = 1 THEN 1 ELSE 0 END AS non_current_unresolved,
+                   CASE WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 THEN 1 ELSE 0 END AS is_disabled_device,
                    COALESCE(NULLIF(ra.hitch_intro, ''), d.hitch_name, '控制箱终端告警') AS alarm_info
             FROM sl.r_hitch_alarm ra
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = ra.hitch_dic_id
@@ -3071,6 +3099,11 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(m.occur_date, m.last_date)::text AS occur_time,
                    0 AS db_disposed_or_recovered,
                    0 AS non_current_unresolved,
+                   CASE WHEN m.rtu_name LIKE '停用%' OR EXISTS (
+                       SELECT 1 FROM sl.r_rtu rx
+                       WHERE rx.rtu_id = m.resolved_rtu_id
+                         AND (rx.rtu_name LIKE '停用%' OR COALESCE(rx.usage_type, 0) <> 0)
+                   ) THEN 1 ELSE 0 END AS is_disabled_device,
                    m.alarm_info
             FROM merged_active_lamp_alarms m
             UNION ALL
@@ -3085,6 +3118,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(lr.occur_date, lr.last_date)::text AS occur_time,
                    1 AS db_disposed_or_recovered,
                    0 AS non_current_unresolved,
+                   0 AS is_disabled_device,
                    COALESCE(NULLIF(lr.hitch_intro, ''), d.hitch_name, lr.hitch_name, '单灯运行告警') AS alarm_info
             FROM sl.l_hitch_alarm_report lr
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = lr.hitch_dic_id
@@ -3103,6 +3137,7 @@ def _build_unified_raw_alarms_inner_sql(
                    COALESCE(la.alarm_add_date, la.last_date)::text AS occur_time,
                    1 AS db_disposed_or_recovered,
                    1 AS non_current_unresolved,
+                   CASE WHEN r.rtu_name LIKE '停用%' OR COALESCE(r.usage_type, 0) <> 0 THEN 1 ELSE 0 END AS is_disabled_device,
                    COALESCE(NULLIF(la.hitch_intro, ''), d.hitch_name, '非当前单灯告警') AS alarm_info
             FROM sl.l_hitch_alarm la
             LEFT JOIN sl.b_hitch_dic d ON d.hitch_dic_id = la.hitch_dic_id
@@ -3147,7 +3182,8 @@ def build_alarm_summary_sql(
 {cte_sql}
 SELECT COALESCE(NULLIF(alarm_type, ''), '未分类报警') AS alarm_type,
        COUNT(*) AS total_count,
-       COUNT(*) FILTER (WHERE is_disposed_final = 0) AS undisposed_count
+       COUNT(*) FILTER (WHERE is_disposed_final = 0) AS undisposed_count,
+       COUNT(*) FILTER (WHERE is_disposed_final = 0 AND COALESCE(is_disabled_device, 0) > 0) AS disabled_undisposed_count
 FROM unified_alarms
 GROUP BY COALESCE(NULLIF(alarm_type, ''), '未分类报警')
 ORDER BY undisposed_count DESC, total_count DESC, alarm_type ASC

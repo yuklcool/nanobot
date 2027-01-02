@@ -372,6 +372,24 @@ export function EnergyAuditView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {data?.health_summary && data.health_summary.score != null && (
+            <button
+              type="button"
+              onClick={() => healthRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors",
+                data.health_summary.score >= 75
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                  : data.health_summary.score >= 60
+                    ? "border-orange-500/30 bg-orange-500/10 text-orange-700 hover:bg-orange-500/15 dark:text-orange-300"
+                    : "border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15",
+              )}
+            >
+              <span>健康分 {data.health_summary.score}</span>
+              <span className="opacity-75">({data.health_summary.grade})</span>
+              <span>↓ 28项巡检</span>
+            </button>
+          )}
           <div className="inline-flex flex-wrap gap-1 rounded-xl border border-border/70 bg-muted/60 p-1">
             <button
               type="button"
@@ -731,6 +749,13 @@ export function EnergyAuditView({
           </div>
         </div>
 
+        {data?.health_summary && (
+          <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={(next) => {
+            setFilter(next);
+            if (selectedHealthNode && next !== "all" && next !== activeCard?.category) onSelectHealthNode(null);
+          }} />
+        )}
+
         {data?.plan_checks ? <section className="grid gap-2.5 text-xs sm:grid-cols-2" aria-label="节能方案检查">
           <div className="sl-card flex flex-col justify-between gap-1.5 rounded-xl border-l-4 border-l-orange-500 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -796,13 +821,6 @@ export function EnergyAuditView({
             })}
           </div>
         </section>}
-
-        {data?.health_summary && (
-          <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={(next) => {
-            setFilter(next);
-            if (selectedHealthNode && next !== "all" && next !== activeCard?.category) onSelectHealthNode(null);
-          }} />
-        )}
 
         <div className="sl-health-grid">
           {cards.map((card) => {

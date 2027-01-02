@@ -1069,8 +1069,27 @@ export function LeafletMapCanvas({
         mapRef.current?.panTo([c.lat, c.lng], { animate: hasCanvas2DRef.current, duration: 0.25 });
       }, size, cityPriority[c.status] * 10000);
     }
+    // Stagger closely spaced corridor cabinet pills vertically so neighbor labels never occlude each other.
+    const staggerByKey = new Map<string, "up" | "down">();
+    if (mappedCabinets.length > 1) {
+      const ordered = [...mappedCabinets].sort((a, b) => a.lng - b.lng || a.lat - b.lat);
+      for (let idx = 0; idx < ordered.length; idx++) {
+        const cur = ordered[idx]!;
+        const prev = idx > 0 ? ordered[idx - 1] : undefined;
+        const next = idx + 1 < ordered.length ? ordered[idx + 1] : undefined;
+        const closePrev = Boolean(prev && Math.abs(cur.lng - prev.lng) < 0.0055 && Math.abs(cur.lat - prev.lat) < 0.0024);
+        const closeNext = Boolean(next && Math.abs(cur.lng - next.lng) < 0.0055 && Math.abs(cur.lat - next.lat) < 0.0024);
+        if (closePrev || closeNext) {
+          const prevDir = prev ? staggerByKey.get(prev.cabinet_id || prev.rtu_code) : undefined;
+          staggerByKey.set(cur.cabinet_id || cur.rtu_code, prevDir === "up" ? "down" : "up");
+        }
+      }
+    }
+
     for (const cab of mappedCabinets) {
       const key = cab.cabinet_id || cab.rtu_code;
+      const stagger = staggerByKey.get(key);
+      const staggerAttr = stagger ? ` data-stagger="${stagger}"` : "";
       const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
       const fill = cabinetFillColor(cab.status);
       const kind = resolveCabinetVisualKind(cab.status);
@@ -1083,7 +1102,7 @@ export function LeafletMapCanvas({
         : state || (totalFaults > 0 ? `异常${totalFaults}` : "");
       const testCode = cab.rtu_code || cab.cabinet_code;
       const badge = suffix ? `<span class="sl-cab-badge"><span class="sr-only"> | </span>${escapeHtml(suffix)}</span>` : "";
-      const html = `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}"
+      const html = `<button type="button" data-testid="map-cabinet-${escapeHtml(testCode)}"${staggerAttr}
         data-cabinet-status="${escapeHtml(cab.status)}" data-cabinet-fill="${fill}" data-selected="false" aria-pressed="false"
         class="smartlight-cabinet-pill${kind === "alarm" ? " sl-cab-pulse" : ""}">
         ${cabinetIconSvg(kind, 20)}<span><span class="sr-only">⚡</span>${escapeHtml(shortCode)}</span>${badge}</button>`;
