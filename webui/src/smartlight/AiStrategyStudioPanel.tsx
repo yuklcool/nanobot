@@ -1036,7 +1036,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
         <Sheet open onOpenChange={open => { if (!open) setChecks(undefined); }}>
           <SheetContent className="w-[96vw] space-y-3 overflow-y-auto bg-card p-4 text-xs sm:max-w-[760px] [&>*]:shrink-0">
             <SheetTitle className="pr-9 text-base">昨夜实际亮灯核对</SheetTitle>
-            <SheetDescription>按昨夜最后一次巡检数据对比本方案。历史回执仅供参考，不代表本方案已下发。</SheetDescription>
+            <SheetDescription>按上一轮日落至日出窗口（凌晨时段为本轮夜间至今）最新一次巡检数据对比本方案。历史回执仅供参考，不代表本方案已下发。</SheetDescription>
 
             <p className="rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 font-semibold tabular-nums text-foreground">
               共 {checks.length} 盏（相符 {sameCount} / 有差异 {differences.length} / 待核 {checks.length - sameCount - differences.length}）

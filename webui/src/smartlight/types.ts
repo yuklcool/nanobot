@@ -2048,10 +2048,22 @@ export function normalizeSearch(raw: unknown) {
     }),
     poles: asArray(data.poles).map((v) => {
       const p = asRecord(v);
+      const rawIntr = p.patrol_interruption;
+      const intrRec = rawIntr && typeof rawIntr === "object" && !Array.isArray(rawIntr) ? (rawIntr as Record<string, unknown>) : null;
+      const patrolInterruption = intrRec && asStr(intrRec.last_valid_at)
+        ? {
+            last_valid_at: asStr(intrRec.last_valid_at),
+            first_missed_at: asStr(intrRec.first_missed_at),
+            last_missed_at: asStr(intrRec.last_missed_at),
+            missed_polls: asNum(intrRec.missed_polls, 0),
+          }
+        : undefined;
       return { pole_code: asStr(p.pole_code), road: asStr(p.road), cabinet_code: asStr(p.cabinet_code),
         coord_source: asStr(p.coord_source),
         status: asStr(p.status), alarms: asStr(p.alarms), non_current_alarms: asStr(p.non_current_alarms),
         sub_status: asStr(p.sub_status),
+        last_report_at: asStr(p.last_report_at),
+        ...(patrolInterruption ? { patrol_interruption: patrolInterruption } : {}),
         has_coplog: typeof p.has_coplog === "boolean" ? p.has_coplog : undefined,
         historical_reading: asBool(p.historical_reading) };
     }),

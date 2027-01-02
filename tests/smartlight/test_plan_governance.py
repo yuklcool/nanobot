@@ -228,6 +228,8 @@ async def test_center_round_trip_per_domain_and_seven_sheets(tmp_path: Path) -> 
         assert b"359W" in wb.read("xl/worksheets/sheet7.xml")
         assert b"111.512345" in wb.read("xl/worksheets/sheet3.xml")
         assert b"11.2" in wb.read("xl/worksheets/sheet4.xml")
+        assert b"1-A-" not in wb.read("xl/worksheets/sheet4.xml")
+        assert b"1-A-" not in wb.read("xl/worksheets/sheet5.xml")
         assert b"2027-12-31" in wb.read("xl/worksheets/sheet6.xml")
         assert all(b"plan_false" not in wb.read(f) for f in wb.namelist())
     await svc.run(action="restore_all", domain="power", alone_lamp_id="a")

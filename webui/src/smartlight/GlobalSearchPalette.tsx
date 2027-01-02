@@ -5,8 +5,8 @@ import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
 import { cabinetGroup, cabinetLabels, cabinetReadings, normalizeSearch, type CanvasPoleStatus, type DirectoryActions, type SmartLightCanvasFocusTarget } from "./types";
-import { poleStatusLabel } from "./map-geometry";
-import { cabinetIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind, type PoleVisualKind } from "./map-icons";
+import { patrolHHMM, poleStatusLabel } from "./map-geometry";
+import { cabinetIconSvg, poleNearIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind, type PoleVisualKind } from "./map-icons";
 
 const recentKey = "smartlight_recent_searches";
 const recentLimit = 6;
@@ -68,15 +68,22 @@ function hits(raw: unknown): Hit[] {
       const pole = { ...p, status: p.status as CanvasPoleStatus };
       const kind = resolvePoleVisualKind(pole);
       const label = poleStatusLabel(pole);
+      const interruption = p.patrol_interruption;
+      const reportInfo = interruption?.last_valid_at
+        ? `${patrolHHMM(interruption.last_valid_at)} 正常亮灯 → ${patrolHHMM(interruption.last_missed_at) || "随后"} 查询无响应`
+        : p.last_report_at
+          ? `${p.sub_status === "controller_offline" ? "离线查询 " : p.historical_reading ? "历史读数 " : "巡测 "}${p.last_report_at}`
+          : "";
       return {
         group: "灯杆", title: p.pole_code, poleCode: p.pole_code, focus: { road: p.road || undefined, pole_code: p.pole_code },
+        icon: poleNearIconSvg(kind, 18),
         badge: Object.hasOwn(poleTone, kind) ? {
           label,
           tone: poleTone[kind],
         } : { label: "未知", tone: poleTone.unmonitored },
         detail: [!p.pole_code.startsWith(p.road) && p.road, p.cabinet_code && "配电箱 " + p.cabinet_code,
           p.coord_source === "interpolated" ? "估算位置" : p.coord_source === "map_picked" ? "手动标注位置"
-            : !p.coord_source && "无坐标", p.alarms, p.non_current_alarms && "历史未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
+            : !p.coord_source && "无坐标", reportInfo, p.alarms, p.non_current_alarms && "历史未解除：" + p.non_current_alarms].filter(Boolean).join(" / "),
       };
     }),
     ...data.alarms.map((a) => {

@@ -278,7 +278,7 @@ def _workbook(data: Row) -> Row:
     bindings: list[list[Any]] = []
     for box in data["circuits"]["boxes"]:
         addresses = {
-            c["rturoad_id"]: f"{c['addr']}（{circuit_location(c['addr'])}）" if "-" in str(c["addr"]) else c["addr"]
+            c["rturoad_id"]: circuit_location(str(c["addr"])) if "-" in str(c["addr"]) else c["addr"]
             for c in box["circuits"]
         }
         for c in box["circuits"]:

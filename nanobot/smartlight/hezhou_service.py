@@ -4924,7 +4924,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 continue
             addr = str(r.get("回路") or "")
             if re.fullmatch(r"\d+-[ABC]-\d+", addr):
-                r = {**r, "回路": f"{addr}（{circuit_location(addr)}）"}
+                r = {**r, "回路": circuit_location(addr)}
             out_gaps.append(r)
         return out_gaps, original
 

@@ -3889,8 +3889,21 @@ describe("Lighting asset shortcuts", () => {
     const base = socket.autoRespond!;
     socket.autoRespond = (action, payload) => action === "smartlight.canvas.global_search" ? {
       cabinets: [{ cabinet_code: "A1", name: "测试箱", status: "offline" }],
-      poles: states.map(([status, sub_status], i) => ({ pole_code: "测试杆" + i, status, sub_status,
-        has_coplog: sub_status !== "no_controller" })),
+      poles: states.map(([status, sub_status], i) => ({
+        pole_code: "测试杆" + i,
+        status,
+        sub_status,
+        has_coplog: sub_status !== "no_controller",
+        ...(i === 2 ? {
+          last_report_at: "2027-01-02 21:20:10",
+          patrol_interruption: {
+            last_valid_at: "2027-01-02 21:20:10",
+            first_missed_at: "2027-01-02 22:00:03",
+            last_missed_at: "2027-01-02 22:00:03",
+            missed_polls: 1,
+          },
+        } : i === 0 ? { last_report_at: "2027-01-03 00:10:05" } : {}),
+      })),
     } : base(action, payload);
     fireEvent.keyDown(await screen.findByTestId("briefing-kpi-rtu"), { key: "k", ctrlKey: true });
     fireEvent.change(await screen.findByLabelText("搜索道路、配电箱、灯杆或告警"), { target: { value: "测试" } });
@@ -3899,8 +3912,11 @@ describe("Lighting asset shortcuts", () => {
     expect(box.closest("button")?.querySelector('svg[width="16"] rect')).toHaveAttribute("fill", "#334155");
     states.forEach(([, subStatus, label], i) => {
       const row = dialog.getByText("测试杆" + i).closest("button")!;
+      expect(row.querySelector('svg[width="18"]')).not.toBeNull();
       const badge = within(row).getByText(new RegExp(label));
       expect(badge).toHaveClass("rounded-full");
+      if (i === 2) expect(row).toHaveTextContent("21:20 正常亮灯 → 22:00 查询无响应");
+      if (i === 0) expect(row).toHaveTextContent("离线查询 2027-01-03 00:10:05");
       if (subStatus === "daytime_energized") expect(badge).toHaveClass("bg-blue-500/10");
       if (subStatus === "daytime_unmonitored") expect(badge).toHaveClass("bg-muted");
     });
