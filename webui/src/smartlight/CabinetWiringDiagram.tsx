@@ -296,8 +296,9 @@ export function CabinetWiringDiagram({
                 onSelect(isSelected && !selection?.circuit ? null : key);
               }}
               className={cn(
-                "w-full rounded-xl border border-border border-l-4 border-l-primary bg-muted/35 p-3 text-left transition-colors enabled:hover:border-primary disabled:cursor-not-allowed disabled:bg-muted/50 disabled:text-muted-foreground",
-                relayOtherOnly && !r.alarm && "border-dashed border-l-muted-foreground bg-muted/25 text-muted-foreground",
+                "w-full rounded-xl border border-border border-l-4 bg-muted/35 p-3 text-left transition-colors enabled:hover:border-primary disabled:cursor-not-allowed disabled:bg-muted/50 disabled:text-muted-foreground",
+                mismatch ? "border-l-orange-500" : "border-l-primary",
+                relayOtherOnly && !r.alarm && !mismatch && "border-dashed border-l-muted-foreground bg-muted/25 text-muted-foreground",
                 (isSelected || connected) && "border-primary bg-primary/10 ring-1 ring-inset ring-primary/30",
               )}
             >
@@ -305,7 +306,11 @@ export function CabinetWiringDiagram({
                 <span>支路 {r.relay_no}{r.name && r.name !== r.relay_no ? " " + r.name.replace(/^支路\s*\d+/, "") : ""}</span>
                 <span className={cn(
                   "rounded px-1.5 py-0.5 text-[11px] font-semibold",
-                  r.state === "合闸" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-card text-muted-foreground",
+                  r.state === "合闸"
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : mismatch
+                      ? "bg-orange-500/15 text-orange-800 dark:text-orange-300"
+                      : "bg-card text-muted-foreground",
                 )}>
                   {r.state === "未知" ? "状态待回传" : "已" + r.state}
                 </span>

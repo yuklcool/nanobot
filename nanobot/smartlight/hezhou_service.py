@@ -2847,8 +2847,19 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         for pole in candidates:
             if "arms" in pole:
                 _restore_interrupted_pole(pole, samples, daytime=daytime)
-            elif any(str(key) in samples for key in pole.get("alone_lamp_ids") or []):
+            elif matched := [samples[str(key)] for key in pole.get("alone_lamp_ids") or [] if str(key) in samples]:
                 _mark_interrupted(pole, daytime=daytime)
+                latest = max(matched, key=lambda s: (str(s.get("valid_at") or ""), int(s.get("missed_polls") or 0)))
+                valid_at = str(latest["valid_at"]).split(".")[0]
+                pole.update(
+                    last_report_at=valid_at,
+                    patrol_interruption={
+                        "last_valid_at": valid_at,
+                        "first_missed_at": str(latest["first_missed_at"])[:19] if latest.get("first_missed_at") else None,
+                        "last_missed_at": str(latest["last_missed_at"])[:19] if latest.get("last_missed_at") else None,
+                        "missed_polls": _to_int(latest.get("missed_polls")),
+                    },
+                )
 
     async def get_canvas_topology(
         self,
@@ -4947,6 +4958,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             await self._locate_poles(poles)
         for pole in poles:
             pole.pop("alone_lamp_ids", None)
+            if pole.get("last_report_at"):
+                pole["last_report_at"] = str(pole["last_report_at"]).split(".")[0]
         return search_results(
             query, limit, _parse_json_list(assets.get("streets")), _parse_json_list(assets.get("cabinets")),
             poles, clusters,

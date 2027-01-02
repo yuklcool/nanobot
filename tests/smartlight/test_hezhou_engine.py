@@ -6054,6 +6054,78 @@ def test_severe_undervoltage_dark_and_overcurrent_evidence_and_patrol() -> None:
     assert by_name["单灯欠压"]["tag"] == "供电严重欠压"
 
 
+@pytest.mark.asyncio
+async def test_global_search_strips_fractional_timestamps_and_syncs_interrupted_pole(tmp_path):
+    svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path)
+
+    async def fake_query_one(sql: str, *, request_id: str = ""):
+        assert request_id == "search-assets"
+        return {
+            "is_daytime_cut": False,
+            "sunrise_time": "07:18",
+            "sunset_time": "17:58",
+            "streets": [],
+            "cabinets": [],
+            "poles": [
+                {
+                    "pole_code": "光明大道002",
+                    "road": "光明大道",
+                    "cabinet_code": "0004",
+                    "status": "lit",
+                    "sub_status": "normal",
+                    "last_report_at": "2027-01-03 00:20:07.838",
+                    "alone_lamp_ids": ["al1"],
+                },
+                {
+                    "pole_code": "景观大道122",
+                    "road": "景观大道",
+                    "cabinet_code": "0002",
+                    "status": "unlit",
+                    "sub_status": "controller_offline",
+                    "last_report_at": "2027-01-02 22:00:03.543",
+                    "alone_lamp_ids": ["al2"],
+                },
+            ],
+        }
+
+    async def fake_query(sql: str, *, max_rows: int = 500, request_id: str = ""):
+        if request_id == "topology-night-interrupted":
+            return [
+                {
+                    "alone_lamp_id": "al2",
+                    "valid_at": "2027-01-02 21:20:10.412",
+                    "first_missed_at": "2027-01-02 22:00:03.543",
+                    "last_missed_at": "2027-01-02 22:00:03.543",
+                    "missed_polls": 1,
+                }
+            ]
+        return []
+
+    async def fake_clusters():
+        return []
+
+    async def fake_locate(_poles):
+        return None
+
+    svc._sql.query_one = fake_query_one  # type: ignore[method-assign]
+    svc._sql.query = fake_query  # type: ignore[method-assign]
+    svc._active_search_clusters = fake_clusters  # type: ignore[method-assign]
+    svc._locate_poles = fake_locate  # type: ignore[method-assign]
+    svc._clock = lambda: datetime(2027, 1, 3, 2, 30, tzinfo=timezone(timedelta(hours=8)))
+
+    res = await svc.get_canvas_global_search(query="大道", limit=8)
+    poles = {p["pole_code"]: p for p in res["poles"]}
+    assert poles["光明大道002"]["last_report_at"] == "2027-01-03 00:20:07"
+    assert poles["景观大道122"]["sub_status"] == "night_interrupted"
+    assert poles["景观大道122"]["last_report_at"] == "2027-01-02 21:20:10"
+    assert poles["景观大道122"]["patrol_interruption"] == {
+        "last_valid_at": "2027-01-02 21:20:10",
+        "first_missed_at": "2027-01-02 22:00:03",
+        "last_missed_at": "2027-01-02 22:00:03",
+        "missed_polls": 1,
+    }
+
+
 
 
 
