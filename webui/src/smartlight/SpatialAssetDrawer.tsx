@@ -2,6 +2,7 @@ import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { triggerCsvDownload } from "./xlsx-download";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
+import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import type { CoordinateActions } from "./CoordGovernanceDrawer";
 import { balanceText, cabinetLabels, currentText, type CreateRepair } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
@@ -240,6 +241,26 @@ export function SpatialAssetDrawer({
     );
   }, [cabinets, normalizedQuery]);
 
+  const cabinetRows = activeTab === "cabinets" ? filteredCabinets.map(cab => {
+    const localPoles = coveragePoles.filter(p => poleBelongsToCabinet(p, cab));
+    const localFaults = localPoles.filter(p => isPoleFaultStatus(p.status)).length;
+    return {
+      cab, roadPolesCount: cab.road_poles ?? localPoles.length, roadFaults: cab.road_fault_poles ?? localFaults,
+      totalPolesCount: cab.total_poles ?? cab.downstream_poles ?? localPoles.length,
+      totalFaultsCount: cab.total_fault_poles ?? cab.downstream_faults ?? localFaults,
+    };
+  }) : [];
+
+  function exportCabinets() {
+    triggerCsvDownload("当前视野配电箱清单.csv", [
+      ["箱号", "终端号", "配电箱名称", "所属道路", "运行状态", "进线电流(A)", "异常杆数", "总杆数"],
+      ...cabinetRows.map(({ cab, totalPolesCount, totalFaultsCount }) => [
+        cab.cabinet_code, cab.rtu_code, cab.name, cab.registered_road || cab.road,
+        cabinetBadge(cab, totalPolesCount, totalFaultsCount).text, cab.total_current_a, totalFaultsCount, totalPolesCount,
+      ]),
+    ]);
+  }
+
   const filteredPoles = useMemo(() => {
     return [...matchedPoles].sort((a, b) => {
       if (faultFirstSort) {
@@ -331,6 +352,12 @@ export function SpatialAssetDrawer({
               className="h-7 w-full rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
           </div>
+          {activeTab === "cabinets" && (
+            <button type="button" data-testid="spatial-cabinets-export-csv" disabled={!filteredCabinets.length} onClick={exportCabinets}
+              className="h-7 shrink-0 whitespace-nowrap rounded-md border px-1.5 text-[11px] font-medium hover:bg-accent disabled:opacity-50">
+              导出箱体 CSV
+            </button>
+          )}
           {activeTab === "poles" && <>
             <button
               type="button"
@@ -469,19 +496,11 @@ export function SpatialAssetDrawer({
             />
           ) : (
             <div className="space-y-1.5">
-              {filteredCabinets.map((cab) => {
+              {cabinetRows.map(({ cab, roadPolesCount, totalPolesCount, totalFaultsCount, roadFaults }) => {
                 const key = cab.cabinet_id || cab.rtu_code;
                 const isSelected =
                   selectedEntity?.kind === "cabinet"
                   && (selectedEntity.item.cabinet_id || selectedEntity.item.rtu_code) === key;
-                const localPoles = coveragePoles.filter((p) => poleBelongsToCabinet(p, cab));
-                const roadPolesCount = cab.road_poles ?? localPoles.length;
-                const totalPolesCount = cab.total_poles ?? cab.downstream_poles ?? localPoles.length;
-                const totalFaultsCount =
-                  cab.total_fault_poles
-                  ?? cab.downstream_faults
-                  ?? localPoles.filter((p) => isPoleFaultStatus(p.status)).length;
-                const roadFaults = cab.road_fault_poles ?? localPoles.filter((p) => isPoleFaultStatus(p.status)).length;
                 const hasCrossStreetMore =
                   scopeMode === "road" && totalPolesCount > roadPolesCount;
 
@@ -771,6 +790,21 @@ function CopyDeviceCode({ code }: { code: string }) {
   </button>;
 }
 
+function cabinetBadge(cabinet: CanvasCabinetNode, totalPoles: number | undefined, totalFaults: number) {
+  return cabinet.status === "disabled"
+      ? { text: "停用", cls: "bg-muted text-muted-foreground" }
+      : cabinet.status === "offline"
+      ? { text: "离线", cls: "bg-destructive text-destructive-foreground" }
+      : cabinet.status === "alarm" || cabinet.alarm_count > 0
+        ? { text: `箱体告警 ${cabinet.alarm_count} 条`, cls: "bg-destructive text-destructive-foreground" }
+        : cabinet.status === "downstream_warn" || totalFaults > 0
+          ? {
+              text: cabinetLabels.downstream_warn,
+              cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200",
+            }
+          : { text: totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy, cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+}
+
 function PinnedCabinetInspector({
   cabinet,
   poles,
@@ -803,19 +837,7 @@ function PinnedCabinetInspector({
     && typeof totalPoles === "number"
     && totalPoles > roadPoles;
 
-  const statusBadge =
-    cabinet.status === "disabled"
-      ? { text: "停用", cls: "bg-muted text-muted-foreground" }
-      : cabinet.status === "offline"
-      ? { text: "离线", cls: "bg-destructive text-destructive-foreground" }
-      : cabinet.status === "alarm" || cabinet.alarm_count > 0
-        ? { text: `箱体告警 ${cabinet.alarm_count} 条`, cls: "bg-destructive text-destructive-foreground" }
-        : cabinet.status === "downstream_warn" || totalFaults > 0
-          ? {
-              text: cabinetLabels.downstream_warn,
-              cls: "bg-orange-500/20 text-orange-800 dark:text-orange-200",
-            }
-          : { text: totalPoles === 0 ? cabinetLabels.unmounted : cabinetLabels.healthy, cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" };
+  const statusBadge = cabinetBadge(cabinet, totalPoles, totalFaults);
 
   const phaseRows = useMemo(() => {
     const wiringPhases = cabinet.wiring?.phases ?? [];
@@ -838,6 +860,16 @@ function PinnedCabinetInspector({
       };
     });
   }, [cabinet.i_a, cabinet.i_b, cabinet.i_c, cabinet.u_a, cabinet.u_b, cabinet.u_c, cabinet.wiring?.phases]);
+
+  const historical = cabinet.status === "offline" || cabinet.status === "disabled";
+  const { copied, copy } = useCopyFeedback([
+    `【配电箱 ${cabinet.cabinet_code || "待核实"}】${cabinet.name}`,
+    `终端号：${cabinet.rtu_code || "待核实"}，所属道路：${cabinet.registered_road || cabinet.road || "待核实"}`,
+    `运行状态：${statusBadge.text}，${historical ? "历史巡测" : "巡测"}时间：${cabinet.cop_date || "暂无"}`,
+    phaseRows.map(p => [p.label, p.voltage == null ? "暂无" : p.voltage.toFixed(1) + " V", "/",
+      p.current == null ? "暂无" : p.current.toFixed(2) + " A"].join(" ")).join("，"),
+    `下游共 ${totalPoles ?? localCabPoles.length} 杆，异常 ${totalFaults} 杆`,
+  ].join("\n"));
 
   const relaySummary = useMemo(() => {
     const relays = cabinet.wiring?.relays ?? [];
@@ -902,6 +934,10 @@ function PinnedCabinetInspector({
           <span className="flex min-w-0 flex-wrap items-center gap-1">
             <span className="break-words text-sm font-bold text-foreground">{cabinet.name}</span>
             <CopyDeviceCode key={cabinet.rtu_code || cabinet.cabinet_code} code={cabinet.rtu_code || cabinet.cabinet_code} />
+            <button type="button" data-testid="spatial-cabinet-copy-summary" onClick={copy}
+              className="shrink-0 rounded px-1.5 py-1 text-xs text-primary hover:bg-accent">
+              {copied ? "已复制" : "复制箱体摘要"}
+            </button>
           </span>
           <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium", statusBadge.cls)}>
             {statusBadge.text}

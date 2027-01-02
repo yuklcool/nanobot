@@ -23,6 +23,11 @@ const POLE_COL_KEYS = ["杆号", "灯杆编号", "灯杆名称", "路灯杆", "p
 const CAB_COL_KEYS = ["RTU编号", "控制箱编码", "控制箱编号", "配电箱编号", "配电箱编码", "终端编号", "箱号", "rtu_code", "cabinet_code"];
 const ROAD_COL_KEYS = ["道路名称", "街道名称", "道路", "路段", "所属道路", "街道", "road", "street_name"];
 
+const healthCategories: Record<string, string> = {
+  safety: "安全与供电隐患", hardware: "光源与硬件衰减", meter: "计量与电表健康", records: "通信与档案完整性",
+};
+const riskLabels: Record<string, string> = { critical: "紧急", high: "高", medium: "中", low: "低" };
+
 function severityBadgeClass(sev: string): string {
   if (sev === "critical" || sev === "high") return "bg-destructive text-destructive-foreground";
   if (sev === "medium") return "bg-orange-500/20 text-orange-800 dark:text-orange-200";
@@ -244,6 +249,14 @@ export function EnergyAuditView({
   const showAllChecks = allChecks || activeCard?.count === 0 || categoryCards.every(c => !c.count);
   const cards = showAllChecks ? categoryCards : issueCards;
   const detailVisible = filter === "all" || filter === activeCard?.category;
+
+  function exportHealth() {
+    triggerCsvDownload("照明健康体检清单.csv", [
+      ["分类", "检查项名称", "风险等级", "异常数量", "说明", "处理建议"],
+      ...cards.map(c => [healthCategories[c.category ?? ""] ?? "未分类", c.title, riskLabels[c.severity] ?? "待核实",
+        c.available === false ? "获取失败" : c.count, c.summary, c.advice]),
+    ]);
+  }
 
   useEffect(() => {
     if (selectedHealthNode && activeCard?.category && filter !== "all" && filter !== activeCard.category) setFilter("all");
@@ -677,6 +690,10 @@ export function EnergyAuditView({
       <div ref={healthRef} className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
           <span className="text-foreground">设备隐患巡检</span>
+          <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+            data-testid="audit-health-export-csv" disabled={!cards.length} onClick={exportHealth}>
+            <Download className="size-3.5" aria-hidden />导出体检 CSV
+          </Button>
           <FilterPills label="检查项显示范围" value={showAllChecks ? "all" : "issues"}
             options={[["issues", "仅看有异常项", issueCards.length], ["all", "全部检查项", categoryCards.length]]}
             onChange={key => {

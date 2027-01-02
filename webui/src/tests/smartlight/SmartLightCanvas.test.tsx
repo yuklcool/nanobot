@@ -1411,6 +1411,47 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     }
   });
 
+  it("exports matching cabinets with full downstream counts and measured zero current", async () => {
+    const data = makeCorridorTopology();
+    Object.assign(data.cabinets[0], { name: "东,箱", rtu_code: "01234567", registered_road: "东街",
+      total_current_a: 0, total_poles: 42, total_fault_poles: 6, road_poles: 2, road_fault_poles: 1 });
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-cabinets"));
+    const search = screen.getByTestId("drawer-local-search");
+    fireEvent.change(search, { target: { value: "01234567" } });
+    const button = screen.getByTestId("spatial-cabinets-export-csv");
+    expect(await downloadCsv(button, "当前视野配电箱清单.csv")).toEqual([
+      "箱号,终端号,配电箱名称,所属道路,运行状态,进线电流(A),异常杆数,总杆数",
+      '0084,01234567,"东,箱",东街,箱体告警 2 条,0,6,42',
+    ]);
+    fireEvent.change(search, { target: { value: "无匹配" } });
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    expect(screen.queryByTestId("spatial-cabinets-export-csv")).toBeNull();
+  });
+
+  it("copies cabinet identity, timestamped phase readings and full downstream counts", async () => {
+    const data = makeCorridorTopology();
+    const cabinet = data.cabinets[0]!;
+    Object.assign(cabinet, { registered_road: "东街", total_poles: 42, total_fault_poles: 6, u_c: undefined });
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<ToastProvider><TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    fireEvent.click(screen.getByTestId("drawer-tab-detail"));
+    const copy = screen.getByTestId("spatial-cabinet-copy-summary");
+    expect(copy).toHaveTextContent("复制箱体摘要");
+    fireEvent.click(copy);
+    await waitFor(() => expect(copy).toHaveTextContent("已复制"));
+    expect(write).toHaveBeenCalledWith([
+      "【配电箱 0084】桃源路1#配电箱",
+      `终端号：${cabinet.rtu_code}，所属道路：东街`,
+      "运行状态：箱体告警 2 条，巡测时间：2026-12-25 23:45:00",
+      "A相 228.1 V / 0.00 A，B相 229.0 V / 12.30 A，C相 暂无 / 11.80 A",
+      "下游共 42 杆，异常 6 杆",
+    ].join("\n"));
+  });
+
   it("exports filtered poles in the selected order beyond the visible page", async () => {
     const data = makeCorridorTopology(84);
     data.poles.forEach((pole, i) => Object.assign(pole, {
@@ -3157,6 +3198,43 @@ describe("Tabs 3, 4, 5 Safety & Consistency Unit Tests", () => {
     }
   });
 
+  it("exports all sorted alarm matches beyond the page after type, order and search filters", async () => {
+    const base = { kind: "cabinet", severity: "critical", alarm_name: "支路漏电", road: "东街", rtu_code: "0012",
+      sample_poles: ["东路001"], related_poles: ["东路001", "东路002"], evidence: "漏电,待核",
+      alarm_last_at: "2027-02-01 06:00" };
+    const data = normalizeAlarms({ clusters: [
+      ...Array.from({ length: 31 }, (_, i) => ({ ...base, event_id: "C" + i, title: "箱" + i,
+        alarm_first_at: "2027-01-" + String(i + 1).padStart(2, "0") + " 20:00" })),
+      { ...base, event_id: "assigned" }, { ...base, event_id: "west", road: "西路" },
+      { ...base, event_id: "other", alarm_name: "断路" }, { ...base, event_id: "lamp", kind: "lamp" },
+    ] });
+    const board = normalizeWorkBoard({ notes: [], orders: [
+      { source_kind: "alarm_cluster", source_ref: "assigned", status: "in_progress" },
+      { source_kind: "alarm_cluster", source_ref: "C0", status: "closed" },
+    ] });
+    const panel = (filter: CanvasAlarmFilter) => <ToastProvider>
+      <AlarmsFunnelView data={data} board={board} filter={filter} loading={false} onFilterChange={vi.fn()}
+        onDispose={vi.fn()} onNavigateTab={vi.fn()} onExportRepairXlsx={vi.fn()} onSendPrompt={vi.fn()} />
+    </ToastProvider>;
+    const view = render(panel("cabinet"));
+    fireEvent.click(screen.getByTestId("alarms-unassigned-toggle"));
+    fireEvent.click(within(screen.getByTestId("alarms-type-pills")).getByText(/支路漏电/));
+    const search = screen.getByLabelText("搜索告警");
+    fireEvent.change(search, { target: { value: "东街" } });
+    fireEvent.change(screen.getByTestId("alarms-sort-select"), { target: { value: "newest" } });
+    expect(screen.getAllByTestId(/^alarm-cluster-/)).toHaveLength(30);
+    const button = screen.getByTestId("alarms-export-filtered-csv");
+    const csv = await downloadCsv(button, "当前筛选告警清单.csv");
+    expect(csv).toHaveLength(32);
+    expect(csv[0]).toBe("优先级,分类,告警标题,告警类型,所属道路,配电箱,关联灯杆,首次告警时间,最近上报时间,核验依据,工单状态");
+    expect(csv[1]).toBe('紧急,配电箱告警,箱30,支路漏电,东街,0012,东路001、东路002,2027-01-31 20:00,2027-02-01 06:00,"漏电,待核",未转工单');
+    expect(csv.at(-1)).toContain('箱0,支路漏电,东街,0012,东路001、东路002,2027-01-01 20:00,2027-02-01 06:00,"漏电,待核",已关闭');
+    fireEvent.change(search, { target: { value: "无匹配" } });
+    expect(button).toBeDisabled();
+    view.rerender(panel("plan_false"));
+    expect(screen.queryByTestId("alarms-export-filtered-csv")).toBeNull();
+  });
+
   it("filters only pending alarms with open linked orders and copies a verdict or raw evidence", async () => {
     const data = normalizeAlarms({ clusters: [
       { event_id: "A", kind: "cabinet", title: "甲箱停电" },
@@ -3717,6 +3795,30 @@ describe("SmartLight shift operations", () => {
     expect(panel.getByText("匹配 1 条")).toBeVisible();
     fireEvent.change(input, { target: { value: "未匹配" } });
     expect(panel.getByText("前 50 条预览中未找到匹配记录，可导出完整清单核对。")).toBeVisible();
+  });
+
+  it("exports visible health checks for the chosen dimension without counting unavailable checks as clean", async () => {
+    const data = normalizeAudit({
+      health_summary: { dimensions: [{ category: "safety", title: "安全与供电隐患" }, { category: "meter", title: "计量与电表健康" }] },
+      health_cards: [
+        { node: "ok", category: "safety", title: "正常", count: 0 },
+        { node: "leak", category: "safety", title: "漏电", severity: "high", count: 3, summary: "支路漏电", advice: "检查绝缘" },
+        { node: "unknown", category: "safety", title: "缺相", severity: "medium", available: false },
+        { node: "other", category: "records", title: "缺位置", count: 2 },
+      ],
+    });
+    render(<ToastProvider><EnergyAuditView data={data} chartMode="rate" loading={false}
+      selectedHealthNode={null} onSelectHealthNode={vi.fn()} onSelectChartMode={vi.fn()}
+      onExportXlsx={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    fireEvent.click(screen.getByText("安全与供电"));
+    const button = screen.getByTestId("audit-health-export-csv");
+    expect(await downloadCsv(button, "照明健康体检清单.csv")).toEqual([
+      "分类,检查项名称,风险等级,异常数量,说明,处理建议",
+      "安全与供电隐患,漏电,高,3,支路漏电,检查绝缘",
+      "安全与供电隐患,缺相,中,获取失败,,",
+    ]);
+    fireEvent.click(screen.getByText("计量电表"));
+    expect(button).toBeDisabled();
   });
 
   it("keeps unavailable and focused checks visible and searches only the current health preview", () => {

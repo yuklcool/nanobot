@@ -558,6 +558,24 @@ export function AlarmsFunnelView({
     [r.road, r.pole || "杆号待核", r.cabinet || "箱号待核", r.effect, r.since]
       .some(field => field.toLowerCase().includes(ledgerTerm))) : [];
 
+  function exportFilteredAlarms() {
+    triggerCsvDownload("当前筛选告警清单.csv", [
+      ["优先级", "分类", "告警标题", "告警类型", "所属道路", "配电箱", "关联灯杆", "首次告警时间", "最近上报时间", "核验依据", "工单状态"],
+      ...filteredClusters.map(c => {
+        const order = orders.get(c.event_id);
+        const target = buildTopologyFocusForCluster(c);
+        const poles = c.related_poles?.length ? c.related_poles : c.sample_poles;
+        return [
+          severityBadge(c.severity).label, c.kind === "recovered" ? "已退出实时" : kindLabel(c.kind),
+          c.title, alarmTypeName(c), target.road || c.road, c.rtu_code || target.cabinet_code,
+          poles.join("、") || target.pole_code, c.alarm_first_at, c.alarm_last_at,
+          c.evidence || Object.values(c.evidence_detail ?? {}).join("；"),
+          order ? repairStates[order.status] : board ? "未转工单" : "待核实",
+        ];
+      }),
+    ]);
+  }
+
   function exportLedger() {
     triggerCsvDownload("长期离线灯杆清单.csv", [
       ["灯杆编号", "所属道路", "配电箱", "灯臂", "告警类型", "离线起始时间", "持续小时", "归类状态"],
@@ -805,6 +823,10 @@ export function AlarmsFunnelView({
             setSelected(new Set());
             setVisibleLimit(PAGE_SIZE);
           }}>仅看未转工单</button>}
+        {!noiseMode && <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+          data-testid="alarms-export-filtered-csv" disabled={!filteredClusters.length} onClick={exportFilteredAlarms}>
+          <Download className="size-3.5" aria-hidden />导出当前筛选 CSV
+        </Button>}
         {pendingIds.length > 0 && (
           <>
             <label className="inline-flex items-center gap-1.5">
