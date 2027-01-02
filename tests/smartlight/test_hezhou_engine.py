@@ -6326,6 +6326,45 @@ def test_wave38_shift_handover_reconciles_noise_plan_total_and_maintenance(tmp_p
     assert overview["已转通信维保专账（条）"] == 12
 
 
+def test_wave39_preview_state_eliminates_contradictory_on_zero_off_100_and_bare_relay_digits() -> None:
+    from nanobot.smartlight.electrical import relay_label
+    from nanobot.smartlight.hezhou_service import (
+        _format_lamp_preview_state,
+        _format_relay_preview_state,
+    )
+
+    # 1. Lit lamp whose controller omits dimming_value while catalog dimming_value=0 -> 开（调光未上报） (never 开 0%!)
+    assert _format_lamp_preview_state({
+        "is_online": 1, "restored": False, "is_switch_on": 1,
+        "live_dimming": None, "live_active_w": 146.7, "dimming_value": 0,
+    }) == "开（调光未上报）"
+    # 2. Lit lamp with reported dimming 70% -> 开 70%
+    assert _format_lamp_preview_state({
+        "is_online": 1, "restored": False, "is_switch_on": 1,
+        "live_dimming": 70, "live_active_w": 98.2, "dimming_value": 70,
+    }) == "开 70%"
+    # 3. Offline / unreported lamp -> 离线/待核 (never 关 100%!)
+    assert _format_lamp_preview_state({
+        "is_online": 0, "restored": False, "is_switch_on": 0,
+        "live_dimming": None, "live_active_w": None, "dimming_value": 100,
+    }) == "离线/待核"
+    # 4. Online switched-off lamp -> 关 (never 关 100%!)
+    assert _format_lamp_preview_state({
+        "is_online": 1, "restored": False, "is_switch_on": 0,
+        "live_dimming": 0, "live_active_w": 0.0, "dimming_value": 100,
+    }) == "关"
+    # 5. Relay label and live contactor state
+    assert relay_label(1, "1") == "支路1"
+    assert _format_relay_preview_state({
+        "rturelay_number": 1, "is_enabled": 1, "relay_patrol_fresh": True,
+        "on_relay_ids": "1,2", "off_relay_ids": "3", "relay_ids": "1,2,3", "relay_isps": "45.53,0,0",
+    }) == "当前合闸（45.53A）"
+    assert _format_relay_preview_state({
+        "rturelay_number": 1, "is_enabled": 1, "relay_patrol_fresh": True,
+        "on_relay_ids": "", "off_relay_ids": "1", "relay_ids": "1", "relay_isps": "33.99",
+    }) == "分闸反馈待核（33.99A）"
+
+
 
 
 

@@ -673,6 +673,38 @@ def _relay_revision(rows: list[dict[str, Any]]) -> str:
     ])
 
 
+def _format_lamp_preview_state(row: dict[str, Any]) -> str:
+    has_live = "live_dimming" in row or "live_active_w" in row or "restored" in row
+    active_w = reading(row.get("live_active_w"))
+    switch_on = _to_int(row.get("is_switch_on")) > 0 or (active_w is not None and active_w > 1.0)
+    if switch_on:
+        if has_live:
+            live_dim = reading(row.get("live_dimming"))
+            if live_dim is not None and 1 <= int(round(live_dim)) <= 100:
+                return f"开 {int(round(live_dim))}%"
+            return "开（调光未上报）"
+        dim = _to_int(row.get("dimming_value"))
+        return f"开 {dim}%" if 1 <= dim <= 100 else "开（调光未上报）"
+    if has_live:
+        return "关" if (_to_int(row.get("is_online")) > 0 or bool(row.get("restored"))) else "离线/待核"
+    return "关" if _to_int(row.get("is_online"), 1) > 0 else "离线/待核"
+
+
+def _format_relay_preview_state(row: dict[str, Any]) -> str:
+    if _to_int(row.get("is_enabled"), 1) != 1:
+        return "台账停用"
+    num_str = str(_to_int(row.get("rturelay_number")))
+    pos = relay_position(row, num_str)
+    amps = relay_current(row, num_str)
+    if pos == "分闸" and (amps or 0) > 0.5:
+        return f"分闸反馈待核（{amps:.2f}A）"
+    if pos == "合闸":
+        return f"当前合闸（{amps:.2f}A）" if amps is not None else "当前合闸"
+    if pos == "分闸":
+        return "当前分闸"
+    return "启用"
+
+
 class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
     """100% live Hezhou PostgreSQL + `:5100` diagnosis + SQLite rehearsal/live ledger service."""
 
@@ -1747,7 +1779,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 OperationTarget(
                     label=clip(f"{r.get('post_code')} ({r.get('effect_name')})", 80),
                     detail=clip(
-                        f"{'开' if _to_int(r.get('is_switch_on')) > 0 else '关'} {_to_int(r.get('dimming_value'))}% -> {action_text}",
+                        f"{_format_lamp_preview_state(r)} -> {action_text}",
                         120,
                     ),
                 )
@@ -1840,9 +1872,9 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             }
             targets = [
                 OperationTarget(
-                    label=clip(f"{rcode} {r.get('rturelay_name')}", 80),
+                    label=clip(f"{rcode} {relay_label(_to_int(r.get('rturelay_number')), r.get('rturelay_name'))}", 80),
                     detail=clip(
-                        f"{'启用' if _to_int(r.get('is_enabled'), 1) == 1 else '停用'} -> {action_cn}",
+                        f"{_format_relay_preview_state(r)} -> {action_cn}",
                         120,
                     ),
                 )
@@ -4552,7 +4584,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 OperationTarget(
                     label=clip(f"{r.get('post_code')} ({r.get('effect_name')})", 80),
                     detail=clip(
-                        f"{'开' if _to_int(r.get('is_switch_on')) > 0 else '关'} {_to_int(r.get('dimming_value'))}% -> 调光{r['_target_dimming']}%",
+                        f"{_format_lamp_preview_state(r)} -> 调光{r['_target_dimming']}%",
                         120,
                     ),
                 )
