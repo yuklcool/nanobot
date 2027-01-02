@@ -2215,9 +2215,9 @@ export function defaultReplayTitle(
   if (label && /^\d{4}-\d{2}-\d{2}/.test(label)) {
     return replayTitle(label, clock?.date, now);
   }
-  if (clock && !clock.is_daytime_cut) {
-    const hhmm = shanghaiClockFmt.format(now);
-    if (hhmm >= "18:30") return "今晚回看";
+  const hhmm = shanghaiClockFmt.format(now);
+  if (clock ? (!clock.is_daytime_cut && hhmm >= "18:30") : hhmm >= "19:30") {
+    return "今晚回看";
   }
   return "昨夜回看";
 }

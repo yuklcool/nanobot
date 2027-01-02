@@ -1093,21 +1093,24 @@ export function LeafletMapCanvas({
       return { cab, key, shortCode, fill, kind, suffix, wx: pt.x, wy: pt.y, width };
     });
 
-    // Greedy 4-lane screen-space bounding-box placement so closely spaced corridor cabinet pills never occlude.
-    const staggerByKey = new Map<string, "up" | "down" | "up2">();
+    // Greedy 6-lane screen-space bounding-box placement so closely spaced corridor cabinet pills never occlude.
+    type StaggerLane = "up" | "down" | "up2" | "down2" | "up3";
+    const staggerByKey = new Map<string, StaggerLane>();
     if (cabRenderList.length > 1) {
-      const lanes: ReadonlyArray<readonly [undefined | "up" | "down" | "up2", number]> = [
+      const lanes: ReadonlyArray<readonly [undefined | StaggerLane, number]> = [
         [undefined, 0],
         ["up", -30],
         ["down", 30],
         ["up2", -60],
+        ["down2", 60],
+        ["up3", -90],
       ];
       const placed: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
       const ordered = [...cabRenderList].sort((a, b) => a.wx - b.wx || a.wy - b.wy);
       for (const item of ordered) {
         const halfW = item.width / 2 + 5;
-        const halfH = 14;
-        let bestTag: undefined | "up" | "down" | "up2" = undefined;
+        const halfH = 15;
+        let bestTag: undefined | StaggerLane = undefined;
         let bestDy = 0;
         let bestOverlap = Number.POSITIVE_INFINITY;
         for (const [tag, dy] of lanes) {

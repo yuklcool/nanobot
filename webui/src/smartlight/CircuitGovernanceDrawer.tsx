@@ -266,7 +266,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
           <span className="font-medium text-muted-foreground">查找配电箱（仅筛选下方列表，全城操作范围不变）</span>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <input className={cn(field, "pl-8")} type="search" placeholder="箱号、箱名或未绑灯杆的道路、杆号"
+            <input className={cn(field, "pl-8")} type="search" aria-label="查找配电箱" placeholder="箱号、箱名或未绑灯杆的道路、杆号"
               value={boxQuery} onChange={e => setBoxQuery(e.target.value)} />
           </div>
           {!visibleBoxes.length && <span className="block py-2 text-muted-foreground">没有符合条件的配电箱</span>}

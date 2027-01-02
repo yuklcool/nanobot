@@ -310,8 +310,9 @@ class HezhouDiagnosisClient:
 
             async def bounded(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
                 try:
-                    # Include queue time, allowing the power scan to finish during concurrent refreshes.
-                    return await asyncio.wait_for(fetch(spec), timeout=min(self._timeout, 4.5))
+                    # Include queue time, allowing the heavy power_deviation scan to finish during concurrent refreshes.
+                    cap = 7.5 if spec.node == "power_deviation" else 4.5
+                    return await asyncio.wait_for(fetch(spec), timeout=min(self._timeout, cap))
                 except asyncio.TimeoutError:
                     return None
 

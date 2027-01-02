@@ -580,11 +580,16 @@ export function SpatialAssetDrawer({
                           : `全箱${totalPolesCount}杆`}
                       </span>
                       <span>
-                        {cab.status === "disabled" ? "停用"
-                          : cab.status === "offline" ? "无实时电压电流数据"
-                          : (cab.total_current_a ?? 0) === 0 && (cab.outgoing_a ?? cab.wiring?.outgoing_a ?? 0) > 0
-                            ? currentText(cab.total_current_a, cab.outgoing_a ?? cab.wiring?.outgoing_a)
-                            : "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A"}
+                        {(() => {
+                          if (cab.status === "disabled") return "停用";
+                          if (cab.status === "offline") return "无实时电压电流数据";
+                          const inA = cab.total_current_a ?? 0;
+                          const outA = cab.outgoing_a ?? cab.wiring?.outgoing_a;
+                          if (outA !== undefined && ((inA === 0 && outA > 0) || (outA > 1 && inA < outA * 0.25))) {
+                            return currentText(cab.total_current_a, outA);
+                          }
+                          return "三相 " + [cab.i_a, cab.i_b, cab.i_c].map((v) => v?.toFixed(1) ?? "暂无").join("/") + " A";
+                        })()}
                       </span>
                     </div>
                     {hasCrossStreetMore ? (

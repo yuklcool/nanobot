@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections import Counter
@@ -18,6 +19,8 @@ from pydantic import JsonValue
 from nanobot.agent.tools.smartlight_config import SmartLightToolsConfig
 from nanobot.smartlight.alarm_evidence import (
     alarm_stamp,
+    cabinet_description,
+    circuit_location,
     correlate,
     lamp_evidence,
     raw_alarm_breakdown,
@@ -1073,6 +1076,16 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if status in {"未处置", "已处置"} and filter_label != status:
                 continue
             st_label = "非当前（未解除）" if (is_non_current and status != "已处置") else filter_label
+            raw_info = str(r.get("alarm_info") or "")
+            if "(" in raw_info or "（" in raw_info:
+                info_parts: list[str] = []
+                for seg in re.split(r"[;；]", raw_info):
+                    seg = seg.strip()
+                    if not seg:
+                        continue
+                    cname, cdetail = cabinet_description({"hitch_intro": seg})
+                    info_parts.append(f"{cname}：{cdetail.rstrip('。')}" if cdetail and cname else (cdetail.rstrip("。") or seg))
+                raw_info = "；".join(info_parts)
             filtered.append(
                 make_record(
                     "smartlight_alarm_list",
@@ -1083,7 +1096,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         "道路": str(r.get("road_name") or "未标注"),
                         "报警时间": str(r.get("occur_time") or "")[:19],
                         "报警状态": st_label,
-                        "报警信息": str(r.get("alarm_info") or ""),
+                        "报警信息": raw_info,
                     },
                 )
             )
@@ -1420,8 +1433,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             in_amps = reading(r.get("total_current_a")) if state == "online" else None
             out_amps = reading(r.get("outgoing_a")) if state == "online" else None
             amps_cell: float | str | None = (
-                f"进线0 / 出线{out_amps}"
-                if in_amps == 0 and out_amps is not None and out_amps > 0
+                f"进线{in_amps:g} / 出线{out_amps:g}"
+                if in_amps is not None and out_amps is not None and (
+                    (in_amps == 0 and out_amps > 0) or (out_amps > 1 and in_amps < out_amps * 0.25)
+                )
                 else in_amps
             )
             matched.append(
@@ -4880,7 +4895,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 tuned.update(c["rturoad_id"] for c in box["circuits"] if c.get("applied") and c["mode"] == "tune_rating")
         rows = await self._sql.query(build_rating_check_sql(lines), request_id="circuit-gaps")
         original = len(await self._sql.query(build_rating_check_sql({}), request_id="native-gaps")) if lines else len(rows)
-        return [r for r in rows if r.pop("line_key", None) not in tuned], original
+        out_gaps: list[dict[str, Any]] = []
+        for r in rows:
+            if r.pop("line_key", None) in tuned:
+                continue
+            addr = str(r.get("回路") or "")
+            if re.fullmatch(r"\d+-[ABC]-\d+", addr):
+                r = {**r, "回路": f"{addr}（{circuit_location(addr)}）"}
+            out_gaps.append(r)
+        return out_gaps, original
 
     async def _coordinate_rows(self) -> list[dict[str, Any]]:
         async with self._coord_lock:

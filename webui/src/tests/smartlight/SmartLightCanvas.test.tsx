@@ -35,7 +35,7 @@ import {
 import { createLabelGrid, isUnmonitoredPole, poleStatusLabel } from "../../smartlight/map-geometry";
 import { cabinetIconSvg, poleFarIconSvg, poleNearIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind } from "../../smartlight/map-icons";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
-import { normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, withCoordinates, type CanvasTopologyResponse, type CoordAction } from "../../smartlight/types";
+import { defaultReplayTitle, normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, withCoordinates, type CanvasTopologyResponse, type CoordAction } from "../../smartlight/types";
 
 const topologyDefaults = {
   loading: false, focus: null, focusSeq: 0, onQuery: () => {}, onNavigateTab: () => {}, onSendPrompt: () => {},
@@ -1631,14 +1631,16 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(onQuery).not.toHaveBeenCalled();
   });
 
-  it("renders outgoing-only CT cabinet currents and warns on multi-kW lamp telemetry anomalies", () => {
+  it("renders outgoing-only and skewed CT cabinet currents and warns on multi-kW lamp telemetry anomalies", () => {
+    expect(defaultReplayTitle(undefined, undefined, new Date("2027-01-02T22:03:00+08:00"))).toBe("今晚回看");
+    expect(defaultReplayTitle(undefined, undefined, new Date("2027-01-03T00:02:00+08:00"))).toBe("昨夜回看");
     const raw = makeCorridorTopology(2);
     Object.assign(raw.cabinets[0]!, {
-      total_current_a: 0,
-      outgoing_a: 40.01,
+      total_current_a: 1.26,
+      outgoing_a: 100.59,
       i_a: 0,
       i_b: 0,
-      i_c: 0,
+      i_c: 1.26,
       wiring: undefined,
     });
     Object.assign(raw.poles[0]!.arms[0]!, {
@@ -1650,14 +1652,14 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
       dimming: 100,
     });
     const data = normalizeTopology(raw);
-    expect(data.cabinets[0]!.outgoing_a).toBe(40.01);
+    expect(data.cabinets[0]!.outgoing_a).toBe(100.59);
     render(<ToastProvider><TopologySpatialView {...topologyDefaults} data={data} /></ToastProvider>);
     fireEvent.click(screen.getByTestId("drawer-tab-cabinets"));
     expect(screen.getByTestId(`drawer-cabinet-row-${data.cabinets[0]!.rtu_code}`)).toHaveTextContent(
-      "进线 0 A / 出线 40.01 A",
+      "进线 1.26 A / 出线 100.59 A",
     );
     fireEvent.click(screen.getByTestId("drawer-tab-detail"));
-    expect(screen.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("进线 0 A / 出线 40.01 A");
+    expect(screen.getByTestId("cabinet-inspector-telemetry")).toHaveTextContent("进线 1.26 A / 出线 100.59 A");
     fireEvent.click(screen.getByTestId("drawer-tab-poles"));
     fireEvent.click(screen.getByTestId(`drawer-pole-row-${data.poles[0]!.pole_code}`));
     expect(screen.getByText(/实测功率超常规单灯上限/)).toBeVisible();
