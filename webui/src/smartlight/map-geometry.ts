@@ -307,6 +307,7 @@ export function cabinetStatusTooltip(cab: CanvasCabinetNode): string {
 export function buildSequentialCableRoutes(
   cabinets: readonly CanvasCabinetNode[],
   poles: readonly CanvasPoleNode[],
+  corridorPoles: readonly CanvasPoleNode[] = poles,
 ): {
   groups: CablePolylineGroup[];
   distantCabinets: DistantCabinetAssociation[];
@@ -326,6 +327,10 @@ export function buildSequentialCableRoutes(
     { cabinet: CanvasCabinetNode | null; cabinetCode: string; poles: CanvasPoleNode[] }
   >();
   const validPoles: CanvasPoleNode[] = [];
+  const validCorridorPoles: CanvasPoleNode[] = [];
+  for (const cp of corridorPoles) {
+    if (hasValidCoord(cp.lng, cp.lat)) validCorridorPoles.push(cp);
+  }
 
   for (const pole of poles) {
     if (!hasValidCoord(pole.lng, pole.lat)) continue;
@@ -433,7 +438,8 @@ export function buildSequentialCableRoutes(
 
     if (cab && cabHasCoord && nearestDist !== null && nearestDist > MAX_CABINET_LEAD_IN_METERS) {
       let minCorridorDist = nearestDist;
-      for (const p of validPoles) {
+      const refPoles = validCorridorPoles.length > 0 ? validCorridorPoles : validPoles;
+      for (const p of refPoles) {
         const d = geoDistanceMeters(cab.lng, cab.lat, p.lng, p.lat);
         if (d < minCorridorDist) {
           minCorridorDist = d;

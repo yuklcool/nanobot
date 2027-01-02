@@ -5940,5 +5940,23 @@ describe("Lighting asset shortcuts", () => {
     expect(interruptionNightPrefix("2027-01-03 01:15:00", "2027-01-03")).toBe("今日凌晨");
     expect(interruptionMissedPhase("2027-01-02 22:00:04.474")).toBe("随后");
     expect(interruptionMissedPhase("2027-01-03 01:00:04")).toBe("后半夜");
+
+    // Wave 24: filtering visible poles to a distant north-end pole does not mark an on-corridor south-end cabinet as distant
+    const cabSouth = {
+      cabinet_id: "c-south", cabinet_code: "0004", rtu_id: "r-south", rtu_code: "88010004",
+      name: "光明路南段1#", road: "光明路", registered_road: "光明路", lng: 111.5233, lat: 24.425,
+      status: "downstream_warn" as const, alarm_count: 0, cop_date: "2027-01-02 23:15:01",
+      downstream_poles: 2, downstream_faults: 0,
+    };
+    const poleNorth = {
+      pole_id: "p-north", pole_code: "光明路002", road: "光明路", cabinet_code: "88010004",
+      lng: 111.5268, lat: 24.4435, status: "lit" as const, is_lit: true, is_fault: false,
+      alarm_count: 0, voltage: 233.6, current_a: 0.86, power_w: 197.8, arms: [],
+    };
+    const poleSouth = {
+      ...poleNorth, pole_id: "p-south", pole_code: "光明路100", lng: 111.5234, lat: 24.4251,
+    };
+    expect(buildSequentialCableRoutes([cabSouth], [poleNorth]).distantCabinets).toHaveLength(1);
+    expect(buildSequentialCableRoutes([cabSouth], [poleNorth], [poleNorth, poleSouth]).distantCabinets).toHaveLength(0);
   });
 });

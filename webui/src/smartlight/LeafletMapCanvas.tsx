@@ -264,6 +264,7 @@ export function LeafletMapCanvas({
   flyTarget,
   cabinets,
   poles,
+  corridorPoles,
   selectedKind,
   selectedId,
   onSelectLayer,
@@ -291,6 +292,7 @@ export function LeafletMapCanvas({
   flyTarget: MapFlyTarget | null;
   cabinets: readonly CanvasCabinetNode[];
   poles: readonly CanvasPoleNode[];
+  corridorPoles?: readonly CanvasPoleNode[];
   selectedKind: "cabinet" | "pole" | null;
   selectedId: string;
   onSelectLayer: (next: GisBasemapLayer) => void;
@@ -377,8 +379,8 @@ export function LeafletMapCanvas({
   }, [cabinets, selectedId, selectedKind]);
 
   const { groups: cableGroups, distantCabinets } = useMemo(
-    () => buildSequentialCableRoutes(cabinets, poles),
-    [cabinets, poles],
+    () => buildSequentialCableRoutes(cabinets, poles, corridorPoles ?? poles),
+    [cabinets, corridorPoles, poles],
   );
 
   const activeDistantCabinet = useMemo<DistantCabinetAssociation | null>(() => {

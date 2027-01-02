@@ -932,6 +932,7 @@ export function TopologySpatialView({
             flyTarget={flyTarget}
             cabinets={mappedBoxes}
             poles={visiblePoles}
+            corridorPoles={allPoles}
             selectedKind={selectedKind}
             selectedId={selectedId}
             onSelectLayer={setMapLayer}
