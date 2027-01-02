@@ -682,7 +682,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
                   }}
                 >
                   <Plus className="size-3" aria-hidden />
-                  ＋ 添加时段
+                  添加时段
                 </Button>
               </div>
 

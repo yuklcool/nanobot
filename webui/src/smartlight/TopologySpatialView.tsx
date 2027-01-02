@@ -20,16 +20,17 @@ import {
   poleBelongsToCabinet,
   type GisBasemapLayer,
 } from "./map-geometry";
-import type {
-  CanvasCabinetNode,
-  CanvasPoleLastLitResponse,
-  PowerActions,
-  CanvasPoleNode,
-  CanvasStreetOption,
-  CanvasTopologyResponse,
-  CanvasTopologyScopeMode,
-  SmartLightCanvasFocusTarget,
-  SmartLightCanvasTab,
+import {
+  replayTitle,
+  type CanvasCabinetNode,
+  type CanvasPoleLastLitResponse,
+  type PowerActions,
+  type CanvasPoleNode,
+  type CanvasStreetOption,
+  type CanvasTopologyResponse,
+  type CanvasTopologyScopeMode,
+  type SmartLightCanvasFocusTarget,
+  type SmartLightCanvasTab,
 } from "./types";
 
 function verdictBadgeClass(level: string): string {
@@ -70,6 +71,7 @@ export function TopologySpatialView({
   onCircuitsChanged,
   client,
   matrixRevision = 0,
+  today,
   onRealtime,
   cabinetCount,
   onRepair,
@@ -90,6 +92,7 @@ export function TopologySpatialView({
   onCircuitsChanged?: () => void;
   client?: NanobotClient;
   matrixRevision?: number;
+  today?: string;
   onRealtime?: () => void;
   cabinetCount?: number;
   onRepair?: CreateRepair;
@@ -708,9 +711,10 @@ export function TopologySpatialView({
   const fitTriggerKey = `${fitGeneration}:${scopeMode}:${data?.selected.road ?? ""}:${allPoles.length}:${allCabinets.length}`;
 
   const replayLabel = data?.window_mode === "last_night" ? data.replay_window_label : undefined;
+  const replayPrefix = replayTitle(replayLabel, today);
   const replayNotice = replayLabel && (
-    <section aria-label="昨夜回看提示" data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
-      <strong>昨夜回看 {replayLabel}</strong>
+    <section aria-label={replayPrefix + "提示"} data-testid="topology-replay" className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 text-xs leading-5">
+      <strong>{replayPrefix} {replayLabel}</strong>
       <span>电压、电流、开关和亮灭取自历史记录，不代表当前状态。配电箱通信、告警、控灯与配置仍按实时数据核对。</span>
       <button type="button" onClick={onRealtime} className="font-semibold text-primary underline">切回当前实时</button>
     </section>
@@ -747,7 +751,7 @@ export function TopologySpatialView({
       {replayNotice}
       <div className="sl-card rounded-xl p-2.5">{modes}</div>
       {alarmReturn}
-      <CityCabinetMap replay={!!replayLabel} client={client} revision={matrixRevision} layer={mapLayer} onLayer={setMapLayer}
+      <CityCabinetMap replay={!!replayLabel} today={today} client={client} revision={matrixRevision} layer={mapLayer} onLayer={setMapLayer}
         isActive={isActive} onMissing={() => onMatrix?.(true)}
         onDrill={(code) => {
           setCity(false);
@@ -996,6 +1000,7 @@ export function TopologySpatialView({
       {activeCabinet?.wiring && (
         <CabinetWiringDiagram
           replayLabel={replayLabel}
+          today={today}
           configure={client ? () => setCircuitBox(activeCabinet.rtu_code) : undefined}
           cabinet={activeCabinet}
           roadScope={wiringRoadScope}

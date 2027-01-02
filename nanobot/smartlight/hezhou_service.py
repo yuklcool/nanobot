@@ -2341,7 +2341,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 device = " ".join(filter(None, [pcode or "杆号待核", eff]))
             proof = ({"evidence": it["evidence"], "evidence_detail": it["evidence_detail"]}
                      if origin_tbl == "rtu" else lamp_evidence(it, now, recovered=is_rec))
-            sev_item = "recovered" if is_rec else ("high" if ("漏电" in hname or "过流" in hname) else "medium")
+            high_overvoltage = "过压" in hname and _to_float(it.get("voltage"), 0.0) >= 300.0
+            sev_item = "recovered" if is_rec else ("high" if ("漏电" in hname or "过流" in hname or high_overvoltage) else "medium")
 
             all_clusters.append(
                 {
@@ -3467,9 +3468,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if replay:
             lit = sum(p["is_lit"] for p in causal_poles)
             missing = sum(not p["has_coplog"] for p in causal_poles)
+            replay_prefix = "今晚回看" if replay.start.date() == now_dt.date() else "昨夜回看"
             causal_chain.update(
                 verdict_level="unknown",
-                verdict_title=f"昨夜回看共 {len(causal_poles)} 杆，实测亮灯 {lit} 杆，无数据 {missing} 杆",
+                verdict_title=f"{replay_prefix}共 {len(causal_poles)} 杆，实测亮灯 {lit} 杆，无数据 {missing} 杆",
             )
         return {
             "window_mode": window_mode,

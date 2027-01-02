@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { balanceText, currentText, type CabinetWiring, type CanvasCabinetNode, type WiringCircuit, type WiringRelay } from "./types";
+import { balanceText, currentText, replayTitle, type CabinetWiring, type CanvasCabinetNode, type WiringCircuit, type WiringRelay } from "./types";
 
 const PHASE_COLOR = { A: "#d59b12", B: "#059669", C: "#e05260" } as const;
 
@@ -107,6 +107,7 @@ export interface WiringRoadScope {
 
 export function CabinetWiringDiagram({
   replayLabel,
+  today,
   cabinet,
   selectedPole,
   selection,
@@ -117,6 +118,7 @@ export function CabinetWiringDiagram({
   onSwitchToCabinetScope,
 }: {
   replayLabel?: string;
+  today?: string;
   configure?: () => void;
   cabinet: CanvasCabinetNode;
   selectedPole?: string;
@@ -178,7 +180,7 @@ export function CabinetWiringDiagram({
   const warning = wiring.status === "偏高" || wiring.status.includes("缺相") || wiring.status.includes("待核") || wiring.status.includes("进线为零");
   const historical = cabinet.status === "offline" || cabinet.status === "disabled";
   const patrolLabel = replayLabel
-    ? "昨夜回看 " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，该时段无数据")
+    ? replayTitle(replayLabel, today) + " " + replayLabel + (cabinet.cop_date ? "，采样 " + cabinet.cop_date : "，该时段无数据")
     : (cabinet.status === "disabled" ? "停用，以下为历史巡测 " : historical ? "离线，以下为历史巡测 " : "巡测 ")
       + (cabinet.cop_date || "时间未知");
   const singleRelayHorizontal = relays.length === 1;

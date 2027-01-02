@@ -5679,6 +5679,26 @@ def test_alarm_evidence_overvoltage_398v_leakage_ma_unit_and_multi_circuit_summa
     assert "涉及第1支路A相第1回路、第1支路B相第2回路、第1支路C相第3回路等 6 条回路。" in cabs[0]["evidence_detail"]["verdict"]
 
 
+def test_replay_verdict_title_distinguishes_tonight_vs_last_night() -> None:
+    from nanobot.smartlight.hezhou_sql import ReplayWindow
+
+    # Evening 19:50 on 2027-01-02 -> ReplayWindow starts on 2027-01-02 -> 今晚回看
+    evening_now = datetime.fromisoformat("2027-01-02T19:50:00+08:00")
+    win_evening = ReplayWindow.at(evening_now, sunset_minutes=17 * 60 + 58)
+    assert win_evening.start.date() == evening_now.date()
+
+    # Post-midnight 01:20 on 2027-01-03 -> ReplayWindow starts on 2027-01-02 -> 昨夜回看
+    late_now = datetime.fromisoformat("2027-01-03T01:20:00+08:00")
+    win_late = ReplayWindow.at(late_now, sunset_minutes=17 * 60 + 58)
+    assert win_late.start.date() != late_now.date()
+
+    # Daytime 14:00 on 2027-01-02 -> ReplayWindow starts on 2027-01-01 -> 昨夜回看
+    day_now = datetime.fromisoformat("2027-01-02T14:00:00+08:00")
+    win_day = ReplayWindow.at(day_now, sunset_minutes=17 * 60 + 58)
+    assert win_day.start.date() != day_now.date()
+
+
+
 
 
 

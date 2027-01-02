@@ -42,6 +42,7 @@ import { ControlSimulatorView } from "./ControlSimulatorView";
 import { EnergyAuditView } from "./EnergyAuditView";
 import { TopologySpatialView } from "./TopologySpatialView";
 import {
+  defaultReplayTitle,
   withCoordinates,
   normalizeAlarms,
   normalizeAlarmsDispose,
@@ -883,6 +884,7 @@ export function SmartLightCanvasPane({
     ? `${briefing.scale.roads ?? "-"}路 / ${briefing.scale.cabinets ?? "-"}箱 / ${briefing.scale.poles.toLocaleString()}杆`
     : "正在加载照明设备数据...";
   const clock = briefing?.clock;
+  const replayButtonLabel = defaultReplayTitle(clock, replay ? topology?.replay_window_label : undefined);
 
   // Refresh a desk left open across sunrise, sunset or midnight using the city's calendar.
   useEffect(() => {
@@ -1104,11 +1106,11 @@ export function SmartLightCanvasPane({
             <span className="sl-window-prefix px-1.5 text-muted-foreground">地图</span>
             {[false, true].map(night => (
               <button type="button" key={String(night)} data-testid={night ? "window-replay" : "window-realtime"}
-                title={night ? "查看夜间亮灯时段的设备监测数据" : "查看设备实时监测数据"}
+                title={night ? `${replayButtonLabel}（查看满亮时段历史监测记录）` : "查看设备实时监测数据"}
                 aria-pressed={replay === night} onClick={() => changeWindow(night)}
                 className={cn("h-6 whitespace-nowrap rounded-md px-2 font-semibold transition-colors",
                   replay === night ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card hover:text-foreground")}>
-                {night ? "昨夜回看" : "当前实时"}
+                {night ? replayButtonLabel : "当前实时"}
               </button>
             ))}
           </div>
@@ -1143,7 +1145,7 @@ export function SmartLightCanvasPane({
           onSelectTab("topology", next);
         }} />}
       {directory === "search" && <GlobalSearchPalette {...directoryActions} />}
-      {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal replay={replay} revision={matrixRevision} missing={directory === "missing"} {...directoryActions} />}
+      {(directory === "matrix" || directory === "missing") && <CabinetMatrixModal replay={replay} today={clock?.date} revision={matrixRevision} missing={directory === "missing"} {...directoryActions} />}
       {historyCode && <CabinetHistoryDrawer key={historyCode} code={historyCode} data={history}
         onClose={() => setHistoryCode("")} onSendPrompt={onSendPrompt} />}
       {patrol && <PolePatrolDrawer key={patrol.pole_code + ":" + patrol.hours} target={patrol} onLoad={loadPatrol} onArchive={handleAlarmsDispose}
@@ -1183,6 +1185,7 @@ export function SmartLightCanvasPane({
         {visitedTopology || activeTab === "topology" ? (
           <div className={cn(activeTab !== "topology" && "hidden")}>
             <TopologySpatialView
+              today={clock?.date}
               alarmSource={returnToAlarms?.source}
               onRealtime={() => changeWindow(false)}
               onCircuitsChanged={() => {

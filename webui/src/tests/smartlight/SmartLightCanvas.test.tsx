@@ -5670,4 +5670,43 @@ describe("Lighting asset shortcuts", () => {
     expect(groups.find((g) => g.cabinet?.cabinet_code === "0004")?.leadInPole).toBeNull();
     expect(distantCabinets).toHaveLength(0);
   });
+
+  it("distinguishes 今晚回看 vs 昨夜回看 across evening, post-midnight, and daytime windows", async () => {
+    const { defaultReplayTitle, replayTitle } = await import("@/smartlight/types");
+    // Daytime: always 昨夜回看
+    expect(
+      defaultReplayTitle(
+        { date: "2027-01-02", is_daytime_cut: true },
+        undefined,
+        new Date("2027-01-02T14:00:00+08:00"),
+      ),
+    ).toBe("昨夜回看");
+    // Early turn-on before 18:30: ReplayWindow still points to yesterday -> 昨夜回看
+    expect(
+      defaultReplayTitle(
+        { date: "2027-01-02", is_daytime_cut: false },
+        undefined,
+        new Date("2027-01-02T18:10:00+08:00"),
+      ),
+    ).toBe("昨夜回看");
+    // Evening >= 18:30: ReplayWindow points to tonight -> 今晚回看
+    expect(
+      defaultReplayTitle(
+        { date: "2027-01-02", is_daytime_cut: false },
+        undefined,
+        new Date("2027-01-02T19:50:00+08:00"),
+      ),
+    ).toBe("今晚回看");
+    // Post-midnight 01:30: ReplayWindow points to yesterday -> 昨夜回看
+    expect(
+      defaultReplayTitle(
+        { date: "2027-01-03", is_daytime_cut: false },
+        undefined,
+        new Date("2027-01-03T01:30:00+08:00"),
+      ),
+    ).toBe("昨夜回看");
+    // Explicit replay_window_label matching vs differing from clock.date
+    expect(replayTitle("2027-01-02 17:58~19:52", "2027-01-02")).toBe("今晚回看");
+    expect(replayTitle("2027-01-01 20:00~22:30", "2027-01-02")).toBe("昨夜回看");
+  });
 });

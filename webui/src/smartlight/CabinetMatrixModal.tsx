@@ -3,6 +3,7 @@ import { Download, Search } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { triggerCsvDownload } from "./xlsx-download";
+import { replayTitle } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
@@ -37,9 +38,10 @@ function CabinetIcon({ group }: { group: MatrixGroup }) {
 }
 const action = "rounded-lg border border-border/80 bg-background px-2.5 py-1.5 font-medium transition-colors hover:border-primary/40 hover:bg-accent hover:text-primary";
 
-export function CabinetMatrixModal({ client, revision, replay, missing = false, onClose, onHistory, onNavigate }:
-  DirectoryActions & { client: NanobotClient; revision?: number; replay?: boolean; missing?: boolean }) {
+export function CabinetMatrixModal({ client, revision, replay, today, missing = false, onClose, onHistory, onNavigate }:
+  DirectoryActions & { client: NanobotClient; revision?: number; replay?: boolean; today?: string; missing?: boolean }) {
   const { data, failed, retry, label } = useCabinetMatrix(client, revision, replay);
+  const replayPrefix = replayTitle(label, today);
   const [filter, setFilter] = useState<MatrixGroup | "all" | "missing">(missing ? "missing" : "all");
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState("risk");
@@ -79,7 +81,7 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
           </Button>
         </div>
         <SheetDescription className="text-xs leading-relaxed">{replay
-          ? label ? `昨夜回看 ${label}，电压、电流和亮灭取自历史记录，告警和箱体通信为当前信息。` : "昨夜回看，正在读取历史监测记录…"
+          ? label ? `${replayPrefix} ${label}，电压、电流和亮灭取自历史记录，告警和箱体通信为当前信息。` : `${replayPrefix}，正在读取历史监测记录…`
           : "按告警和下游异常分组，巡测时间为北京时间。"}</SheetDescription>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-0 flex-1 basis-44">
@@ -89,7 +91,7 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
           </div>
           <select aria-label="配电箱排序" value={sort} onChange={(e) => setSort(e.target.value)}
             className="h-9 rounded-lg border border-border/80 bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-            <option value="risk">异常优先</option><option value="current">按总电流从大到小</option><option value="code">按箱号从小到大</option>
+            <option value="risk">异常优先</option><option value="current">按进出线电流从大到小</option><option value="code">按箱号从小到大</option>
           </select>
         </div>
         {data && <div data-testid="matrix-health-filters" className="flex flex-wrap gap-1.5 rounded-xl border border-border/60 bg-muted/40 p-1.5">

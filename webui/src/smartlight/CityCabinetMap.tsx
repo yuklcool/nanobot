@@ -7,15 +7,17 @@ import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { type GisBasemapLayer } from "./map-geometry";
 import { cabinetIconSvg, resolveCabinetVisualKind } from "./map-icons";
 import { cabinetGroup, cabinetLabels, cabinetReadings, hasHezhouCoord } from "./types";
+import { replayTitle } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 
 const filters = ["全部配电箱", "仅箱体告警", "全部异常（含离线和灯杆异常）"] as const;
 const empty = [] as const;
 
-export function CityCabinetMap({ client, replay, revision, layer, onLayer, isActive, onMissing, onDrill }: {
+export function CityCabinetMap({ client, replay, today, revision, layer, onLayer, isActive, onMissing, onDrill }: {
   client: NanobotClient;
   revision: number;
   replay?: boolean;
+  today?: string;
   layer: GisBasemapLayer;
   onLayer: (layer: GisBasemapLayer) => void;
   isActive: boolean;
@@ -75,7 +77,7 @@ export function CityCabinetMap({ client, replay, revision, layer, onLayer, isAct
               {cabinetReadings(box).map((line) => <p key={line}>{line}</p>)}
             </div>
             <p className="font-medium">下游 {box.downstream_poles} 杆，异常 <strong className={cn(box.downstream_faults > 0 && "text-orange-700 dark:text-orange-300")}>{box.downstream_faults}</strong> 杆</p>
-            <p className="font-mono text-[11px] text-muted-foreground">{replay ? "昨夜回看 " + label + "，采样 " : "巡测 "}{box.cop_date || "暂无"}</p>
+            <p className="font-mono text-[11px] text-muted-foreground">{replay ? replayTitle(label, today) + " " + label + "，采样 " : "巡测 "}{box.cop_date || "暂无"}</p>
             <div className="flex flex-wrap gap-1.5 border-t border-border/50 pt-2">
               <Button type="button" size="sm" className="h-7 px-2.5 text-xs font-semibold"
                 onClick={() => onDrill(selected)}>查看供电范围与接线图</Button>

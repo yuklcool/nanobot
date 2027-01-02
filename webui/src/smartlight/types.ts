@@ -2181,3 +2181,39 @@ export function normalizeWorkBoard(raw: unknown) {
 export type WorkBoard = ReturnType<typeof normalizeWorkBoard>;
 export type RepairOrder = WorkBoard["orders"][number];
 export type BoardAction = (payload: Record<string, unknown>) => Promise<boolean>;
+
+const shanghaiDateFmt = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const shanghaiClockFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+export function replayTitle(label?: string, today?: string, now: Date = new Date()): "今晚回看" | "昨夜回看" {
+  const refDate = today || shanghaiDateFmt.format(now);
+  if (label && /^\d{4}-\d{2}-\d{2}/.test(label)) {
+    return label.slice(0, 10) === refDate ? "今晚回看" : "昨夜回看";
+  }
+  return "昨夜回看";
+}
+
+export function defaultReplayTitle(
+  clock?: { date: string; is_daytime_cut: boolean } | null,
+  label?: string,
+  now: Date = new Date(),
+): "今晚回看" | "昨夜回看" {
+  if (label && /^\d{4}-\d{2}-\d{2}/.test(label)) {
+    return replayTitle(label, clock?.date, now);
+  }
+  if (clock && !clock.is_daytime_cut) {
+    const hhmm = shanghaiClockFmt.format(now);
+    if (hhmm >= "18:30") return "今晚回看";
+  }
+  return "昨夜回看";
+}
