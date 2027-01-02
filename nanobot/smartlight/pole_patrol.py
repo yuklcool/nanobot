@@ -247,7 +247,14 @@ def _assess(
         return tag, msg
 
     if code == "htch002" or "漏电" in name or "过流" in name or "接地" in name:
-        return with_line_warn("安全隐患", "即使有亮灯记录，仍需现场复核线路安全。")
+        if "过流" in name and v_trig is not None and 0 < float(v_trig) < 85:
+            return with_line_warn(
+                "安全隐患",
+                f"告警附近电压严重偏低（仅 {float(v_trig):g}V）且伴随过流，高度疑似负载短路、绝缘击穿或严重虚接，请立即断电并现场复核线路安全。",
+            )
+        if (trigger and _lit(trigger)) or (refresh and _lit(refresh)):
+            return with_line_warn("安全隐患", "即使有亮灯记录，仍需现场复核线路安全。")
+        return with_line_warn("安全隐患", "当前未见正常亮灯记录，请优先断电并现场复核漏电、过流或接地安全隐患。")
     if code == "htch041" or "过压" in name:
         if peak_v is not None and peak_v >= 300:
             return "安全隐患", (
@@ -270,6 +277,11 @@ def _assess(
             gap = round(lower - float(v_trig), 2)
             if v_ref is not None and v_ref >= lower and refresh is not trigger:
                 return "电压已回升", f"告警附近实测 {v_trig:g}V，末次刷新已回升至 {v_ref:g}V（≥ {lower:g}V），疑似用电高峰期短时压降。"
+            if float(v_trig) < 85:
+                return "供电严重欠压", (
+                    f"告警附近电压跌至 {float(v_trig):g}V（远低于正常供电区间），"
+                    "高度疑似缺相、零线断线漂移或接头严重虚接。"
+                )
             if 0 < gap <= 3 and _lit(trigger or {}):
                 return "压线触发欠压", (
                     f"告警附近实测 {v_trig:g}V，紧贴欠压下限 {lower:g}V（仅低 {gap:g}V，仍带载亮灯），"
@@ -323,6 +335,14 @@ def _assess(
         if trigger.get("switch_on") == 0 or trigger.get("dimming") == 0:
             return with_line_warn("有电但处于关灯状态", "告警时附近有电压，但单控显示已关灯或调光 0%，请先核对是否按计划半夜关灯或隔杆亮灯，再排查驱动与光源。")
         return with_line_warn("有电但无电流", "告警时附近有电压、无电流和功率，请核对关灯指令、驱动与光源。")
+    if ("灭灯" in name or "灯源故障" in name) and trigger and v_trig is not None:
+        if float(v_trig) <= 10 and (trigger.get("active_w") or 0) == 0:
+            return with_line_warn("失电导致灭灯", f"告警附近实测 {float(v_trig):g}V 且无功率，疑似杆底进线失电、保险熔断或支路断电。")
+        if 0 < float(v_trig) < 85:
+            return with_line_warn(
+                "供电严重欠压",
+                f"告警附近电压仅 {float(v_trig):g}V（低于灯具驱动启动门槛），高度疑似缺相、零线漂移或进线严重虚接导致灭灯。",
+            )
     if ((code == "htch006" or "异常亮灯" in name) and first and (first.hour >= 18 or first.hour < 6)
             and trigger and _lit(trigger)):
         sample = _time(trigger.get("cop_date"))

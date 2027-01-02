@@ -97,6 +97,7 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
   const [expanded, setExpanded] = useState(false);
   const groups = new Map<string, CanvasControlRelay[]>();
   const protectedCount = relays.filter((r) => r.protected_24h).length;
+  const mismatchCount = relays.filter((r) => relayState(r.state) === "分闸反馈待核").length;
   const unbound = relays.every((r) => r.target_lamps != null)
     ? lamps - relays.reduce((sum, r) => sum + (r.target_lamps ?? 0), 0) : 0;
   const important = (r: CanvasControlRelay) => r.protected_24h || relayState(r.state) === "分闸反馈待核";
@@ -144,10 +145,20 @@ function RelaySafetyPanel({ relays, loading, lamps }: { relays: CanvasControlRel
             <PlugZap className="size-3.5 text-primary" aria-hidden />
             <span>关联配电箱支路与供电保护</span>
           </h3>
-          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-            <ShieldCheck className="size-3" aria-hidden />
-            24小时常供电支路保护（台账 {protectedCount} 路）
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {protectedCount > 0 && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                <ShieldCheck className="size-3" aria-hidden />
+                24小时常供电支路保护（台账 {protectedCount} 路）
+              </span>
+            )}
+            {mismatchCount > 0 && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-orange-500/30 bg-orange-500/15 px-2 py-0.5 text-[11px] font-semibold text-orange-800 dark:text-orange-300">
+                <AlertTriangle className="size-3" aria-hidden />
+                含 {mismatchCount} 路分闸反馈待核
+              </span>
+            )}
+          </div>
         </div>
       )}
 

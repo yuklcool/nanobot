@@ -5971,6 +5971,89 @@ def test_wave26_early_shutoff_blocking_box_reason_sunset_distance_and_alarm_time
     assert times == {"alarm_first_at": "2026-03-30 22:51:29", "alarm_last_at": "2027-01-02 07:09:00"}
 
 
+def test_severe_undervoltage_dark_and_overcurrent_evidence_and_patrol() -> None:
+    from nanobot.smartlight.alarm_evidence import correlate, lamp_evidence
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    now = datetime(2027, 1, 3, 1, 50, 0)
+    # 1) 19.9V / 7.18W on 灯源异常灭灯 must NOT say "与灭灯告警不一致"
+    ev_dark_19v = lamp_evidence(
+        dict(
+            occur_time="2027-01-02 18:50:54",
+            last_seen_time="2027-01-02 18:56:52",
+            sample_at="2027-01-02 18:56:52",
+            hitch_name="灯源异常灭灯",
+            voltage=19.9,
+            lamp_isp=0.38,
+            active_power=7.18,
+            rated_w=90,
+            rtu_code="07740053",
+            lamp_post_code="八达路147",
+        ),
+        now,
+        recovered=False,
+    )
+    assert "末次电压严重偏低（仅 19.9V）" in ev_dark_19v["evidence"]
+    assert "与灭灯告警不一致" not in ev_dark_19v["evidence"]
+
+    # 2) 25.7V / 1.01A / 25.7W on 过流报警 identifies voltage-collapse overcurrent
+    ev_oc_25v = lamp_evidence(
+        dict(
+            occur_time="2027-01-03 01:37:33",
+            last_seen_time="2027-01-03 01:37:33",
+            sample_at="2027-01-03 01:37:33",
+            hitch_name="过流报警",
+            voltage=25.7,
+            lamp_isp=1.01,
+            active_power=25.7,
+            rated_w=50,
+            rtu_code="07740033",
+            lamp_post_code="建设路255",
+        ),
+        now,
+        recovered=False,
+    )
+    assert "末次电压严重偏低（仅 25.7V）但电流达 1.01A" in ev_oc_25v["evidence"]
+
+    # 3) Single bare circuit in correlate uses "涉及第5支路B相第14回路。"
+    cabs, _ = correlate(
+        [
+            dict(
+                alarm_id="c102",
+                rtu_id="r102",
+                rtu_code="07740102",
+                hitch_name="回路断路",
+                hitch_intro="回路断路(5-B-14)",
+                occur_date="2026-12-31 18:15:02",
+                last_date="2027-01-03 01:30:01",
+            )
+        ],
+        [],
+        [],
+        set(),
+        now=now,
+    )
+    assert "涉及第5支路B相第14回路。" in cabs[0]["evidence"]
+
+    # 4) assemble_patrol on <85V dark + overcurrent poles
+    stamp = datetime(2027, 1, 3, 1, 37, 33)
+    arm = dict(alone_lamp_id="aux", lamp_effect_name="辅道灯", rated_w=50)
+    sample = dict(alone_lamp_id="aux", cop_date=stamp, voltage_v=25.7, current_a=1.01, active_w=25.7, switch_on=False)
+    alarms = [
+        dict(alarm_id="a1", alone_lamp_id="aux", hitch_dic_id="htch002", hitch_name="过流报警", occur_time=stamp, last_seen_time=stamp),
+        dict(alarm_id="a2", alone_lamp_id="aux", hitch_dic_id="htch007", hitch_name="灯源异常灭灯", occur_time=stamp, last_seen_time=stamp),
+        dict(alarm_id="a3", alone_lamp_id="aux", hitch_dic_id="htch042", hitch_name="单灯欠压", occur_time=stamp, last_seen_time=stamp),
+    ]
+    patrol = assemble_patrol({}, [arm], alarms, [sample], stamp - timedelta(hours=1), stamp + timedelta(minutes=10))
+    by_name = {a["name"]: a for a in patrol["alarms"]}
+    assert by_name["过流报警"]["tag"] == "安全隐患"
+    assert "即使有亮灯记录" not in by_name["过流报警"]["reason"]
+    assert "25.7V" in by_name["过流报警"]["reason"]
+    assert by_name["灯源异常灭灯"]["tag"] == "供电严重欠压"
+    assert by_name["单灯欠压"]["tag"] == "供电严重欠压"
+
+
+
 
 
 

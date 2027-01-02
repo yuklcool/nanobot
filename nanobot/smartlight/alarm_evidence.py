@@ -156,7 +156,11 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
     if recovered:
         state = "末次巡测未能确认复亮"
         if w is not None and w > 0:
-            state = "末次巡测带载亮灯" if w >= 5 and (reading(row.get("is_switch_on")) or 0) > 0 else "末次巡测有负载"
+            state = (
+                "末次巡测带载亮灯"
+                if (v is None or v >= 85) and w >= 5 and (reading(row.get("is_switch_on")) or 0) > 0
+                else "末次巡测有负载"
+            )
         return _RECOVERED + state + "。", _SAFETY if safety else "核对告警变更后的亮灭曲线，确认是否复发。"
     if safety:
         risk = "末次带电存在触电安全风险" if (v or 0) > 50 or (w or 0) > 0 else "不能排除漏电或接地风险"
@@ -170,6 +174,12 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
             symptom = "实测零电压零功率" if v == 0 else f"末次仅 {v:g}V 且功率为零"
             return (f"{symptom}，疑似杆底进线断电、保险熔断或上游支路失电。",
                     "先核查配电箱出线回路与杆底进线电源。")
+        if v is not None and 0 < v < 85:
+            power_note = f"（残余功率 {w:g}W）" if w and w > 0 else ""
+            return (
+                f"末次电压严重偏低（仅 {v:g}V）{power_note}，低于灯具驱动启动门槛，高度疑似缺相、零线漂移或进线严重虚接导致灭灯。",
+                "优先排查配电箱三相零线、出线回路压降及杆底进线端子。",
+            )
         if w is not None and w >= 5:
             return (f"同臂末次实测带载（{w:g}W），与灭灯告警不一致，疑似间歇故障或旧单未自动解除。",
                     "点击「查看监测记录」核对近期亮灭曲线。")
@@ -186,8 +196,14 @@ def _lamp_verdict(row: Row, v: float | None, w: float | None, rated: float | Non
             cause = "需排查单灯进线断线或保险故障。"
         return str(row.get("batch_evidence") or "") + cause, "核查配电箱对应支路及灯杆进线端子。"
     if name == "过流报警":
-        if rated and rated > 0 and w is not None and w > rated * 1.25:
+        amps = reading(row.get("lamp_isp"))
+        est_a = (rated / 220) if rated and rated > 0 else None
+        if v is not None and 0 < v < 85 and amps is not None and (est_a is None or amps > est_a * 1.3):
+            cause = f"末次电压严重偏低（仅 {v:g}V）但电流达 {amps:g}A，高度疑似负载侧短路、绝缘击穿或线路严重虚接引起过流。"
+        elif rated and rated > 0 and w is not None and w > rated * 1.25:
             cause = f"实测负载显著高于额定台账（{w:g}W 对比额定 {rated:g}W），疑似线路过载或一控多灯台账偏小。"
+        elif est_a and amps is not None and amps > est_a * 1.5:
+            cause = f"末次电流 {amps:g}A 明显高于估算额定电流 {est_a:.2f}A，疑似驱动电源异常、功率因数恶化或一控多灯。"
         else:
             cause = "末次读数不足以排除瞬时过流，需核对告警时负载。"
         return cause, "优先排查短路或过载风险并核对灯具额定瓦数。"
@@ -425,7 +441,7 @@ def correlate(
             elif len(bare_locs) > 1:
                 notes.append(f"涉及{'、'.join(bare_locs)}。")
             elif len(bare_locs) == 1:
-                notes.append(f"{bare_locs[0]}。")
+                notes.append(f"涉及{bare_locs[0]}。")
         inactive = recovered or cab.get("conduct_statue") == 1
         if not inactive:
             notes.append(patrols[aid][1])
