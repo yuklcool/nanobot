@@ -733,7 +733,10 @@ export function SmartLightCanvasPane({
           setAuditChartMode(nextMode);
         }
         setAuditHealthNode(nextNode);
-        void fetchAudit(nextMode, nextNode);
+        const alreadyHasDetail = !nextNode || audit?.health_detail?.node === nextNode;
+        if (!loadedTabsRef.current.has("audit") || !audit || !alreadyHasDetail) {
+          void fetchAudit(nextMode, nextNode);
+        }
       } else if (!loadedTabsRef.current.has("audit")) {
         void fetchAudit(auditChartMode, auditHealthNode);
       }
@@ -1289,7 +1292,9 @@ export function SmartLightCanvasPane({
             selectedHealthNode={auditHealthNode}
             onSelectChartMode={(nextMode) => {
               setAuditChartMode(nextMode);
-              void fetchAudit(nextMode, auditHealthNode);
+              if (!audit || !loadedTabsRef.current.has("audit")) {
+                void fetchAudit(nextMode, auditHealthNode);
+              }
             }}
             onSelectHealthNode={(nextNode) => {
               setAuditHealthNode(nextNode);

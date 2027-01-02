@@ -2,7 +2,7 @@ import { repairStates, type CreateRepair, type RepairDraft, type WorkBoard } fro
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import { HealthScoreBanner } from "./HealthScoreBanner";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, MessageSquare, RefreshCw, Search, Wrench, Zap } from "@/icons";
+import { Activity, Download, MessageSquare, RefreshCw, Search, Settings2, Wrench, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
@@ -113,11 +113,11 @@ function FilterPills<T extends string>({ label, testId, options, value, onChange
   onChange: (key: T) => void;
 }) {
   return <div role="group" aria-label={label} data-testid={testId}
-    className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1 tabular-nums">
+    className="inline-flex flex-wrap gap-1 rounded-xl border border-border/60 bg-muted/60 p-1 tabular-nums">
     {options.map(([key, title, count]) => (
       <button key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}
-        className={cn("rounded-full px-2.5 py-1.5 font-medium transition-colors",
-          value === key ? "bg-primary text-primary-foreground dark:bg-blue-700 dark:text-white" : "text-foreground hover:bg-card")}>
+        className={cn("rounded-lg px-2.5 py-1 font-medium transition-all",
+          value === key ? "bg-primary font-semibold text-primary-foreground shadow-sm dark:bg-blue-700 dark:text-white" : "text-muted-foreground hover:bg-card hover:text-foreground")}>
         {title} ({count})
       </button>
     ))}
@@ -358,51 +358,58 @@ export function EnergyAuditView({
   return (
     <div className="space-y-3.5 px-3.5 pb-20 pt-3.5 sm:px-4 sm:pt-4" data-testid="smartlight-view-audit">
       {/* Header & Chart Mode Switcher */}
-      <div className="sl-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl p-3.5">
-        <div>
-          <h2 className="text-sm font-bold text-foreground">用电异常排查与设备隐患巡检</h2>
-          <p className="text-xs text-muted-foreground">
-            考核日报 {data?.rate_ranking[0]?.report_date || "待发布"} / 电表日用电 {data?.energy_anomalies[0]?.target_date || "待回传"}
-          </p>
+      <div className="sl-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5 sm:px-4">
+        <div className="flex items-center gap-2.5">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+            <Activity className="size-4" aria-hidden />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-foreground">用电异常排查与设备隐患巡检</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              考核日报 {data?.rate_ranking[0]?.report_date || "待发布"} / 电表日用电 {data?.energy_anomalies[0]?.target_date || "待回传"}
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <button
-            type="button"
-            aria-pressed={chartMode === "rate"}
-            onClick={() => { if (chartMode !== "rate") setSearchQuery(""); onSelectChartMode("rate"); }}
-            className={cn(
-              "rounded-lg px-2.5 py-1.5 font-medium transition-colors",
-              chartMode === "rate"
-                ? "bg-primary text-primary-foreground"
-                : "border border-border/70 bg-card text-foreground hover:bg-accent",
-            )}
-          >
-            道路亮灯率与在线率
-          </button>
-          <button
-            type="button"
-            aria-pressed={chartMode === "energy"}
-            onClick={() => { if (chartMode !== "energy") setSearchQuery(""); onSelectChartMode("energy"); }}
-            className={cn(
-              "rounded-lg px-2.5 py-1.5 font-medium transition-colors",
-              chartMode === "energy"
-                ? "bg-primary text-primary-foreground"
-                : "border border-border/70 bg-card text-foreground hover:bg-accent",
-            )}
-          >
-            配电箱日用电异常排查
-          </button>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="inline-flex flex-wrap gap-1 rounded-xl border border-border/70 bg-muted/60 p-1">
+            <button
+              type="button"
+              aria-pressed={chartMode === "rate"}
+              onClick={() => { if (chartMode !== "rate") setSearchQuery(""); onSelectChartMode("rate"); }}
+              className={cn(
+                "rounded-lg px-3 py-1.5 font-medium transition-all",
+                chartMode === "rate"
+                  ? "bg-primary font-semibold text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-card hover:text-foreground",
+              )}
+            >
+              道路亮灯率与在线率
+            </button>
+            <button
+              type="button"
+              aria-pressed={chartMode === "energy"}
+              onClick={() => { if (chartMode !== "energy") setSearchQuery(""); onSelectChartMode("energy"); }}
+              className={cn(
+                "rounded-lg px-3 py-1.5 font-medium transition-all",
+                chartMode === "energy"
+                  ? "bg-primary font-semibold text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-card hover:text-foreground",
+              )}
+            >
+              配电箱日用电异常排查
+            </button>
+          </div>
           <Button
             type="button"
             size="sm"
             variant="outline"
             disabled={exportingKey !== null}
             onClick={() => { void handleExport("energy_audit"); }}
-            className="h-7 gap-1 px-2 text-xs"
+            className="h-8 gap-1.5 px-2.5 text-xs font-medium"
           >
-            <Download className="h-3 w-3" aria-hidden />
-            <span>{exportingKey?.startsWith("energy_audit") ? "导出中..." : "导出用电排查表"}</span>
+            <Download className="h-3.5 w-3.5" aria-hidden />
+            {exportingKey?.startsWith("energy_audit") ? "导出中..." : "导出用电排查表"}
           </Button>
         </div>
       </div>
@@ -441,13 +448,13 @@ export function EnergyAuditView({
                     ["offline", "在线率 < 95%", rateGroups.offline.length],
                   ]} />
                 <select aria-label="道路排行排序" value={rateSort} onChange={e => setRateSort(e.target.value)}
-                  className="h-8 rounded-md border bg-background px-2">
+                  className="h-8 rounded-lg border border-border/80 bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
                   <option value="unlit">未亮盏数最多</option>
                   <option value="open">亮灯率最低</option>
                   <option value="online">在线率最低</option>
                 </select>
                 {filteredRateRows.length > 0 && (
-                  <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+                  <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
                     data-testid="audit-export-rates-csv" onClick={exportRates}>
                     <Download className="size-3.5" aria-hidden />导出排名 CSV
                   </Button>
@@ -455,7 +462,7 @@ export function EnergyAuditView({
               </>
             )}
             <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
               <input
                 type="text"
                 aria-label="筛选道路或配电箱"
@@ -463,7 +470,7 @@ export function EnergyAuditView({
                 value={searchQuery}
                 onChange={(ev) => setSearchQuery(ev.target.value)}
                 placeholder={chartMode === "rate" ? "搜道路名称..." : "搜箱号、名称或路段"}
-                className="h-7 w-40 rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="h-8 w-44 rounded-lg border border-border/80 bg-background pr-2.5 pl-8 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               />
             </div>
           </div>
@@ -484,15 +491,18 @@ export function EnergyAuditView({
                 return (
                   <div
                     key={row.road}
-                    className="rounded-lg border border-border/50 bg-card/70 p-2 transition-colors hover:border-primary/50"
+                    className={cn(
+                      "rounded-xl border border-border/70 border-l-4 bg-card/85 p-2.5 transition-all hover:border-primary/50 hover:shadow-sm",
+                      isBad ? "border-l-destructive" : isWarn ? "border-l-orange-500" : "border-l-emerald-500",
+                    )}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <button
                         type="button"
                         onClick={() => onNavigateTab("topology", { road: row.road })}
-                        className="flex items-center gap-1.5 font-medium text-foreground hover:text-primary"
+                        className="flex items-center gap-1.5 font-semibold text-foreground hover:text-primary"
                       >
-                        <Zap className="h-3 w-3 text-primary" aria-hidden />
+                        <Zap className="h-3.5 w-3.5 text-primary" aria-hidden />
                         <span>
                           {row.road}（{row.poles}杆）
                         </span>
@@ -500,18 +510,19 @@ export function EnergyAuditView({
                       <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
                         <span
                           className={cn(
+                            "rounded-md px-2 py-0.5",
                             isBad
-                              ? "font-semibold text-destructive"
+                              ? "bg-destructive/10 font-semibold text-destructive"
                               : isWarn
-                                ? "text-orange-700 dark:text-orange-300"
-                                : "text-foreground",
+                                ? "bg-orange-500/10 font-medium text-orange-800 dark:text-orange-300"
+                                : "bg-emerald-500/10 font-medium text-emerald-700 dark:text-emerald-300",
                           )}
                         >
                           {row.report_date?.slice(5) || "最新日报"} 亮灯 {open}
                         </span>
                         <span className="text-muted-foreground">在线率 {online}</span>
                         {(row.unlit_count ?? 0) > 0 ? (
-                          <span className="text-destructive">日报考核未亮 {row.unlit_count} 盏</span>
+                          <span className="rounded bg-destructive/10 px-1.5 py-0.5 font-semibold text-destructive">日报考核未亮 {row.unlit_count} 盏</span>
                         ) : null}
                         <button
                           type="button"
@@ -520,17 +531,17 @@ export function EnergyAuditView({
                               `请核查 ${row.road} ${row.report_date || "最近一期"} 日报，${row.poles} 杆，在线率 ${online}，亮灯率 ${open}（日报考核未亮${row.unlit_count == null ? "盏数待核" : " " + row.unlit_count + " 盏"}），请按末次巡测核对未亮或待核的灯杆及配电箱`,
                             )
                           }
-                          className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
+                          className="rounded-md border border-border/80 bg-background px-2 py-0.5 font-sans text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
                         >
                           问小羲
                         </button>
                       </div>
                     </div>
-                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full border border-border/60 bg-muted/50">
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
                       <div
                         className={cn(
                           "h-full rounded-full transition-all",
-                          isBad ? "bg-destructive" : isWarn ? "bg-orange-500" : "bg-primary",
+                          isBad ? "bg-destructive" : isWarn ? "bg-orange-500" : "bg-emerald-500",
                         )}
                         style={{ width: `${Math.min(100, Math.max(0, row.open_rate_pct ?? 0))}%` }}
                       />
@@ -575,11 +586,22 @@ export function EnergyAuditView({
                 invalid ? "电表读数异常，需现场核实" : comparable ? `变化 ${item.delta_pct}%` : !isMissingUpload && item.status_label,
               ].filter(Boolean).join("，");
 
+              const leftAccent = invalid || isSpike
+                ? "border-l-orange-500"
+                : isDrop
+                  ? "border-l-destructive"
+                  : isMissingUpload
+                    ? "border-l-sky-500"
+                    : "border-l-emerald-500";
+
               return (
                 <div
                   key={item.rtu_code}
                   data-testid={`energy-row-${item.rtu_code}`}
-                  className="relative rounded-lg border border-border/50 bg-card/70 p-2 transition-colors hover:border-primary/50"
+                  className={cn(
+                    "relative rounded-xl border border-border/70 border-l-4 bg-card/85 p-2.5 transition-all hover:border-primary/50 hover:shadow-sm",
+                    leftAccent,
+                  )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <button
@@ -591,11 +613,11 @@ export function EnergyAuditView({
                           scope_mode: "cabinet",
                         })
                       }
-                      className="relative z-10 font-medium text-foreground hover:text-primary"
+                      className="relative z-10 rounded-md border border-border/80 bg-background px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
                     >
                       定位地图
                     </button>
-                    <button type="button" className="mr-auto text-left font-medium text-primary after:absolute after:inset-0 after:rounded-lg" onClick={() => onHistory?.(item.rtu_code)}>
+                    <button type="button" className="mr-auto text-left font-semibold text-primary after:absolute after:inset-0 after:rounded-xl" onClick={() => onHistory?.(item.rtu_code)}>
                       {item.rtu_code} {item.name} / 历史曲线
                     </button>
                     <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
@@ -606,7 +628,7 @@ export function EnergyAuditView({
                       <span
                         data-testid={`energy-badge-${item.rtu_code}`}
                         className={cn(
-                          "rounded px-1.5 py-0.5 text-[11px] font-semibold",
+                          "rounded-md px-2 py-0.5 text-[11px] font-semibold",
                           invalid ? "bg-orange-500/20 font-sans text-orange-800 dark:text-orange-200" : !comparable
                             ? "bg-sky-500/15 font-sans text-sky-700 dark:text-sky-300"
                             : isDrop
@@ -635,7 +657,7 @@ export function EnergyAuditView({
                       <button
                         type="button"
                         onClick={() => onSendPrompt(`请核查配电箱 ${item.name}（${item.rtu_code}）的每日用电记录。${evidence}`)}
-                        className="relative z-10 rounded border border-border/70 bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
+                        className="relative z-10 rounded-md border border-border/80 bg-background px-2 py-0.5 font-sans text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
                       >
                         问小羲
                       </button>
@@ -687,53 +709,101 @@ export function EnergyAuditView({
       </div>
 
       {/* Sub-health cards */}
-      <div ref={healthRef} className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-          <span className="text-foreground">设备隐患巡检</span>
-          <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
-            data-testid="audit-health-export-csv" disabled={!cards.length} onClick={exportHealth}>
-            <Download className="size-3.5" aria-hidden />导出体检 CSV
-          </Button>
-          <FilterPills label="检查项显示范围" value={showAllChecks ? "all" : "issues"}
-            options={[["issues", "仅看有异常项", issueCards.length], ["all", "全部检查项", categoryCards.length]]}
-            onChange={key => {
-              setAllChecks(key === "all");
-              if (key === "issues" && activeCard?.count === 0) onSelectHealthNode(null);
-            }} />
+      <div ref={healthRef} className="space-y-3">
+        <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl p-3 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-bold text-foreground">设备隐患巡检</span>
+            <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+              {issueCards.length} 项检出异常 / 共 {categoryCards.length} 项
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <FilterPills label="检查项显示范围" value={showAllChecks ? "all" : "issues"}
+              options={[["issues", "仅看有异常项", issueCards.length], ["all", "全部检查项", categoryCards.length]]}
+              onChange={key => {
+                setAllChecks(key === "all");
+                if (key === "issues" && activeCard?.count === 0) onSelectHealthNode(null);
+              }} />
+            <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
+              data-testid="audit-health-export-csv" disabled={!cards.length} onClick={exportHealth}>
+              <Download className="size-3.5" aria-hidden />导出体检 CSV
+            </Button>
+          </div>
         </div>
 
-        {data?.plan_checks ? <section className="grid gap-2 text-xs sm:grid-cols-2" aria-label="节能方案检查">
-          <p className="sl-card rounded-xl border-l-4 border-l-orange-500 p-3">即将到期方案 <strong>{data.plan_checks.expiring} 套</strong>
-            {data.plan_checks.expired > 0 && <button type="button"
-              className="ml-2 inline-flex gap-1 rounded-md bg-destructive/10 px-2 py-1 font-semibold text-destructive hover:underline"
-              onClick={() => onNavigateTab("control", { category: "expired_plans" })}>
-              <span>已过期 {data.plan_checks.expired} 套</span>查看续期
-            </button>}
-            <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span></p>
-          <p className="sl-card rounded-xl border-l-4 border-l-primary p-3">未配方案道路 <strong>{data.plan_checks.gaps} 条</strong>
-            <span className="mt-0.5 block text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span></p>
+        {data?.plan_checks ? <section className="grid gap-2.5 text-xs sm:grid-cols-2" aria-label="节能方案检查">
+          <div className="sl-card flex flex-col justify-between gap-1.5 rounded-xl border-l-4 border-l-orange-500 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>即将到期方案 <strong className="font-mono text-sm text-foreground">{data.plan_checks.expiring} 套</strong></span>
+              {data.plan_checks.expired > 0 && <button type="button"
+                className="inline-flex items-center gap-1 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-1 font-semibold text-destructive transition-colors hover:bg-destructive/15"
+                onClick={() => onNavigateTab("control", { category: "expired_plans" })}>
+                <span>已过期 {data.plan_checks.expired} 套</span>查看续期
+              </button>}
+            </div>
+            <span className="text-muted-foreground">原台账 {data.plan_checks.native_expiring} 套，工作台已续期 {data.plan_checks.renewed} 套</span>
+          </div>
+          <div className="sl-card flex flex-col justify-between gap-1.5 rounded-xl border-l-4 border-l-primary p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>未配方案道路 <strong className="font-mono text-sm text-foreground">{data.plan_checks.gaps} 条</strong></span>
+              <button type="button"
+                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2.5 py-1 font-semibold text-primary transition-colors hover:bg-primary/15"
+                onClick={() => onNavigateTab("control", { category: "plan_gaps" })}>
+                查看覆盖盲区
+              </button>
+            </div>
+            <span className="text-muted-foreground">原台账 {data.plan_checks.native_gaps} 条，工作台已配置 {data.plan_checks.configured} 条</span>
+          </div>
         </section> : <p className="text-xs text-muted-foreground">暂未取得节能方案检查结果</p>}
+
         {governance && <section aria-label="台账配置进度" className="space-y-2">
-          <p className="text-xs text-muted-foreground">以下是配置进度。复查确认异常减少后，评分才会提高。</p>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {governance.domains.map(d => <button key={d.domain} type="button" onClick={() => onGovernance?.(d.domain)}
-              data-testid={"audit-governance-" + d.domain}
-              className="sl-card space-y-1 rounded-xl p-3 text-left text-xs transition-colors hover:border-primary">
-              <span className="block font-semibold text-foreground">{d.title}</span>
-              <span className="block text-muted-foreground">{d.note}</span>
-              <span className="block">{d.domain === "alarms"
-                ? `原系统已有 ${d.original} 类规则，本地新增启用 ${d.applied} 类`
-                : `原系统有 ${d.original} 项，工作台已配置 ${d.applied} 项`}</span>
-              <span className="font-semibold text-primary">去批量处理 →</span>
-            </button>)}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs">
+            <span className="flex items-center gap-1.5 font-semibold text-foreground">
+              <Settings2 className="size-3.5 text-primary" aria-hidden />
+              <span>台账与规则配置治理进度</span>
+            </span>
+            <span className="text-muted-foreground">以下是配置进度。复查确认异常减少后，评分才会提高。</span>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {governance.domains.map(d => {
+              const pct = d.original > 0 ? Math.min(100, Math.round((d.applied / d.original) * 100)) : 0;
+              return (
+                <button key={d.domain} type="button" onClick={() => onGovernance?.(d.domain)}
+                  data-testid={"audit-governance-" + d.domain}
+                  className="sl-card group flex flex-col justify-between space-y-2 rounded-xl p-3.5 text-left text-xs transition-all hover:border-primary/60 hover:shadow-sm">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-foreground">{d.title}</span>
+                      <span className="rounded-full bg-primary/10 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-primary">
+                        {pct}%
+                      </span>
+                    </div>
+                    {d.note && <span className="block leading-relaxed text-muted-foreground">{d.note}</span>}
+                  </div>
+                  <div className="space-y-1.5 pt-1">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">{d.domain === "alarms"
+                        ? `原系统已有 ${d.original} 类规则，本地新增启用 ${d.applied} 类`
+                        : `原系统有 ${d.original} 项，工作台已配置 ${d.applied} 项`}</span>
+                      <span className="shrink-0 font-semibold text-primary group-hover:underline">去批量处理 →</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>}
+
         {data?.health_summary && (
           <HealthScoreBanner report={data.health_summary} filter={filter} onFilter={(next) => {
             setFilter(next);
             if (selectedHealthNode && next !== "all" && next !== activeCard?.category) onSelectHealthNode(null);
           }} />
         )}
+
         <div className="sl-health-grid">
           {cards.map((card) => {
             const selected = activeHealthNode === card.node;
@@ -743,37 +813,59 @@ export function EnergyAuditView({
                 ? "border-l-4 border-l-orange-500"
                 : "border-l-4 border-l-primary";
             return (
-              <article key={card.node} className="flex min-w-0 flex-col">
-              <button
-                type="button"
-                data-testid={`health-card-${card.node}`}
-                aria-pressed={selected}
-                onClick={() => handleHealthCardClick(card)}
+              <article
+                key={card.node}
                 className={cn(
-                  "sl-card flex flex-1 items-start justify-between gap-2 rounded-xl p-3 text-left text-xs transition-all hover:border-primary/60",
+                  "sl-card flex min-w-0 flex-col overflow-hidden rounded-xl transition-all hover:border-primary/60 hover:shadow-sm",
                   leftBar,
-                  selected && "border-primary bg-primary/5 ring-1 ring-primary/30",
+                  selected && "border-primary bg-primary/[0.05] ring-1 ring-primary/30",
                 )}
               >
-                <div className="min-w-0 space-y-1">
-                  <div className="font-semibold text-foreground">{card.title}</div>
-                  {card.summary && card.summary !== card.advice && <p className="text-muted-foreground">{card.summary}</p>}
-                  {card.advice && <p className="text-muted-foreground">{card.advice}</p>}
-                  {!!card.deduction && <p className="font-medium">此项扣 {card.deduction} 分</p>}
-                </div>
-                <span
-                  className={cn(
-                    "shrink-0 rounded px-2 py-0.5 font-mono font-semibold",
-                    severityBadgeClass(card.severity),
-                  )}
+                <button
+                  type="button"
+                  data-testid={`health-card-${card.node}`}
+                  aria-pressed={selected}
+                  onClick={() => handleHealthCardClick(card)}
+                  className="flex flex-1 items-start justify-between gap-2.5 p-3 text-left text-xs"
                 >
-                  {card.available === false ? "获取失败" : card.count.toLocaleString() + " 条"}
-                </span>
-              </button>
-              {card.governance_domain && onGovernance && <Button size="sm" variant="outline"
-                className="mt-1 text-primary" onClick={() => { if (card.governance_domain) onGovernance(card.governance_domain); }}>
-                去批量处理
-              </Button>}
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-foreground">{card.title}</span>
+                      {card.category && healthCategories[card.category] && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {healthCategories[card.category]}
+                        </span>
+                      )}
+                    </div>
+                    {card.summary && card.summary !== card.advice && <p className="leading-relaxed text-muted-foreground">{card.summary}</p>}
+                    {card.advice && <p className="leading-relaxed text-muted-foreground">{card.advice}</p>}
+                    {!!card.deduction && (
+                      <span className="inline-block rounded-md bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">
+                        此项扣 {card.deduction} 分
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-md px-2 py-0.5 font-mono font-semibold shadow-sm",
+                      severityBadgeClass(card.severity),
+                    )}
+                  >
+                    {card.available === false ? "获取失败" : card.count.toLocaleString() + " 条"}
+                  </span>
+                </button>
+                {card.governance_domain && onGovernance && (
+                  <div className="flex items-center justify-end border-t border-border/60 bg-muted/25 px-3 py-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 border-primary/30 bg-card px-2.5 text-xs font-semibold text-primary hover:bg-primary/10"
+                      onClick={() => { if (card.governance_domain) onGovernance(card.governance_domain); }}
+                    >
+                      去批量处理
+                    </Button>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -838,13 +930,16 @@ export function EnergyAuditView({
             </div>
 
             {detailPreviewRows.length > 0 && <div className="flex flex-wrap items-center gap-2">
-              <input type="search" data-testid="health-detail-search" aria-label="搜索排查明细"
-                className="h-8 min-w-0 flex-1 basis-52 rounded-md border bg-background px-2"
-                placeholder="搜本表杆号、箱号、道路或关键字..." value={detailSearch}
-                onChange={e => setDetailSearch(e.target.value)} />
-              <span className="tabular-nums text-muted-foreground">匹配 {detailRows.length} 条</span>
+              <div className="relative min-w-0 flex-1 basis-52">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <input type="search" data-testid="health-detail-search" aria-label="搜索排查明细"
+                  className="h-8 w-full rounded-lg border border-border/80 bg-background pl-8 pr-2.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  placeholder="搜本表杆号、箱号、道路或关键字..." value={detailSearch}
+                  onChange={e => setDetailSearch(e.target.value)} />
+              </div>
+              <span className="rounded-md bg-muted px-2 py-1 font-mono tabular-nums text-muted-foreground">匹配 {detailRows.length} 条</span>
               {detailSearch && <button type="button" onClick={() => setDetailSearch("")}
-                className="rounded-md border px-2 py-1 text-primary hover:bg-accent">清空</button>}
+                className="rounded-md border border-border/80 px-2 py-1 text-primary hover:bg-accent">清空</button>}
             </div>}
             {detailPreviewRows.length === 0 ? (
               <div className="py-3 text-muted-foreground">{activeCard?.available === false ? "检查结果获取失败，请刷新重试。" : "当前检查项暂无异常明细。"}</div>

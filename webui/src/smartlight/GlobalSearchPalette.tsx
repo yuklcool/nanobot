@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Clock, Search } from "@/icons";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { NanobotClient } from "@/lib/nanobot-client";
@@ -93,6 +94,8 @@ function hits(raw: unknown): Hit[] {
   ];
 }
 
+const quickActionBtn = "rounded-md border border-border/80 bg-card px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm transition-colors hover:border-primary/40 hover:bg-accent hover:text-primary";
+
 export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, onPatrol }: DirectoryActions & { client: NanobotClient }) {
   const [{ input, immediate }, setQuery] = useState({ input: "", immediate: false });
   const [results, setResults] = useState<Hit[] | null>(null);
@@ -152,15 +155,26 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
     onNavigate(item.focus.event_id ? "alarms" : "topology", item.focus);
   }
 
+  const groupCounts = new Map<string, number>();
+  for (const item of results ?? []) {
+    groupCounts.set(item.group, (groupCounts.get(item.group) ?? 0) + 1);
+  }
+
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="flex max-h-[min(80dvh,680px)] w-full max-w-2xl flex-col gap-2 overflow-hidden bg-card p-4"
+      <DialogContent className="flex max-h-[min(80dvh,680px)] w-full max-w-2xl flex-col gap-2.5 overflow-hidden rounded-2xl border-border/80 bg-card p-4 shadow-xl"
         onOpenAutoFocus={(e) => { e.preventDefault(); field.current?.focus(); }}>
-        <DialogTitle className="pr-8 text-base">全局搜索</DialogTitle>
-        <DialogDescription className="text-xs">方向键选择结果，回车定位。</DialogDescription>
+        <div className="flex items-center justify-between gap-2 pr-8">
+          <DialogTitle className="flex items-center gap-2 text-base font-bold">
+            <Search className="size-4 text-primary" aria-hidden />
+            <span>全局搜索</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">方向键选择结果，回车定位。</DialogDescription>
+        </div>
         <div className="relative shrink-0">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-primary" aria-hidden />
           <input type="search" ref={field} value={input} maxLength={80} aria-label="搜索道路、配电箱、灯杆或告警"
-            className="h-14 w-full rounded-lg border border-border bg-background px-3 text-sm placeholder:text-transparent focus-visible:outline-primary sm:h-10 sm:placeholder:text-muted-foreground"
+            className="h-14 w-full rounded-xl border border-border/90 bg-background pl-9 pr-3 text-sm text-foreground shadow-sm placeholder:text-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:h-11 sm:placeholder:text-muted-foreground"
             placeholder={searchHint + searchExamples}
             onChange={(e) => updateQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -181,65 +195,89 @@ export function GlobalSearchPalette({ client, onClose, onNavigate, onHistory, on
                 choose(results[index]);
               }
             }} />
-          {!input && <span aria-hidden className="pointer-events-none absolute inset-x-3 top-1/2 -translate-y-1/2 text-sm leading-5 text-muted-foreground sm:hidden">
+          {!input && <span aria-hidden className="pointer-events-none absolute inset-x-9 top-1/2 -translate-y-1/2 text-sm leading-5 text-muted-foreground sm:hidden">
             {searchHint}<br />{searchExamples}
           </span>}
         </div>
-        <div className="min-h-0 overflow-y-auto overscroll-contain text-xs">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5 text-xs">
           {!input.trim() && recent.length > 0 && (
-            <section data-testid="global-search-recent" className="space-y-1.5 border-b pb-2">
+            <section data-testid="global-search-recent" className="space-y-2 border-b border-border/70 pb-3">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold">最近搜索</h3>
-                <button type="button" className="px-2 py-1 text-muted-foreground hover:text-primary"
+                <h3 className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <Clock className="size-3.5 text-muted-foreground" aria-hidden />
+                  <span>最近搜索</span>
+                </h3>
+                <button type="button" className="rounded px-2 py-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
                   onClick={() => saveRecent([])}>清空</button>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {recent.map(word => <button key={word} type="button" title={word}
-                  className="max-w-full truncate rounded-full bg-muted px-2.5 py-1.5 hover:bg-accent"
+                  className="max-w-full truncate rounded-full border border-border/70 bg-muted/55 px-2.5 py-1 font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
                   onClick={() => updateQuery(word, true)}>{word}</button>)}
               </div>
             </section>
           )}
           {!input.trim() && (
-            <section data-testid="search-quick-chips" className="space-y-2 pt-2">
-              <h3 className="font-semibold">高频安全与故障快捷搜索</h3>
+            <section data-testid="search-quick-chips" className="space-y-2 pt-2.5">
+              <h3 className="font-semibold text-foreground">高频安全与故障快捷搜索</h3>
               <div className="flex flex-wrap gap-2">
                 {["漏电", "过流", "灯源异常灭灯", "灯源异常亮灯", "不在线"].map(word => (
                   <button key={word} type="button" onClick={() => updateQuery(word, true)}
-                    className="rounded-full border border-primary/25 bg-primary/10 px-3 py-2 font-medium text-blue-800 hover:bg-primary/20 dark:text-blue-200">
+                    className="rounded-full border border-primary/25 bg-primary/10 px-3 py-1.5 font-medium text-blue-800 transition-colors hover:border-primary/50 hover:bg-primary/20 dark:text-blue-200">
                     {word}
                   </button>
                 ))}
               </div>
             </section>
           )}
-          {!!input.trim() && !failed && !results?.length &&
-            <p role="status" className="p-3 text-muted-foreground">{results ? "未找到匹配的设施或待办告警" : "正在搜索…"}</p>}
+          {!!input.trim() && !failed && !results?.length && (
+            <p role="status" className="rounded-xl border border-dashed border-border/70 bg-muted/20 p-5 text-center text-muted-foreground">
+              {results ? "未找到匹配的设施或待办告警" : "正在搜索…"}
+            </p>
+          )}
           {results?.map((item, i) => (
             <div key={i}>
-              {results[i - 1]?.group !== item.group && <h3 className="px-2 py-1.5 font-semibold text-muted-foreground">{item.group}</h3>}
+              {results[i - 1]?.group !== item.group && (
+                <div className="mt-2 flex items-center justify-between border-b border-border/50 px-2 pb-1 pt-1.5 first:mt-0">
+                  <h3 className="font-semibold text-muted-foreground">{item.group}</h3>
+                  <span className="rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10.5px] text-muted-foreground">
+                    {groupCounts.get(item.group) ?? 0}
+                  </span>
+                </div>
+              )}
               <div ref={i === index ? active : undefined}
-                className={cn("flex flex-wrap items-center gap-1 rounded-lg px-2 hover:bg-muted", i === index && "bg-primary/10 ring-1 ring-inset ring-primary/30")}>
+                className={cn(
+                  "my-0.5 flex flex-wrap items-center gap-1.5 rounded-xl px-2.5 transition-colors hover:bg-muted/70",
+                  i === index && "bg-primary/10 ring-1 ring-inset ring-primary/35",
+                )}>
                 <button type="button" aria-current={i === index} onClick={() => choose(item)}
                   className="min-w-0 flex-1 basis-44 break-words py-2 text-left">
                   <span className="flex flex-wrap items-center gap-1.5">
                     {item.icon && <span className="shrink-0" dangerouslySetInnerHTML={{ __html: item.icon }} />}
-                    <strong className="min-w-0">{item.title}</strong>
-                    {item.badge && <span className={cn("rounded-full px-2 py-0.5 font-medium", item.badge.tone)}>{item.badge.label}</span>}
+                    <strong className="min-w-0 text-foreground">{item.title}</strong>
+                    {item.badge && <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", item.badge.tone)}>{item.badge.label}</span>}
                   </span>
                   <span className="mt-0.5 block whitespace-pre-line leading-5 text-muted-foreground">{item.detail}</span>
                 </button>
-                {item.code && <div className="flex gap-1 py-1">
-                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => { remember(); onHistory(item.code!); }}>历史曲线</button>
-                  <button className="rounded-md border bg-card px-2 py-1.5" type="button"
+                {item.code && <div className="flex gap-1.5 py-1">
+                  <button className={quickActionBtn} type="button" onClick={() => { remember(); onHistory(item.code!); }}>历史曲线</button>
+                  <button className={quickActionBtn} type="button"
                     onClick={() => { remember(); onNavigate("control", { target_type: "cabinet", target: item.code, cabinet_code: item.code }); }}>模拟控灯</button>
                 </div>}
-                {item.poleCode && onPatrol && <div className="flex gap-1 py-1">
-                  <button className="rounded-md border bg-card px-2 py-1.5" type="button" onClick={() => { remember(); onPatrol(item.poleCode!); }}>监测核查</button>
+                {item.poleCode && onPatrol && <div className="flex gap-1.5 py-1">
+                  <button className={quickActionBtn} type="button" onClick={() => { remember(); onPatrol(item.poleCode!); }}>监测核查</button>
                 </div>}
               </div>
             </div>
           ))}
+        </div>
+        <div className="hidden items-center justify-between border-t border-border/60 pt-2 text-[11px] text-muted-foreground sm:flex">
+          <div className="flex items-center gap-3">
+            <span><kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">↑↓</kbd> 移动焦点</span>
+            <span><kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">Enter</kbd> 定位查看</span>
+            <span><kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">Esc</kbd> 关闭搜索</span>
+          </div>
+          {results && results.length > 0 && <span className="font-mono tabular-nums">共 {results.length} 条结果</span>}
         </div>
       </DialogContent>
     </Dialog>
