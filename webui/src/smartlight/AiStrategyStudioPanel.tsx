@@ -60,6 +60,11 @@ const scenarioPresets = [
 
 const fresh = (): Unit => ({ side: "", effect: "", branch: "", mode: "all", pct: 100 });
 const unique = (values: string[]) => [...new Set(values.filter(Boolean))];
+function formatCircuitAddr(addr: string): string {
+  const m = /^(\d+)-([ABCabc])-(\d+)$/.exec(addr.trim());
+  if (!m) return addr;
+  return `第${m[1]}支路${m[2]!.toUpperCase()}相第${m[3]}回路（${m[1]}-${m[2]!.toUpperCase()}-${m[3]}）`;
+}
 
 export function StudioSavedPlans({ catalog, launch, restore }: {
   catalog: StudioCatalog; launch: (seed: Seed) => void; restore: (id: string) => void;
@@ -962,7 +967,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
                             按额定电流和分时功率比折算，仅计归属与功率完整的回路
                           </summary>
                           <div className="mt-1 max-h-36 space-y-0.5 overflow-auto font-mono text-muted-foreground">
-                            {preview.ratings.map(r => <p key={r.line}>{r.rtu} / {r.addr}：{r.amps.join(" / ")} A</p>)}
+                            {preview.ratings.map(r => <p key={r.line}>{r.rtu} / {formatCircuitAddr(r.addr)}：{r.amps.join(" / ")} A</p>)}
                           </div>
                         </details>
                       </div>

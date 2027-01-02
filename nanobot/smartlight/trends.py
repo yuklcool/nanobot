@@ -57,6 +57,14 @@ def cabinet_history(
         if peak and peak[key] > 0:
             notes.append(f"{label}峰值 {peak[key]:g} {'mA' if key == 'leak_ma' else 'A'}（{peak['hour'][5:]}）")
     mismatches = sum(hour["feedback_mismatch"] for hour in hours)
+    skewed_hours = sum(
+        not hour["feedback_mismatch"]
+        and (hour["outgoing"] or 0) > 1
+        and 0 < (hour["total"] or 0) < (hour["outgoing"] or 0) * 0.25
+        for hour in hours
+    )
+    if skewed_hours:
+        notes.insert(0, f"{skewed_hours} 个小时支路出线电流远大于进线总电流，疑似进线采集未接全，请以出线电流为准。")
     if mismatches:
         notes.insert(0, f"{mismatches} 个小时曾同时测到进线 0 A、支路出线有电流。请检查进线采集模块，不能仅凭此判断停电。")
     exceeded = [h for h in hours if h["over_limit"]]

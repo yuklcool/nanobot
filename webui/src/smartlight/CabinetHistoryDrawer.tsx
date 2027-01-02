@@ -92,6 +92,12 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   const kwh = (v?: number) => v === undefined ? missing : metric(v, " kWh");
   const dayReading = day?.invalid ? "读数异常待查" : kwh(day?.kwh);
   const hasReading = hour && lines.some(([key]) => hour[key] !== undefined);
+  const skewedCt = Boolean(
+    hour && !hour.feedback_mismatch
+      && (hour.outgoing ?? 0) > 1
+      && (hour.total ?? 0) > 0
+      && (hour.total ?? 0) < (hour.outgoing ?? 0) * 0.25,
+  );
   const tips = status + (data?.notes.join("；") ?? "");
   const { copied, copy } = useCopyFeedback(data ? [
     `【配电箱用电核查】${data.name}（${code}）`,
@@ -117,7 +123,8 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
     if (!data) return;
     const daily = data.days.map((d) => d.day + " " + (d.invalid ? "读数异常待查" : kwh(d.kwh))).join("，");
     const current = hasReading ? hour.hour + " " + lines.map(([k, label]) =>
-      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，") + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、支路出线有电流" : "") : "本时段无数据";
+      label + metric(hour[k], k === "leak_ma" ? " mA" : " A")).join("，")
+      + (hour.feedback_mismatch ? "，本小时曾同时测到进线为零、支路出线有电流" : skewedCt ? "，本小时支路出线电流远大于进线总电流（疑似进线互感器未接全）" : "") : "本时段无数据";
     onClose();
     onSendPrompt(`请分析配电箱 ${data.name}（${code}）近期波动。${status}区分没有数据、上报零值与实际负载变化，不能仅凭零读数断定停电，并给出核查建议。最近一天之前 7 天的每日用电平均值 ${metric(data.baseline_kwh, " kWh")}（${data.baseline_days} 天）。近 7 日：${daily}。近 48 小时各项独立小时峰值与核查提示：${data.notes.join("，") || (hasPatrol ? "无峰值提示" : "无有效巡测")}。选中时段：${current}。`);
   }
@@ -174,11 +181,15 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
               {hour && hasPatrol ? <>
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage={false} />
                 <HourPlot hours={data.hours} selected={hourPos} onSelect={setHourIndex} leakage />
-                {hour.feedback_mismatch && (
+                {hour.feedback_mismatch ? (
                   <p className="rounded-lg border border-orange-500/30 bg-orange-500/10 px-2.5 py-1.5 font-medium text-orange-800 dark:text-orange-300">
                     此小时内曾测到进线 0 A、支路出线有电流，请检查采集模块。
                   </p>
-                )}
+                ) : skewedCt ? (
+                  <p className="rounded-lg border border-orange-500/30 bg-orange-500/10 px-2.5 py-1.5 font-medium text-orange-800 dark:text-orange-300">
+                    此小时支路出线电流远大于进线总电流，疑似进线互感器未接全或变比异常，请以出线电流为准。
+                  </p>
+                ) : null}
                 {hour.over_limit && (
                   <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 font-semibold text-destructive">
                     此时段有支路漏电超限

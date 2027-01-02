@@ -1051,7 +1051,29 @@ export function EnergyAuditView({
 
 const detailAction = "whitespace-nowrap rounded border border-primary/40 bg-primary/10 px-1.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/20";
 
+const DETAIL_HEADER_EXACT: Record<string, string> = {
+  名称: "道路名称",
+  控制箱编码: "配电箱编号",
+  控制箱名称: "配电箱名称",
+  末次巡测: "末次监测时间",
+  今日亮灯率: "报表日亮灯率",
+  昨日亮灯率: "前一日亮灯率",
+  今日在线率: "报表日在线率",
+  昨日在线率: "前一日在线率",
+  回路额定电流: "回路额定电流(A)",
+  当前电流: "当前电流(A)",
+  前一天电流: "前一天电流(A)",
+  前两天电流: "前两天电流(A)",
+  灯源1额定功率: "灯源1额定功率(W)",
+  灯源1实际功率: "灯源1实际功率(W)",
+  灯源2额定功率: "灯源2额定功率(W)",
+  灯源2实际功率: "灯源2实际功率(W)",
+};
+
 function detailHeader(column: string): string {
+  if (Object.hasOwn(DETAIL_HEADER_EXACT, column)) {
+    return DETAIL_HEADER_EXACT[column]!;
+  }
   return column.replace("RTU编号", "终端编号").replace("RTU名称", "配电箱名称")
     .replace("巡测时间", "监测时间").replace("巡测日期", "监测日期");
 }

@@ -33,11 +33,36 @@ _LABEL_REPLACEMENTS = {
     "高置信度": "可自动处理", "设备体检": "设备巡检", "体检": "设备巡检", "稽核": "核查",
 }
 
+_COLUMN_EXACT_LABELS = {
+    "名称": "道路名称",
+    "控制箱编码": "配电箱编号",
+    "控制箱名称": "配电箱名称",
+    "末次巡测": "末次监测时间",
+    "今日亮灯率": "报表日亮灯率",
+    "昨日亮灯率": "前一日亮灯率",
+    "今日在线率": "报表日在线率",
+    "昨日在线率": "前一日在线率",
+    "回路额定电流": "回路额定电流(A)",
+    "当前电流": "当前电流(A)",
+    "前一天电流": "前一天电流(A)",
+    "前两天电流": "前两天电流(A)",
+    "灯源1额定功率": "灯源1额定功率(W)",
+    "灯源1实际功率": "灯源1实际功率(W)",
+    "灯源2额定功率": "灯源2额定功率(W)",
+    "灯源2实际功率": "灯源2实际功率(W)",
+}
+
 
 def _display_label(label: str) -> str:
     for original, replacement in _LABEL_REPLACEMENTS.items():
         label = label.replace(original, replacement)
     return label
+
+
+def _display_column(col: str) -> str:
+    if col in _COLUMN_EXACT_LABELS:
+        return _COLUMN_EXACT_LABELS[col]
+    return _display_label(col)
 
 
 def _clean_sheet_title(title: str) -> str:
@@ -296,7 +321,7 @@ def build_multi_sheet_xlsx_bytes(sheets: Sequence[Sheet], *, force_stdlib: bool 
         if not columns or name.casefold() in names:
             raise ValueError("Sheets require columns and distinct names")
         names.add(name.casefold())
-        headers = [_normalize_cell(_display_label(col)) for col in columns]
+        headers = [_normalize_cell(_display_column(col)) for col in columns]
         normalized.append((name, [headers, *_normalize_rows(columns, rows)]))
     if not force_stdlib:
         try:

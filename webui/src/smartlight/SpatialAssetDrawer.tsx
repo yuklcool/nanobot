@@ -1350,9 +1350,15 @@ function ArmHistoryFooter({
     );
   }
 
-  const currentHint = historical ? "仅有历史记录，当前亮灭待确认" : arm.voltage_v !== undefined && arm.voltage_v > 80
-    ? "当前有电但无电流（未亮灯）"
-    : "当前无有效亮灯电参";
+  const currentHint = historical
+    ? "仅有历史记录，当前亮灭待确认"
+    : arm.restored
+      ? (arm.voltage_v !== undefined && arm.voltage_v > 80
+        ? "离线前末次有电无流，当前亮灭待确认"
+        : "当前已离线，亮灭待确认")
+      : arm.voltage_v !== undefined && arm.voltage_v > 80
+        ? "当前有电但无电流（未亮灯）"
+        : "当前无有效亮灯电参";
 
   return (
     <div className="space-y-0.5">

@@ -5844,4 +5844,96 @@ describe("Lighting asset shortcuts", () => {
     const timeline = await screen.findByTestId("patrol-arm-timeline-arm-main");
     expect(within(timeline).getByText("398.1V / 0.34A / 59.56W / 100%")).toBeVisible();
   });
+
+  it("clarifies subhealth report-date headers, skewed CT hourly banners, and strategy studio circuit addresses", async () => {
+    const auditData = normalizeAudit({
+      chart_mode: "rate",
+      rate_ranking: [],
+      energy_anomalies: [],
+      health_cards: [
+        {
+          node: "open_change",
+          title: "道路亮灯率明显变化",
+          count: 1,
+          severity: "medium",
+          category: "records",
+          summary: "道路亮灯率与前一日相比波动明显",
+          advice: "核对道路分路与巡测",
+          available: true,
+        },
+      ],
+      health_detail: {
+        node: "open_change",
+        title: "道路亮灯率明显变化",
+        total_count: 1,
+        columns: ["名称", "报表日期", "今日亮灯率", "昨日亮灯率", "回路额定电流", "灯源1额定功率"],
+        rows: [
+          {
+            名称: "建设路",
+            报表日期: "2026-12-31",
+            今日亮灯率: 88.5,
+            昨日亮灯率: 98.2,
+            回路额定电流: 12.5,
+            灯源1额定功率: 150,
+          },
+        ],
+      },
+    });
+    const { unmount } = render(
+      <ToastProvider>
+        <EnergyAuditView
+          data={auditData}
+          loading={false}
+          chartMode="rate"
+          selectedHealthNode="open_change"
+          onSelectChartMode={vi.fn()}
+          onSelectHealthNode={vi.fn()}
+          onExportXlsx={vi.fn()}
+          onNavigateTab={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    const panel = within(await screen.findByTestId("health-detail-panel"));
+    expect(panel.getByText("建设路")).toHaveAttribute("data-column", "道路名称");
+    expect(panel.getByText("88.5%")).toHaveAttribute("data-column", "报表日亮灯率");
+    expect(panel.getByText("98.2%")).toHaveAttribute("data-column", "前一日亮灯率");
+    expect(panel.getByText("12.50")).toHaveAttribute("data-column", "回路额定电流(A)");
+    expect(panel.getByText("150")).toHaveAttribute("data-column", "灯源1额定功率(W)");
+    unmount();
+
+    const trendsData = normalizeTrends({
+      name: "光明路四号箱",
+      rtu_code: "88010004",
+      cabinet_state: "online",
+      baseline_kwh: 118.4,
+      baseline_days: 7,
+      days: [{ day: "2027-01-01", kwh: 119.2, invalid: 0 }],
+      hours: [
+        {
+          hour: "2027-01-02 22:00",
+          a: 0,
+          b: 0,
+          c: 1.27,
+          total: 1.27,
+          outgoing: 101.15,
+          leak_ma: 0,
+          feedback_mismatch: false,
+          over_limit: false,
+        },
+      ],
+      notes: ["24 个小时支路出线电流远大于进线总电流，疑似进线采集未接全，请以出线电流为准。"],
+    });
+    render(
+      <ToastProvider>
+        <CabinetHistoryDrawer
+          code="88010004"
+          data={trendsData}
+          onClose={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText(/此小时支路出线电流远大于进线总电流/)).toBeVisible();
+  });
 });

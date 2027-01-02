@@ -5746,6 +5746,49 @@ def test_pole_patrol_diagnoses_380v_hazard_companion_pf_and_borderline_undervolt
     assert "紧贴欠压下限 176V" in res_uv["alarms"][0]["reason"]
 
 
+def test_wave22_subhealth_xlsx_headers_and_skewed_ct_trends_notes() -> None:
+    import html
+    import io
+    import zipfile
+
+    from nanobot.smartlight.trends import cabinet_history
+    from nanobot.smartlight.xlsx_export import build_xlsx_bytes
+
+    xlsx_bytes = build_xlsx_bytes(
+        sheet_title="道路亮灯率与回路突变",
+        columns=[
+            "名称", "报表日期", "今日亮灯率", "昨日亮灯率", "今日在线率", "昨日在线率",
+            "回路额定电流", "突变比例", "当前电流", "前一天电流", "前两天电流",
+            "灯源1额定功率", "灯源1实际功率", "灯源2额定功率", "灯源2实际功率",
+        ],
+        rows=[{"名称": "光明路", "报表日期": "2026-12-31", "今日亮灯率": 91.08, "昨日亮灯率": 98.42}],
+        force_stdlib=True,
+    )
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        sheet_xml = html.unescape(zf.read("xl/worksheets/sheet1.xml").decode("utf-8"))
+    for expected in (
+        "道路名称", "报表日亮灯率", "前一日亮灯率", "报表日在线率", "前一日在线率",
+        "回路额定电流(A)", "突变比例", "当前电流(A)", "前一天电流(A)", "前两天电流(A)",
+        "灯源1额定功率(W)", "灯源1实际功率(W)", "灯源2额定功率(W)", "灯源2实际功率(W)",
+    ):
+        assert expected in sheet_xml
+
+    day_rows = [
+        {"day": f"2026-12-{20 + i}", "name": "四号箱", "rtu_code": "07740004", "cabinet_state": "online", "kwh": 120.0}
+        for i in range(8)
+    ]
+    patrol = [
+        {
+            "hour": "2027-01-02 22:00",
+            "a": 0.0, "b": 0.0, "c": 1.27, "total": 1.27, "outgoing": 101.15,
+            "leak_ma": 0.0, "feedback_mismatch": False, "over_limit": False,
+        }
+    ]
+    box = cabinet_history(day_rows, patrol, datetime(2027, 1, 2, 23, 0))
+    assert any("支路出线电流远大于进线总电流" in note for note in box["notes"])
+
+
+
 
 
 
