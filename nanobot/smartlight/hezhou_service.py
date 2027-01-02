@@ -457,25 +457,30 @@ def _convert_pole_row(
     daytime_sample = bool(p.get("daytime_sample"))
     daytime_live_sample = bool(p.get("daytime_live_sample"))
     if now_dt is not None and "pole_status" not in p:
+        now_local = (
+            now_dt.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+            if now_dt.tzinfo is not None
+            else now_dt
+        )
         sunrise_min = _hhmm_to_minutes(sunrise_hhmm, 7 * 60 + 15)
-        sunrise_dt = now_dt.replace(hour=sunrise_min // 60, minute=sunrise_min % 60, second=0, microsecond=0)
+        sunrise_dt = now_local.replace(hour=sunrise_min // 60, minute=sunrise_min % 60, second=0, microsecond=0)
         sunset_min = _hhmm_to_minutes(sunset_hhmm, 17 * 60 + 53)
-        sunset_dt = now_dt.replace(hour=sunset_min // 60, minute=sunset_min % 60, second=0, microsecond=0)
-        if now_dt < sunset_dt:
+        sunset_dt = now_local.replace(hour=sunset_min // 60, minute=sunset_min % 60, second=0, microsecond=0)
+        if now_local < sunset_dt:
             sunset_dt -= timedelta(days=1)
         cop_ts = _parse_timestamp(p.get("last_telemetry_time") or p.get("last_report_at"))
         if cop_ts is not None:
-            daytime_sample = is_daytime and sunrise_dt <= cop_ts <= now_dt
+            daytime_sample = is_daytime and sunrise_dt <= cop_ts <= now_local
             daytime_live_sample = daytime_sample and cop_ts > sunrise_dt + timedelta(minutes=60)
-            fresh_tonight = sunset_dt <= cop_ts <= now_dt and (
+            fresh_tonight = sunset_dt <= cop_ts <= now_local and (
                 not daytime_sample or (last_lit > 0 and not daytime_live_sample)
             )
         if (
-            sunset_dt <= now_dt <= sunset_dt + timedelta(minutes=45) and has_coplog
-            and cop_ts is not None and now_dt - timedelta(hours=24) <= cop_ts < sunset_dt
+            sunset_dt <= now_local <= sunset_dt + timedelta(minutes=45) and has_coplog
+            and cop_ts is not None and now_local - timedelta(hours=24) <= cop_ts < sunset_dt
         ):
             in_patrol_window = True
-        cur_min = now_dt.hour * 60 + now_dt.minute
+        cur_min = now_local.hour * 60 + now_local.minute
         if fresh_tonight and sunset_min <= cur_min < 22 * 60 and 0 < last_lit < arm_count:
             partial_arm_dark = True
 
@@ -641,13 +646,18 @@ def _normalize_effect_filter(value: str | None) -> str | None:
     return mapping.get(v, v)
 
 
-def _format_fault_breakdown(unlit_cnt: int, lit_alarm_cnt: int, *, needs_check: bool) -> str:
+def _format_fault_breakdown(
+    unlit_cnt: int, lit_alarm_cnt: int, *, needs_check: bool, partial_dark_cnt: int = 0
+) -> str:
     parts: list[str] = []
     if unlit_cnt > 0:
         label = "未亮或待核" if needs_check else "未亮"
         parts.append(f"{label} {unlit_cnt} 杆")
-    if lit_alarm_cnt > 0:
-        parts.append(f"亮灯有告警 {lit_alarm_cnt} 杆")
+    pure_lit_alarm = max(0, lit_alarm_cnt - partial_dark_cnt)
+    if pure_lit_alarm > 0:
+        parts.append(f"亮灯有告警 {pure_lit_alarm} 杆")
+    if partial_dark_cnt > 0:
+        parts.append(f"部分灯臂关灯 {partial_dark_cnt} 杆")
     return " / ".join(parts) if parts else "0 杆异常"
 
 
@@ -680,7 +690,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         if err is not None:
             raise SmartLightConfigError("照明服务配置不完整，请联系管理员。")
         self._config = config
-        self._clock: Callable[[], datetime] = clock or datetime.now
+        self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(timezone(timedelta(hours=8))))
         self._sql = HezhouSqlClient(
             query_url=config.sql_query_url,
             login_id=config.sql_login_id,
@@ -729,7 +739,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         return self._ledger
 
     def _now(self) -> datetime:
-        return self._clock()
+        dt = self._clock()
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone(timedelta(hours=8)))
 
     def _disposed_raw_ids(self) -> set[str]:
         return extract_disposed_raw_alarm_ids(self._ledger.get_disposed_map(rehearsal=not self._config.allow_live_control))
@@ -3692,8 +3703,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         interrupted = sum(p.get("sub_status") == "night_interrupted" for p in poles)
         invalid = sum(p.get("sub_status") == "invalid_reading" for p in faults)
         conflict = sum(p.get("sub_status") == "off_with_power" for p in faults)
+        partial_dark_only = sum(
+            1
+            for p in poles
+            if p["status"] in {"lit_alarm", "alarm"}
+            and p.get("sub_status") == "partial_arm_dark"
+            and _to_int(p.get("alarm_count")) == 0
+        )
         fault_breakdown_txt = _format_fault_breakdown(
-            unlit_only, lit_alarm_only, needs_check=bool(no_report or stale or offline_ctrl or invalid or conflict),
+            unlit_only,
+            lit_alarm_only,
+            needs_check=bool(no_report or stale or offline_ctrl or invalid or conflict),
+            partial_dark_cnt=partial_dark_only,
         )
 
         if not cabinets and not poles:
@@ -3888,7 +3909,10 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         active_alarm_count = sum(_to_int(p.get("alarm_count")) for p in poles)
         layer7_sub = f"{normal_label} {lit_poles} 杆 / 异常 {fault_poles} 杆"
         if no_report or stale:
-            layer7_sub += f"（其中无巡测 {no_report} 杆，仅旧记录 {stale} 杆，亮灭待核实）"
+            stale_parts = [
+                txt for cnt, txt in ((no_report, f"无巡测 {no_report} 杆"), (stale, f"仅旧记录 {stale} 杆")) if cnt > 0
+            ]
+            layer7_sub += f"（其中{'，'.join(stale_parts)}，亮灭待核实）"
         if unmonitored_poles:
             rem_unmonitored = unmonitored_poles
             if missing_night:

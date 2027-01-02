@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -307,7 +307,9 @@ class LiveSmartLightService(LocalMaintenance, GovernanceCenter):
     ) -> None:
         self._config = config
         self._client = SmartWebClient(config, transport=transport)
-        self._clock: Callable[[], datetime] = clock or datetime.now
+        self._clock: Callable[[], datetime] = clock or (
+            lambda: datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        )
         self._ledger = SmartLightOpsLedger(data_dir)
 
     def _now(self) -> datetime:

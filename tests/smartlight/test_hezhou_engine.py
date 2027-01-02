@@ -7,7 +7,7 @@ import base64
 import io
 import json
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -5550,6 +5550,60 @@ def test_causal_chain_distinguishes_pre_closure_0a_and_incoming_only_0a(tmp_path
         scoped_to_cabinet=True,
     )
     assert "出线 78.9A，不能仅凭电流确认亮灯" in res_unmon["verdict_detail"]
+
+
+def test_beijing_default_clock_partial_arm_dark_title_and_layer7_zero_suppression(tmp_path: Path) -> None:
+    svc = HezhouSmartLightService(
+        _hezhou_config(),
+        data_dir=tmp_path,
+        sql_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True, "rows": []})),
+        diagnosis_transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    now_bj = svc._now()
+    assert now_bj.tzinfo is not None
+    assert now_bj.utcoffset() == timedelta(hours=8)
+
+    # _convert_pole_row handles timezone-aware +08:00 now_dt cleanly when SQL pole_status is absent
+    converted = _convert_pole_row(
+        {
+            "lamp_post_code": "新惠街001",
+            "street_name": "新惠街",
+            "arm_count": 1,
+            "last_lit_arms": 1,
+            "live_online_arms": 1,
+            "last_telemetry_time": "2027-01-02 18:10:00",
+        },
+        fallback_road="新惠街",
+        is_daytime=False,
+        now_dt=datetime(2027, 1, 2, 18, 20, 0, tzinfo=timezone(timedelta(hours=8))),
+        sunset_hhmm="17:58",
+        sunrise_hhmm="07:18",
+    )
+    assert converted["status"] == "lit"
+
+    # Partial arm dark with 0 alarms reports '部分灯臂关灯 1 杆' instead of '亮灯有告警 1 杆'
+    cab = {
+        "rtu_code": "07740037", "cabinet_code": "0037", "name": "新风街", "status": "online",
+        "cop_date": "2027-01-02 18:30:01", "total_current_a": 14.2, "outgoing_a": 14.0, "total_poles": 2,
+        "wiring": {"relays": []},
+    }
+    chain = svc._build_9_layer_causal_chain(
+        road_name="新惠街",
+        cabinets=[cab],
+        poles=[
+            {"pole_code": "新惠街001", "cabinet_code": "0037", "status": "lit", "sub_status": "normal",
+             "has_coplog": True, "recent_controllers": 1, "arms": [{}], "alarm_count": 0},
+            {"pole_code": "新惠街002", "cabinet_code": "0037", "status": "lit_alarm", "sub_status": "partial_arm_dark",
+             "has_coplog": True, "recent_controllers": 0, "arms": [{}, {}], "alarm_count": 0},
+        ],
+        causal_rows=[],
+        is_daytime_cut=False,
+    )
+    assert "部分灯臂关灯 1 杆" in chain["verdict_title"]
+    assert "亮灯有告警" not in chain["verdict_title"]
+    assert "无巡测 0 杆" not in chain["nodes"][6]["subtitle"]
+    assert "其中仅旧记录 1 杆，亮灭待核实" in chain["nodes"][6]["subtitle"]
+
 
 
 
