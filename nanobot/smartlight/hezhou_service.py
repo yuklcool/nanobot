@@ -2353,6 +2353,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             "undercurrent_params": uc_params,
             "cycle_context": {key: result.get(key) for key in (
                 "snapshot_at", "today_sunrise", "today_sunset", "dimming_evening_cleared_arms",
+                "active_plans", "expired_plans",
             )},
         }
         if read_revision == self._ledger.revision():

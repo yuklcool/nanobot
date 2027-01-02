@@ -6241,6 +6241,34 @@ describe("Lighting asset shortcuts", () => {
     await waitFor(() => expect(write).toHaveBeenLastCalledWith(lines.join("\n")));
   });
 
+  it("flags the dimming card only for an explicit zero running plans and shows the server notice", () => {
+    const fixture = dimmingFixture();
+    const [group, ...others] = fixture.noise_groups;
+    const panel = (active: number | null, notice: string) => {
+      const data = normalizeAlarms({ ...fixture, noise_groups: [{ ...group, dimming_analysis: {
+        ...group.dimming_analysis, cycle_context: { phase: "evening_full", evening_cleared_arms: 12,
+          active_plans: active, expired_plans: "31", notice },
+      } }, ...others] });
+      expect(data.noise_groups?.[0].dimming_analysis?.cycle_context).toMatchObject({
+        active_plans: active ?? undefined, expired_plans: 31,
+      });
+      return <ToastProvider><AlarmsFunnelView data={data} loading={false} filter="plan_false" onFilterChange={vi.fn()}
+        onDispose={vi.fn()} onCalibrate={vi.fn()} onExportRepairXlsx={vi.fn()}
+        onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>;
+    };
+    const notice = "当前全城无在运行调光方案（原有 31 套均已到期）；今晚满亮后原系统已自动消除 12 盏灯的欠流误报。";
+    const view = render(panel(0, notice));
+    const card = screen.getByTestId("noise-group-dimming");
+    expect(within(card).getByText("无在运行调光方案")).toBeVisible();
+    expect(card).toHaveTextContent("开灯后自动消警 12 盏");
+    expect(screen.getByText(notice)).toHaveClass("bg-orange-500/10", "dark:text-orange-200");
+    for (const active of [5, null]) {
+      view.rerender(panel(active, "满亮后已消警"));
+      expect(card).not.toHaveTextContent("无在运行调光方案");
+      expect(screen.getByText("满亮后已消警")).toHaveClass("bg-blue-500/10");
+    }
+  });
+
   it("shows the dimming cycle without adding evening clearances to live or empty counts", () => {
     const fixture = dimmingFixture();
     const panel = (phase: string, cleared: number, notice: string, empty = false) => {

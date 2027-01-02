@@ -2526,6 +2526,7 @@ SELECT
        AND h.conduct_date >= COALESCE(clock.today + solar.sunset_time::time - INTERVAL '45 minutes',
                                       clock.today + TIME '17:00')
        AND h.conduct_date <= clock.stamp) AS dimming_evening_cleared_arms,
+    plans.active_plans, plans.expired_plans,
     (SELECT starts::text FROM night) AS night_start, (SELECT ends::text FROM night) AS night_end,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured) AS unrated_boxes,
     (SELECT COUNT(*) FROM rating_status WHERE NOT configured AND disabled) AS unrated_disabled,
@@ -2543,6 +2544,11 @@ SELECT
     (SELECT JSON_AGG(a ORDER BY a.occur_date DESC, a.alarm_id) FROM cabinet_alarms a
      WHERE a.conduct_statue = 1) AS recovered_cabinets
 FROM sun_today clock
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) FILTER (WHERE is_enable = 1 AND (end_date IS NULL OR end_date >= clock.today)) AS active_plans,
+           COUNT(*) FILTER (WHERE is_enable = 1 AND end_date IS NOT NULL AND end_date < clock.today) AS expired_plans
+    FROM sl.l_onoff_plan
+) plans
 LEFT JOIN LATERAL (
     SELECT sunrise_time, sunset_time FROM sl.b_sunrise_set WHERE sunrise_set_date = clock.today LIMIT 1
 ) solar ON TRUE;

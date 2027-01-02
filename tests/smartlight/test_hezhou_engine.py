@@ -1011,11 +1011,53 @@ def test_dimming_cycle_sql_uses_local_clearance_window_and_event_date() -> None:
     assert "NOW() AT TIME ZONE 'Asia/Shanghai' AS stamp" in sql
     assert "sunrise_set_date = clock.today" in sql
     assert "solar.sunrise_time::text AS today_sunrise, solar.sunset_time::text AS today_sunset" in sql
+    assert "COUNT(*) FILTER (WHERE is_enable = 1 AND (end_date IS NULL OR end_date >= clock.today)) AS active_plans" in sql
+    assert ("COUNT(*) FILTER (WHERE is_enable = 1 AND end_date IS NOT NULL AND end_date < clock.today) "
+            "AS expired_plans FROM sl.l_onoff_plan") in sql
     assert "event_sun.sunset_time AS alarm_sunset" in sql and "sunrise_set_date = m.last_date::date" in sql
     assert ("COUNT(DISTINCT (h.lamp_post_id, h.lamp_effect_id)) FROM sl.l_his_hitch_alarm h "
             "WHERE h.hitch_dic_id = 'htch003' "
             "AND h.conduct_date >= COALESCE(clock.today + solar.sunset_time::time - INTERVAL '45 minutes', "
             "clock.today + TIME '17:00') AND h.conduct_date <= clock.stamp) AS dimming_evening_cleared_arms") in sql
+
+
+@pytest.mark.parametrize(("clock", "phase", "cleared", "expired"), [
+    ("10:00", "daytime", 0, 31),
+    ("19:00", "evening_full", 1234, 31),
+    ("19:00", "evening_full", 0, 31),
+    ("22:00", "midnight_dimming", 1234, 31),
+    ("02:00", "midnight_dimming", 0, 0),
+    ("19:00", "evening_full", 1234, 0),
+])
+def test_dimming_cycle_without_running_plans(clock: str, phase: str, cleared: int, expired: int) -> None:
+    from nanobot.smartlight.alarm_triage import _dimming_cycle
+
+    cycle = _dimming_cycle(dict(snapshot_at="2027-01-01 " + clock, active_plans=0, expired_plans=expired,
+                                dimming_evening_cleared_arms=cleared))
+    assert cycle and cycle["phase"] == phase
+    assert cycle["active_plans"] == 0 and cycle["expired_plans"] == expired
+    notice = cycle["notice"]
+    assert notice.startswith("当前全城无在运行调光方案")
+    assert ("原有 31 套均已到期" in notice) == ("建议提前校准下限" in notice) == bool(expired)
+    assert "调光后会再次上报" not in notice and "正在持续上报" not in notice
+    if phase == "evening_full" and cleared:
+        assert "已自动消除 1,234 盏灯的欠流误报，剩余条目多为小功率灯满亮触达欠流下限" in notice
+    else:
+        assert ("未批量执行半夜调光" if expired else "未执行半夜调光") in notice
+        assert "小功率灯具 100% 满亮时已触达欠流下限" in notice and "已自动消除" not in notice
+
+
+@pytest.mark.parametrize("clock", ["10:00", "19:00", "23:00"])
+def test_dimming_cycle_preserves_notices_for_running_or_unknown_plans(clock: str) -> None:
+    from nanobot.smartlight.alarm_triage import _dimming_cycle
+
+    source = dict(snapshot_at="2027-01-01 " + clock, dimming_evening_cleared_arms=5)
+    original = _dimming_cycle(source)
+    assert original and "active_plans" not in original and "expired_plans" not in original
+    assert _dimming_cycle(dict(source, active_plans=None, expired_plans=None)) == original
+    assert _dimming_cycle(dict(source, active_plans=5, expired_plans=0)) == {
+        **original, "active_plans": 5, "expired_plans": 0,
+    }
 
 
 @pytest.mark.parametrize(("clock", "phase", "cleared", "message"), [
@@ -1063,7 +1105,7 @@ async def test_dimming_cycle_empty_and_daylit_evidence(tmp_path: Path) -> None:
                   last_seen_time="2026-12-31 " + t) for t in times]
     lamps[0].update(occur_time="2026-12-31 18:00", safety_block=True)
     lamps[1].update(active_power=None)
-    data = dict(snapshot_at="2027-01-01 18:10", dimming_evening_cleared_arms=1234, lamps=lamps,
+    data = dict(snapshot_at="2027-01-01 18:10", dimming_evening_cleared_arms=1234, active_plans=0, expired_plans=31, lamps=lamps,
                 cabinets=[], observations=[], underload=[], recovered=[], recovered_cabinets=[])
     svc = HezhouSmartLightService(_hezhou_config(), data_dir=tmp_path, sql_transport=httpx.MockTransport(
         lambda req: httpx.Response(200, json={"ok": True, "rows": [data]})))
@@ -1086,6 +1128,8 @@ async def test_dimming_cycle_empty_and_daylit_evidence(tmp_path: Path) -> None:
     assert "晚于日出 07:17" in reasons["12:15"] and "早于日出 07:17" in reasons["07:02"]
     context = group["dimming_analysis"]["cycle_context"]
     assert context["sunrise"] == "07:15" and context["sunset"] == "17:53" and "1,234" in context["notice"]
+    assert context["active_plans"] == 0 and context["expired_plans"] == 31
+    assert "当前全城无在运行调光方案（原有 31 套均已到期）" in context["notice"]
     svc.ledger.close()
 
 

@@ -103,6 +103,9 @@ function eveningCleared(cycle: DimmingAnalysis["cycle_context"]) {
 
 function DimmingNotice({ cycle }: { cycle: DimmingAnalysis["cycle_context"] }) {
   if (!cycle?.notice) return null;
+  if (cycle.active_plans === 0) {
+    return <p className="rounded-md bg-orange-500/10 px-2.5 py-1.5 text-orange-900 dark:text-orange-200">{cycle.notice}</p>;
+  }
   return <p className={eveningCleared(cycle)
     ? "rounded-md bg-blue-500/10 px-2.5 py-1.5 text-blue-900 dark:text-blue-100"
     : "rounded-md bg-muted/60 px-2.5 py-1 text-muted-foreground"}>{cycle.notice}</p>;
@@ -535,7 +538,8 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
         const key = g.group_key;
         const selected = key === active;
         const finished = g.can_count > 0 && !g.pending_count;
-        const cleared = eveningCleared(g.dimming_analysis?.cycle_context);
+        const cycle = g.dimming_analysis?.cycle_context;
+        const cleared = eveningCleared(cycle);
         const state = finished ? `已处理 ${g.applied_count}` : g.applied_count
           ? `已处理 ${g.applied_count}/${g.can_count}` : `${g.can_count} 条`;
         return <button type="button" key={key} data-testid={"noise-group-" + key} aria-pressed={selected}
@@ -556,6 +560,10 @@ function NoiseRail({ groups, active, done, total, hits, select }: {
           <span className="mt-1 hidden justify-between gap-2 text-muted-foreground [@container(min-width:1024px)]:flex">
             <span>{copy[key].tag}</span><span>留真故障 {g.keep_count}</span>
           </span>
+          {key === "dimming" && cycle?.active_plans === 0 &&
+            <span className="mt-1 block w-fit rounded bg-orange-500/10 px-1.5 py-0.5 text-[11px] font-medium text-orange-900 dark:text-orange-200">
+              无在运行调光方案
+            </span>}
           {cleared > 0 && <span className="mt-1 block text-[11px] tabular-nums text-blue-800 dark:text-blue-200">
             开灯后自动消警 {cleared.toLocaleString("zh-CN")} 盏
           </span>}

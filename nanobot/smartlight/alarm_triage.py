@@ -176,20 +176,43 @@ def _dimming_cycle(source: Row) -> Row | None:
     cleared = int(source.get("dimming_evening_cleared_arms") or 0)
     if rise <= stamp.time() < setting:
         phase = "daytime"
-        notice = (f"这些是昨夜半夜调光留下的误报，今晚约 {setting:%H:%M} 开灯满亮后原系统会自动消警，"
-                  f"{dim:%H:%M} 调光后会再次上报。")
     elif setting <= stamp.time() < dim:
         phase = "evening_full"
+    else:
+        phase = "midnight_dimming"
+
+    cycle: Row = {"phase": phase, "sunrise": f"{rise:%H:%M}", "sunset": f"{setting:%H:%M}",
+                  "dimming_start": f"{dim:%H:%M}", "evening_cleared_arms": cleared}
+    for key in ("active_plans", "expired_plans"):
+        if source.get(key) is not None:
+            cycle[key] = int(source[key])
+
+    if cycle.get("active_plans") == 0:
+        expired = cycle.get("expired_plans", 0)
+        notice = "当前全城无在运行调光方案"
+        if expired:
+            notice += f"（原有 {expired} 套均已到期）"
+        if phase == "evening_full" and cleared > 0:
+            notice += (f"；今晚满亮后原系统已自动消除 {cleared:,} 盏灯的欠流误报，"
+                       "剩余条目多为小功率灯满亮触达欠流下限。")
+        else:
+            notice += "，未批量执行半夜调光" if expired else "，未执行半夜调光"
+            notice += "，因此本类条数较少；剩余条目多为小功率灯具 100% 满亮时已触达欠流下限。"
+        if expired:
+            notice += "方案续期恢复调光后误报会明显上升，建议提前校准下限。"
+    elif phase == "daytime":
+        notice = (f"这些是昨夜半夜调光留下的误报，今晚约 {setting:%H:%M} 开灯满亮后原系统会自动消警，"
+                  f"{dim:%H:%M} 调光后会再次上报。")
+    elif phase == "evening_full":
         if cleared > 0:
             notice = (f"今晚开灯满亮（约 {setting:%H:%M}）后，原系统已自动消除 {cleared:,} 盏灯的欠流误报，"
                       f"不计入当前待办；{dim:%H:%M} 调光后会再次上报。")
         else:
             notice = f"当前处于开灯满亮时段，部分半夜调光欠流会在满亮后自动消警，{dim:%H:%M} 调光后会再次上报。"
     else:
-        phase = "midnight_dimming"
         notice = "当前处于半夜调光时段，小瓦数灯具欠流误报正在持续上报。"
-    return {"phase": phase, "sunrise": f"{rise:%H:%M}", "sunset": f"{setting:%H:%M}",
-            "dimming_start": f"{dim:%H:%M}", "evening_cleared_arms": cleared, "notice": notice}
+    cycle["notice"] = notice
+    return cycle
 
 
 def _band_simulation(

@@ -543,6 +543,8 @@ export interface DimmingAnalysis {
     sunset: string;
     dimming_start: string;
     evening_cleared_arms: number;
+    active_plans?: number;
+    expired_plans?: number;
     notice: string;
   };
   applied_1a?: {
@@ -1654,6 +1656,15 @@ function hasDimmingAnalysis(value: unknown): value is DimmingAnalysis {
       && !Array.isArray(row.band_simulations) && Object.values(row.band_simulations).every(hasBandSimulation)));
 }
 
+function normalizeDimmingAnalysis(value: unknown): DimmingAnalysis | undefined {
+  if (!hasDimmingAnalysis(value)) return undefined;
+  const cycle = value.cycle_context;
+  if (!cycle) return value;
+  return { ...value, cycle_context: {
+    ...cycle, active_plans: asOptNum(cycle.active_plans), expired_plans: asOptNum(cycle.expired_plans),
+  } };
+}
+
 function normalizeEvidenceDetail(raw: unknown): CanvasAlarmCluster["evidence_detail"] {
   const row = asRecord(raw);
   const detail: NonNullable<CanvasAlarmCluster["evidence_detail"]> = {};
@@ -1740,7 +1751,7 @@ export function normalizeAlarms(raw: unknown): CanvasAlarmsResponse {
       return [{
         card_analysis: key !== "dimming" && asRecord(row.card_analysis).kind === key
           ? row.card_analysis as NoiseCardAnalysis : undefined,
-        dimming_analysis: key === "dimming" && hasDimmingAnalysis(row.dimming_analysis) ? row.dimming_analysis : undefined,
+        dimming_analysis: key === "dimming" ? normalizeDimmingAnalysis(row.dimming_analysis) : undefined,
         group_key: key, rule_keys: asArray(row.rule_keys).map(alarmRuleKey).filter((k): k is AlarmRuleKey => !!k),
         can_count: asNum(row.can_count), applied_count: asNum(row.applied_count), pending_count: asNum(row.pending_count),
         active_count: asNum(row.active_count), periodic_count: asNum(row.periodic_count), applied: asBool(row.applied),
