@@ -6167,4 +6167,49 @@ describe("Lighting asset shortcuts", () => {
     expect(screen.getByTestId("energy-row-M3")).toHaveClass("border-l-border");
     expect(screen.getByText("原台账已到期 31 套，工作台已续期 0 套")).toBeVisible();
   });
+
+  it("shows intermediate last-lit milestone and missed-poll headline in PolePatrolDrawer for interrupted poles", async () => {
+    const view = render(
+      <ToastProvider>
+        <PolePatrolDrawer
+          target={{ pole_code: "景观大道122" }}
+          onLoad={vi.fn().mockResolvedValue({
+            pole_code: "景观大道122",
+            road: "景观大道",
+            cabinet_code: "0002",
+            cabinet_name: "景观大道2#",
+            rtu_code: "88010002",
+            hours: 24,
+            verdict_tone: "warn",
+            verdict_text: "末次巡测无响应",
+            alarms: [],
+            past_alarms: [],
+            arms: [
+              {
+                alone_lamp_id: "arm-jg122",
+                effect: "主道灯",
+                rated_w: 150,
+                points: [
+                  { cop_date: "2027-01-02 04:20:10", switch_on: true, voltage_v: 226.4, current_a: 0.2, active_w: 44.67, power_factor: 0.98, dimming: null, event_kind: "normal" },
+                  { cop_date: "2027-01-02 18:20:10", switch_on: true, voltage_v: 225.1, current_a: 0.32, active_w: 71.8, power_factor: 1.0, dimming: null, event_kind: "normal" },
+                  { cop_date: "2027-01-02 21:20:10", switch_on: true, voltage_v: 224.9, current_a: 0.32, active_w: 72, power_factor: 1.0, dimming: null, event_kind: "normal" },
+                  { cop_date: "2027-01-02 22:00:03", switch_on: null, voltage_v: null, current_a: null, active_w: null, power_factor: null, dimming: null, event_kind: "switch", event_tag: "巡测无响应" },
+                ],
+              },
+            ],
+          })}
+          onClose={vi.fn()}
+          onArchive={vi.fn()}
+          onRepair={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(await within(view.baseElement).findByText("各臂均有亮灯记录，末次巡测无响应（当前无未消告警）")).toBeVisible();
+    const tl = within(view.baseElement).getByTestId("patrol-arm-timeline-arm-jg122");
+    expect(tl).toHaveTextContent("窗口首条亮灯");
+    expect(tl).toHaveTextContent("末次亮灯");
+    expect(tl).toHaveTextContent("72W");
+    expect(tl).toHaveTextContent("巡测无响应");
+  });
 });

@@ -147,6 +147,11 @@ function headline(data: PatrolData) {
   if (data.arms.some(a => !a.points.length)) return "部分灯臂缺少巡测，亮灭待核";
   if (data.arms.some(a => !a.points.some(isLit))) return "部分灯臂未见亮灯记录，请核验供电和灯具";
   if (data.verdict_tone === "err") return "巡测曾出现异常，请核对各灯臂的电压、电流和功率";
+  const tailNoData = data.arms.some(a => {
+    const tail = a.points.at(-1);
+    return tail != null && tail.voltage_v == null && tail.current_a == null && tail.active_w == null && tail.dimming == null;
+  });
+  if (tailNoData) return "各臂均有亮灯记录，末次巡测无响应（当前无未消告警）";
   return data.arms.every(a => a.points.every(isLit))
     ? "巡测亮灯正常，当前无未消告警" : "各臂均有亮灯记录，当前无未消告警";
 }
@@ -236,6 +241,11 @@ function patrolTimeline(arm: Arm | undefined, alarms: Alarm[]) {
       const firstHour = Number.parseInt(first.cop_date.slice(11, 13), 10);
       const isWindowMidNightStart = first === arm.points[0] && Number.isFinite(firstHour) && firstHour < 9;
       sample(first, isWindowMidNightStart ? "窗口首条亮灯" : "开灯记录");
+    }
+    const lastLit = [...arm.points].reverse().find(isLit);
+    if (lastLit && lastLit !== first && lastLit !== last
+      && ![...groups.values()].some(rows => rows[0].at.slice(0, 16) === lastLit.cop_date.slice(0, 16))) {
+      sample(lastLit, "末次亮灯");
     }
     if (last && ![...groups.values()].some(rows => rows[0].at.slice(0, 16) === last.cop_date.slice(0, 16))) {
       sample(last, "末次巡测");

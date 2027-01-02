@@ -134,7 +134,11 @@ def clock_distance(row: Row, *, sunrise_only: bool = False) -> tuple[str, float 
         return prefix + "，日出时刻待核", None
     delta, ref = min(refs, key=lambda pair: abs(pair[0]))
     minutes = round(abs(delta), 1)
-    offset = f"{minutes:g} 分钟" if minutes < 60 else f"{int(minutes // 60)} 小时 {minutes % 60:g} 分钟"
+    if minutes < 60:
+        offset = f"{minutes:g} 分钟"
+    else:
+        hrs, mins = divmod(round(abs(delta)), 60)
+        offset = f"{hrs} 小时" if mins == 0 else f"{hrs} 小时 {mins} 分钟"
     direction = "早于" if delta < 0 else "晚于"
     return (f"{prefix}，{direction}{ref} 约 {offset}" if delta else f"{prefix}，与{ref}一致"), delta
 

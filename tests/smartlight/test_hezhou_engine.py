@@ -6126,6 +6126,35 @@ async def test_global_search_strips_fractional_timestamps_and_syncs_interrupted_
     }
 
 
+def test_wave34_clock_distance_rounds_multi_hour_offsets_to_whole_minutes() -> None:
+    from nanobot.smartlight.alarm_evidence import clock_distance
+
+    label_1h11m, _ = clock_distance({
+        "occur_time": "2027-01-02 05:59:20",
+        "planned_off": "07:10",
+        "alarm_sunrise": "07:18",
+        "alarm_sunset": "17:58",
+    })
+    assert label_1h11m == "告警于 05:59，早于计划关灯 07:10 约 1 小时 11 分钟"
+
+    label_exact_2h, _ = clock_distance({
+        "occur_time": "2027-01-02 05:10:00",
+        "planned_off": "07:10",
+        "alarm_sunrise": "07:18",
+        "alarm_sunset": "17:58",
+    })
+    assert label_exact_2h == "告警于 05:10，早于计划关灯 07:10 约 2 小时"
+
+    label_sub_hour, _ = clock_distance({
+        "occur_time": "2027-01-02 06:57:30",
+        "planned_off": "07:10",
+        "alarm_sunrise": "07:18",
+        "alarm_sunset": "17:58",
+    })
+    assert label_sub_hour == "告警于 06:57，早于计划关灯 07:10 约 12.5 分钟"
+
+
+
 
 
 
