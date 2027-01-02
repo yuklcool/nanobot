@@ -533,7 +533,7 @@ function Verification({ data, target, archive, busy, repair }: {
     </section>
     <footer className="sticky bottom-0 z-10 space-y-2 border-t border-border/80 bg-card/95 py-3 backdrop-blur-sm">
       {confirm && <p className="rounded-lg border border-orange-500/30 bg-orange-500/10 px-2.5 py-1.5 font-medium text-orange-800 dark:text-orange-300">已核实该杆的 {archiveIds.length} 条独立告警均为误报？将在本页归档隐藏，不影响原平台。</p>}
-      {archiveIds.length < data.alarms.length && <p className="text-muted-foreground">关联配电箱或不可直接消警的告警，请到“告警筛查与处置”核查。</p>}
+      {archiveIds.length < data.alarms.length && <p className="text-muted-foreground">关联配电箱或不可直接消警的告警，请到「告警筛查与处置」核查。</p>}
       <div className="flex flex-wrap gap-2">
         {!!archiveIds.length && <Button size="sm" type="button" variant="outline" className="h-auto whitespace-normal py-1.5" disabled={busy}
           onClick={() => confirm ? archive(archiveIds) : setConfirm(true)}>{confirm ? "确认归档隐藏" : "确认误报并在本页归档隐藏（不影响原平台）"}</Button>}

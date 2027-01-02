@@ -5639,4 +5639,35 @@ describe("Lighting asset shortcuts", () => {
     expect((promptBox as HTMLTextAreaElement).value).toBe("日落全亮，22:30 主道灯100%，日出关灯");
     expect((promptBox as HTMLTextAreaElement).value).not.toContain("，，");
   });
+
+  it("suppresses false distant-cabinet banner when cabinet sits on the same road corridor near another cabinet's poles", () => {
+    const cabA = {
+      cabinet_id: "c-0004", cabinet_code: "0004", rtu_id: "r-0004", rtu_code: "88010004",
+      name: "南段1#", road: "光明路", registered_road: "光明路", lng: 111.5233, lat: 24.4250,
+      status: "downstream_warn" as const, alarm_count: 0, cop_date: "2027-01-02 19:00:01",
+      downstream_poles: 100, downstream_faults: 10,
+    };
+    const cabB = {
+      ...cabA, cabinet_id: "c-0005", cabinet_code: "0005", rtu_id: "r-0005", rtu_code: "88010005",
+      name: "北段2#", lat: 24.4335,
+    };
+    const poles = [
+      // Pole fed by cabB right next to cabA (15m away on the south corridor)
+      {
+        pole_id: "p-south", pole_code: "光明路001", road: "光明路", cabinet_code: "0005",
+        lng: 111.5233, lat: 24.4251, status: "lit" as const, sub_status: "normal",
+        is_lit: true, is_fault: false, voltage: 229, current_a: 0.65, power_w: 148, alarm_count: 0, alarm_names: [], arms: [],
+      },
+      // Pole fed by cabA 940m further north along the same road
+      {
+        pole_id: "p-north", pole_code: "光明路120", road: "光明路", cabinet_code: "0004",
+        lng: 111.5233, lat: 24.4335, status: "lit" as const, sub_status: "normal",
+        is_lit: true, is_fault: false, voltage: 229, current_a: 0.65, power_w: 148, alarm_count: 0, alarm_names: [], arms: [],
+      },
+    ];
+    const { groups, distantCabinets } = buildSequentialCableRoutes([cabA, cabB], poles);
+    // Spiderweb lead-in (>600m) is suppressed, AND false cross-district banner is NOT shown because cabA sits right on the road corridor!
+    expect(groups.find((g) => g.cabinet?.cabinet_code === "0004")?.leadInPole).toBeNull();
+    expect(distantCabinets).toHaveLength(0);
+  });
 });

@@ -310,9 +310,11 @@ export function buildSequentialCableRoutes(
     string,
     { cabinet: CanvasCabinetNode | null; cabinetCode: string; poles: CanvasPoleNode[] }
   >();
+  const validPoles: CanvasPoleNode[] = [];
 
   for (const pole of poles) {
     if (!hasValidCoord(pole.lng, pole.lat)) continue;
+    validPoles.push(pole);
     const rawCab = pole.cabinet_code.trim();
     const matchedCab = rawCab ? (cabByCode.get(rawCab.toLowerCase()) ?? null) : null;
     const groupKey = matchedCab
@@ -415,14 +417,24 @@ export function buildSequentialCableRoutes(
         : null;
 
     if (cab && cabHasCoord && nearestDist !== null && nearestDist > MAX_CABINET_LEAD_IN_METERS) {
-      const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
-      distantCabinets.push({
-        cabinet: cab,
-        shortCode,
-        distanceMeters: nearestDist,
-        distanceLabel: formatDistanceLabel(nearestDist),
-        poleCount: sorted.length,
-      });
+      let minCorridorDist = nearestDist;
+      for (const p of validPoles) {
+        const d = geoDistanceMeters(cab.lng, cab.lat, p.lng, p.lat);
+        if (d < minCorridorDist) {
+          minCorridorDist = d;
+          if (minCorridorDist <= MAX_CABINET_LEAD_IN_METERS) break;
+        }
+      }
+      if (minCorridorDist > MAX_CABINET_AUTOFIT_METERS) {
+        const shortCode = (cab.cabinet_code || cab.rtu_code).slice(-4) || cab.cabinet_code || cab.rtu_code;
+        distantCabinets.push({
+          cabinet: cab,
+          shortCode,
+          distanceMeters: minCorridorDist,
+          distanceLabel: formatDistanceLabel(minCorridorDist),
+          poleCount: sorted.length,
+        });
+      }
     }
 
     const faultPoleCount = sorted.filter((p) => isPoleFaultStatus(p.status)).length;

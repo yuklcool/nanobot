@@ -60,7 +60,7 @@ function hits(raw: unknown): Hit[] {
       focus: { cabinet_code: c.rtu_code, scope_mode: "cabinet" as const },
       detail: [
         [c.rtu_code, cabinetLabels[cabinetGroup(c)] + (c.status === "downstream_warn" ? " " + c.downstream_faults + " 杆" : ""),
-          c.status !== "downstream_warn" && c.downstream_faults > 0 && "异常杆 " + c.downstream_faults].filter(Boolean).join(" / "),
+          c.status !== "downstream_warn" && c.downstream_faults > 0 && "下游异常 " + c.downstream_faults + " 杆"].filter(Boolean).join(" / "),
         ...cabinetReadings(c), c.cop_date && "巡测 " + c.cop_date,
       ].filter(Boolean).join("\n"),
     })),
