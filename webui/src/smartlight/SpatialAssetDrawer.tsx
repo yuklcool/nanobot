@@ -504,16 +504,25 @@ export function SpatialAssetDrawer({
                 const hasCrossStreetMore =
                   scopeMode === "road" && totalPolesCount > roadPolesCount;
 
+                const cabStripe = cab.status === "disabled"
+                  ? "border-l-4 border-l-slate-300 dark:border-l-slate-600"
+                  : cab.status === "offline" || cab.status === "alarm" || cab.alarm_count > 0
+                    ? "border-l-4 border-l-destructive"
+                    : totalFaultsCount > 0 || cab.status === "downstream_warn"
+                      ? "border-l-4 border-l-orange-500"
+                      : "border-l-4 border-l-emerald-500";
+
                 return (
                   <div
                     key={key}
                     data-testid={`drawer-cabinet-row-${cab.rtu_code || cab.cabinet_code}`}
                     onClick={() => onSelectCabinet(cab, { flyTo: true })}
                     className={cn(
-                      "cursor-pointer rounded-lg border p-2 text-xs transition-colors",
+                      "cursor-pointer rounded-xl border p-2.5 text-xs transition-all",
+                      cabStripe,
                       isSelected
-                        ? "border-primary bg-secondary/70"
-                        : "border-border/70 bg-card hover:border-primary/40",
+                        ? "border-primary bg-secondary/75 shadow-sm ring-1 ring-primary/25"
+                        : "border-border/75 bg-card hover:border-primary/45 hover:shadow-sm",
                     )}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -691,17 +700,17 @@ export function SpatialAssetDrawer({
               <PinnedPoleInspector coordinates={coordinates} pole={pole} onPatrol={onPatrol} onLoadLastLit={onLoadLastLit} power={power} />
             ) : <p className="py-3 text-center text-muted-foreground">请从清单或地图选择配电箱或单灯杆。</p>}
           </div>
-          {selectedEntity && <div className="shrink-0 space-y-1.5 border-t bg-card p-2">
+          {selectedEntity && <div className="shrink-0 space-y-1.5 border-t border-border/80 bg-card p-2.5">
             <div className="grid grid-cols-[1.35fr_1fr] gap-1.5">
-              {pole && onPatrol && <Button type="button" size="sm" className="h-8 px-1 text-xs"
+              {pole && onPatrol && <Button type="button" size="sm" className="h-8 px-1.5 text-xs font-semibold shadow-sm"
                 onClick={() => onPatrol({ pole_code: pole.pole_code })}>历史曲线与告警记录</Button>}
-              {cabinet && onHistory && <Button type="button" size="sm" className="h-8 px-1 text-xs"
+              {cabinet && onHistory && <Button type="button" size="sm" className="h-8 px-1.5 text-xs font-semibold shadow-sm"
                 onClick={() => onHistory(cabinet.rtu_code || cabinet.cabinet_code)}>历史电流与用电曲线</Button>}
-              <Button type="button" size="sm" variant="outline" className="h-8 px-1 text-xs"
+              <Button type="button" size="sm" variant="outline" className="h-8 px-1.5 text-xs font-medium"
                 onClick={() => selectedEntity.kind === "pole" ? onSendPoleToControl(selectedEntity.item)
                   : onSendCabinetToControl(selectedEntity.item)}>去控灯页面测试</Button>
             </div>
-            <div className="grid grid-cols-[1fr_1.3fr_1fr] gap-1 [&>button]:h-7 [&>button]:whitespace-nowrap [&>button]:px-0.5 [&>button]:text-[11px]">
+            <div className="grid grid-cols-[1fr_1.3fr_1fr] gap-1.5 [&>button]:h-7 [&>button]:whitespace-nowrap [&>button]:px-1 [&>button]:text-[11px]">
               {onRepair && <Button type="button" variant="outline" size="sm"
                 onClick={() => {
                   const { road, lng, lat } = selectedEntity.item;

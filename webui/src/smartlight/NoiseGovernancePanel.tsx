@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Check, Copy, Search } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
@@ -699,18 +700,24 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
     : active.group_key === "lit_stale" ? "关闭剩余的已恢复旧告警" : active.group_key === "early_shutoff" ? "确认全部箱体" : "确认整项处理";
   const compact = "h-8 px-2.5 text-xs";
   return <section aria-label="疑似误报筛选" className="min-w-0 space-y-2.5 text-xs leading-5 tabular-nums [overflow-wrap:anywhere]">
-    <header className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
+    <header className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-        <h2 className="text-sm font-bold">疑似误报筛选</h2>
+        <h2 className="text-sm font-bold text-foreground">疑似误报筛选</h2>
         <span>可安全消除：<b className={green}>{total} 条</b>（已处理 {done} 条）</span>
         <span className="text-muted-foreground">保留维修：<b className={red}>{keepTotal} 条</b></span>
       </div>
       <div className="flex min-w-0 flex-1 basis-96 flex-wrap items-center justify-end gap-1.5">
-        <input type="search" aria-label="搜索告警" placeholder="搜道路、箱号、杆号或告警"
-          className="h-8 min-w-0 flex-1 basis-36 rounded-lg border bg-background px-2.5 sm:max-w-56"
-          value={keyword} onChange={event => onKeywordChange(event.target.value)} />
-        <Button type="button" size="sm" variant="outline" className={compact} data-testid="noise-copy-summary"
-          onClick={copySummary}>{copied ? "已复制" : "复制汇总"}</Button>
+        <div className="relative min-w-0 flex-1 basis-36 sm:max-w-56">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <input type="search" aria-label="搜索告警" placeholder="搜道路、箱号、杆号或告警"
+            className="h-8 w-full rounded-lg border border-border/80 bg-background pl-8 pr-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            value={keyword} onChange={event => onKeywordChange(event.target.value)} />
+        </div>
+        <Button type="button" size="sm" variant="outline" className={cn(compact, "gap-1")} data-testid="noise-copy-summary"
+          onClick={copySummary}>
+          {copied ? <Check className="size-3.5 text-emerald-600" aria-hidden /> : <Copy className="size-3.5 text-primary" aria-hidden />}
+          {copied ? "已复制" : "复制汇总"}
+        </Button>
         {!!calibrated.size && <Button size="sm" className={compact} variant="outline" disabled={disabled}
           onClick={() => void process(undefined, true)}>全部恢复原状</Button>}
         {!groups.every(g => g.applied) && <Button size="sm" variant="outline"
@@ -753,12 +760,12 @@ export function NoiseGovernancePanel({ data, keyword, onKeywordChange, busy, can
         </header>
         {receipt && <p className={cn(green, "rounded-lg bg-emerald-500/10 px-3 py-2")} aria-live="polite">{receipt}</p>}
         <div className="space-y-1.5">
-          <div className={wrap} role="group" aria-label="明细类型">
+          <div className="inline-flex flex-wrap gap-1 rounded-xl border border-border/60 bg-muted/60 p-1" role="group" aria-label="明细类型">
             <button type="button" aria-pressed={!keep} onClick={() => setKeep(false)}
-              className="rounded-full border px-3 py-1 font-semibold aria-pressed:border-emerald-600 aria-pressed:bg-emerald-500/10">
+              className="rounded-lg px-3 py-1 font-semibold text-muted-foreground transition-all hover:text-foreground aria-pressed:bg-card aria-pressed:text-emerald-700 aria-pressed:shadow-sm dark:aria-pressed:text-emerald-300">
               可消除明细（已处理 {active.applied_count} / 共 {active.can_count} 条）</button>
             <button type="button" aria-pressed={keep} onClick={() => setKeep(true)}
-              className="rounded-full border px-3 py-1 font-semibold aria-pressed:border-red-500 aria-pressed:bg-red-500/10">
+              className="rounded-lg px-3 py-1 font-semibold text-muted-foreground transition-all hover:text-foreground aria-pressed:bg-card aria-pressed:text-red-700 aria-pressed:shadow-sm dark:aria-pressed:text-red-300">
               消不掉，留真故障（共 {active.keep_count} 条）</button>
           </div>
           {!empty && <p className="text-muted-foreground">{keep ? "以下报警仍留在⑤真故障待处置，不会随本项消除。"

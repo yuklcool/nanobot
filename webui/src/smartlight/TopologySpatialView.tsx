@@ -760,24 +760,29 @@ export function TopologySpatialView({
     <div className="space-y-3 px-3.5 pb-20 pt-3.5 sm:px-4 sm:pt-4" data-testid="smartlight-view-topology">
       {replayNotice}
       {/* Unified Single-Card Spatial Command Toolbar */}
-      <div className="sl-card space-y-2.5 rounded-xl p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <h2 className="text-sm font-bold text-foreground">配电箱与灯杆地图排查</h2>
-            <p className="text-xs text-muted-foreground">
-              日报按灯具数量统计。地图按灯杆数量统计最近一次监测中未亮、亮灭待确认或亮灯有告警的灯杆。设备离线时只显示历史读数。
-            </p>
+      <div className="sl-card space-y-2.5 rounded-xl p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+              <Zap className="size-4" aria-hidden />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-foreground">配电箱与灯杆地图排查</h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                日报按灯具数量统计。地图按灯杆数量统计最近一次监测中未亮、亮灭待确认或亮灯有告警的灯杆。设备离线时只显示历史读数。
+              </p>
+            </div>
           </div>
           {modes}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
           <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-1.5">
             <select
               aria-label="选择道路"
               value={roadInput}
               onChange={(ev) => handleRoadChange(ev.target.value)}
-              className="h-8 max-w-[320px] rounded-lg border border-border bg-muted/40 px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="h-8 max-w-[320px] rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <option value="">重点路段总览</option>
               {(data?.streets ?? []).map((st) => (
@@ -790,14 +795,17 @@ export function TopologySpatialView({
             </select>
 
             <div className="flex items-center gap-1">
-              <input
-                type="text"
-                aria-label="搜索道路或设备编码"
-                value={searchInput}
-                onChange={(ev) => setSearchInput(ev.target.value)}
-                placeholder="搜全城道路/终端号/灯杆号..."
-                className="h-8 w-36 rounded-lg border border-border bg-muted/40 px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-48"
-              />
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <input
+                  type="text"
+                  aria-label="搜索道路或设备编码"
+                  value={searchInput}
+                  onChange={(ev) => setSearchInput(ev.target.value)}
+                  placeholder="搜全城道路/终端号/灯杆号..."
+                  className="h-8 w-40 rounded-lg border border-border/80 bg-background pl-8 pr-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-52"
+                />
+              </div>
               <Button type="submit" size="sm" variant="outline" disabled={loading} className="h-8 px-2.5 text-xs font-medium">
                 <Search className="h-3.5 w-3.5 text-primary" aria-hidden />
                 <span className="ml-1">查询</span>
@@ -1087,9 +1095,11 @@ export function TopologySpatialView({
           </>
         )}
 
-        <Button size="sm" variant="outline" aria-expanded={chainOpen} onClick={() => setChainOpen(!chainOpen)}>
-          {chainOpen ? "收起" : "展开"} 逐级排查明细
-        </Button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button size="sm" variant="outline" className="h-8 text-xs font-medium" aria-expanded={chainOpen} onClick={() => setChainOpen(!chainOpen)}>
+            {chainOpen ? "收起" : "展开"} 逐级排查明细
+          </Button>
+        </div>
         {chainOpen && <div className="sl-causal-grid text-xs">
           {(data?.causal_chain.nodes ?? []).map((node, index) => {
             const isFault = !loading && node.status === "fault";
@@ -1098,14 +1108,14 @@ export function TopologySpatialView({
               <div
                 key={`${node.layer}-${index}`}
                 className={cn(
-                  "rounded-xl p-2.5",
+                  "rounded-xl p-3 transition-colors",
                   loading
                     ? "animate-pulse border border-border/50 bg-muted/30"
                     : isFault
-                      ? "border border-destructive/60 border-l-4 border-l-destructive bg-destructive/5"
+                      ? "border border-destructive/60 border-l-4 border-l-destructive bg-destructive/5 shadow-sm"
                       : isWarn
-                        ? "border border-orange-500/50 border-l-4 border-l-orange-500 bg-orange-500/5"
-                        : "border border-border bg-muted/30",
+                        ? "border border-orange-500/50 border-l-4 border-l-orange-500 bg-orange-500/5 shadow-sm"
+                        : "border border-border/80 border-l-4 border-l-emerald-500 bg-card shadow-sm",
                 )}
               >
                 <div className={cn("text-[11px] font-medium", isFault ? "font-semibold text-destructive" : "text-muted-foreground")}>

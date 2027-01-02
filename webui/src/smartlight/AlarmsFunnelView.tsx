@@ -1,7 +1,7 @@
 import { repairStates, type CreateRepair, type WorkBoard } from "./types";
 import type { PatrolTarget } from "./PolePatrolDrawer";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Wrench, Zap } from "@/icons";
+import { Check, ChevronDown, ChevronRight, Download, MessageSquare, Search, ShieldAlert, Wrench, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
@@ -36,7 +36,7 @@ const ruleTitles = {
   orphan_ledger: "未绑灯杆的单控台账清理",
 };
 
-const funnelCard = "flex min-w-0 flex-col items-start rounded-lg border bg-background px-2.5 py-2 text-left";
+const funnelCard = "relative flex min-w-0 flex-col items-start overflow-hidden rounded-xl border border-border/80 bg-card px-3 py-2.5 text-left shadow-sm";
 
 type AlarmGroup = "lamp" | "cabinet";
 type AlarmSort = "priority" | "newest" | "oldest";
@@ -64,6 +64,7 @@ function RawAlarmCard({ funnel, onPickAlarmType }: {
   const breakdown = funnel?.raw_breakdown;
   const total = funnel?.raw_total.toLocaleString("zh-CN") ?? "…";
   const content = <>
+    <span className="absolute inset-x-0 top-0 h-1 bg-primary" aria-hidden />
     <span className="font-semibold text-muted-foreground">① 原始告警总数</span>
     <span className="flex w-full flex-wrap items-center justify-between gap-x-1">
       <strong className="font-mono text-lg tabular-nums text-foreground">{total} 条</strong>
@@ -606,10 +607,13 @@ export function AlarmsFunnelView({
   return (
     <div className="min-w-0 space-y-2.5 px-2.5 pb-20 pt-2.5 sm:px-4 sm:pt-3" data-testid="smartlight-view-alarms">
       {/* Header & Primary Action Bar */}
-      <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="sl-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
+            <ShieldAlert className="size-4" aria-hidden />
+          </div>
           <h2 className="text-sm font-bold text-foreground">告警筛查与处置</h2>
-          <p className="hidden rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground sm:block">
+          <p className="hidden rounded-full border border-border/70 bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground sm:block">
             漏电、低压、过流和真实失电优先核查。
           </p>
         </div>
@@ -662,10 +666,11 @@ export function AlarmsFunnelView({
         </div>
       </div>
 
-      <section className="sl-card space-y-2 rounded-xl p-2 text-xs leading-5 tabular-nums sm:px-3">
+      <section className="sl-card space-y-2.5 rounded-xl p-2.5 text-xs leading-5 tabular-nums sm:p-3.5">
         <div className="sl-funnel-grid" data-testid="alarms-funnel-cards">
           <RawAlarmCard key={String(isActive)} funnel={funnel} onPickAlarmType={pickAlarmType} />
           <section className={funnelCard}>
+            <span className="absolute inset-x-0 top-0 h-1 bg-sky-500" aria-hidden />
             <h3 className="font-semibold text-muted-foreground">② 暂不派修与单独管理</h3>
             <div className="flex w-full flex-wrap items-center justify-between gap-x-1">
               <strong className="font-mono text-lg">{funnel ? excluded.toLocaleString() : "…"} 条</strong>
@@ -681,27 +686,30 @@ export function AlarmsFunnelView({
             </details>}
           </section>
           <section className={funnelCard}>
+            <span className="absolute inset-x-0 top-0 h-1 bg-violet-500" aria-hidden />
             <h3 className="font-semibold text-muted-foreground">③ 配电箱断电连带</h3>
             <strong className="font-mono text-lg">{funnel?.clustered_lamp_alarms.toLocaleString() ?? "…"} 条</strong>
             <p className="text-muted-foreground">并入箱体，不重复派单</p>
           </section>
           <button type="button" onClick={() => handleSelectFilterPill("plan_false")} aria-pressed={noiseMode}
-            className={cn(funnelCard, "transition-colors hover:border-orange-500 aria-pressed:border-orange-500 aria-pressed:bg-orange-500/5 aria-pressed:ring-1 aria-pressed:ring-orange-500")}>
+            className={cn(funnelCard, "transition-all hover:-translate-y-0.5 hover:border-orange-500 aria-pressed:border-orange-500 aria-pressed:bg-orange-500/5 aria-pressed:ring-1 aria-pressed:ring-orange-500")}>
+            <span className="absolute inset-x-0 top-0 h-1 bg-orange-500" aria-hidden />
             <span className="font-semibold text-orange-800 dark:text-orange-300">④ 疑似误报筛选</span>
             <strong className="font-mono text-lg">{funnel ? (funnel.plan_total ?? 0).toLocaleString() : "…"} 条</strong>
             <span className="text-muted-foreground">待处理 {planPending} / 已处理 {resolved}</span>
           </button>
           <button type="button" onClick={() => handleSelectFilterPill("all")} aria-pressed={filter === "all"}
-            className={cn(funnelCard, "transition-colors hover:border-destructive aria-pressed:border-destructive aria-pressed:bg-destructive/5 aria-pressed:ring-1 aria-pressed:ring-destructive/60",
+            className={cn(funnelCard, "transition-all hover:-translate-y-0.5 hover:border-destructive aria-pressed:border-destructive aria-pressed:bg-destructive/5 aria-pressed:ring-1 aria-pressed:ring-destructive/60",
               "[@container(max-width:759px)]:col-span-2 [@container(max-width:759px)]:flex-row [@container(max-width:759px)]:flex-wrap [@container(max-width:759px)]:items-center [@container(max-width:759px)]:gap-x-2")}>
+            <span className="absolute inset-x-0 top-0 h-1 bg-destructive" aria-hidden />
             <span className="font-semibold text-destructive">⑤ 真故障待处置</span>
             <strong className="font-mono text-lg text-destructive">{funnel ? pending.toLocaleString() : "…"} 项</strong>
             {funnel && <span className="text-muted-foreground">配电箱 {funnel.active_clusters} + 独立单灯 {funnel.isolated_faults}</span>}
           </button>
         </div>
-        {funnel && <p className="border-t px-1 pt-1.5 text-muted-foreground">
+        {funnel && <p className="rounded-lg bg-muted/40 px-2.5 py-1.5 text-muted-foreground">
           <strong className="mr-2 text-foreground">全城条数核对</strong>
-          {funnel.raw_total} - {excluded} - {funnel.clustered_lamp_alarms} - {funnel.plan_total ?? 0} = {pending} 项待办
+          <span className="font-mono">{funnel.raw_total} - {excluded} - {funnel.clustered_lamp_alarms} - {funnel.plan_total ?? 0} = {pending}</span> 项待办
           <span className="hidden sm:inline">（配电箱 {funnel.active_clusters} + 单灯 {funnel.isolated_faults}）</span>。退出实时告警不代表已修好。
         </p>}
       </section>
@@ -717,14 +725,17 @@ export function AlarmsFunnelView({
           {funnel.maintenance_enabled ? "取消单独跟进，回到派修队列" : "开启长期离线单独跟进"}
         </Button>
       </section>}
-      {ledgerOpen && data?.offline_ledger && <section className="space-y-2 rounded-xl border p-3 text-xs" aria-label="长期离线台账">
+      {ledgerOpen && data?.offline_ledger && <section className="sl-card space-y-2.5 rounded-xl p-3.5 text-xs" aria-label="长期离线台账">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold">长期离线台账（{ledgerRows.length} 条）</h3>
+          <h3 className="font-bold text-foreground">长期离线台账（{ledgerRows.length} 条）</h3>
           <div className="flex min-w-0 flex-1 basis-72 flex-wrap items-center justify-end gap-2">
-            <input type="search" data-testid="offline-ledger-search" aria-label="筛选离线台账"
-              placeholder="搜道路、杆号或箱号..." value={ledgerQuery} onChange={ev => setLedgerQuery(ev.target.value)}
-              className="h-8 min-w-0 flex-1 basis-40 rounded-lg border bg-background px-2 sm:max-w-56" />
-            <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs"
+            <div className="relative min-w-0 flex-1 basis-40 sm:max-w-56">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <input type="search" data-testid="offline-ledger-search" aria-label="筛选离线台账"
+                placeholder="搜道路、杆号或箱号..." value={ledgerQuery} onChange={ev => setLedgerQuery(ev.target.value)}
+                className="h-8 w-full rounded-lg border border-border/80 bg-background pl-8 pr-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" />
+            </div>
+            <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
               data-testid="offline-ledger-export-csv" disabled={!ledgerRows.length} onClick={exportLedger}>
               <Download className="size-3.5" aria-hidden />导出 CSV
             </Button>
@@ -794,15 +805,18 @@ export function AlarmsFunnelView({
         </div>
       )}
       {!grouped && <div className="flex flex-wrap items-center gap-2 text-xs">
-        <input
-          type="search"
-          ref={searchRef}
-          aria-label="搜索告警"
-          placeholder="搜索道路、箱号、终端号、杆号或故障标题"
-          value={keyword}
-          onChange={(event) => changeKeyword(event.target.value)}
-          className="h-8 min-w-0 flex-1 basis-60 rounded-lg border border-border bg-background px-2.5"
-        />
+        <div className="relative min-w-0 flex-1 basis-60">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <input
+            type="search"
+            ref={searchRef}
+            aria-label="搜索告警"
+            placeholder="搜索道路、箱号、终端号、杆号或故障标题"
+            value={keyword}
+            onChange={(event) => changeKeyword(event.target.value)}
+            className="h-8 w-full rounded-lg border border-border/80 bg-background pl-8 pr-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
+        </div>
         {pendingMode && <select data-testid="alarms-sort-select" aria-label="告警排序" value={sort}
           onChange={event => {
             setSort(event.target.value as AlarmSort);
