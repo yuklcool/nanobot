@@ -608,11 +608,13 @@ def _restore_interrupted_pole(pole: dict[str, Any], samples: dict[str, dict[str,
             voltage=sample["voltage_v"], current=sample["current_a"], factor=sample.get("power_factor"),
             last_at=sample["valid_at"], last_lit_at=sample["valid_at"], alarms=arm["alarm_names"],
         ))
+        first_missed = str(sample["first_missed_at"])[:19] if sample.get("first_missed_at") else None
+        last_missed = str(sample["last_missed_at"])[:19] if sample.get("last_missed_at") else None
         arm.update(
             active_w=_to_float(sample.get("active_w")), restored=True, switch_on=True,
             dimming=_to_int(sample.get("dimming")), dimming_measured=sample.get("dimming") is not None,
-            missed_polls=_to_int(sample.get("missed_polls")), first_missed_at=sample.get("first_missed_at"),
-            missed_poll_at=sample.get("last_missed_at"),
+            missed_polls=_to_int(sample.get("missed_polls")), first_missed_at=first_missed,
+            missed_poll_at=last_missed,
         )
         restored.append(arm)
     if not restored:
@@ -5067,7 +5069,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         remaining = set(by_id.keys())
         partial = False
         scanned_start = end
-        budget_s = 14.0 if lookback_days == 90 else 10.0
+        budget_s = 22.0 if lookback_days == 90 else 15.0
         t_begin = time.monotonic()
 
         for slice_start, slice_end in self._month_slices(start, end):
@@ -5076,15 +5078,34 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             if time.monotonic() - t_begin > budget_s:
                 partial = True
                 break
+            ordered_ids = sorted(remaining)
+            req_id = f"pole-last-lit-{slice_start:%Y%m}"
             try:
                 rows = await self._sql.query(
-                    build_pole_last_lit_window_sql(sorted(remaining), slice_start, slice_end),
-                    max_rows=len(remaining) + 4,
-                    request_id=f"pole-last-lit-{slice_start:%Y%m}",
+                    build_pole_last_lit_window_sql(ordered_ids, slice_start, slice_end),
+                    max_rows=len(ordered_ids) + 4,
+                    request_id=req_id,
                 )
             except SmartLightUnavailableError:
-                partial = True
-                break
+                if time.monotonic() - t_begin > budget_s:
+                    partial = True
+                    break
+                # Cold monthly partitions may time out once while paging tuples into PG cache;
+                # retry in <=2-arm chunks before degrading to partial.
+                try:
+                    rows = []
+                    for i in range(0, len(ordered_ids), 2):
+                        chunk = ordered_ids[i : i + 2]
+                        rows.extend(
+                            await self._sql.query(
+                                build_pole_last_lit_window_sql(chunk, slice_start, slice_end),
+                                max_rows=len(chunk) + 4,
+                                request_id=req_id,
+                            )
+                        )
+                except SmartLightUnavailableError:
+                    partial = True
+                    break
             scanned_start = slice_start
             for row in rows:
                 aid = str(row.get("alone_lamp_id") or "")

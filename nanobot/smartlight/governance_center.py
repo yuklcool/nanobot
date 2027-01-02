@@ -127,13 +127,22 @@ def summarize(data: Row, saved: ConfigRows) -> Row:
         {"规则": RULE_NAMES[r["rule_key"]], "当前活跃": r["active"], "周期记录": r["periodic"],
          "已启用": "是" if r["calibrated"] else "否"} for r in rules
     ]
+    as_of_day = str(city.get("as_of") or "")[:10]
+    native_expired = checks.get("expired", 0) + sum(
+        bool(p.get("renewed") and (p.get("original_end") or "") < as_of_day) for p in city["plans"]
+    )
+    plan_cmp = (
+        ("已到期方案", native_expired, checks.get("expired", 0))
+        if not checks["native_expiring"] and not checks["expiring"] and native_expired > 0
+        else ("即将到期方案", checks["native_expiring"], checks["expiring"])
+    )
     return dict(domains=domains, noise_rules=noise_rules, power=power, recent=_recent(saved), pending_noise=remaining, actionable_faults=faults,
                 totals={k: sum(d[k] for d in domains) for k in ("original", "automatic", "applied", "manual", "saved")},
                 comparisons=[
                     dict(title=title, before=before, after=after) for title, before, after in (
                         ("待处理误报", noise, remaining), ("待定位灯杆", coords["original"], coords["remaining"]),
                         ("未绑灯具", lamps["original"], lamps["unbound"]),
-                        ("即将到期方案", checks["native_expiring"], checks["expiring"]),
+                        plan_cmp,
                         ("同刻冲突", clashes+resolved, clashes), ("未配方案道路", checks["native_gaps"], checks["gaps"]),
                         ("健康分", health.get("original_score", health.get("score")), health.get("score")),
                     )

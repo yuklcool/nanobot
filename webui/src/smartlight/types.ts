@@ -2000,6 +2000,13 @@ export function balanceText(status: string, pct?: number) {
   return status === "非实时" ? "历史读数" : status || "电压电流待上报";
 }
 
+export function isCabinetReadingWarning(line: string, imbalanceStatus = ""): boolean {
+  if (line.includes("偏高") || line.includes("缺相") || line.includes("待核") || line.includes("进线为零")) {
+    return true;
+  }
+  return line.includes("0.0 V") && imbalanceStatus.includes("电压为零");
+}
+
 export function cabinetReadings(c: CabinetHealth) {
   const historical = c.status === "offline" || c.status === "disabled";
   if (c.status === "disabled") return ["台账停用，暂无实时电压电流数据"];

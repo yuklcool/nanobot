@@ -214,14 +214,23 @@ function patrolTimeline(arm: Arm | undefined, alarms: Alarm[]) {
     const last = arm.points.at(-1);
     const sample = (p: PatrolPoint, title: string) => {
       const noData = p.voltage_v == null && p.current_a == null && p.active_w == null && p.dimming == null;
+      const lineHazard = (p.voltage_v ?? 0) >= 300;
       const reading = noData
         ? (p.event_tag || "缺测")
         : [
-            (p.voltage_v ?? 0) >= 300 && p.voltage_v + "V",
+            lineHazard && p.voltage_v + "V",
             p.dimming != null && p.dimming + "%",
             p.active_w != null && p.active_w + "W",
           ].filter(Boolean).join(" / ");
-      add({ at: p.cop_date, armId: arm.alone_lamp_id, title, reading, tone: noData ? "warning" : "reading", priority: 2 });
+      add({
+        at: p.cop_date,
+        armId: arm.alone_lamp_id,
+        title,
+        reading,
+        tone: lineHazard ? "danger" : noData ? "warning" : "reading",
+        status: lineHazard ? "电压高危" : undefined,
+        priority: 2,
+      });
     };
     if (first) {
       const firstHour = Number.parseInt(first.cop_date.slice(11, 13), 10);
@@ -263,7 +272,9 @@ function ArmTimeline({ id, timeline, onEvent }: {
               </span>
               <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <span className={cn("font-medium sm:min-w-28", entry.tone === "clear" && "text-emerald-700 dark:text-emerald-300")}>{entry.title}</span>
-                <span className="font-mono text-muted-foreground">{entry.reading}</span>
+                <span className={cn("font-mono", entry.status === "电压高危" ? "font-semibold text-destructive" : "text-muted-foreground")}>
+                  {entry.reading}
+                </span>
                 {entry.alarm?.report_first_at && entry.at === entry.alarm.first_at && (
                   <span className="rounded bg-muted px-1 text-[11px] text-muted-foreground">
                     最早记录于 {entry.alarm.report_first_at.slice(5, 10)}

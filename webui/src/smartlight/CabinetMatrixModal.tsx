@@ -8,7 +8,7 @@ import { useCabinetMatrix } from "./useCabinetMatrix";
 import type { NanobotClient } from "@/lib/nanobot-client";
 import { cn } from "@/lib/utils";
 import { cabinetIconSvg, resolveCabinetVisualKind } from "./map-icons";
-import { cabinetGroup, cabinetLabels, cabinetReadings, type DirectoryActions } from "./types";
+import { cabinetGroup, cabinetLabels, cabinetReadings, isCabinetReadingWarning, type DirectoryActions } from "./types";
 
 type MatrixGroup = keyof typeof cabinetLabels;
 const states = Object.keys(cabinetLabels) as MatrixGroup[];
@@ -130,7 +130,18 @@ export function CabinetMatrixModal({ client, revision, replay, today, missing = 
                   终端 <span className="font-mono text-foreground">{c.rtu_code}</span> / 登记 {c.registered_road || "未登记"} / 供电 {c.roads.length} 条道路
                 </p>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-lg border border-border/60 bg-muted/35 px-2.5 py-2 font-mono">
-                  {cabinetReadings(c).map((line) => <span key={line} className="font-medium text-foreground">{line}</span>)}
+                  {cabinetReadings(c).map((line) => (
+                    <span
+                      key={line}
+                      className={cn(
+                        isCabinetReadingWarning(line, c.imbalance_status)
+                          ? "font-semibold text-orange-700 dark:text-orange-300"
+                          : "font-medium text-foreground",
+                      )}
+                    >
+                      {line}
+                    </span>
+                  ))}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <span>

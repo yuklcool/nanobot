@@ -6,12 +6,20 @@ import { LeafletMapCanvas, type CityPoint } from "./LeafletMapCanvas";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { type GisBasemapLayer } from "./map-geometry";
 import { cabinetIconSvg, resolveCabinetVisualKind } from "./map-icons";
-import { cabinetGroup, cabinetLabels, cabinetReadings, hasHezhouCoord } from "./types";
+import { cabinetGroup, cabinetLabels, cabinetReadings, hasHezhouCoord, isCabinetReadingWarning } from "./types";
 import { replayTitle } from "./types";
 import { useCabinetMatrix } from "./useCabinetMatrix";
 
 const filters = ["全部配电箱", "仅箱体告警", "全部异常（含离线和灯杆异常）"] as const;
 const empty = [] as const;
+const summaryBadgeTone: Record<keyof typeof cabinetLabels, string> = {
+  alarm: "bg-destructive/10 text-destructive",
+  offline: "bg-slate-700 text-white",
+  downstream_warn: "bg-orange-500/15 text-orange-800 dark:text-orange-300",
+  unmounted: "bg-blue-500/10 text-blue-800 dark:text-blue-300",
+  healthy: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300",
+  disabled: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
+};
 
 export function CityCabinetMap({ client, replay, today, revision, layer, onLayer, isActive, onMissing, onDrill }: {
   client: NanobotClient;
@@ -72,9 +80,18 @@ export function CityCabinetMap({ client, replay, today, revision, layer, onLayer
               <strong className="min-w-0 flex-1 break-words text-sm font-bold text-foreground">{box.cabinet_code} {box.name}</strong>
               <button aria-label="关闭配电箱摘要" type="button" className="rounded px-1.5 py-0.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setSelected("")}>×</button>
             </div>
-            <p className="inline-block rounded-md bg-primary/10 px-2 py-0.5 font-semibold text-primary">{cabinetLabels[cabinetGroup(box)]}</p>
+            <p className={cn("inline-block rounded-md px-2 py-0.5 font-semibold", summaryBadgeTone[cabinetGroup(box)])}>
+              {cabinetLabels[cabinetGroup(box)]}
+            </p>
             <div className="space-y-0.5 rounded-lg border border-border/60 bg-muted/35 p-2 font-mono text-[11px]">
-              {cabinetReadings(box).map((line) => <p key={line}>{line}</p>)}
+              {cabinetReadings(box).map((line) => (
+                <p
+                  key={line}
+                  className={cn(isCabinetReadingWarning(line, box.imbalance_status) && "font-semibold text-orange-700 dark:text-orange-300")}
+                >
+                  {line}
+                </p>
+              ))}
             </div>
             <p className="font-medium">下游 {box.downstream_poles} 杆，异常 <strong className={cn(box.downstream_faults > 0 && "text-orange-700 dark:text-orange-300")}>{box.downstream_faults}</strong> 杆</p>
             <p className="font-mono text-[11px] text-muted-foreground">{replay ? replayTitle(label, today) + " " + label + "，采样 " : "巡测 "}{box.cop_date || "暂无"}</p>
