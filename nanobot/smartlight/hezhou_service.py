@@ -3899,7 +3899,17 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             issues = [f"{n} 杆{label}" for n, label in reasons if n]
             verdict_detail += "其中 " + "、".join(issues) + "，暂不能确认亮灭。"
         if interrupted:
-            verdict_detail += f"另有 {interrupted} 杆昨晚前半夜正常亮灯、后半夜巡测中断（不计离线，建议关注箱体后半夜通信或供电）。"
+            today_str = self._now().astimezone(timezone(timedelta(hours=8))).date().isoformat()
+            interrupted_poles = [p for p in poles if p.get("sub_status") == "night_interrupted"]
+            same_day_tonight = (
+                not is_daytime_cut
+                and bool(interrupted_poles)
+                and all(str(p.get("last_report_at") or "")[:10] == today_str for p in interrupted_poles)
+            )
+            if same_day_tonight:
+                verdict_detail += f"另有 {interrupted} 杆今晚前段正常亮灯、随后巡测无响应（不计离线，建议关注箱体夜间通信或供电）。"
+            else:
+                verdict_detail += f"另有 {interrupted} 杆昨晚前半夜正常亮灯、后半夜巡测中断（不计离线，建议关注箱体后半夜通信或供电）。"
 
         box_count = len(cabinets)
         codes = sorted(str(c.get("cabinet_code") or c.get("rtu_code") or "")[-4:] for c in cabinets)

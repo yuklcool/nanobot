@@ -25,6 +25,7 @@ import {
   getPoleMarkerStyle,
   hasValidCoord,
   isPoleFaultStatus,
+  interruptionNightPrefix,
   patrolHHMM,
   poleBelongsToCabinet,
   poleFillColor,
@@ -150,7 +151,7 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
+function buildPoleTooltipHtml(pole: CanvasPoleNode, today?: string): string {
   const statusText = poleStatusLabel(pole);
   const offlinePoll = pole.sub_status === "controller_offline";
   const interruption = pole.patrol_interruption;
@@ -173,7 +174,7 @@ function buildPoleTooltipHtml(pole: CanvasPoleNode): string {
       : `<div style="font-family:monospace">${pole.voltage.toFixed(1)}V | ${pole.current_a.toFixed(2)}A | ${pole.power_w.toFixed(1)}W</div>`,
     pole.last_report_at
       ? `<div>${poleReportLabel(pole)} ${escapeHtml(pole.last_report_at)}</div>` : "",
-    interruption ? `<div>昨晚 ${patrolHHMM(interruption.last_valid_at)} 正常亮灯，${patrolHHMM(interruption.last_missed_at) || "随后"} 查询无响应</div>` : "",
+    interruption ? `<div>${interruptionNightPrefix(interruption.last_valid_at, today)} ${patrolHHMM(interruption.last_valid_at)} 正常亮灯，${patrolHHMM(interruption.last_missed_at) || "随后"} 查询无响应</div>` : "",
     armsHtml,
   ].join("");
 }
@@ -248,6 +249,7 @@ function setPoleSize(pin: PolePin, base: number, selected: boolean, near: boolea
 
 export function LeafletMapCanvas({
   picking,
+  today,
   layer,
   expanded,
   loading,
@@ -274,6 +276,7 @@ export function LeafletMapCanvas({
   onCitySelect,
 }: {
   layer: GisBasemapLayer;
+  today?: string;
   expanded: boolean;
   picking?: { code: string; busy: boolean; message: string; cancel: () => void; save: (lng: number, lat: number) => void };
   loading: boolean;
@@ -304,6 +307,8 @@ export function LeafletMapCanvas({
   const hasCanvas2DRef = useRef<boolean>(false);
   const expandedRef = useRef<boolean>(expanded);
   expandedRef.current = expanded;
+  const todayRef = useRef<string | undefined>(today);
+  todayRef.current = today;
 
   const panesReadyRef = useRef<{
     cableGroup: L.LayerGroup;
@@ -932,7 +937,7 @@ export function LeafletMapCanvas({
         const marker = L.circleMarker([pole.lat, pole.lng], options).addTo(group);
         const entry: PolePin = { marker, pole };
         if (!fault && hasCanvas2DRef.current) marker.bringToBack();
-        marker.bindTooltip(() => buildPoleTooltipHtml(entry.pole), {
+        marker.bindTooltip(() => buildPoleTooltipHtml(entry.pole, todayRef.current), {
           direction: "top", offset: [0, -8], opacity: 0.96, className: "smartlight-gis-tooltip",
         });
         marker.on("click", () => callbacksRef.current.onSelectPole?.(entry.pole));

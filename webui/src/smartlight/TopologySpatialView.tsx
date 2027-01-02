@@ -906,6 +906,7 @@ export function TopologySpatialView({
           className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-map-col")}
         >
           <LeafletMapCanvas
+            today={today}
             picking={pickedPole && !loading ? {
               code: pickedPole.pole_code, busy: coordBusy, message: coordMessage,
               cancel: () => { setPicking(null); setCoordMessage(""); },
@@ -948,6 +949,7 @@ export function TopologySpatialView({
 
         <div className={cn(expanded ? "sl-workbench-full-col" : "sl-workbench-drawer-col")}>
           <SpatialAssetDrawer
+            today={today}
             activeTab={drawerTab}
             setActiveTab={setDrawerTab}
             coordinates={coordActions}

@@ -32,7 +32,7 @@ import {
   TILE_SIZE, buildSequentialCableRoutes, cabinetFillColor, computeAutoFitView, getPoleMarkerStyle,
   latToWorldPx, lngToWorldPx, poleFillColor, worldPxToLat, worldPxToLng,
 } from "../../smartlight/SlippyMapCanvas";
-import { createLabelGrid, isUnmonitoredPole, poleStatusLabel } from "../../smartlight/map-geometry";
+import { createLabelGrid, interruptionMissedPhase, interruptionNightPrefix, isUnmonitoredPole, poleStatusLabel } from "../../smartlight/map-geometry";
 import { cabinetIconSvg, poleFarIconSvg, poleNearIconSvg, resolveCabinetVisualKind, resolvePoleVisualKind } from "../../smartlight/map-icons";
 import { TopologySpatialView } from "../../smartlight/TopologySpatialView";
 import { defaultReplayTitle, normalizeAlarms, normalizeAudit, normalizeBriefing, normalizeControlAct, normalizeControlSim, normalizeTopology, normalizeTrends, withCoordinates, type CanvasTopologyResponse, type CoordAction } from "../../smartlight/types";
@@ -5935,5 +5935,10 @@ describe("Lighting asset shortcuts", () => {
       </ToastProvider>,
     );
     expect(await screen.findByText(/此小时支路出线电流远大于进线总电流/)).toBeVisible();
+    expect(interruptionNightPrefix("2027-01-02 20:20:07", "2027-01-02")).toBe("今晚");
+    expect(interruptionNightPrefix("2027-01-02 20:20:07", "2027-01-03")).toBe("昨晚");
+    expect(interruptionNightPrefix("2027-01-03 01:15:00", "2027-01-03")).toBe("今日凌晨");
+    expect(interruptionMissedPhase("2027-01-02 22:00:04.474")).toBe("随后");
+    expect(interruptionMissedPhase("2027-01-03 01:00:04")).toBe("后半夜");
   });
 });

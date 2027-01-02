@@ -194,6 +194,21 @@ export function patrolHHMM(stamp?: string): string {
   return stamp?.match(/\d{2}:\d{2}/)?.[0] ?? "";
 }
 
+export function interruptionNightPrefix(validAt?: string, today?: string): string {
+  const day = validAt?.slice(0, 10) ?? "";
+  const hhmm = patrolHHMM(validAt);
+  const refToday = today || new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
+  if (day && day === refToday) {
+    return hhmm && hhmm < "12:00" ? "今日凌晨" : "今晚";
+  }
+  return "昨晚";
+}
+
+export function interruptionMissedPhase(missedAt?: string): string {
+  const hhmm = patrolHHMM(missedAt);
+  return hhmm && hhmm < "12:00" ? "后半夜" : "随后";
+}
+
 export function hasOfflineHistory(pole: CanvasPoleNode): boolean {
   return pole.sub_status === "controller_offline" && pole.historical_reading === true
     && pole.arms.some(arm => arm.historical_at || arm.has_power_reading === true);

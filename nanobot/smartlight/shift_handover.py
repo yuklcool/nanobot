@@ -103,22 +103,32 @@ def export_shift_handover(
 
     flags = {"drop": "电量骤降", "spike": "电量偏高", "missing_upload": "未抄表，需补抄"}
     anomalies: list[list[Any]] = []
+    invalid_meters = 0
     if readings is None:
         anomalies.append(["暂无电表日用电数据，需另行核查"])
     for meter in readings or []:
+        status_code = meter.get("status_code") or meter.get("anomaly_type")
         flag = meter["flag"]
-        if flag not in flags:
+        if status_code == "INVALID_METER_READING":
+            kind = "电表读数异常，需现场核实"
+            no_reading = True
+            invalid_meters += 1
+        elif flag in flags:
+            kind = flags[flag]
+            no_reading = flag == "missing_upload"
+        else:
             continue
-        missing = flag == "missing_upload"
         anomalies.append([
-            flags[flag], meter["rtu_code"], meter["name"], meter["road"], meter.get("target_date"),
-            meter["prev_avg_kwh"], None if missing else meter["latest_kwh"], None if missing else meter["delta_pct"],
+            kind, meter["rtu_code"], meter["name"], meter["road"], meter.get("target_date"),
+            meter["prev_avg_kwh"], None if no_reading else meter["latest_kwh"], None if no_reading else meter["delta_pct"],
         ])
 
     if readings is not None:
         overview.append(["电量骤降 / 偏高 / 未抄表（台）", " / ".join(
             str(sum(meter["flag"] == flag for meter in readings)) for flag in flags
         )])
+        if invalid_meters:
+            overview.append(["电表读数异常待查（台）", invalid_meters])
 
     statuses = {"applied": "已执行", "reverted": "已解除", "failed": "未成功", "conflict": "状态已变化"}
     records = [

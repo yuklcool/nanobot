@@ -19,6 +19,8 @@ import {
   isUndercurrentOnlyPole,
   isUnmonitoredPole,
   offlineAlarmLabel,
+  interruptionMissedPhase,
+  interruptionNightPrefix,
   patrolHHMM,
   poleBelongsToCabinet,
   poleReportLabel,
@@ -84,6 +86,7 @@ function poleBadgeClass(pole: CanvasPoleNode): string {
 }
 
 export function SpatialAssetDrawer({
+  today,
   activeTab,
   setActiveTab,
   coordinates,
@@ -116,6 +119,7 @@ export function SpatialAssetDrawer({
   onSendPoleToControl,
   onAskAi,
 }: {
+  today?: string;
   activeTab: DrawerTab;
   setActiveTab: (tab: DrawerTab) => void;
   cabinets: readonly CanvasCabinetNode[];
@@ -730,7 +734,7 @@ export function SpatialAssetDrawer({
               <PinnedCabinetInspector cabinet={cabinet} poles={coveragePoles} activeRoadName={activeRoadName}
                 scopeMode={scopeMode} onSwitchToCabinetScope={() => onSwitchToCabinetScope(cabinet)} />
             ) : pole ? (
-              <PinnedPoleInspector coordinates={coordinates} pole={pole} onPatrol={onPatrol} onLoadLastLit={onLoadLastLit} power={power} />
+              <PinnedPoleInspector today={today} coordinates={coordinates} pole={pole} onPatrol={onPatrol} onLoadLastLit={onLoadLastLit} power={power} />
             ) : <p className="py-3 text-center text-muted-foreground">请从清单或地图选择配电箱或单灯杆。</p>}
           </div>
           {selectedEntity && <div className="shrink-0 space-y-1.5 border-t border-border/80 bg-card p-2.5">
@@ -1282,6 +1286,7 @@ function isArmCurrentlyLit(arm: CanvasPoleArm): boolean {
 
 function ArmHistoryFooter({
   arm,
+  today,
   historical,
   history,
   loading,
@@ -1293,6 +1298,7 @@ function ArmHistoryFooter({
   onExpand90d,
 }: {
   arm: CanvasPoleArm;
+  today?: string;
   historical: boolean;
   history?: CanvasPoleLastLitArm;
   loading: boolean;
@@ -1305,7 +1311,7 @@ function ArmHistoryFooter({
 }) {
   if (arm.last_lit_at && arm.missed_poll_at) {
     return <p className="text-sky-800 dark:text-sky-200">
-      昨晚 {patrolHHMM(arm.last_lit_at)} 正常亮灯，后半夜 {patrolHHMM(arm.missed_poll_at)} 查询无响应
+      {interruptionNightPrefix(arm.last_lit_at, today)} {patrolHHMM(arm.last_lit_at)} 正常亮灯，{interruptionMissedPhase(arm.missed_poll_at)} {patrolHHMM(arm.missed_poll_at)} 查询无响应
     </p>;
   }
   if (isArmCurrentlyLit(arm) && (!historical || arm.last_lit_at)) {
@@ -1382,8 +1388,9 @@ function ArmHistoryFooter({
   );
 }
 
-function ArmReadings({ arm, historical, verify, power, pole, history, historyLoading, historyError, scannedDays, lookbackDays, partial, onQuery30d, onExpand90d }: {
+function ArmReadings({ arm, today, historical, verify, power, pole, history, historyLoading, historyError, scannedDays, lookbackDays, partial, onQuery30d, onExpand90d }: {
   arm: CanvasPoleArm;
+  today?: string;
   historical: boolean;
   verify?: (name: string) => void;
   power?: PowerActions;
@@ -1464,7 +1471,7 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
         </span>
       </div>))}
       {arm.scheduled_off && <p className="text-muted-foreground">关灯与节能方案一致</p>}
-      <ArmHistoryFooter arm={arm} historical={historical} history={history} loading={historyLoading} error={historyError}
+      <ArmHistoryFooter arm={arm} today={today} historical={historical} history={history} loading={historyLoading} error={historyError}
         scannedDays={scannedDays} lookbackDays={lookbackDays} partial={partial}
         onQuery30d={onQuery30d} onExpand90d={onExpand90d} />
       {arm.alarm_names?.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean).map((name) => (
@@ -1499,12 +1506,14 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
 const poleLastLitCache = new Map<string, CanvasPoleLastLitResponse>();
 
 function PinnedPoleInspector({
+  today,
   coordinates,
   pole,
   onPatrol,
   onLoadLastLit,
   power,
 }: {
+  today?: string;
   pole: CanvasPoleNode;
   coordinates?: CoordinateActions;
   onPatrol?: (target: PatrolTarget) => void;
@@ -1638,8 +1647,8 @@ function PinnedPoleInspector({
       {interruption && (
         <p data-testid="pole-interruption-banner"
           className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] leading-4 text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-100">
-          昨晚 {patrolHHMM(interruption.last_valid_at)} 正常亮灯，{missedRange}
-          {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}查询无响应（原系统不计离线，建议关注后半夜通信或箱体供电）。
+          {interruptionNightPrefix(interruption.last_valid_at, today)} {patrolHHMM(interruption.last_valid_at)} 正常亮灯，{missedRange}
+          {interruption.missed_polls > 0 ? ` 连续 ${interruption.missed_polls} 次` : ""}查询无响应（原系统不计离线，建议关注{interruptionMissedPhase(interruption.last_missed_at) === "后半夜" ? "后半夜" : "夜间"}通信或箱体供电）。
         </p>
       )}
       {pole.sub_status === "patrol_pending" && (
@@ -1657,7 +1666,7 @@ function PinnedPoleInspector({
             const hist = (arm.alone_lamp_id ? historyByArm.get(arm.alone_lamp_id) : undefined)
               ?? historyByArm.get(`effect:${arm.effect}`);
             return (
-              <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} historical={historical} power={power} pole={pole.pole_code}
+              <ArmReadings key={pole.pole_code + arm.effect + index} arm={arm} today={today} historical={historical} power={power} pole={pole.pole_code}
                 history={hist} historyLoading={historyLoading} historyError={historyError}
                 scannedDays={lastLit?.scanned_days} lookbackDays={lastLit?.lookback_days} partial={lastLit?.partial}
                 onQuery30d={onLoadLastLit ? () => { fetchHistory(30); } : undefined}

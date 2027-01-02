@@ -5788,6 +5788,73 @@ def test_wave22_subhealth_xlsx_headers_and_skewed_ct_trends_notes() -> None:
     assert any("支路出线电流远大于进线总电流" in note for note in box["notes"])
 
 
+def test_wave23_shift_handover_includes_invalid_meter_readings_and_tonight_interruption() -> None:
+    from nanobot.smartlight.ops_ledger import SmartLightOpsLedger
+    from nanobot.smartlight.shift_handover import export_shift_handover
+
+    ledger = SmartLightOpsLedger()
+    try:
+        exported = export_shift_handover(
+            day="2027-01-02",
+            briefing=dict(
+                clock=dict(sunrise="07:18", sunset="17:58"),
+                kpis={},
+                insights=[],
+                live_control=False,
+                scale=dict(rtus_total=131, rtus_online=121, rtus_offline=2, rtus_disabled=8),
+            ),
+            repair_columns=["故障标题"],
+            repairs=[],
+            readings=[
+                dict(
+                    flag="normal",
+                    status_code="INVALID_METER_READING",
+                    rtu_code="07740099",
+                    name="测试配电箱",
+                    road="光明路",
+                    target_date="2027-01-01",
+                    prev_avg_kwh=42.5,
+                    latest_kwh=0.0,
+                    delta_pct=0.0,
+                ),
+            ],
+            ledger=ledger,
+        )
+    finally:
+        ledger.close()
+    book = openpyxl.load_workbook(io.BytesIO(base64.b64decode(exported["base64"])))
+    overview = dict(book["值班总览与研判"].values)
+    assert overview["电表读数异常待查（台）"] == 1
+    energy_rows = list(book["用电异常与未抄表"].values)
+    assert len(energy_rows) == 2
+    assert energy_rows[1][0] == "电表读数异常，需现场核实"
+    assert energy_rows[1][1] == "07740099"
+    assert energy_rows[1][6] is None and energy_rows[1][7] is None
+
+    svc = HezhouSmartLightService(
+        _hezhou_config(),
+        clock=lambda: datetime(2027, 1, 2, 23, 25, tzinfo=timezone(timedelta(hours=8))),
+    )
+    cc_tonight = svc._build_9_layer_causal_chain(
+        road_name="光明路",
+        cabinets=[dict(cabinet_code="0004", rtu_code="07740004", name="一号箱", status="healthy", total_poles=2)],
+        poles=[
+            dict(
+                pole_code="光明路002",
+                cabinet_code="0004",
+                status="lit",
+                sub_status="night_interrupted",
+                last_report_at="2027-01-02 20:20:07",
+                arms=[],
+            ),
+        ],
+        causal_rows=[],
+        is_daytime_cut=False,
+    )
+    assert "今晚前段正常亮灯、随后巡测无响应" in cc_tonight["verdict_detail"]
+
+
+
 
 
 
