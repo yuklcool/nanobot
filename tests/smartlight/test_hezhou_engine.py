@@ -6227,6 +6227,62 @@ async def test_wave35_query_poles_recovers_night_interrupted_poles_matching_topo
     assert rec["末次上报时间"] == "2027-01-02 21:20:10"
 
 
+def test_wave36_unmonitored_zero_load_cabinet_causal_verdict_night_and_daytime() -> None:
+    svc = HezhouSmartLightService(_hezhou_config())
+    cab = {
+        "cabinet_id": "1069801997585620992",
+        "cabinet_code": "0117",
+        "rtu_code": "07740117",
+        "name": "公园2#配电箱",
+        "status": "online",
+        "alarm_count": 0,
+        "u_a": 241.1,
+        "u_b": 240.9,
+        "u_c": 240.1,
+        "total_current_a": 0.0,
+        "outgoing_a": 0.0,
+        "cop_date": "2027-01-03 03:15:01",
+    }
+    poles = [
+        {
+            "pole_id": f"p-{i}",
+            "pole_code": f"永丰路{i:03d}",
+            "road": "永丰路",
+            "cabinet_code": "07740117",
+            "status": "unmonitored",
+            "sub_status": "no_controller",
+            "is_fault": False,
+            "is_lit": False,
+            "has_coplog": False,
+            "arms": [],
+        }
+        for i in range(1, 5)
+    ]
+    night_chain = svc._build_9_layer_causal_chain(
+        road_name="永丰路",
+        cabinets=[cab],
+        poles=poles,
+        causal_rows=[],
+        is_daytime_cut=False,
+        scoped_to_cabinet=True,
+    )
+    assert night_chain["verdict_level"] == "unknown"
+    assert night_chain["verdict_title"] == "0117 公园2#配电箱，当前支路空载且 4 杆缺少单灯巡测"
+    assert "支路分闸或半夜关灯" in night_chain["verdict_detail"]
+
+    day_chain = svc._build_9_layer_causal_chain(
+        road_name="永丰路",
+        cabinets=[cab],
+        poles=poles,
+        causal_rows=[],
+        is_daytime_cut=True,
+        scoped_to_cabinet=False,
+    )
+    assert day_chain["verdict_level"] == "daytime_cut"
+    assert day_chain["verdict_title"] == "白天关灯时段，0117 公园2#配电箱 支路已空载（下游 4 杆无单灯巡测）"
+
+
+
 
 
 

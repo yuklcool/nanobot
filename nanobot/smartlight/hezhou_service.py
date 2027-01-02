@@ -3852,9 +3852,18 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             max(_to_float(c.get("total_current_a")), _to_float(c.get("outgoing_a"))) > 0.5
             for c in cabinets
         ):
-            verdict_level = "unknown"
-            verdict_title = "缺少带电巡测数据"
-            verdict_detail = "无法确认下游亮灯状态，请核对回路电流或等待巡测。"
+            scope = cab_scope_title if single_cab_mode else (road_name or "当前路段")
+            verdict_level = "daytime_cut" if is_daytime_cut else "unknown"
+            verdict_title = (
+                f"白天关灯时段，{scope} 支路已空载（下游 {total_poles} 杆无单灯巡测）"
+                if is_daytime_cut
+                else f"{scope}，当前支路空载且 {total_poles} 杆缺少单灯巡测"
+            )
+            verdict_detail = (
+                "白天关灯时段支路已分闸空载，且下游灯杆未回传单灯巡测记录。"
+                if is_daytime_cut
+                else "当前箱体进出线电流为 0A（支路分闸或半夜关灯），且下游灯杆无单灯巡测回传，无法远程确认亮灭，请结合支路开关计划核对。"
+            )
         elif single_cab_mode:
             verdict_level = "healthy"
             if total_poles == 0:
