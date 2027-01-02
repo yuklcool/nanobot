@@ -5484,4 +5484,21 @@ def test_causal_chain_distinguishes_sunset_patrol_pending_from_missing_telemetry
     assert "另有 1 杆处于开灯首轮数据回传窗口" in diag_mixed["verdict_detail"]
 
 
+def test_schedule_expiring_focuses_expired_plans_tab_when_only_expired_rows_exist() -> None:
+    focus_only_expired = canvas_focus_from_tool_call(
+        "smartlight_schedule",
+        {"view": "expiring"},
+        json.dumps({"summary": "31 套已过期", "records": [{"方案": "旧方案1", "状态": "已过期，待续期"}]}, ensure_ascii=False),
+    )
+    assert focus_only_expired == ("control", {"category": "expired_plans", "summary": "31 套已过期"})
+
+    focus_mixed = canvas_focus_from_tool_call(
+        "smartlight_schedule",
+        {"view": "expiring"},
+        json.dumps({"summary": "含即将到期", "records": [{"方案": "新方案", "状态": "即将到期"}, {"方案": "旧方案1", "状态": "已过期，待续期"}]}, ensure_ascii=False),
+    )
+    assert focus_mixed == ("control", {"category": "plans_overview", "summary": "含即将到期"})
+
+
+
 

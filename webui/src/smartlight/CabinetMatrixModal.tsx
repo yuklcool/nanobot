@@ -103,7 +103,7 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
             );
           })}
         </div>}
-        <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2.5 overflow-y-auto overscroll-contain pb-4">
+        <div key={filter + ":" + keyword + ":" + sort} className="min-h-40 space-y-2.5 pb-4">
           <p role="status" className="font-medium text-muted-foreground">
             {failed ? <button type="button" className="text-primary underline" onClick={retry}>配电箱数据暂不可用，点击重试</button>
               : !data ? "正在读取全城巡测数据…" : rows.length ? "显示 " + rows.length + " 座" : "暂无匹配的配电箱"}

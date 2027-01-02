@@ -183,7 +183,15 @@ def canvas_focus_from_tool_call(
             focus["target"] = _clean_str(args.get("query") or args.get("order_id") or pole_code or cabinet_code or road) or ""
             focus["source"] = _clean_str(args.get("status")) or "all"
     if tool_name == "smartlight_schedule" and args.get("view") in ("expiring", "gaps", "plans_overview", "plan_gaps"):
-        return "control", {"category": "plan_gaps" if args["view"] in ("gaps", "plan_gaps") else "plans_overview", "summary": summary}
+        records = parsed.get("records")
+        only_expired = (
+            args["view"] == "expiring"
+            and isinstance(records, list)
+            and bool(records)
+            and all(isinstance(r, dict) and r.get("状态") == "已过期，待续期" for r in records)
+        )
+        cat = "plan_gaps" if args["view"] in ("gaps", "plan_gaps") else ("expired_plans" if only_expired else "plans_overview")
+        return "control", {"category": cat, "summary": summary}
     if tool_name == "smartlight_schedule" and args.get("view") == "strategy_studio":
         return "control", {"category": "strategy_studio", "summary": summary, **({"road": road} if road else {})}
     if tool_name == "smartlight_schedule" and road:

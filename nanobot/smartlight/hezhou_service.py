@@ -1246,6 +1246,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         records: list[dict[str, Any]] = []
         total_matching = 0
         fault_poles = 0
+        patrol_pending_poles = 0
 
         if pole_code or cabinet_code or road:
             await self._backfill_dimming(pole_rows)
@@ -1262,6 +1263,8 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             sname = converted["road"]
             pole_is_fault = bool(converted["is_fault"])
             fault_poles += int(pole_is_fault)
+            if converted.get("sub_status") == "patrol_pending":
+                patrol_pending_poles += 1
             has_coplog = bool(converted["has_coplog"])
             arms = _parse_arms(pole.get("arms"))
             for arm in arms:
@@ -1326,7 +1329,15 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                         )
                     )
 
-        day_hint = "（白天时段，开关与功率取末次巡测，离线读数不代表当前供电）" if is_daytime else ""
+        day_hint = (
+            "（白天时段，开关与功率取末次巡测，离线读数不代表当前供电）"
+            if is_daytime
+            else (
+                f"（日落开灯首轮数据回传窗口，其中{patrol_pending_poles}杆等待首轮上报，暂显历史读数且不计异常）"
+                if patrol_pending_poles > 0
+                else ""
+            )
+        )
         summary = (
             f"巡测范围共{len(pole_rows)}杆，其中异常{fault_poles}杆。"
             f"匹配{total_matching}条单灯记录，展示前{len(records)}条{day_hint}。"
