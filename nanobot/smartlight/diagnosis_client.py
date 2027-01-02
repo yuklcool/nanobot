@@ -311,7 +311,7 @@ class HezhouDiagnosisClient:
             async def bounded(spec: DiagnosisNodeSpec) -> tuple[list[dict[str, Any]], int] | None:
                 try:
                     # Include queue time, allowing the heavy power_deviation scan to finish during concurrent refreshes.
-                    cap = 7.5 if spec.node == "power_deviation" else 4.5
+                    cap = 8.0 if selected == spec.node or spec.node == "power_deviation" else 4.5
                     return await asyncio.wait_for(fetch(spec), timeout=min(self._timeout, cap))
                 except asyncio.TimeoutError:
                     return None
@@ -347,7 +347,7 @@ class HezhouDiagnosisClient:
                         try:
                             copied[selected] = await asyncio.wait_for(
                                 self.get_paged(sel_spec.path, page_num=1, page_size=50),
-                                timeout=min(self._timeout, 4.5),
+                                timeout=min(self._timeout, 8.0),
                             )
                         except asyncio.TimeoutError:
                             copied[selected] = None

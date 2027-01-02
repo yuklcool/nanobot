@@ -53,7 +53,8 @@ function findRowField(row: Record<string, unknown>, candidates: readonly string[
 function resolveHealthRowFocus(row: Record<string, unknown>): SmartLightCanvasFocusTarget | null {
   const poleCode = findRowField(row, POLE_COL_KEYS);
   const cabinetCode = findRowField(row, CAB_COL_KEYS);
-  const roadName = findRowField(row, ROAD_COL_KEYS);
+  const roadName = findRowField(row, ROAD_COL_KEYS)
+    || (!poleCode && !cabinetCode && typeof row["名称"] === "string" ? row["名称"].trim() : "");
 
   if (poleCode) {
     return {

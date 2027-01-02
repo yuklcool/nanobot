@@ -703,7 +703,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         )
         self._diag = HezhouDiagnosisClient(
             base_url=config.diagnosis_base_url,
-            timeout_seconds=min(config.timeout_seconds, 6.0),
+            timeout_seconds=min(config.timeout_seconds, 8.0),
             transport=diagnosis_transport,
         )
         self._alarm_read_cache: tuple[float, set[str], dict[str, Any]] | None = None

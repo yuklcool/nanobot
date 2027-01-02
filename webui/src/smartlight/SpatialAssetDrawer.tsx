@@ -673,7 +673,11 @@ export function SpatialAssetDrawer({
                     ) : null}
                   </div>
                   <div className="ml-auto flex shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] tabular-nums">
-                    {!showReportTime && <span className="text-muted-foreground">
+                    {!showReportTime && <span className={cn(
+                      !pole.historical_reading && !interruption && pole.has_coplog !== false && pole.sub_status !== "invalid_reading" && pole.voltage >= 300
+                        ? "font-semibold text-destructive"
+                        : "text-muted-foreground",
+                    )}>
                       {(pole.historical_reading || interruption) && <span className="font-sans">历史 </span>}
                       {pole.has_coplog === false ? "暂无巡测" : pole.sub_status === "invalid_reading" ? "缺少电压电流数据" : pole.voltage.toFixed(0) + "V/" + pole.power_w.toFixed(0) + "W"}
                     </span>}
@@ -1409,6 +1413,9 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
   const reference = dimmed && rated > 0 ? rated * arm.dimming / 100 : null;
   const low = !historical && arm.energized && arm.switch_on && arm.dimming_measured !== false && arm.dimming === 100 && delta !== undefined && delta < -30;
   const high = !historical && arm.energized && arm.switch_on && arm.dimming_measured !== false && delta !== undefined && delta > 100 && !config?.applied;
+  const lineVoltsHazard = !historical && arm.voltage_v !== undefined && arm.voltage_v >= 300;
+  const lowVoltsWarn = !historical && !lineVoltsHazard && arm.voltage_v !== undefined && arm.voltage_v > 0 && arm.voltage_v < 175 && arm.active_w >= 5;
+  const highVoltsWarn = !historical && !lineVoltsHazard && arm.voltage_v !== undefined && arm.voltage_v >= 255;
   return (
     <div className="min-w-0 space-y-1 rounded-lg border border-border/70 bg-background p-2 text-[11px] leading-4 tabular-nums">
       <div className="flex flex-wrap justify-between gap-x-1 font-medium">
@@ -1428,7 +1435,13 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
       </>}
       <dl className="grid grid-cols-3 divide-x rounded-md bg-muted/60 py-1 text-center">
         {armValues(arm).map(([label, value]) => (
-          <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-mono font-semibold">{value}</dd></div>
+          <div key={label}>
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className={cn(
+              "font-mono font-semibold",
+              label === "电压" && (lineVoltsHazard ? "text-destructive" : (lowVoltsWarn || highVoltsWarn) ? "text-orange-700 dark:text-orange-300" : ""),
+            )}>{value}</dd>
+          </div>
         ))}
       </dl>
       <p>{arm.historical_at && <span>{arm.historical_at} </span>}{armState(arm)}</p>
@@ -1458,6 +1471,16 @@ function ArmReadings({ arm, historical, verify, power, pole, history, historyLoa
           onClick={() => verify?.(name)}>历史未消除告警 {name}</button>
       ))}
       {low && <p className="text-destructive">调光 100% 时功率偏低，请复测供电和驱动。</p>}
+      {lineVoltsHazard && (
+        <p className="font-medium text-destructive">
+          实测电压高达 {arm.voltage_v!.toFixed(1)}V（接近 380V 线电压），高度疑似零线断线或错接双火线，请立即现场排查供电安全。
+        </p>
+      )}
+      {lowVoltsWarn && (
+        <p className="text-orange-700 dark:text-orange-300">
+          实测电压偏低（{arm.voltage_v!.toFixed(1)}V，低于 175V），疑似线路末端压降过大、零线接触不良或电压采样异常。
+        </p>
+      )}
       {high && (arm.active_w > 700 ? (
         <p className="text-orange-700 dark:text-orange-300">实测功率超常规单灯上限，疑似一控多杆并接、外接负载或电流采样倍率异常，请现场复核。</p>
       ) : !(config && power) ? (

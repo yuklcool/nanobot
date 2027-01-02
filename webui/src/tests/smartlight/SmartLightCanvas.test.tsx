@@ -1665,6 +1665,33 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     expect(screen.getByText(/实测功率超常规单灯上限/)).toBeVisible();
   });
 
+  it("highlights >=300V 380V line-voltage hazards directly on pole list and arm telemetry even without active overvoltage alarm", () => {
+    const raw = makeCorridorTopology(2);
+    Object.assign(raw.poles[0]!, {
+      status: "unlit",
+      sub_status: "off_with_power",
+      historical_reading: false,
+      voltage: 375.7,
+      power_w: 88.4,
+      alarm_names: [],
+    });
+    Object.assign(raw.poles[0]!.arms[0]!, {
+      voltage_v: 375.7,
+      current_a: 0.42,
+      active_w: 88.4,
+      energized: true,
+      switch_on: false,
+      alarm_names: "",
+    });
+    const data = normalizeTopology(raw);
+    render(<ToastProvider><TopologySpatialView {...topologyDefaults} data={data} /></ToastProvider>);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    const row = screen.getByTestId(`drawer-pole-row-${data.poles[0]!.pole_code}`);
+    expect(row).toHaveTextContent("376V/88W");
+    fireEvent.click(row);
+    expect(screen.getByText(/接近 380V 线电压/)).toBeVisible();
+  });
+
   it("distinguishes old, pending, offline and measured pole readings in the nine-layer view", () => {
     const fixture = makeCorridorTopology();
     const pole = fixture.poles[0]!;
