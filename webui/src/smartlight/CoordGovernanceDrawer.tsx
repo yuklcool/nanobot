@@ -69,7 +69,7 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
   return (
     <Sheet open onOpenChange={open => { if (!open) close(); }}>
       <SheetContent data-testid="coord-drawer"
-        className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[590px] sm:p-5">
+        className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[590px] sm:p-5 [&>*]:shrink-0">
         <SheetTitle className="flex items-center gap-2 pr-6 text-base font-bold">
           <Globe2 className="size-4 text-primary" aria-hidden />
           <span>缺失灯杆位置补填</span>
@@ -123,7 +123,7 @@ export function CoordGovernanceDrawer({ data, actions, close, message }: {
         {roads.map(r => {
           const open = expanded === r.road || (expanded === null && !!q && roads.length === 1);
           const roadPct = r.original > 0 ? Math.min(100, Math.round((r.filled / r.original) * 100)) : 0;
-          return <section key={r.road} className={cn("overflow-hidden rounded-xl border transition-colors", open ? "border-primary/45 bg-card shadow-sm" : "border-border/75 bg-card")}>
+          return <section key={r.road} className={cn("shrink-0 overflow-hidden rounded-xl border transition-colors", open ? "border-primary/45 bg-card shadow-sm" : "border-border/75 bg-card")}>
             <button type="button" aria-expanded={open} className="w-full p-3 text-left transition-colors hover:bg-muted/45"
               onClick={() => { setExpanded(open ? "" : r.road); setConfirm(""); }}>
               <span className="flex items-center justify-between gap-2">

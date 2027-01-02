@@ -68,7 +68,7 @@ export function CabinetMatrixModal({ client, revision, replay, missing = false, 
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent className="w-[calc(100vw-1rem)] gap-2.5 overflow-y-auto bg-card p-3.5 text-xs tabular-nums sm:max-w-[820px] sm:p-5">
+      <SheetContent className="w-[calc(100vw-1rem)] gap-2.5 overflow-y-auto bg-card p-3.5 text-xs tabular-nums sm:max-w-[820px] sm:p-5 [&>*]:shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
           <SheetTitle className="text-base font-bold">全城配电箱运行总表</SheetTitle>
           <Button type="button" size="sm" variant="outline" data-testid="matrix-export-csv" disabled={!rows.length} onClick={exportRows}

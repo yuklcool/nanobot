@@ -5395,3 +5395,16 @@ async def test_diagnosis_client_short_ttl_cache_and_defensive_copy() -> None:
     diag.invalidate_cache()
     await diag.get_live_node_pages(audit=True)
     assert len(calls) == initial_calls + 1 + 24
+
+
+def test_detail_columns_places_road_second_and_pole_last_lit_detail_uses_id_in() -> None:
+    from nanobot.smartlight.hezhou_service import _detail_columns
+    from nanobot.smartlight.hezhou_sql import build_pole_last_lit_detail_sql, build_trend_days_sql
+
+    cols = _detail_columns([{"灯杆编号": "光明大道001", "灯源用途": "主道灯", "实测功率(W)": 20, "所属道路": "光明大道"}])
+    assert cols == ["灯杆编号", "所属道路", "灯源用途", "实测功率(W)"]
+
+    detail_sql = build_pole_last_lit_detail_sql([("al1", "2027-01-01 23:00:00"), ("al2", "2026-12-10 20:00:00")])
+    assert "h.alone_lamp_id IN ('al1', 'al2')" in detail_sql
+    assert "INTERVAL '1 hour'" in build_trend_days_sql("07740065")
+

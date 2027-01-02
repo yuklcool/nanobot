@@ -607,12 +607,26 @@ class SmartLightScheduleTool(_SmartLightTool):
                     return ToolResult.error("请选择全城临期、节能空白道路或单条道路中的一项。")
                 city = await self._service.get_canvas_plans_overview()
                 if view == "expiring":
-                    rows = [
-                        {"方案": p["name"], "截止日期": p["end_date"], "覆盖道路": "、".join(p["roads"]),
-                         "未匹配灯具的道路": "、".join(p["unmatched_roads"])}
+                    expiring_rows = [
+                        {"方案": p["name"], "状态": "即将到期", "截止日期": p["end_date"],
+                         "覆盖道路": "、".join(p["roads"]),
+                         "未匹配灯具的道路": "、".join(p.get("unmatched_roads") or [])}
                         for p in city["plans"] if p.get("expiring")
                     ]
-                    summary = f"7 天内有 {len(rows)} 套在运行节能方案到期，仅供续期核查。"
+                    expired_rows = [
+                        {"方案": p["name"], "状态": "已过期，待续期", "截止日期": p.get("end_date") or "",
+                         "覆盖道路": "、".join(p.get("roads") or []),
+                         "未匹配灯具的道路": "、".join(p.get("unmatched_roads") or [])}
+                        for p in (city.get("expired_plans") or [])
+                    ]
+                    rows = expiring_rows + expired_rows
+                    if expired_rows:
+                        summary = (
+                            f"7 天内有 {len(expiring_rows)} 套在运行节能方案即将到期；"
+                            f"另有 {len(expired_rows)} 套已过期节能方案待续期，仅供续期核查。"
+                        )
+                    else:
+                        summary = f"7 天内有 {len(expiring_rows)} 套在运行节能方案到期，仅供续期核查。"
                 else:
                     rows = [
                         {"道路": g["road"], "额定功率(kW)": g["kw"], "辅道灯数": g["aux_lamps"],

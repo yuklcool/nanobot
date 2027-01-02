@@ -74,7 +74,15 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
     setHourIndex(undefined);
   }, [code]);
   const dayPos = selectedIndex(dayIndex, data?.days.length ?? 0);
-  const hourPos = selectedIndex(hourIndex, data?.hours.length ?? 0);
+  const latestReportedHour = data?.hours
+    ? (() => {
+        for (let i = data.hours.length - 1; i >= 0; i -= 1) {
+          if (lines.some(([key]) => data.hours[i]![key] !== undefined)) return i;
+        }
+        return undefined;
+      })()
+    : undefined;
+  const hourPos = selectedIndex(hourIndex ?? latestReportedHour, data?.hours.length ?? 0);
   const day = data?.days[dayPos];
   const hour = data?.hours[hourPos];
   const hasPatrol = data?.hours.some((h) => lines.some(([key]) => h[key] !== undefined));
@@ -115,7 +123,7 @@ export function CabinetHistoryDrawer({ code, data, onClose, onSendPrompt }: {
   }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[640px] sm:p-5">
+      <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[640px] sm:p-5 [&>*]:shrink-0">
         <SheetTitle className="flex items-center gap-2 pr-8 text-base font-bold">
           <Activity className="size-4 text-primary" aria-hidden />
           <span>配电箱历史用电与电流</span>

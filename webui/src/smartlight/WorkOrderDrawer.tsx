@@ -139,7 +139,7 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
   }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent className="w-[calc(100vw-1rem)] gap-2.5 overflow-y-auto bg-card p-3.5 text-xs sm:max-w-[700px] sm:p-5">
+      <SheetContent className="w-[calc(100vw-1rem)] gap-2.5 overflow-y-auto bg-card p-3.5 text-xs sm:max-w-[700px] sm:p-5 [&>*]:shrink-0">
         <SheetTitle className="flex items-center gap-2 pr-8 text-base font-bold">
           <Wrench className="size-4 text-primary" aria-hidden />
           <span>抢修工单看板</span>

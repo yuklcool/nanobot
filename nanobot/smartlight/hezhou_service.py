@@ -5064,6 +5064,65 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
         except SmartLightError:
             return None  # A missing solar calendar must not prevent viewing the meter checks.
 
+    async def _enrich_subhealth_roads(
+        self,
+        detail_rows: list[dict[str, Any]],
+        roads: dict[str, str] | None = None,
+    ) -> None:
+        road_map: dict[str, str] = dict(roads) if roads else {}
+        pole_codes = sorted({
+            str(r["灯杆编号"]) for r in detail_rows
+            if r.get("灯杆编号") and not (r.get("道路名称") or r.get("街道名称") or r.get("所属道路"))
+            and str(r["灯杆编号"]) not in road_map
+        })
+        for offset in range(0, len(pole_codes), 450):
+            chunk = pole_codes[offset:offset + 450]
+            values = ", ".join(sql_quote(code) for code in chunk)
+            try:
+                locations = await self._sql.query(
+                    "SELECT lp.lamp_post_code AS pole, MIN(s.street_name) AS road "
+                    "FROM sl.l_lamppost lp JOIN sl.b_street s ON s.street_id=lp.street_id "
+                    f"WHERE lp.lamp_post_code IN ({values}) GROUP BY 1 HAVING COUNT(DISTINCT lp.street_id)=1",
+                    max_rows=len(chunk) + 4,
+                    request_id="audit-pole-roads",
+                )
+            except SmartLightError:
+                break
+            road_map.update({str(r["pole"]): str(r["road"]) for r in locations if r.get("pole") and r.get("road")})
+
+        cab_codes = sorted({
+            str(r.get("RTU编号") or r.get("控制箱编码") or "")
+            for r in detail_rows
+            if (r.get("RTU编号") or r.get("控制箱编码"))
+            and not (r.get("道路名称") or r.get("街道名称") or r.get("所属道路"))
+            and str(r.get("RTU编号") or r.get("控制箱编码") or "") not in road_map
+        } - {""})
+        if cab_codes:
+            values = ", ".join(sql_quote(code) for code in cab_codes[:450])
+            try:
+                cab_locs = await self._sql.query(
+                    "SELECT r.rtu_code, c.control_cabinet_code, COALESCE(s.street_name, '') AS road "
+                    "FROM sl.r_rtu r JOIN sl.r_control_cabinet c ON c.control_cabinet_id = r.control_cabinet_id "
+                    "LEFT JOIN sl.b_street s ON s.street_id = c.street_id "
+                    f"WHERE r.rtu_code IN ({values}) OR c.control_cabinet_code IN ({values})",
+                    max_rows=min(500, len(cab_codes) * 2 + 4),
+                    request_id="audit-cabinet-roads",
+                )
+                for r in cab_locs:
+                    rd = str(r.get("road") or "")
+                    if rd:
+                        if r.get("rtu_code"):
+                            road_map.setdefault(str(r["rtu_code"]), rd)
+                        if r.get("control_cabinet_code"):
+                            road_map.setdefault(str(r["control_cabinet_code"]), rd)
+            except SmartLightError:
+                pass
+
+        for row in detail_rows:
+            code = str(row.get("灯杆编号") or row.get("RTU编号") or row.get("控制箱编码") or "")
+            if code in road_map and not (row.get("道路名称") or row.get("街道名称") or row.get("所属道路")):
+                row["所属道路"] = road_map[code]
+
     async def get_canvas_audit(
         self,
         *,
@@ -5113,21 +5172,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
             detail_rows, detail_total = page if page is not None else ([], 0)
             if selected_spec.node in METER_CHECKS:
                 detail_rows = detail_rows[:50]
-            codes = {str(r["灯杆编号"]) for r in detail_rows if r.get("灯杆编号")
-                     and not (r.get("道路名称") or r.get("街道名称") or r.get("所属道路"))}
-            if codes:
-                values = ", ".join(sql_quote(code) for code in sorted(codes))
-                locations = await self._sql.query(
-                    "SELECT lp.lamp_post_code AS pole, MIN(s.street_name) AS road "
-                    "FROM sl.l_lamppost lp JOIN sl.b_street s ON s.street_id=lp.street_id "
-                    f"WHERE lp.lamp_post_code IN ({values}) GROUP BY 1 HAVING COUNT(DISTINCT lp.street_id)=1",
-                    max_rows=50, request_id="audit-pole-roads",
-                )
-                roads.update({str(r["pole"]): str(r["road"]) for r in locations})
-            for row in detail_rows:
-                code = str(row.get("灯杆编号") or row.get("RTU编号") or row.get("控制箱编码") or "")
-                if code in roads and not (row.get("道路名称") or row.get("街道名称") or row.get("所属道路")):
-                    row["所属道路"] = roads[code]
+            await self._enrich_subhealth_roads(detail_rows, roads)
             health_detail = {
                 "node": selected_spec.node, "title": selected_spec.title,
                 "columns": _detail_columns(detail_rows) if detail_rows else ["项目", "说明"],
@@ -5276,6 +5321,7 @@ class HezhouSmartLightService(LocalMaintenance, GovernanceCenter):
                 d_rows = all_paged[0]
                 if len({json.dumps(row, sort_keys=True) for row in d_rows}) != len(d_rows):
                     raise SmartLightError("明细重复，请刷新后重试。")
+                await self._enrich_subhealth_roads(d_rows)
                 cols = _detail_columns(d_rows)
                 return encode_xlsx_export_payload(
                     filename=f"照明设备隐患整改清单_{today_str}.xlsx",
@@ -5330,7 +5376,16 @@ def _format_plan_step_time(pr: dict[str, Any], *, sunrise: str, sunset: str) -> 
 
 
 def _detail_columns(rows: list[dict[str, Any]]) -> list[str]:
-    return list(dict.fromkeys(k for row in rows for k, value in row.items() if value not in (None, "")))
+    cols = list(dict.fromkeys(k for row in rows for k, value in row.items() if value not in (None, "")))
+    if (
+        len(cols) > 1
+        and "所属道路" in cols
+        and cols[0] in {"灯杆编号", "RTU编号", "终端编号", "控制箱编码"}
+        and cols[1] != "所属道路"
+    ):
+        cols.remove("所属道路")
+        cols.insert(1, "所属道路")
+    return cols
 
 
 def _health_checks(

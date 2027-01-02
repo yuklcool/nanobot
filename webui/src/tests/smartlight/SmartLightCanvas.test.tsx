@@ -2742,7 +2742,7 @@ describe("SmartLight shift operations", () => {
     }));
     fireEvent.click(screen.getByText("安全与供电"));
     const button = screen.getByTestId("audit-health-export-csv");
-    expect(await downloadCsv(button, "照明健康体检清单.csv")).toEqual([
+    expect(await downloadCsv(button, "照明设备隐患巡检清单.csv")).toEqual([
       "分类,检查项名称,风险等级,异常数量,说明,处理建议",
       "安全与供电隐患,漏电,高,3,支路漏电,检查绝缘",
       "安全与供电隐患,缺相,中,获取失败,,",

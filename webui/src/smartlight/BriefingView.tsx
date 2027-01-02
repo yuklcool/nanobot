@@ -207,7 +207,7 @@ export function BriefingView({
               </span>
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              实时告警筛查、夜间亮灯监测与设备亚健康巡检一屏联动
+              实时告警筛查、夜间亮灯监测与设备隐患巡检一屏联动
             </p>
           </div>
         </div>

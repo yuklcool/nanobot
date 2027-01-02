@@ -2672,7 +2672,7 @@ WITH targets AS MATERIALIZED (
 ), {_daily_meters()}, calendar AS (
     SELECT last_day - i AS day FROM period CROSS JOIN GENERATE_SERIES(0, 13) i
 )
-SELECT day::text AS day, TO_CHAR(NOW() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:00') AS end_hour,
+SELECT day::text AS day, TO_CHAR((NOW() AT TIME ZONE 'Asia/Shanghai') + INTERVAL '1 hour', 'YYYY-MM-DD HH24:00') AS end_hour,
        COUNT(*) AS cabinet_count, MIN(t.rtu_id) AS rtu_id, MIN(t.control_cabinet_name) AS name,
        MIN(t.rtu_code) AS rtu_code, MIN(t.state) AS cabinet_state, COUNT(*) FILTER (WHERE d.dt IS NULL) AS missing,
        COUNT(*) FILTER (WHERE d.dt IS NOT NULL AND d.kwh IS NULL) AS invalid,
@@ -2827,6 +2827,7 @@ GROUP BY h.alone_lamp_id
 
 def build_pole_last_lit_detail_sql(pairs: list[tuple[str, str]]) -> str:
     """Fetch exact electrical readings at each arm's discovered last-lit timestamp."""
+    ids = ", ".join(sql_quote(aid) for aid, _ in dict.fromkeys(pairs))
     conds = " OR ".join(
         f"(h.alone_lamp_id = {sql_quote(aid)} AND h.cop_date = TIMESTAMP {sql_quote(ts)})"
         for aid, ts in pairs
@@ -2842,7 +2843,8 @@ SELECT DISTINCT ON (h.alone_lamp_id COLLATE "C")
        NULLIF(h.power_factor, -1)::float8 AS power_factor,
        NULLIF(h.dimming_value, -1)::int AS dimming
 FROM sl.l_his_coplog h
-WHERE h.cop_date >= TIMESTAMP {sql_quote(min(stamps))}
+WHERE h.alone_lamp_id IN ({ids})
+  AND h.cop_date >= TIMESTAMP {sql_quote(min(stamps))}
   AND h.cop_date <= TIMESTAMP {sql_quote(max(stamps))}
   AND ({conds})
 ORDER BY h.alone_lamp_id COLLATE "C", h.cop_date DESC, h.his_coplog_id DESC

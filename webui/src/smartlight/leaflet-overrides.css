@@ -196,6 +196,19 @@ body:has([data-testid="smartlight-canvas-surface"]) [role="dialog"] {
   }
 }
 
+@container lighting (max-width: 740px) {
+  .sl-navigation .sl-clock-hours {
+    display: none;
+  }
+  .sl-navigation [role="tab"] {
+    padding-inline: 0.45rem;
+  }
+  .sl-header .sl-search-trigger {
+    min-width: 76px;
+    max-width: 124px;
+  }
+}
+
 @container lighting (max-width: 630px) {
   .sl-header,
   .sl-navigation {

@@ -1029,7 +1029,7 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
 
       {checks && (
         <Sheet open onOpenChange={open => { if (!open) setChecks(undefined); }}>
-          <SheetContent className="w-[96vw] space-y-3 overflow-y-auto bg-card p-4 text-xs sm:max-w-[760px]">
+          <SheetContent className="w-[96vw] space-y-3 overflow-y-auto bg-card p-4 text-xs sm:max-w-[760px] [&>*]:shrink-0">
             <SheetTitle className="pr-9 text-base">昨夜实际亮灯核对</SheetTitle>
             <SheetDescription>按昨夜最后一次巡检数据对比本方案。历史回执仅供参考，不代表本方案已下发。</SheetDescription>
 

@@ -251,7 +251,7 @@ export function EnergyAuditView({
   const detailVisible = filter === "all" || filter === activeCard?.category;
 
   function exportHealth() {
-    triggerCsvDownload("照明健康体检清单.csv", [
+    triggerCsvDownload("照明设备隐患巡检清单.csv", [
       ["分类", "检查项名称", "风险等级", "异常数量", "说明", "处理建议"],
       ...cards.map(c => [healthCategories[c.category ?? ""] ?? "未分类", c.title, riskLabels[c.severity] ?? "待核实",
         c.available === false ? "获取失败" : c.count, c.summary, c.advice]),
@@ -744,7 +744,7 @@ export function EnergyAuditView({
               }} />
             <Button type="button" size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs"
               data-testid="audit-health-export-csv" disabled={!cards.length} onClick={exportHealth}>
-              <Download className="size-3.5" aria-hidden />导出体检 CSV
+              <Download className="size-3.5" aria-hidden />导出巡检 CSV
             </Button>
           </div>
         </div>

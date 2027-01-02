@@ -108,3 +108,23 @@ def test_focus_and_history_pruning():
     sql = patrol_sql(["a'1"], datetime(2026, 12, 31, 18), datetime(2027, 1, 1, 7))
     assert "alone_lamp_id IN ('a''1')" in sql and sql.count("TIMESTAMP '") == 2
     assert "NOW()" not in sql and "is_online" not in sql
+
+
+def test_january_draft_uses_current_year_end():
+    from nanobot.smartlight.strategy_engine import StrategyRequest
+    from nanobot.smartlight.strategy_service import _draft
+
+    data = {
+        "arms": [arm()],
+        "streets": {"s1": "街"},
+        "names": {},
+        "steps": [],
+        "effects": {"e1": "主道灯"},
+        "sides": {"d1": "东侧"},
+        "flags": [],
+    }
+    jan = _draft(StrategyRequest(action="draft", roads=["街"]), data, "2027-01-02", {})
+    assert jan["spec"]["start"] == "2027-01-02"
+    assert jan["spec"]["end"] == "2027-12-31"
+    dec = _draft(StrategyRequest(action="draft", roads=["街"]), data, "2026-12-30", {})
+    assert dec["spec"]["end"] == "2027-12-31"

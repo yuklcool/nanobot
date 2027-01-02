@@ -1088,10 +1088,9 @@ export function SmartLightCanvasPane({
                   clock.is_daytime_cut ? "bg-orange-500" : "bg-emerald-500",
                 )}
               />
-              <span>
-                {clock.is_daytime_cut
-                  ? `白天关灯时段 (${clock.sunrise}-${clock.sunset})`
-                  : `夜间亮灯时段 (${clock.sunset}-${clock.sunrise})`}
+              <span>{clock.is_daytime_cut ? "白天关灯时段" : "夜间亮灯时段"}</span>
+              <span className="sl-clock-hours">
+                {" "}({clock.is_daytime_cut ? `${clock.sunrise}-${clock.sunset}` : `${clock.sunset}-${clock.sunrise}`})
               </span>
             </span>
           ) : null}

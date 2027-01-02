@@ -174,7 +174,7 @@ export function CircuitGovernanceDrawer({ client, initialBox, initialBinding, ro
 
   return <Sheet open onOpenChange={open => { if (!open && !busy) close(); }}>
     <SheetContent data-testid="circuit-drawer"
-      className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[660px] sm:p-5">
+      className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[660px] sm:p-5 [&>*]:shrink-0">
       <SheetTitle className="flex items-center gap-2 pr-6 text-base font-bold">
         <PlugZap className="size-4 text-primary" aria-hidden />
         <span>回路与未绑灯具一键配置</span>

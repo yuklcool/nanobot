@@ -594,7 +594,7 @@ export function PolePatrolDrawer({ target, onLoad, onClose, onSendPrompt, onArch
   const summary = data && [data.verdict_text, ...data.alarms.map(a => a.name + (isNonCurrent(a) ? "（当前无新上报，仍未解除）" : "") + " " + a.effect + "，告警时附近 " + a.trigger_snapshot)].join(" ");
   return (
     <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
-      <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card px-3.5 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[680px] sm:px-5"
+      <SheetContent className="w-[calc(100vw-1rem)] gap-3 overflow-y-auto bg-card px-3.5 pt-4 pb-0 text-xs leading-relaxed tabular-nums sm:max-w-[680px] sm:px-5 [&>*]:shrink-0"
         data-testid="pole-patrol-drawer">
         <SheetTitle className="flex items-center gap-2 break-all pr-8 text-base font-bold">
           <Zap className="size-4 shrink-0 text-primary" aria-hidden />

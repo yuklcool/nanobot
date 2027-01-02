@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from .errors import SmartLightError
 from .lamp_power import power_expr
-from .plan_governance import apply_steps, road_steps
+from .plan_governance import _renew_target, apply_steps, road_steps
 from .plans import night_minute
 from .strategy_engine import (
     Draft,
@@ -167,7 +167,7 @@ def _draft(req: StrategyRequest, data: Row, today: str, saved: dict[str, Row]) -
     spec = Draft.model_validate(dict(roads=roads, name=name or roads[0]+("等" if len(roads)>1 else "")+
                                      ("临时迎检" if holiday else "分时节能"), channel="relay" if relay else "lamp",
                                      holiday=holiday, start=dates[0] if dates else today,
-                                     end=dates[-1] if dates else today if holiday else f"{int(today[:4])+1}-12-31",
+                                     end=dates[-1] if dates else today if holiday else _renew_target(today),
                                      nodes=nodes, protect=flags.get("protect", 1) == 1 and "取消保护" not in text,
                                      stagger=flags.get("stagger", int("梅花" in text)) == 1,
                                      cycle=cycle if cycle in (1, 3, 7) else 3, pole=req.pole, cabinet=req.cabinet))
@@ -277,9 +277,16 @@ async def strategy(req: StrategyRequest, now: datetime, ledger: SmartLightOpsLed
     if spec.end < now.date():
         raise SmartLightError("结束日期已经过去，请调整。")
     if any(n.kind != "fixed" for n in spec.nodes):
-        days = await sql.query(f"""SELECT sunrise_set_date::text AS day,sunrise_time sunrise,sunset_time sunset
+        days: list[Row] = []
+        while True:
+            offset = len(days)
+            offset_sql = f" OFFSET {offset}" if offset else ""
+            chunk = await sql.query(f"""SELECT sunrise_set_date::text AS day,sunrise_time sunrise,sunset_time sunset
             FROM sl.b_sunrise_set WHERE sunrise_set_date BETWEEN DATE '{spec.start}' AND DATE '{spec.end}'
-            ORDER BY sunrise_set_date""", request_id="studio-calendar")
+            ORDER BY sunrise_set_date LIMIT 500{offset_sql}""", request_id="studio-calendar")
+            days.extend(chunk)
+            if len(chunk) < 500:
+                break
         payload["calendar"] = {r["day"]: dict(sunrise=r["sunrise"], sunset=r["sunset"]) for r in days}
         if len(payload["calendar"]) != (spec.end - spec.start).days + 1:
             raise SmartLightError("生效期内的日出日落时间不完整，请缩短日期范围。")

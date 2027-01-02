@@ -71,7 +71,7 @@ export function GovernanceCenterDrawer({ data, focus, loading, error, reload, cl
 
   return <Sheet open onOpenChange={open => { if (!open && !busy) close(); }}>
     <SheetContent data-testid="governance-drawer"
-      className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[720px] sm:p-5">
+      className="flex w-[calc(100vw-1rem)] flex-col gap-3 overflow-y-auto bg-card p-4 text-xs tabular-nums sm:max-w-[720px] sm:p-5 [&>*]:shrink-0">
       <SheetTitle className="flex items-center gap-2 pr-7 text-base font-bold">
         <Settings2 className="size-4 text-primary" aria-hidden />
         <span>一键修正配置与台账</span>
