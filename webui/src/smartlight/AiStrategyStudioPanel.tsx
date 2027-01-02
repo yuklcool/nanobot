@@ -42,7 +42,7 @@ type Preview = { targets: string[]; arms: Arm[]; curve: Point[]; conflicts: stri
   ratings: { line: string; rtu: string; addr: string; amps: number[] }[];
   minimum: number; rated: number; energy: number; saving: number; year: number; month: number };
 type CheckItem = { pole: string; effect: string; side: string; controller: string | null; state: string;
-  stamp: string | null; target: number | null; watts: number | null; pct: number | null; sent?: string; received?: string };
+  stamp: string | null; target: number | null; watts: number | null; pct: number | null; skipped?: boolean; sent?: string; received?: string };
 export type Seed = { plan_id?: string; roads?: string[]; verify?: boolean; intent?: string; cabinet?: string; pole?: string; spec?: Spec };
 
 const input = "h-8 min-w-0 max-w-full rounded-lg border border-border/80 bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -1113,9 +1113,9 @@ export function AiStrategyStudioPanel({ rpc, catalog, seed, onSaved, transfer }:
                   </p>
                   <p className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px]">
                     <span className="text-muted-foreground max-sm:w-full">{c.stamp || "昨夜缺测"}</span>
-                    <span>目标 {c.target == null ? "待核" : c.target + "%"}</span>
+                    <span>目标 {c.target == null ? (c.skipped ? "本轮跳过" : "待核") : c.target + "%"}</span>
                     <span>实测 {c.watts == null ? "待核" : c.watts + " W"}</span>
-                    <span>调光 {c.pct == null ? "待核" : c.pct + "%"}</span>
+                    <span>调光 {c.pct == null ? (c.watts != null ? "未上报" : "待核") : c.pct + "%"}</span>
                   </p>
                   <p className="text-[11px] text-muted-foreground">
                     {c.sent ? "末次发令 " + c.sent + " / 回执 " + (c.received || "未返回") : "暂无历史指令记录"}

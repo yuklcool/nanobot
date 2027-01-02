@@ -133,3 +133,48 @@ def test_january_draft_uses_current_year_end():
     assert jan["spec"]["end"] == "2027-12-31"
     dec = _draft(StrategyRequest(action="draft", roads=["街"]), data, "2026-12-30", {})
     assert dec["spec"]["end"] == "2027-12-31"
+
+
+@pytest.mark.asyncio
+async def test_verify_strips_fractional_seconds_and_detects_on_off_mismatch_without_dimming():
+    from nanobot.smartlight.strategy_service import _verify
+
+    class FakeSql:
+        async def query_one(self, _query: str, request_id: str = ""):
+            return {
+                "samples": [
+                    # Target is 0% (OFF), controller omits dimming_value (pct=None), but burning 39.85W -> 有差异
+                    {"id": "a1", "stamp": "2027-01-03 00:20:07.838", "watts": 39.85, "pct": None, "switched": 1},
+                    # Target is 70% (ON), controller omits dimming_value, watts=0 -> 有差异
+                    {"id": "a2", "stamp": "2027-01-03 00:20:07.88", "watts": 0.0, "pct": None, "switched": 1},
+                    # Skipped arm -> skipped=True, state=待核实
+                    {"id": "a3", "stamp": "2027-01-03 00:20:07.912", "watts": 90.89, "pct": None, "switched": 1},
+                ],
+                "cmds": [{"imei": "c1", "sent": "2027-01-02 22:00:01.412", "received": "2027-01-02 22:00:03.05"}],
+            }
+
+    draft = Draft.model_validate(
+        dict(
+            roads=["街"],
+            name="核验",
+            start="2027-01-01",
+            end="2027-12-31",
+            nodes=parse_intent("日落全亮，22:00主道灯70%辅道灯关灯，日出关灯", ["主道灯", "辅道灯"]),
+        )
+    )
+    preview = {
+        "arms": [
+            {"id": "a1", "pole": "杆1", "side": "东侧", "effect": "辅道灯", "controller": "c1", "values": [100, 0, 0]},
+            {"id": "a2", "pole": "杆2", "side": "东侧", "effect": "主道灯", "controller": "c2", "values": [100, 70, 0]},
+            {"id": "a3", "pole": "杆3", "side": "东侧", "effect": "主道灯", "controller": "c3", "values": [None, None, None]},
+        ]
+    }
+    solar = {"yesterday": {"sunset": "17:58", "sunrise": "07:18"}, "today": {"sunset": "17:59", "sunrise": "07:18"}}
+    rows = await _verify(FakeSql(), draft, preview, solar, datetime(2027, 1, 3, 2, 15))
+    assert rows[0]["stamp"] == "2027-01-03 00:20:07"
+    assert rows[0]["sent"] == "2027-01-02 22:00:01"
+    assert rows[0]["received"] == "2027-01-02 22:00:03"
+    assert rows[0]["state"] == "有差异" and rows[0]["skipped"] is False
+    assert rows[1]["stamp"] == "2027-01-03 00:20:07"
+    assert rows[1]["state"] == "有差异"
+    assert rows[2]["state"] == "待核实" and rows[2]["skipped"] is True

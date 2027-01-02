@@ -101,7 +101,7 @@ function OrderCard({ order, changeOrder, busy, onLocate }: Actions & { order: Re
           <button type="button" className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
             disabled={busy || !assigned || (checking && !note.trim())} onClick={() => save(next[0])}>{next[1]}</button>
         </div>
-      </div> : <p className="whitespace-pre-wrap rounded-lg bg-muted/35 p-2">{order.crew} / {order.note}</p>}
+      </div> : <p className="whitespace-pre-wrap rounded-lg bg-muted/35 p-2">{[order.crew, order.note].filter(Boolean).join(" / ")}</p>}
       <div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2 text-[11px] text-muted-foreground">
         <span className="mr-auto font-mono">创建 {order.created_at} / 更新 {order.updated_at}</span>
         {deleting ? <>

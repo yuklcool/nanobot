@@ -174,6 +174,13 @@ def _draft(req: StrategyRequest, data: Row, today: str, saved: dict[str, Row]) -
     return dict(spec=spec.model_dump(mode="json"), notes=list(dict.fromkeys(notes)))
 
 
+def _clean_ts(val: object) -> str | None:
+    if not val:
+        return None
+    text = str(val).strip()
+    return text.split(".")[0] if text else None
+
+
 async def _verify(sql: HezhouSqlClient, spec: Draft, preview: Row, solar: Row, now: datetime) -> list[Row]:
     day = now.date()
     start = datetime.fromisoformat(f"{day-timedelta(days=1)} {solar['yesterday']['sunset']}")
@@ -188,15 +195,25 @@ async def _verify(sql: HezhouSqlClient, spec: Draft, preview: Row, solar: Row, n
     for a in arms:
         sample = samples.get(a["id"], {})
         cmd = cmds.get(a["controller"], {})
-        stamp = sample.get("stamp")
+        stamp = _clean_ts(sample.get("stamp"))
+        skipped = all(v is None for v in a["values"])
         index = max((i for i, t in enumerate(times) if stamp and t <= night_minute(stamp[11:16])), default=-1)
         target = a["values"][index] if index >= 0 else None
-        pct = 0 if sample.get("switched") == 0 and sample.get("watts") == 0 else sample.get("pct")
-        state = ("待核实" if target is None or pct is None or sample.get("watts") is None else
-                 "相符" if target == pct and (target > 0) == (sample["watts"] > 0) else "有差异")
+        watts = sample.get("watts")
+        pct = 0 if sample.get("switched") == 0 and watts == 0 else sample.get("pct")
+        if target is None or watts is None:
+            state = "待核实"
+        elif target == 0:
+            state = "相符" if watts == 0 and pct in (None, 0) else "有差异"
+        elif watts == 0:
+            state = "有差异"
+        elif pct is None:
+            state = "待核实"
+        else:
+            state = "相符" if target == pct else "有差异"
         results.append(dict(pole=a["pole"], side=a["side"], effect=a["effect"], controller=a["controller"],
-                            stamp=stamp, target=target, pct=pct, watts=sample.get("watts"), state=state,
-                            sent=cmd.get("sent"), received=cmd.get("received")))
+                            stamp=stamp, target=target, pct=pct, watts=watts, state=state, skipped=skipped,
+                            sent=_clean_ts(cmd.get("sent")), received=_clean_ts(cmd.get("received"))))
     return results
 
 

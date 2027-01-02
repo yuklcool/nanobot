@@ -160,7 +160,7 @@ export function TrendChartsPanel({ data }: { data: CanvasTrends }) {
 
       <div className="space-y-1 rounded-xl border border-border/50 bg-muted/35 p-2.5 text-[11px] leading-relaxed">
         {prev && <p>较前一日，亮灯率 {delta("open_pct", " 个百分点")}，在线率 {delta("online_pct", " 个百分点")}，电量 {delta("kwh", " kWh")}。</p>}
-        <p>近 7 日均值较前 7 日，亮灯率 {change(week.open_pct, " 个百分点")}，在线率 {change(week.online_pct, " 个百分点")}，电量 {change(week.kwh, " kWh")}，未抄表 {change(week.missing, " 箱")}。</p>
+        <p>近 7 日均值较前 7 日，亮灯率 {change(week.open_pct, " 个百分点")}，在线率 {change(week.online_pct, " 个百分点")}，日均电量 {change(week.kwh, " kWh")}，日均未抄表 {change(week.missing, " 箱")}。</p>
         {data.days.some((d) => d.open_pct === undefined || d.online_pct === undefined) &&
           <p className="text-muted-foreground">部分日期尚缺考核数据，曲线留空，均值只计已出报日期。</p>}
         <p className="text-muted-foreground">电量只统计在用配电箱的正常每日抄表记录，未抄表或读数异常待查会影响合计。</p>

@@ -57,7 +57,7 @@ WITH samples AS (
  NULLIF(active_power,-1) watts, NULLIF(dimming_value,-1) pct, is_switch_on switched
  FROM sl.l_his_coplog WHERE cop_date>=TIMESTAMP '{start}' AND cop_date<=TIMESTAMP '{end}'
  AND alone_lamp_id IN ({','.join(sql_quote(i) for i in ids)})
- ORDER BY alone_lamp_id,cop_date DESC
+ ORDER BY alone_lamp_id,(COALESCE(active_power,-1)>=0 OR COALESCE(dimming_value,-1)>=0) DESC,cop_date DESC
 ), cmds AS (
  SELECT DISTINCT ON (imei) imei,send_time::text sent,receive_time::text received
  FROM sl.l_onoff_plan_cmd_state ORDER BY imei,send_time DESC NULLS LAST
