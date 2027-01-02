@@ -5698,6 +5698,49 @@ def test_replay_verdict_title_distinguishes_tonight_vs_last_night() -> None:
     assert win_day.start.date() != day_now.date()
 
 
+def test_pole_patrol_diagnoses_380v_hazard_companion_pf_and_borderline_undervoltage() -> None:
+    from nanobot.smartlight.pole_patrol import assemble_patrol
+
+    when = datetime(2027, 1, 2, 18, 49, 35)
+    arm = dict(alone_lamp_id="main", lamp_type_name="LED灯", lamp_effect_name="主道灯", rated_w=90)
+    params = [
+        {"param_code": "htch041-maxVoltage", "param_value": "265"},
+        {"param_code": "htch042-minVoltage", "param_value": "176"},
+        {"param_code": "htch006-ledHidLamp-lampPower-1", "param_value": "100"},
+        {"param_code": "htch006-ledHidLamp-voltage-1", "param_value": "80"},
+        {"param_code": "htch006-ledHidLamp-lampIsp-1", "param_value": "0.05"},
+        {"param_code": "htch006-ledHidLamp-powerFactor-1", "param_value": "0.50"},
+    ]
+
+    # 1) 398.1V line-voltage overvoltage + companion low-PF dark alarm on 八达路163
+    sample_398 = dict(
+        alone_lamp_id="main", cop_date=when, voltage_v=398.1, current_a=0.34,
+        active_w=59.56, power_factor=0.44, switch_on=0, dimming=100,
+    )
+    alarms_398 = [
+        dict(alarm_id="a1", alone_lamp_id="main", hitch_dic_id="htch007", hitch_name="灯源异常灭灯", occur_time=when, last_seen_time=when),
+        dict(alarm_id="a2", alone_lamp_id="main", hitch_dic_id="htch041", hitch_name="单灯过压", occur_time=when, last_seen_time=when),
+    ]
+    res_398 = assemble_patrol({"pole_code": "八达路163"}, [arm], alarms_398, [sample_398], when - timedelta(hours=1), when + timedelta(hours=1), alarm_params=params)
+    assert res_398["verdict_tone"] == "err"
+    assert "存在安全告警" in res_398["verdict_text"]
+    # Safety hazard sorts to index 0 ahead of companion low-PF alarm
+    ov_ev, pf_ev = res_398["alarms"]
+    assert ov_ev["name"] == "单灯过压" and ov_ev["tag"] == "安全隐患" and "380V" in ov_ev["reason"]
+    assert pf_ev["name"] == "灯源异常灭灯" and pf_ev["tag"] == "功率因数偏低" and "380V" in pf_ev["reason"]
+
+    # 2) Borderline undervoltage (175.9V vs < 176V threshold on 灵峰北路012)
+    sample_uv = dict(
+        alone_lamp_id="main", cop_date=when, voltage_v=175.9, current_a=0.33,
+        active_w=57.47, power_factor=0.99, switch_on=1, dimming=100,
+    )
+    alarms_uv = [dict(alarm_id="u1", alone_lamp_id="main", hitch_dic_id="htch042", hitch_name="单灯欠压", occur_time=when, last_seen_time=when)]
+    res_uv = assemble_patrol({"pole_code": "灵峰北路012"}, [arm], alarms_uv, [sample_uv], when - timedelta(hours=1), when + timedelta(hours=1), alarm_params=params)
+    assert res_uv["alarms"][0]["tag"] == "压线触发欠压"
+    assert "紧贴欠压下限 176V" in res_uv["alarms"][0]["reason"]
+
+
+
 
 
 

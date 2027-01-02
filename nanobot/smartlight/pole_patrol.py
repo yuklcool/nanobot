@@ -226,13 +226,59 @@ def _assess(
     cleared: datetime | None = None,
     rated_w: float | None = None,
     threshold_a: float | None = None,
+    max_voltage_v: float | None = None,
+    min_voltage_v: float | None = None,
     low_pf: bool = False,
     non_current: bool = False,
 ) -> tuple[str, str]:
+    v_trig = (trigger or {}).get("voltage_v")
+    v_ref = (refresh or {}).get("voltage_v")
+    peak_v = max((float(v) for v in (v_trig, v_ref) if v is not None), default=None)
+    line_voltage_note = (
+        f"注意：同臂实测电压高达 {peak_v:g}V（接近 380V 线电压），需优先现场排查零线断线或双火线错接。"
+        if peak_v is not None and peak_v >= 300
+        else ""
+    )
+
+    def with_line_warn(tag: str, msg: str) -> tuple[str, str]:
+        if line_voltage_note and "380V" not in msg:
+            return tag, f"{msg}{line_voltage_note}"
+        return tag, msg
+
     if code == "htch002" or "漏电" in name or "过流" in name or "接地" in name:
-        return "安全隐患", "即使有亮灯记录，仍需现场复核线路安全。"
+        return with_line_warn("安全隐患", "即使有亮灯记录，仍需现场复核线路安全。")
+    if code == "htch041" or "过压" in name:
+        if peak_v is not None and peak_v >= 300:
+            return "安全隐患", (
+                f"实测电压高达 {peak_v:g}V（接近 380V 线电压），高度疑似零线断线或错接双火线，"
+                "存在烧毁驱动电源风险，请立即现场复核供电安全。"
+            )
+        upper = max_voltage_v if max_voltage_v and max_voltage_v > 0 else 245.0
+        if v_trig is not None and v_trig > upper:
+            if v_ref is not None and v_ref <= upper and refresh is not trigger:
+                return "电压波动已回落", (
+                    f"告警附近实测 {v_trig:g}V，末次刷新已回落至 {v_ref:g}V（≤ {upper:g}V），"
+                    "建议结合夜间负荷低谷观察电网电压波动。"
+                )
+            return "供电电压偏高", f"告警附近实测 {v_trig:g}V，请核对配电箱本相母线电压及过压告警上限设置。"
+        if v_trig is not None:
+            return "电压波动已回落", f"告警附近巡测 {v_trig:g}V 已处于正常区间，疑似瞬时过压波动后未自动消警。"
+    if code == "htch042" or "欠压" in name:
+        lower = min_voltage_v if min_voltage_v and min_voltage_v > 0 else 195.0
+        if v_trig is not None and v_trig < lower:
+            gap = round(lower - float(v_trig), 2)
+            if v_ref is not None and v_ref >= lower and refresh is not trigger:
+                return "电压已回升", f"告警附近实测 {v_trig:g}V，末次刷新已回升至 {v_ref:g}V（≥ {lower:g}V），疑似用电高峰期短时压降。"
+            if 0 < gap <= 3 and _lit(trigger or {}):
+                return "压线触发欠压", (
+                    f"告警附近实测 {v_trig:g}V，紧贴欠压下限 {lower:g}V（仅低 {gap:g}V，仍带载亮灯），"
+                    "请结合供电半径压降复核末端线路阻抗或欠压阈值。"
+                )
+            return "供电电压偏低", f"告警附近实测 {v_trig:g}V，请重点排查线路末端压降过大、接头氧化虚接或配电箱本相电压偏低。"
+        if v_trig is not None:
+            return with_line_warn("电压已回升", f"告警附近巡测 {v_trig:g}V 已高于欠压下限，疑似短时压降恢复后未自动消警。")
     if low_pf:
-        return "功率因数偏低", "请核对调光后的功率因数和现场亮灯情况。"
+        return with_line_warn("功率因数偏低", "请核对调光后的功率因数和现场亮灯情况。")
     if code == "htch003" and threshold_a is not None and trigger and _lit(trigger) and (trigger.get("current_a") or 0) > 0:
         amps = float(trigger["current_a"])
         watts = trigger.get("active_w")
@@ -255,27 +301,27 @@ def _assess(
                 )
         if amps <= threshold_a:
             if dim is not None and 0 < dim < 100:
-                return "调光引起低电流", (
+                return with_line_warn("调光引起低电流", (
                     f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A，触发现行欠流阈值 {threshold_a:g}A{power_note}。"
                     f"{clear_note or (pending_note + '请核对调光档位与欠流阈值。')}"
-                )
-            return "有电但电流偏低", (
+                ))
+            return with_line_warn("有电但电流偏低", (
                 f"{arm_spec}实测 {amps:g}A{power_note}，触发现行欠流阈值 {threshold_a:g}A。"
                 f"{clear_note or (pending_note + '请核对灯具额定功率与欠流阈值。')}"
-            )
+            ))
         if dim is not None and 0 < dim < 100:
-            return "调光引起低电流", (
+            return with_line_warn("调光引起低电流", (
                 f"{arm_spec}调光 {dim:g}% 时实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
                 f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
-            )
-        return "有电但电流偏低", (
+            ))
+        return with_line_warn("有电但电流偏低", (
             f"{arm_spec}实测 {amps:g}A{power_note}，已高于现行欠流阈值 {threshold_a:g}A。"
             f"{clear_note or (pending_note + '请结合欠流参数变更复核。')}"
-        )
+        ))
     if trigger and (trigger.get("voltage_v") or 0) > 100 and trigger.get("active_w") == 0 and trigger.get("current_a") == 0:
         if trigger.get("switch_on") == 0 or trigger.get("dimming") == 0:
-            return "有电但处于关灯状态", "告警时附近有电压，但单控显示已关灯或调光 0%，请先核对是否按计划半夜关灯或隔杆亮灯，再排查驱动与光源。"
-        return "有电但无电流", "告警时附近有电压、无电流和功率，请核对关灯指令、驱动与光源。"
+            return with_line_warn("有电但处于关灯状态", "告警时附近有电压，但单控显示已关灯或调光 0%，请先核对是否按计划半夜关灯或隔杆亮灯，再排查驱动与光源。")
+        return with_line_warn("有电但无电流", "告警时附近有电压、无电流和功率，请核对关灯指令、驱动与光源。")
     if ((code == "htch006" or "异常亮灯" in name) and first and (first.hour >= 18 or first.hour < 6)
             and trigger and _lit(trigger)):
         sample = _time(trigger.get("cop_date"))
@@ -292,7 +338,7 @@ def _assess(
             return "清晨刷新待核", "刷新前仍亮灯，可能与清晨关灯有关。缺少分闸反馈，不能认定为误报。"
     if not trigger:
         return "待现场复核", "告警时附近缺少同臂记录，不能用后续亮灯反推当时状态。"
-    return "待现场复核", "巡测与告警时间可能不同，请核对供电、灯具和现场记录。"
+    return with_line_warn("待现场复核", "巡测与告警时间可能不同，请核对供电、灯具和现场记录。")
 
 
 def _run_summary(run: list[Row]) -> str:
@@ -509,7 +555,10 @@ def assemble_patrol(
         rule, low_pf = _trigger_rule(code, str(lamp_type or ""), rated_w, params, trigger or {})
         tag, reason = _assess(
             name, code, trigger, refresh, last, first=first, clear=clear, cleared=cleared, rated_w=rated_w,
-            threshold_a=threshold_a, low_pf=low_pf, non_current=non_current,
+            threshold_a=threshold_a,
+            max_voltage_v=params.get("htch041-maxVoltage"),
+            min_voltage_v=params.get("htch042-minVoltage"),
+            low_pf=low_pf, non_current=non_current,
         )
         selected = trigger if first and start <= first <= end else refresh
         if not selected or not start <= datetime.fromisoformat(selected["cop_date"]) <= end:
