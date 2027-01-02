@@ -1411,6 +1411,38 @@ describe("LeafletMapCanvas Real GIS Engine & SpatialAssetDrawer Workbench", () =
     }
   });
 
+  it("exports filtered poles in the selected order beyond the visible page", async () => {
+    const data = makeCorridorTopology(84);
+    data.poles.forEach((pole, i) => Object.assign(pole, {
+      pole_code: "东段" + String(i + 1).padStart(3, "0"), road: "东路", cabinet_code: "0084",
+      status: "lit_alarm", alarm_names: ["过流报警"], power_w: 92.5,
+      lng: 112.12345, lat: 25.67891, last_report_at: "2027-01-02 01:20:00",
+    }));
+    Object.assign(data.poles[80], { status: "unlit", alarm_names: ["灯源故障", "超欠压故障"],
+      power_w: 0, lng: 0, lat: 0 });
+    data.poles[81].alarm_names = ["欠流报警"];
+    Object.assign(data.poles[82], { status: "lit", alarm_names: [] });
+    data.poles[83].pole_code = "西段084";
+    render(<TopologySpatialView data={data} loading={false} focus={null} focusSeq={0}
+      onQuery={vi.fn()} onNavigateTab={vi.fn()} onSendPrompt={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("drawer-tab-poles"));
+    fireEvent.click(screen.getByTestId("pole-filter-fault"));
+    fireEvent.click(screen.getByTestId("toggle-hide-undercurrent"));
+    const search = screen.getByTestId("drawer-local-search");
+    fireEvent.change(search, { target: { value: "东段" } });
+    expect(screen.getAllByTestId(/^drawer-pole-row-/)[0]).toHaveTextContent("东段081");
+    fireEvent.click(screen.getByTestId("pole-sort-toggle"));
+    expect(screen.queryByTestId("drawer-pole-row-东段081")).toBeNull();
+    const button = screen.getByTestId("spatial-poles-export-csv");
+    const csv = await downloadCsv(button, "当前视野单灯杆清单.csv");
+    expect(csv).toHaveLength(82);
+    expect(csv[0]).toBe("灯杆编号,所属道路,所属配电箱,运行状态,告警类型,功率(W),末次巡测时间,经度,纬度");
+    expect(csv[1]).toBe("东段001,东路,0084,亮灯有告警,过流报警,92.5,2027-01-02 01:20:00,112.12345,25.67891");
+    expect(csv.at(-1)).toBe("东段081,东路,0084,未亮或待核,灯源故障、超欠压故障,0,2027-01-02 01:20:00,,");
+    fireEvent.change(search, { target: { value: "无匹配" } });
+    expect(button).toBeDisabled();
+  });
+
   it("ranks safety faults ahead of pure undercurrent and hides only pure undercurrent on the map and list", () => {
     const data = makeCorridorTopology(6);
     const [dark, dim, leak, partial, unknown, normal] = data.poles;
@@ -5757,6 +5789,57 @@ describe("Lighting asset shortcuts", () => {
     render(<TrendChartsPanel data={normalizeTrends({ days: dates.map(day => ({ day, kwh: 1 })) })} />);
     for (const label of ["12-30", "31", "01-01", "02"]) expect(screen.getByText(label)).toBeVisible();
     expect(screen.getByText("01-01")).toHaveAttribute("title", dates[2]);
+  });
+
+  it.each([
+    ["timeline", "现行控灯方案清单.csv", "方案名称,覆盖道路,灯杆数,灯具数,灯具用途,到期日期,月省电量(kWh),月省电费(元),亮度一致(盏),亮度不一致(盏)",
+      "常规,东路、北路,9,18,主道灯、辅道灯,2027-12-31,100,78,15,3"],
+    ["expired", "已过期节能方案清单.csv", "方案名称,覆盖道路,到期日期,已过期天数",
+      "旧方案,东路、南路,2026-12-31,2"],
+    ["gaps", "未配方案路段清单.csv", "道路名称,灯杆数,总灯数,主道灯,辅道灯,额定功率(kW),近48小时在线回复率,支持单灯调光,月可省电量(kWh),月可省电费(元)",
+      "东路,10,16,10,6,1.8,75%,是,50,39"],
+  ] as const)("exports only matching %s rows from the current plans view", async (initialView, filename, header, row) => {
+    const load = vi.fn().mockResolvedValue({
+      sunset: "18:00", sunrise: "06:00",
+      plans: [{ name: "常规", plan_id: "a", roads: ["东路", "北路"], poles: 9, lamps: 18, effects: ["主道灯", "辅道灯"],
+        end_date: "2027-12-31", monthly_kwh: 100, monthly_cny: 78, verification: { same: 15, different: 3 } },
+        { name: "其他", plan_id: "b", roads: ["西路"] }],
+      expired_plans: [{ name: "旧方案", plan_id: "c", roads: ["东路", "南路"], end_date: "2026-12-31", days_expired: 2 },
+        { name: "其他", plan_id: "d", roads: ["西路"] }],
+      gaps: [{ road: "东路", poles: 10, lamps: 16, main_lamps: 10, aux_lamps: 6, kw: 1.8,
+        controllers: 8, online: 6, eligible: true, monthly_kwh: 50, monthly_cny: 39 },
+        { road: "东路支线", eligible: false }, { road: "西路", eligible: true, online: 1 }],
+    });
+    render(<ToastProvider><CityPlansTimelinePanel load={load} initialView={initialView}
+      onImport={vi.fn()} onSendPrompt={vi.fn()} /></ToastProvider>);
+    const search = await screen.findByLabelText("筛选节能方案或道路");
+    fireEvent.change(search, { target: { value: "东路" } });
+    if (initialView === "gaps") fireEvent.click(screen.getByText("可配单灯调光（控制器在线） (1)"));
+    const button = screen.getByTestId("plans-export-csv");
+    expect(await downloadCsv(button, filename)).toEqual([header, row]);
+    fireEvent.change(search, { target: { value: "无匹配" } });
+    expect(button).toBeDisabled();
+  });
+
+  it("exports saved orders matching both status and search with safe CSV text", async () => {
+    const board = normalizeWorkBoard({ notes: [], orders: [
+      { order_id: "R1", title: "检查供电", status: "pending", road: "东路" },
+      { order_id: "R2", title: "更换灯具", status: "in_progress", road: "西路" },
+      { order_id: "R3", title: "检查,供电", status: "in_progress", road: "东路", cabinet_code: "0012",
+        pole_code: "东路003", severity: "critical", crew: "甲班", diagnosis: "支路断电", suggested_parts: "接触器",
+        note: "=1+1", created_at: "2027-01-01 23:00", updated_at: "2027-01-02 01:00" },
+    ] });
+    render(<WorkOrderDrawer board={board} busy={false} query="" onClose={vi.fn()} onLocate={vi.fn()} changeOrder={vi.fn()} />);
+    fireEvent.click(screen.getByText("抢修中 (2)"));
+    const search = screen.getByLabelText("筛选抢修工单");
+    fireEvent.change(search, { target: { value: "东路" } });
+    const button = screen.getByTestId("work-orders-export-csv");
+    expect(await downloadCsv(button, "抢修工单清单.csv")).toEqual([
+      "工单号,状态,优先级,标题,道路,配电箱,灯杆,班组,诊断说明,建议备件,现场备注,创建时间,更新时间",
+      `R3,抢修中,紧急,"检查,供电",东路,0012,东路003,甲班,支路断电,接触器,'=1+1,2027-01-01 23:00,2027-01-02 01:00`,
+    ]);
+    fireEvent.change(search, { target: { value: "无匹配" } });
+    expect(button).toBeDisabled();
   });
 
   it("groups finished repairs and copies dispatch details without changing the order", async () => {

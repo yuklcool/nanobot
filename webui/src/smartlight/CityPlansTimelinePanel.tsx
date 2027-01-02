@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { triggerCsvDownload } from "./xlsx-download";
 import { normalizePlansOverview, type CityPlans, type PlanRequest } from "./types";
 
 const fmt = (v: number) => v.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
@@ -240,6 +241,27 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialVie
   const eligibleRoads = matchingRoads.filter(g => g.eligible);
   const roads = gaps && eligibleOnly ? eligibleRoads : matchingRoads;
   const expiredRows = expiredPlans.filter(p => [p.name, ...p.roads].some(v => v.toLowerCase().includes(q)));
+  const currentRows = view === "expired" ? expiredRows : gaps ? roads : plans;
+  function exportList() {
+    if (view === "expired") {
+      triggerCsvDownload("已过期节能方案清单.csv", [
+        ["方案名称", "覆盖道路", "到期日期", "已过期天数"],
+        ...expiredRows.map(p => [p.name, p.roads.join("、"), p.end_date, p.days_expired]),
+      ]);
+    } else if (gaps) {
+      triggerCsvDownload("未配方案路段清单.csv", [
+        ["道路名称", "灯杆数", "总灯数", "主道灯", "辅道灯", "额定功率(kW)", "近48小时在线回复率", "支持单灯调光", "月可省电量(kWh)", "月可省电费(元)"],
+        ...roads.map(g => [g.road, g.poles, g.lamps, g.main_lamps, g.aux_lamps, g.kw,
+          ratio(g.online, g.controllers), g.eligible ? "是" : "否", g.monthly_kwh, g.monthly_cny]),
+      ]);
+    } else {
+      triggerCsvDownload("现行控灯方案清单.csv", [
+        ["方案名称", "覆盖道路", "灯杆数", "灯具数", "灯具用途", "到期日期", "月省电量(kWh)", "月省电费(元)", "亮度一致(盏)", "亮度不一致(盏)"],
+        ...plans.map(p => [p.name, p.roads.join("、"), p.poles, p.lamps, p.effects.join("、"), p.end_date || "长期有效",
+          p.monthly_kwh, p.monthly_cny, p.same, p.different]),
+      ]);
+    }
+  }
   const tabs: [PlanView, string, number][] = [["timeline", "现行控灯方案", plans.length], ["gaps", "未配方案路段", matchingRoads.length]];
   if (expiredPlans.length) tabs.push(["expired", "已过期可续期", expiredPlans.length]);
   const tiles = [
@@ -300,6 +322,8 @@ export function CityPlansTimelinePanel({ load, act, launch, revision, initialVie
         <input type="search" aria-label="筛选节能方案或道路" placeholder={gaps ? "查找未配方案路段" : view === "expired" ? "查找过期方案或道路" : "查找方案、道路或灯具用途"}
           className="min-w-0 flex-1 basis-44 rounded-lg border border-border bg-background px-2.5 py-1.5"
           value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+        <Button type="button" size="sm" variant="outline" className="h-8 px-2 text-xs"
+          data-testid="plans-export-csv" disabled={!currentRows.length} onClick={exportList}>导出当前清单 CSV</Button>
       </div>
       {view === "expired" ? (
         <div className="sl-plan-grid grid gap-3">

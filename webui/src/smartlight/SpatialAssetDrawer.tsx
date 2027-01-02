@@ -1,4 +1,5 @@
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
+import { triggerCsvDownload } from "./xlsx-download";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { useToastAttempt } from "@/hooks/useToastAttempt";
 import type { CoordinateActions } from "./CoordGovernanceDrawer";
@@ -252,6 +253,21 @@ export function SpatialAssetDrawer({
     });
   }, [faultFirstSort, matchedPoles, streetBuckets.length]);
 
+  function exportPoles() {
+    triggerCsvDownload("当前视野单灯杆清单.csv", [
+      ["灯杆编号", "所属道路", "所属配电箱", "运行状态", "告警类型", "功率(W)", "末次巡测时间", "经度", "纬度"],
+      ...filteredPoles.map(p => {
+        const mapped = hasValidCoord(p.lng, p.lat);
+        const missingPower = p.has_coplog === false || p.sub_status === "invalid_reading"
+          || (p.sub_status === "controller_offline" && !hasOfflineHistory(p));
+        const alarms = [p.alarm_names?.join("、"),
+          p.non_current_alarm_names?.length && "历史未消除：" + p.non_current_alarm_names.join("、")];
+        return [p.pole_code, p.road, p.cabinet_code, poleStatusLabel(p), alarms.filter(Boolean).join("；"),
+          missingPower ? undefined : p.power_w, p.last_report_at, mapped ? p.lng : undefined, mapped ? p.lat : undefined];
+      }),
+    ]);
+  }
+
   const visibleFaults = matchedPoles.filter((p) => isPoleFaultStatus(p.status)).length;
   const displayedPoles = useMemo(
     () => filteredPoles.slice(0, poleRenderLimit),
@@ -315,7 +331,7 @@ export function SpatialAssetDrawer({
               className="h-7 w-full rounded-md border border-border/80 bg-background pr-2 pl-7 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
           </div>
-          {activeTab === "poles" ? (
+          {activeTab === "poles" && <>
             <button
               type="button"
               data-testid="pole-sort-toggle"
@@ -332,7 +348,11 @@ export function SpatialAssetDrawer({
               <ListFilter className="h-3 w-3" aria-hidden />
               <span>{faultFirstSort ? "异常优先" : "按杆号"}</span>
             </button>
-          ) : null}
+            <button type="button" data-testid="spatial-poles-export-csv" disabled={!filteredPoles.length} onClick={exportPoles}
+              className="h-7 shrink-0 whitespace-nowrap rounded-md border px-1.5 text-[11px] font-medium hover:bg-accent disabled:opacity-50">
+              导出杆单 CSV
+            </button>
+          </>}
         </div>
 
         {/* Pole Status Filter Chips + Cross-Street Filter Chips */}

@@ -1,5 +1,6 @@
 import { LocalToastViewport, ToastProvider } from "@/components/ui/toast";
 import { hasHezhouCoord } from "./types";
+import { triggerCsvDownload } from "./xlsx-download";
 import { CopyCoordinatesButton } from "./CopyCoordinatesButton";
 import { useState } from "react";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
@@ -106,6 +107,13 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
   const orders = board?.orders ?? [];
   const rows = orders.filter((o) => matchesStatus(o.status, filter)
     && [o.order_id, o.title, o.road, o.cabinet_code, o.pole_code, o.crew].some((v) => v.toLowerCase().includes(q)));
+  function exportOrders() {
+    triggerCsvDownload("抢修工单清单.csv", [
+      ["工单号", "状态", "优先级", "标题", "道路", "配电箱", "灯杆", "班组", "诊断说明", "建议备件", "现场备注", "创建时间", "更新时间"],
+      ...rows.map(o => [o.order_id, repairStates[o.status], priority[o.severity] || "待核实", o.title, o.road,
+        o.cabinet_code, o.pole_code, o.crew, o.diagnosis, o.suggested_parts, o.note, o.created_at, o.updated_at]),
+    ]);
+  }
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent className="w-[calc(100vw-1rem)] gap-2 overflow-y-auto bg-card p-3 text-xs sm:max-w-[680px] sm:p-4">
@@ -120,6 +128,10 @@ export function WorkOrderDrawer({ board, onClose, query, status, ...actions }: A
           {(filter === "verified" || filter === "closed") && <span className="text-muted-foreground">
             仅显示{repairStates[filter]}
           </span>}
+          <button type="button" data-testid="work-orders-export-csv" disabled={!rows.length} onClick={exportOrders}
+            className="ml-auto rounded-md border px-2 py-1.5 font-medium hover:bg-accent disabled:opacity-50">
+            导出工单 CSV
+          </button>
         </div>
         <input className={cn(field, "w-full")} type="search" aria-label="筛选抢修工单" placeholder="工单号、班组、道路或设备"
           value={keyword} onChange={(ev) => setKeyword(ev.target.value)} />
