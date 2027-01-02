@@ -127,6 +127,8 @@ function Trace({ points, index, rated, events, select }: {
 const isNonCurrent = (a: Alarm) => a.non_current || a.live_state === "non_current";
 const lowTags = ["调光引起低电流", "有电但电流偏低", "功率因数偏低"];
 const isLit = (p: PatrolPoint) => p.switch_on && (p.voltage_v ?? 0) > 100 && (p.active_w ?? 0) > 0;
+const isOffSwitchPowered = (p: PatrolPoint) =>
+  !isLit(p) && (p.voltage_v ?? 0) > 100 && (p.active_w ?? 0) >= 5 && (p.current_a ?? 0) > 0;
 
 function headline(data: PatrolData) {
   const safety = [...new Set(data.alarms.filter(a => a.tag === "安全隐患").map(a => a.name))];
@@ -211,11 +213,21 @@ function patrolTimeline(arm: Arm | undefined, alarms: Alarm[]) {
     const first = arm.points.find(isLit);
     const last = arm.points.at(-1);
     const sample = (p: PatrolPoint, title: string) => {
-      const reading = [p.dimming != null && p.dimming + "%", p.active_w != null && p.active_w + "W"]
-        .filter(Boolean).join(" / ");
-      add({ at: p.cop_date, armId: arm.alone_lamp_id, title, reading, tone: "reading", priority: 2 });
+      const noData = p.voltage_v == null && p.current_a == null && p.active_w == null && p.dimming == null;
+      const reading = noData
+        ? (p.event_tag || "缺测")
+        : [
+            (p.voltage_v ?? 0) >= 300 && p.voltage_v + "V",
+            p.dimming != null && p.dimming + "%",
+            p.active_w != null && p.active_w + "W",
+          ].filter(Boolean).join(" / ");
+      add({ at: p.cop_date, armId: arm.alone_lamp_id, title, reading, tone: noData ? "warning" : "reading", priority: 2 });
     };
-    if (first) sample(first, "开灯记录");
+    if (first) {
+      const firstHour = Number.parseInt(first.cop_date.slice(11, 13), 10);
+      const isWindowMidNightStart = first === arm.points[0] && Number.isFinite(firstHour) && firstHour < 9;
+      sample(first, isWindowMidNightStart ? "窗口首条亮灯" : "开灯记录");
+    }
     if (last && ![...groups.values()].some(rows => rows[0].at.slice(0, 16) === last.cop_date.slice(0, 16))) {
       sample(last, "末次巡测");
     }
@@ -310,7 +322,10 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
       <div data-testid="patrol-event-timeline" className="space-y-2">
         {data.arms.map((arm, i) => {
           const lit = arm.points.filter(isLit).length;
+          const offPowered = arm.points.filter(isOffSwitchPowered).length;
           const total = arm.points.length;
+          const showOffPowered = total > 0 && lit === 0 && offPowered > 0;
+          const barRatio = total ? (showOffPowered ? offPowered : lit) / total * 100 : 0;
           const levels: number[] = [];
           for (const p of arm.points) {
             if (p.dimming != null && levels.at(-1) !== p.dimming) levels.push(p.dimming);
@@ -323,10 +338,17 @@ function VisualSummary({ data, armId, onArm, onEvent }: {
               <span className="flex items-center gap-2">
                 <strong className="text-foreground">{arm.effect} {arm.rated_w != null && arm.rated_w > 0 && arm.rated_w + "W"}</strong>
                 <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
-                  <span className={cn("block h-full rounded-full transition-all", lit === total ? "bg-emerald-500" : "bg-blue-500")}
-                    style={{ width: (total ? lit / total * 100 : 0) + "%" }} />
+                  <span className={cn("block h-full rounded-full transition-all",
+                    showOffPowered ? "bg-orange-500" : lit === total ? "bg-emerald-500" : "bg-blue-500")}
+                    style={{ width: barRatio + "%" }} />
                 </span>
-                <span className="text-[11px] font-medium text-foreground">{total ? "亮灯 " + lit + " / 共 " + total + " 次巡测" : "暂无巡测"}</span>
+                <span className="text-[11px] font-medium text-foreground">
+                  {total
+                    ? showOffPowered
+                      ? `带载 ${offPowered}（开关位关） / 共 ${total} 次巡测`
+                      : `亮灯 ${lit} / 共 ${total} 次巡测`
+                    : "暂无巡测"}
+                </span>
               </span>
               {levels.length > 0 && <span className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                 调光{levels.map((level, index) => <span key={index} className="inline-flex items-center gap-1">

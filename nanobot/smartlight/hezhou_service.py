@@ -238,7 +238,7 @@ def _parse_arms(raw_arms: Any) -> list[dict[str, Any]]:
 def _alarm_times(row: dict[str, Any]) -> dict[str, str]:
     first = alarm_stamp(row.get("occur_time") or row.get("occur_date"))
     last = alarm_stamp(row.get("last_seen_time") or row.get("last_date"))
-    return {"alarm_first_at": str(first or ""), "alarm_last_at": str(last or "")}
+    return {"alarm_first_at": str(first or "")[:19], "alarm_last_at": str(last or "")[:19]}
 
 
 def _parse_timestamp(raw_ts: Any) -> datetime | None:

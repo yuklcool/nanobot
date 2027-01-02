@@ -6035,5 +6035,82 @@ describe("Lighting asset shortcuts", () => {
     await waitFor(() => expect(copyCabBtn).toHaveTextContent("已复制"));
     expect(writeClip).toHaveBeenLastCalledWith(expect.stringContaining("进出线电流：进线 0 A / 出线 53.18 A"));
     expect(writeClip).toHaveBeenLastCalledWith(expect.stringContaining("1 路支路显示分闸但有电流"));
+
+    // Wave 26: PolePatrolDrawer displays "窗口首条亮灯", "巡测无响应" on missed-poll tail, and "带载 X（开关位关）" + >=300V on low-PF 380V arm
+    topoView.unmount();
+    const patrolView = render(
+      <ToastProvider>
+        <PolePatrolDrawer
+          target={{ pole_code: "建设路009" }}
+          onLoad={vi.fn().mockResolvedValue({
+            pole_code: "建设路009",
+            road: "建设路",
+            cabinet_code: "0025",
+            cabinet_name: "建设路1#",
+            rtu_code: "88010025",
+            hours: 24,
+            verdict_tone: "err",
+            verdict_text: "实测最高电压达 375.7V（接近 380V 线电压）",
+            alarms: [],
+            past_alarms: [],
+            arms: [
+              {
+                alone_lamp_id: "arm-375",
+                effect: "主道灯",
+                rated_w: 90,
+                points: [
+                  {
+                    cop_date: "2027-01-02 18:08:15",
+                    switch_on: false,
+                    voltage_v: 375.7,
+                    current_a: 0.49,
+                    active_w: 88.36,
+                    power_factor: 0.48,
+                    dimming: 100,
+                    event_kind: "normal",
+                  },
+                ],
+              },
+              {
+                alone_lamp_id: "arm-gap",
+                effect: "辅道灯",
+                rated_w: 150,
+                points: [
+                  {
+                    cop_date: "2027-01-02 04:20:03",
+                    switch_on: true,
+                    voltage_v: 230.1,
+                    current_a: 0.2,
+                    active_w: 44.67,
+                    power_factor: 0.96,
+                    dimming: null,
+                    event_kind: "normal",
+                  },
+                  {
+                    cop_date: "2027-01-02 22:00:03",
+                    switch_on: null,
+                    voltage_v: null,
+                    current_a: null,
+                    active_w: null,
+                    power_factor: null,
+                    dimming: null,
+                    event_kind: "switch",
+                    event_tag: "巡测无响应",
+                  },
+                ],
+              },
+            ],
+          })}
+          onClose={vi.fn()}
+          onArchive={vi.fn()}
+          onRepair={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(await within(patrolView.baseElement).findByText("带载 1（开关位关） / 共 1 次巡测")).toBeVisible();
+    expect(within(patrolView.baseElement).getByText("375.7V / 100% / 88.36W")).toBeVisible();
+    expect(within(patrolView.baseElement).getByText("窗口首条亮灯")).toBeVisible();
+    expect(within(patrolView.baseElement).getByTestId("patrol-arm-timeline-arm-gap")).toHaveTextContent("巡测无响应");
   });
 });

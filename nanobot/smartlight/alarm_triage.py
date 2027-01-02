@@ -691,20 +691,29 @@ def retention_reason(row: Row, now: datetime | None) -> str:
                 return f"{night}，不属于清晨回传延迟，请核对控灯计划与配电箱状态。"
             if delta is not None and not -10 <= delta <= 25:
                 return f"{timing}，非清晨回传延迟，请核对亮灯计划和时钟。"
+            if row.get("blocking_box_alarms"):
+                return f"{timing}，同一配电箱同时存在箱体告警（{row['blocking_box_alarms']}），不能按回传延迟消除，请先排查箱体状态。"
             return f"{timing}，未能确认首次和末次告警均在同一清晨关灯窗口，请核查是否常亮。"
         if group == "early_shutoff":
             if v is not None and v > 100 and w == 0:
                 return f"{timing}，末次同臂带电但 0W，未确认断电前正常亮灯。"
             last = _stamp(row.get("last_seen_time")) or first
             if last and not time(5) <= last.time() < time(7, 30):
-                return f"{timing}，非清晨关灯集中拉闸窗口，排查同箱失电。"
+                early_time = night_lighting_label(row) or timing
+                return f"{early_time}，非清晨关灯集中拉闸窗口，排查同箱失电。"
             if now and last and now - last > timedelta(hours=48):
                 return f"{timing}，连片失电已超过 48 小时，请核对同期供电记录。"
+            if row.get("blocking_box_alarms"):
+                return f"{timing}，同一配电箱同时存在箱体告警（{row['blocking_box_alarms']}），不能按提前拉闸误报消除，请先排查箱体供电。"
+            if delta is not None and delta < 0:
+                return f"{timing}，未满足清晨集中提前拉闸消除条件，请核查配电箱连片失电。"
             return f"{timing}，缺少早于计划关灯或日出的可靠证据，请核查连片失电。"
         if delta is not None and abs(delta) > max(BUFFER_PRESETS):
             return f"{timing}，超出开关灯前后 {max(BUFFER_PRESETS)} 分钟的缓冲时间。"
         if delta is None:
             return f"{timing}，缺少可核对的关灯时刻，无法判定是否在缓冲时间内。"
+        if row.get("blocking_box_alarms"):
+            return f"{timing}，同一配电箱同时存在箱体告警（{row['blocking_box_alarms']}），不能按瞬时误报消除，请先排查箱体供电。"
         if not row.get("cut_samples"):
             return f"{timing}，断电前无有效亮灯巡测证据，不能按瞬时误报消除。"
         return f"{timing}，关灯前同臂带载或后续复亮核验未通过，请核查供电。"
@@ -1183,6 +1192,8 @@ def separate_plan_alarms(
         threshold = None
         band = "unmapped"
         if kind == "htch006" and not (orphan and (row.get("orphan_controller") or row.get("lamp_post_code"))):
+            if active_lamps and code and others:
+                row["blocking_box_alarms"] = "、".join(sorted({str(c.get("hitch_name") or "箱体告警") for c in others}))
             hit = _sunrise_daylit(row, start, now) if active_lamps and not others and code else None
         elif orphan:
             controller = row.get("orphan_controller") or row.get("lamp_post_code") or "编号待核"
@@ -1223,6 +1234,8 @@ def separate_plan_alarms(
                 threshold = params.get(f"htch003-{band}-current") if band != "unmapped" else None
                 hit = _lamp(row, start, now, params, threshold)
         elif any(c["hitch_name"] != "回路断路" for c in others):
+            if not cabinet:
+                row["blocking_box_alarms"] = "、".join(sorted({str(c.get("hitch_name") or "箱体告警") for c in others}))
             hit = None
         elif cabinet:
             hit = _circuit_rule(row, start, loads.get(aid, []))
@@ -1235,7 +1248,11 @@ def separate_plan_alarms(
                 hit = row["configured_rule"], f"{(cdetail or cname).rstrip('。')}，已按本地回路配置复核。"
                 row["circuit_resolved"] = True
         elif active_lamps and kind == "htch074":
-            hit = _supply_hit(row, start, now) if not others else None
+            if others:
+                row["blocking_box_alarms"] = "、".join(sorted({str(c.get("hitch_name") or "箱体告警") for c in others}))
+                hit = None
+            else:
+                hit = _supply_hit(row, start, now)
         elif active_lamps and kind in _STALE:
             hit = _lit_stale(row, start)
         elif not periodic and name == "过流报警":

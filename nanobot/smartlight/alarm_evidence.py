@@ -118,9 +118,12 @@ def clock_distance(row: Row, *, sunrise_only: bool = False) -> tuple[str, float 
     if not at:
         return "告警时刻待核", None
     refs: list[tuple[float, str]] = []
-    for key, label in (("alarm_sunrise", "日出"), ("planned_off", "计划关灯")):
-        if sunrise_only and key != "alarm_sunrise":
-            continue
+    ref_fields = (
+        (("alarm_sunrise", "日出"),)
+        if sunrise_only
+        else (("alarm_sunrise", "日出"), ("planned_off", "计划关灯"), ("alarm_sunset", "日落"))
+    )
+    for key, label in ref_fields:
         clock = parse_clock(row.get(key))
         if not clock:
             continue

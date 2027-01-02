@@ -5888,6 +5888,90 @@ def test_wave25_patrol_microseconds_missed_poll_tags_and_unreported_380v_verdict
     assert "开关位为关但实测带载最高 88.36W" in res_375["verdict_text"]
 
 
+def test_wave26_early_shutoff_blocking_box_reason_sunset_distance_and_alarm_time_truncation() -> None:
+    from nanobot.smartlight.alarm_evidence import clock_distance
+    from nanobot.smartlight.alarm_triage import retention_reason, separate_plan_alarms
+    from nanobot.smartlight.hezhou_service import _alarm_times
+
+    # 1) Evening switch_window alarm compares against sunset instead of "12h 55m after sunrise"
+    evening_row = dict(
+        occur_time="2027-01-01 20:12:04",
+        last_seen_time="2027-01-01 20:12:04",
+        alarm_sunrise="07:17",
+        alarm_sunset="17:57",
+        planned_off="07:09",
+    )
+    label, delta = clock_distance(evening_row)
+    assert "晚于日落 17:57" in label
+    assert delta is not None and 130 < delta < 140
+
+    # 2) early_shutoff batch blocked by co-occurring cabinet alarm cites the cabinet alarm instead of self-contradiction
+    now = datetime(2027, 1, 3, 0, 50)
+    batch_rows = [
+        dict(
+            alarm_id=f"a{i}",
+            rtu_code="88010054",
+            has_pole=True,
+            alone_lamp_id=f"al{i}",
+            lamp_post_code=f"八达路20{i}",
+            hitch_dic_id="htch074",
+            hitch_name="进缆无电故障",
+            occur_time="2026-12-29 20:30:43",
+            last_seen_time="2027-01-02 07:09:00",
+            alarm_sunrise="07:18",
+            alarm_sunset="17:58",
+            planned_off="07:10",
+            voltage=202.5,
+            active_power=88.2,
+            lamp_isp=0.44,
+        )
+        for i in range(5)
+    ]
+    outages = {
+        "88010054": [
+            dict(alarm_id="cab1", hitch_name="回路断路", occur_date="2027-01-01 18:15:00"),
+            dict(alarm_id="cab2", hitch_name="相欠电流", occur_date="2027-01-01 18:15:00"),
+        ]
+    }
+    matches: list[dict[str, Any]] = []
+    rem = separate_plan_alarms(
+        batch_rows,
+        cabinet=False,
+        periodic=False,
+        snapshot_at=now,
+        loads={},
+        archived=set(),
+        outages=outages,
+        matches=matches,
+    )
+    assert len(rem) == 5 and not matches
+    reason = retention_reason(rem[0], now)
+    assert "早于计划关灯 07:10 约 1 分钟" in reason
+    assert "同一配电箱同时存在箱体告警（回路断路、相欠电流）" in reason
+    assert "缺少早于计划关灯或日出的可靠证据" not in reason
+
+    # 3) Evening early_shutoff batch uses night_lighting_label instead of "晚于日出 12 小时"
+    night_batch = dict(
+        noise_keep="early_shutoff",
+        hitch_name="进缆无电故障",
+        occur_time="2027-01-01 20:12:05",
+        last_seen_time="2027-01-01 20:12:05",
+        alarm_sunrise="07:17",
+        alarm_sunset="17:57",
+        planned_off="07:09",
+        voltage=235.2,
+        active_power=92.2,
+    )
+    night_reason = retention_reason(night_batch, now)
+    assert "夜间亮灯时段" in night_reason
+    assert "晚于日出" not in night_reason
+
+    # 4) _alarm_times strips fractional microseconds
+    times = _alarm_times(dict(occur_time="2026-03-30 22:51:29.816000", last_seen_time="2027-01-02 07:09:00.125000"))
+    assert times == {"alarm_first_at": "2026-03-30 22:51:29", "alarm_last_at": "2027-01-02 07:09:00"}
+
+
+
 
 
 
